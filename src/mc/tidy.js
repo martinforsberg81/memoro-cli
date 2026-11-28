@@ -115,7 +115,7 @@ import { ATTACHED_MARK } from './shared-deps.js';
 import {
   EXPORTS_DIR, SCRATCH_MARKER, SCRATCH_SCHEMA, exportDecision, exportShapeOk, gatherExports, listReceipts, removeExport, withSessionLockSync,
 } from './scratch.js';
-import { realLock } from './runner-lock.js';
+import { GOAL_WORKTREE_LOCK, realLock } from './runner-lock.js';
 import { CACHE_KIND_ROOT, cachePathAllowed, gatherCacheFacts, rebuildableCache } from './tidy-caches.js';
 import { cwdsOfUser, openFilesIn, processesStandingIn } from './standing.js';
 import { pidAlive } from './status-collect.js';
@@ -2014,7 +2014,7 @@ export function applyTidy({
           if (!removeWorktree(wt.owner, path)) { applied.push({ path, ok: false, why: 'git worktree remove refused' }); return; }
           return;
         };
-        (doors.goalWorktreeLock || ((fn) => realLock(roots.root, fn, { strict: true, name: 'tidy-pressure' })))(removeUnderLease);
+        (doors.goalWorktreeLock || ((fn) => realLock(roots.root, fn, { strict: true, name: 'tidy-pressure', file: GOAL_WORKTREE_LOCK })))(removeUnderLease);
         if (applied.some((entry) => entry.path === path)) continue;
       } else if (target.kind === 'plan-worktree' || target.kind === 'plan-checkout') {
         const wt = worktrees.get(path)?.wt;

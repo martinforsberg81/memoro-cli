@@ -12,6 +12,12 @@
  * older code and one on newer still exclude each other.
  * `strict: true` refuses to run `fn` without the lock.
  *
+ * A hold that spans a slow operation — a `git worktree add` or `remove`, which
+ * takes seconds on a busy disk — is not a hold of this lock: it would starve
+ * every strict writer past LOCK_WAIT_MS. Such work takes a lock of its own,
+ * `file` (a name under `runner/`), with the same semantics; GOAL_WORKTREE_LOCK
+ * excludes the making of a goal's checkout from tidy's removal of it.
+ *
  * Visibility, so a caller that holds the lock too long, or writes without it,
  * shows in the runner's log (logger.js) with the caller's `name`:
  *   - `runner-lock-held`: `fn` held the lock for more than HELD_LOG_MS.
@@ -35,11 +41,14 @@ import { RUNNER_HOME, layoutVersion } from './paths.js';
 
 export const LOCK_WAIT_MS = 5000;
 export const HELD_LOG_MS = 1000;
+/** The lock a goal checkout is made and removed under — never the runner lock. */
+export const GOAL_WORKTREE_LOCK = 'goal-worktrees.lock';
 const LOCK_POLL_MS = 25;
 
 const readText = (path) => { try { return readFileSync(path, 'utf8'); } catch { return null; } };
 
-export function lockPath(root) {
+export function lockPath(root, file = null) {
+  if (file) return join(root, RUNNER_HOME, file);
   return layoutVersion({ root }) === 2 ? join(root, RUNNER_HOME, 'register.lock') : join(root, RUNNER_HOME, 'projects', '.lock');
 }
 
@@ -65,14 +74,15 @@ function forgetHolder(path) {
 
 /**
  * Run `fn` under the runner lock. `name` says who is asking (`'merges'`,
- * `'tidy-pressure'`, …) and goes into the log lines. `now` and `log` are for
+ * `'tidy-pressure'`, …) and goes into the log lines. `file` takes a lock of its
+ * own under `runner/` instead (GOAL_WORKTREE_LOCK). `now` and `log` are for
  * tests: the clock that times the wait and the hold, and the logger.
  */
 export function realLock(root, fn, {
-  alive = pidAlive, waitMs = LOCK_WAIT_MS, strict = false, name = null,
+  alive = pidAlive, waitMs = LOCK_WAIT_MS, strict = false, name = null, file = null,
   now = () => Date.now(), log = logEvent, open = openSync,
 } = {}) {
-  const path = lockPath(root);
+  const path = lockPath(root, file);
   const startedAt = now();
   const deadline = startedAt + waitMs;
   let holding = false;
