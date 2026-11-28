@@ -168,7 +168,10 @@ local tracking ref alone does not prove remote existence. A pass with nothing
 ahead of `origin/main` fetches nothing. The preview records the count and the remote branch, and the apply
 recheck compares them. Goal metadata,
 checkout ownership, HEAD, and activity are recorded in the preview and fully
-rechecked under the shared runner lock before each removal. The lock-held
+rechecked under the goal-worktree lock (`runner/goal-worktrees.lock`, the one
+`placeGoalWorktrees` makes a checkout under) before each removal. A `git worktree`
+add or remove takes seconds on a busy disk, so neither is held under the shared
+runner lock, whose strict writers wait only 5 s. The lock-held
 recheck reads only that goal and checkout, without repeating the full tidy
 inventory or byte estimates; unrelated caches, transcripts and checkouts stay
 outside the allocation/admission critical section. Git removes only
