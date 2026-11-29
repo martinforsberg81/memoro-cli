@@ -3023,7 +3023,9 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
       const verdict = identity && !release ? { drop: 'the release is no longer open' }
         : retryVerdict({ entry, now: deps.now(), shippedSince, contained: () => deployMendContained(entry, pick) });
       if (!identity && openRelease(root, deps.read) && !verdict.drop) return;
-      if (release && (release.activity || release.state === 'deploying' || releaseStep) && !verdict.drop) return;
+      // Not the runner's own release tick: settleLanded starts it just before this pass, so it is always
+      // still pending here. The retry's claim of the release is atomic and answers `busy` while a tick holds it.
+      if (release && (release.activity || release.state === 'deploying') && !verdict.drop) return;
       if (verdict.drop) {
         patch((found) => { Object.assign(found, { state: 'not-retried', reason: verdict.drop, ended_at: deps.now().toISOString() }); delete found.waiting; });
         say(`deploy-mend ${id}: repaired, not retried — ${verdict.drop}`);

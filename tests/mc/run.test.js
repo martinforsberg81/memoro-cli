@@ -6924,8 +6924,12 @@ for (const failure of [null, 'technical', 'suite']) {
       updateDeployMends({ root }, ([entry]) => { entry.state = 'running'; });
       const fix = recordRepaired({ root, id: request.id, reason: 'fixture repaired', role: 'mend-session', named: request.id });
       assert.equal(fix.ok, true, fix.error);
-      await runner.settleDeployMends();
-      await runner.settleDeployMends();
+      // As settleLanded does: the release tick is started, still pending, when the mends are settled.
+      for (let pass = 0; pass < 2; pass += 1) {
+        const tick = runner.runRelease();
+        await runner.settleDeployMends();
+        await tick;
+      }
       await runner.runRelease();
       assert.equal(spawns, 2, 'one retry, never another attempt');
       const [ended] = readDeployMends({ root });
