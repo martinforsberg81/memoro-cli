@@ -76,6 +76,12 @@ On main now:
 - [`mc-admin`](../mc-admin.md) shows the latest completed nightly app and
   assistant usage ahead of the other usage windows and distinguishes a missing
   rollup from a measured zero.
+- The skill's `SKILL.md` has every image a session makes generated with
+  [`mc image`](../mc-image.md), never by calling Codex, an image API or
+  another tool directly.
+- Goal checkouts are made and [removed under their own
+  lock](../mc-tidy.md), `runner/goal-worktrees.lock`; a `git worktree` add or
+  remove is not held under the shared runner lock.
 
 ## Decisions
 
