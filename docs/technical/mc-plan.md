@@ -206,7 +206,9 @@ setting the order ready is Martin's word that its work goes on. Any other hold i
 For desk orders the reading is advice: Martin's interactive session calls it when he wants, it writes its report
 beside the programme as `PROGRAMME-REVIEW.md`, and no code reads the report: it gates
 nothing in mc, is bound to no version of the text and never goes stale.
-It records no verdict or currency. [Repair-owned drafts](#repair-drafts) use
+It records no verdict or currency. Before a desk order's reading it refuses,
+with `ready`'s line and exit 1, an order with a part named Documentation, and
+launches nothing. [Repair-owned drafts](#repair-drafts) use
 the same command with a fixed snapshot and a receipt required for release.
 The desk keeps the order in draft while
 working through each part's user outcome and design with Martin. The desk

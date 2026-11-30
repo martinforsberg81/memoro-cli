@@ -53,8 +53,10 @@ Not in this part: <The nearest thing a builder might add.>
 
 ## Order
 
-<Steps, prerequisites and shared files. No step of Martin's: the order is
-built to its end without him.>
+<Steps, prerequisites and shared files. The `docs/technical/` pages and
+sections the documentation goal writes: the cut adds that goal, so no part is
+named Documentation and no part writes a page. No step of Martin's: the order
+is built to its end without him.>
 
 ## Decided
 

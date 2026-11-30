@@ -411,12 +411,7 @@ function stateVerb({ positional }, { env, stdout, stderr, lock, now = new Date()
     const oldForm = written.some(({ named }) => named.size > 0) && !written.some(({ goal }) => cutFromOrder(goal));
     const readsParts = targetState === 'ready' && found && !found.repair && !oldForm;
     const order = readsParts ? readTextOrNull(join(dir, 'README.md')) ?? '' : '';
-    // The cut adds the documentation goal itself (`cutParts`): a part named Documentation would be a second one.
-    const documentationParts = readsParts ? partSections(order).filter(([, section]) => isDocumentationPart(partName(section))) : [];
-    if (documentationParts.length) {
-      for (const [number] of documentationParts) stderr.write(`mc: ${name}: Part ${number} is named Documentation — the cut adds the documentation goal itself; name its pages under Order and remove the part\n`);
-      return 1;
-    }
+    if (readsParts && refusesDocumentationParts(name, order, stderr)) return 1;
     const given = readsParts ? partsOrder(order) : null;
     const outcome = found?.repair?.desk
       ? setDeskRepairState(dir, targetState, env, { lock })
@@ -618,6 +613,13 @@ function dispositionVerb({ positional: [name, action], flags }, { env, stdout, s
   } catch (error) { stderr.write(`mc: could not dispose of ${name}: ${error.message}\n`); return 1; }
 }
 
+// The cut adds the documentation goal itself (`cutParts`): a part named Documentation would be a second one.
+function refusesDocumentationParts(name, order, stderr) {
+  const parts = partSections(order).filter(([, section]) => isDocumentationPart(partName(section)));
+  for (const [number] of parts) stderr.write(`mc: ${name}: Part ${number} is named Documentation — the cut adds the documentation goal itself; name its pages under Order and remove the part\n`);
+  return parts.length > 0;
+}
+
 async function reviewVerb({ positional: [name] }, deps) {
   const { env, stdout, stderr } = deps;
   const target = { name, dir: join(programsHome(env), name) };
@@ -631,6 +633,8 @@ async function reviewVerb({ positional: [name] }, deps) {
     const attempt = repair ? beginRepairReview({ target, ctx, deps: reviewDeps }) : null;
     const text = attempt ? attempt.snapshot.text : ctx.read(join(target.dir, 'README.md'));
     if (text === null) { stderr.write(`mc: ${name} has no README.md to read\n`); return 2; }
+    // The same refusal as ready, before a reading is spent on an order ready would refuse.
+    if (!attempt && refusesDocumentationParts(name, text, stderr)) return 1;
     const known = (deps.known ?? (() => knownRepositories(env)))().map((path) => ({ repo: repoNameOf(path), path }));
     const found = programmeRepositories(text, known);
     if (found.error) { stderr.write(`mc: ${found.error}\n`); return 2; }
