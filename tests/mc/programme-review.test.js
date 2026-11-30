@@ -987,6 +987,17 @@ test('programme review: caller authority and repository declarations refuse befo
   }
 });
 
+test('programme review: an order with a part named Documentation is refused with ready\'s line before a reading', async (t) => {
+  // Fault protected: the desk spends a reading on an order ready would refuse, and learns of the part only at ready.
+  const f = programmeSetup(t);
+  writeFileSync(join(f.dir, 'README.md'), f.page.replace(/^## Order$/mu, '### Part 2 — Documentation\n\nCloses: the pages.\n\n## Order'));
+  const before = f.files();
+  const result = await f.call(['review', 'p'], { identity: f.martin, extra: { session: () => assert.fail('a refused order launched a reading') } });
+  assert.deepEqual([result.code, result.err], [1, 'mc: p: Part 2 is named Documentation — the cut adds the documentation goal itself; name its pages under Order and remove the part\n']);
+  assert.deepEqual(f.files(), before);
+  assert.deepEqual(readdirSync(f.tmp), []);
+});
+
 test('programme review: session that ends without writing report exits 1', async (t) => {
   const f = programmeSetup(t);
   const result = await f.call(['review', 'p'], { extra: { session: async () => DONE } });

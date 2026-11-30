@@ -50,6 +50,7 @@ work where it stands; archive as described below even if the enduring direction 
 ## When a goal lands
 
 The programme's last goal, Documentation, writes landed functionality to `docs/technical/`.
+In an order the cut adds it: the document names its pages under Order and has no part for it.
 Remove landed sections from README. The runner archives a programme with a valid record once
 every goal is merged or dropped; otherwise use the supported manual archive route.
 
