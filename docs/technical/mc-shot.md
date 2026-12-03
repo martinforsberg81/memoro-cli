@@ -1,4 +1,4 @@
-# mc shot — a picture of the running app from one verb
+# mc shot — pictures and videos of the running app
 
 `mc shot dev|prod <target>` gives back a PNG of memoro as it runs, from a local
 dev server or from https://meetmemoro.app, and prints the file's path. The
@@ -6,6 +6,10 @@ picture is the page, one element (`--el <css>`), or one shell
 (`--shell base|immersive|window`). Martin asked for it on 2026-09-26: "smidiga
 smarta sätt att generera screenshots från dev-server eller live prod … antingen
 av enskilda element eller av sidor (base shell eller window shell)".
+
+`mc shot dev|prod <target> --video <scenes.json>` records a scripted flow of the
+signed-in app and writes an MP4, chapters and subtitles. It does not record
+browser chrome, other windows or sound.
 
 The work is split between the two repositories, and they meet in one place:
 
@@ -32,6 +36,8 @@ mc shot <dev|prod> <target> [--el <css> | --shell base|immersive|window] [--full
         [--account <name>] [--onboarding]
         [--me] [--here] [--main] [--keep] [--out <file.png>] [--open] [--json]
         [--allow-unsettled]
+mc shot <dev|prod> <target> --video <scenes.json> [--out <file.mp4>]
+        [--captions burn] [--me] [--open]
 mc shot dev <target> --set <dir> --state <name> [capture flags]
 mc shot next [<id>] [--any-worktree] [step flags]
 mc shot close [<id>|--all] [--any-worktree]
@@ -53,9 +59,9 @@ mc shot logout prod
   `no public target at <path> — a public page is pictured only when
   .mc/shot.json declares it (targets[] with "public": true); …`, before a
   server starts. `--account`, `--onboarding`, `--locale`, `--shell`, `--me`,
-  `--keep` and `--compare` are refused with a public target, each in one line
-  naming the flag (`--locale is not for a public target — the URL carries the
-  locale (/sv)`), exit 2.
+  `--keep`, `--compare` and `--video` are refused with a public target, each
+  in one line naming the flag (`--locale is not for a public target — the URL
+  carries the locale (/sv)`), exit 2.
 - **`--viewport`** is a name from `viewports`, or `WxH[@dpr]`, which becomes
   `{ width, height, dpr, mobile }` with dpr 2 unless you give one and `mobile`
   true below 600 px wide. Without it the viewport is `default_viewport`. A
@@ -111,7 +117,7 @@ mc shot logout prod
   success. `--json` instead emits `{ ok, files, results, failed?, timing }` in
   capture order and no plain timing line. Invalid combinations exit 2 with a
   usable call and no side effects.
-- **The output** is the file path, alone on the first stdout line, so
+- **The still-shot output** is the file path, alone on the first stdout line, so
   `$(mc shot … | head -1)` is the path. The page URL comes next, then any
   warning as `mc: warning — …`; what the shot met in between is § *What comes
   back*. The dev-server progress lines go to stderr. One timing line follows the
@@ -290,6 +296,84 @@ still says why. With `--compare`, each side's access, `error`, `eval` and
 `<ref>: `), so the first lines stay the files; a side exits as a single shot
 would, and either side's 1 is the compare's (§ *Measuring a layout*,
 `--compare`).
+
+## Recording a scene file
+
+`mc shot dev /app --video demo.json --out demo.mp4` starts a headless Chromium
+run, not a kept session. It uses the same [worktree, server and
+sign-in](#worktree-server-and-sign-in) rules as a still shot, including the
+managed dev account by default and prod-only `--me`. It needs no Mac and
+does not replace a browser-window recording of Google sign-in. Use a
+stable starting state for repeatable flows: the file replays the same
+steps in order, but it does not undo writes to the app, and measured scene
+times can vary.
+
+```json
+{
+  "viewport": "1920x1080",
+  "theme": "light",
+  "locale": "en-US",
+  "scenes": [
+    { "caption": "Start in Memoro", "steps": [], "hold": 3 },
+    { "caption": "Open the inbox", "goto": "/app/inbox", "steps": [], "hold": 3 },
+    { "caption": "Return to the app home", "goto": "/app", "steps": [], "hold": 3 }
+  ]
+}
+```
+
+- `viewport` takes the same name or size as `--viewport` and defaults to
+  `1920x1080`. The output dimensions are the viewport's width and height,
+  not multiplied by its device pixel ratio. `theme` is `light` (the default)
+  or `dark`. Omit `locale` to leave the app's language unchanged.
+- `scenes` is a non-empty list. Each scene needs a non-blank `caption` and a
+  `steps` list, which can be empty. Write steps as alternating flag and
+  value strings, for example `["--fill", "input[name=title]=Demo", "--press",
+  "Enter"]`. The acting flags are `--click`, `--context-click`, `--hover`,
+  `--long-press`, `--fill`, `--eval`, `--eval-file`, `--upload`, `--press`
+  and `--wait-for`. Relative paths for the scene file, eval files and uploads
+  are resolved from the caller's working directory.
+- In each scene, an optional `goto` navigates to a path under `/app` before
+  the steps. After them, an optional `visible` waits for a selector as
+  `--wait-for` does, then `hold` keeps the scene on screen for 0 to 30 seconds
+  (default 2; fractions are allowed).
+
+mc validates the file before starting a server or signing in. It exits 2
+on the first problem, with one line naming the file and, where applicable,
+the one-based scene and step, for example `mc: demo.json: scene 2, step 3:
+--hoover is not an acting flag`. Stray values and missing flag values are
+also rejected. `--video` refuses public targets, `--keep`, `--compare`, `--set`,
+`--list`, `--el`, `--shell`, `--full`, `--scroll`, `--measure`, `--json`,
+`--viewport`, `--theme`, `--locale` and all command-line acting flags. The
+refusal names the conflict and exits 2. `--out` must end in `.mp4`; the
+only accepted caption switch is `--captions burn`, and only with `--video`.
+
+The script reports each completed scene on stderr, for example
+`scene 2/5  Archive one  4.1 s`. A playback failure stops the run, discards
+the recording and exits 1. Errors identify the scene and what failed, such
+as `mc: scene 3 (Archive one), step 2: <error>`.
+
+### Video outputs
+
+For `--out demo.mp4`, the three files share a directory and name stem:
+
+| File | Contents |
+|---|---|
+| `demo.mp4` | Silent H.264 video at the viewport size, with `yuv420p` pixels and fast start. mc keeps the measured scene span from the end of the WebM so the readiness lead-in is not part of the export. |
+| `demo.chapters.txt` | One YouTube-style `m:ss caption` line per scene. The first starts at `0:00`; later starts are rounded down to whole seconds. |
+| `demo.srt` | One numbered subtitle cue per scene, covering its measured start to end with millisecond timestamps. |
+
+`ffmpeg` on PATH must support `libx264`. With `--captions burn`, it also
+needs the `subtitles` filter. Burning adds white captions (36 px at 1080
+lines) on a bottom band of 60%-opaque black, without changing either
+sidecar. Captions are not burned by default.
+
+On success mc removes the intermediate WebM, prints only the MP4 path on
+stdout, and reports the dimensions, duration and scene count on stderr
+(`mc: video — 1920×1080, 0:42, 5 scenes`). `--open` opens the MP4. If
+`ffmpeg` is missing, mc exits 1 with
+`mc: ffmpeg is needed to make the MP4 — the WebM is kept at <path>`.
+A conversion failure also exits 1 without leaving a partial MP4 at the
+requested path. The WebM and the two sidecars remain alongside it.
 
 ## A kept browser
 
@@ -563,8 +647,8 @@ The request shape is the capture protocol described here.
 For a public target the request carries `sign_in: { kind: "none" }`, no
 `account` field at all, `locale: null` and `target: { name }`; memoro accepts
 `none` only for a target it declares `"public": true`, and refuses a public
-target with any other sign-in and in `open` or `session` mode. The script then
-skips the sign-in and the locale and theme injection (it imports nothing into
+target with any other sign-in or in `open`, `session` or `video` mode. For an
+accepted public target the script skips sign-in and locale and theme injection (it imports nothing into
 the page), loads the page's own URL and waits for `load`,
 `document.readyState === "complete"`, the fonts and the target's `settled`
 (else `body`). A public target is ready when it is hydrated, and the page
@@ -605,11 +689,24 @@ threw:` line and makes the command exit 1. A failure result (`ok: false`) may
 carry `errors` too. The
 capture implementation lives in memoro, not in this repository.
 
+Video mode sends `mode: "video"`, a resolved viewport, an absolute `out`
+ending in `.webm`, and `scenes`: a non-empty ordered list of `{ caption,
+actions, hold, goto?, visible? }`. The CLI translates the file's `steps`
+to action objects (including `{ kind: "wait-for", selector }`) and supplies
+the hold default. memoro [records the scenes in one signed-in
+page](https://github.com/martinforsberg81/memoro/blob/main/docs/technical/testing.md#recording-browser-evidence)
+and returns `{ ok: true, mode: "video", file, scenes: [{ caption, start,
+end }] }` on success. mc checks that `file` matches `out`, the captions
+match in order, and the times are finite and non-overlapping, starting at
+zero. The capture timeout for video includes each scene's actions, waits,
+navigation and hold, rather than using the still-shot budget alone.
+
 The script's stderr goes straight to your terminal, so you see its progress.
 mc reads stdout, and the last non-empty line there must be the one result
 object: `{ ok: true, file, url, subject, selector, width, height, warnings }`
 for a capture, `{ ok: true, session }` for a login, or
-`{ ok: false, code, error }`. The run times out after 180 s, or longer with
+`{ ok: false, code, error }`; video success has the shape above. An ordinary
+capture times out after 180 s, or longer with
 `--timeout` (§ *Measuring a layout*). mc reports an error,
 with the script's exit code in it, when the last line does not parse, when there
 is no result line, or when the run times out. On `ok: false`, mc prints
@@ -623,8 +720,9 @@ known credentials from the capture results it prints.
 
 ## Where the file goes
 
-`--out` is resolved against the current directory. It must end in `.png`, and
-mc creates its directory. Without `--out` the file goes to
+`--out` is resolved against the current directory. It must end in `.png` for
+a still shot or `.mp4` for a video, and mc creates its directory. Without
+`--out` the file goes to
 `~/.memoro/mc/shots/` (`mcHome()/shots`), named in local time:
 
 ```
@@ -632,8 +730,11 @@ mc creates its directory. Without `--out` the file goes to
 (`<mmm>` the milliseconds, `<xxxx>` four random hex digits; `--out` names its own file)
 ```
 
-The default directory is swept by `mc tidy` after 72 hours. A screenshot a goal's
-review must keep is written with `--out` under the goal's directory (`mc-goals.md`,
+Video uses the same naming scheme with `.mp4` and the scene file's viewport
+and theme. The `.chapters.txt`, `.srt` and any retained `.webm` use the same
+stem. [`mc tidy`](mc-tidy.md) sweeps these files and PNGs in the default
+directory after 72 hours. A screenshot a goal's review must keep is written
+with `--out` under the goal's directory (`mc-goals.md`,
 *The verdict, the rounds and the tripped areas*).
 
 `<target>` is the target name, or the path as a slug (`/app/people` →

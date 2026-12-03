@@ -53,7 +53,7 @@ stays.
 | `~/mc/work/<name>/` | what is left of a retired workarea | the whole area, when every checkout in it is clean and landed, it holds nothing else and no process stands in it — and only in a person's `--apply` (W) |
 | `~/.claude/projects/` | transcripts, `<uuid>/`, `memory/` | transcripts and leftovers (G, L) |
 | `~/Library/Preferences/.wrangler/logs/` | Wrangler logs | regular `.log` files directly in the root, older than 72 hours (F) |
-| `${MC_HOME}/shots/` | MC screenshots | regular `.png` files in non-hidden directories, recursively; hidden directories and `sessions/` stay (F) |
+| `${MC_HOME}/shots/` | mc shot pictures and videos | regular `.png`, `.mp4`, `.webm`, `.chapters.txt` and `.srt` files, recursively; hidden entries and `sessions/` stay (F) |
 | `${CODEX_HOME:-~/.codex}/generated_images/` | Codex generation groups | regular `.png`, `.jpg`, `.jpeg` and `.webp` files directly in UUID-named session directories, older than 72 hours and only if the group is wholly old (F) |
 | `~/mc/runner/scratch/<stem>/` | a runner session's scratch: logs, patches, replay worktrees, DerivedData, registered source exports | a clean registered worktree with ended ownership evidence, or marker-less legacy worktrees with a matching finalized runner log pair; `DerivedData` only with a valid ended ownership record; a verified registered export of an ended session (S, [Registered source exports](#registered-source-exports)); under S alone never logs, patches, receipts or the directory; the whole directory goes only as S-whole below |
 | `~/.gemini/antigravity-cli/brain/<UUID>/.system_generated/` | agy's generated files of one conversation | the directory whole, when every entry in it is a regular file or directory, the newest is older than seven days and no process holds one open (T); nothing else under `~/.gemini` |
@@ -78,9 +78,11 @@ governed by their existing rules.
 **F — generated files (72 hours, independent of `--days`).** The approved
 Wrangler root is `~/Library/Preferences/.wrangler/logs/`; only direct regular
 `.log` children qualify. The MC root is `${MC_HOME}/shots/`; it is walked
-recursively without following symlinks, but hidden directories (including
-browser profiles) and `sessions/` are not entered. Only regular `.png` files
-qualify, both directly under `shots/` and in eligible subdirectories. The Codex
+recursively without following symlinks or visiting hidden entries (including
+browser profiles) and `sessions/`. Only regular files with the suffixes
+listed above qualify, both directly under `shots/` and in
+eligible subdirectories. An explicit [`mc shot --out`](mc-shot.md#where-the-file-goes)
+outside this root is not swept by the shot rule. The Codex
 root is `${CODEX_HOME:-~/.codex}/generated_images/`; only
 direct regular `.png`, `.jpg`, `.jpeg` or `.webp` children of UUID-named
 session directories qualify. A Codex session image group stays intact if its
