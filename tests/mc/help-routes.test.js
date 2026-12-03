@@ -390,6 +390,12 @@ export function unknownFlags(verb, text) {
 const OWN_TEXT = Object.keys(VERB_MODULES).reduce((text, verb) => text.replace(commandReference(verb), ''), HELP_TEXT);
 
 describe('every name in the help is routed', () => {
+  it('advertises the shot video form as a runnable route', () => {
+    const video = synopses(commandUsage('shot')).find(({ synopsis }) => synopsis.includes('--video'));
+    assert.ok(video, 'shot usage has no --video form');
+    for (const argv of expand(video.synopsis)) assert.equal(parses('shot', argv), null, argv.join(' '));
+  });
+
   it('each verb usage writes only forms its own parser takes', () => {
     let lines = 0;
     for (const verb of Object.keys(VERB_MODULES)) {

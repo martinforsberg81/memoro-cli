@@ -286,6 +286,15 @@ export function parseTimeout(value) {
  */
 export function captureTimeoutMs(request) {
   if (request?.mode === 'login') return LOGIN_TIMEOUT_MS;
+  if (request?.mode === 'video') {
+    // Let the joined run finish even when its holds alone exceed a still shot's budget.
+    const each = request.timeout_ms ?? 10_000;
+    const sceneMs = request.scenes.reduce((ms, { actions, goto, visible, hold }) => ms
+      + hold * 1000 + (actions.length + Number(Boolean(visible))) * (each + 400)
+      + actions.reduce((presses, action) => presses + (action.ms ?? 0), 0)
+      + (goto ? 80_000 + 2 * each : 0), 0);
+    return Math.max(CAPTURE_TIMEOUT_MS, Math.ceil(180_000 + 4 * each + sceneMs));
+  }
   const each = Number(request?.timeout_ms) || 0;
   const steps = 1 + (Array.isArray(request?.actions) ? request.actions.length : 0);
   return Math.max(CAPTURE_TIMEOUT_MS, 60_000 + 4 * each * steps);
