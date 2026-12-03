@@ -10,7 +10,7 @@ av enskilda element eller av sidor (base shell eller window shell)".
 The work is split between the two repositories, and they meet in one place:
 
 - **mc owns the environment**: which worktree, which server, the base URL, the
-  test-account token and your session in the keychain, and where the file goes.
+  test-account and personal shot credentials, and where the file goes.
   [`src/mc/commands/shot.js`](../../src/mc/commands/shot.js) is the verb, and
   [`src/mc/shot.js`](../../src/mc/shot.js) holds the parts.
 - **memoro owns the app**: `.mc/shot.json` in memoro names the capture script,
@@ -37,7 +37,7 @@ mc shot next [<id>] [--any-worktree] [step flags]
 mc shot close [<id>|--all] [--any-worktree]
 mc shot sessions
 mc shot <dev|prod> --list
-mc shot login prod [--paste]
+mc shot login prod [--browser | --paste]
 mc shot logout prod
 ```
 
@@ -539,23 +539,23 @@ through `readDeclaration`. A memoro without `.mc/shot.json` gets the error
 |---|---|---|---|
 | `dev` | the app tier, started if it is down, through `ensureAppServer` — the same function `mc test dev` calls | the table's `default_account` (`seeded`), or `--account <name>` | `{ kind: "url", url: "<base><path>" }`, where the path is the `accounts` table's entry for the account and state |
 | `prod` | `.mc/test.json` `environments.prod.base_url` | `seeded` | `{ kind: "url", url: "<base><account.route>/<token>" }`, with the token from `tokenFor` (environment, then keychain) |
-| `prod --me` | the same | `me` | `{ kind: "session", cookie }`, from the keychain entry `MEMORO_SHOT_SESSION` |
+| `prod --me` | the same; shot tokens require `https://meetmemoro.app` | `me` | `{ kind: "session", cookie }`, from a [shot-token exchange or the legacy keychain cookie](#what---me-can-and-cannot-do) |
 | public target (dev or prod) | the same base URL | none | `{ kind: "none" }` — no `/dev/login`, no token, no session is read or built |
 
 When the token is missing, mc says `no test-account token — printf %s <token> | mc test token --set`.
-When no session is stored, it says `no session of yours is stored — mc shot login prod`.
-Both exit 1.
+This exits 1. Personal shot sign-in errors are listed below.
 
 ## The interface to memoro
 
 mc runs `.mc/shot.json` `argv` with `cwd` set to the memoro worktree and
 `MEMORO_SHOT_REQUEST=<path>` in the environment. The request is a JSON file,
 mode 0600, in a fresh `mkdtemp` directory, and it is removed in a `finally`. It
-is the only place the token or the cookie is written. Before the script runs, mc
-removes the test-account variables (`account.token_env` and `account.url_env`)
-from the script's environment, so a token exported in your shell reaches the
-script only through the request file. Capture mode sends `mode`, `base_url`,
-`account`, `sign_in`, `target`, `element`, `shell`, `full_page`, `viewport`,
+is where the capture script receives the test-account sign-in URL or the
+personal shot cookie. The long-lived shot bearer is never passed to the
+script. Before capture, mc removes the test-account variables
+(`account.token_env` and `account.url_env`) and `MEMORO_SHOT_TOKEN` and
+`MEMORO_SHOT_SESSION` from the script's environment. Capture mode sends
+`mode`, `base_url`, `account`, `sign_in`, `target`, `element`, `shell`, `full_page`, `viewport`,
 `theme`, `locale` and `out`. Login mode sends `mode`, `base_url`, `account` and
 `profile_dir`. Capture requests may include boolean `allow_unsettled`; absent
 means false. The policy persists in a kept capture and its steps and rebase.
@@ -617,10 +617,9 @@ is no result line, or when the run times out. On `ok: false`, mc prints
 `me`, it adds a second line: `mc shot login prod`. `app-not-ready` means the
 sign-in was not refused (`/api/boot` answered something other than 401 or 403)
 and the app did not show in its wait; the message gives the status and the
-seconds. mc says so in one line and gives no login hint. A login runs up to 390 s (`LOGIN_TIMEOUT_MS`), its own
-window; an ordinary shot keeps 180 s. As a second safeguard, mc
-also scrubs the token and the cookie from everything it prints, in case a script
-echoes them.
+seconds. mc says so in one line and gives no login hint. A browser login runs
+up to 390 s (`LOGIN_TIMEOUT_MS`); an ordinary shot keeps 180 s. mc scrubs
+known credentials from the capture results it prints.
 
 ## Where the file goes
 
@@ -643,21 +642,46 @@ in the name comes from a secret.
 
 ## What `--me` can and cannot do
 
-`mc shot login prod` runs the script in login mode. A Chrome window opens on a
-profile mc keeps at `~/.memoro/mc/shots/.chrome-profile-prod`, you sign in with
-Google or Apple, and the script hands back the `memoro_session` cookie. mc then
-stores the cookie in the keychain as `MEMORO_SHOT_SESSION`, prints
-`mc: your session is stored — mc shot prod <target> --me`, and never prints the
-value. The profile persists, so the next login is one click. Google sometimes
-refuses an automated browser. When that happens, the script's timeout message
-names the fallback: `mc shot login prod --paste`. It reads the cookie value from
-stdin (copy it from meetmemoro.app in Chrome, under DevTools → Application →
-Cookies), trims it, and strips a leading `memoro_session=`. `mc shot logout prod`
-deletes the keychain entry.
+`mc shot login prod` prints a code and an approval link; it does not open a
+browser. Open the link on any device where you are signed in to Memoro.
+Check the account, *Client* `mc shot`, and the matching code, then press
+**Allow** within ten minutes. mc stores the 30-day token in the keychain as
+`MEMORO_SHOT_TOKEN` without printing it. **Deny** ends the request with
+`mc: the sign-in was denied — nothing was stored`. This uses the shared device
+flow without changing how `mc vault` signs in.
 
-mc does not check the session when it stores it. memoro keeps a session alive
-for 90 days of disuse. A wrong or expired session shows up on the next `--me`
-shot, which reports `not-signed-in` and tells you to run `mc shot login prod`.
+Each new `mc shot prod <target> --me` run exchanges the token with
+`POST /api/auth/shot-session` for a fresh, non-renewable one-hour
+`memoro_session` cookie. Only the cookie goes to the capture script. The
+code flow, exchange and revoke go to `https://meetmemoro.app` without
+following redirects. Code login requires a `401` from an unauthenticated
+POST to the exchange route before requesting a code, so an older deployment
+cannot issue a general device token in its place.
+
+The legacy sign-in still works if production does not have the exchange
+route. `mc shot login prod --browser` runs the script in login mode, opening
+Chrome on the kept profile at `~/.memoro/mc/shots/.chrome-profile-prod` for
+Google or Apple sign-in. If Google refuses the automated browser, the
+standalone `--paste` option reads the cookie value on stdin (from
+meetmemoro.app in Chrome DevTools → Application → Cookies), trims it and
+strips a leading `memoro_session=`. Both options store the cookie as
+`MEMORO_SHOT_SESSION`. mc uses this entry if there is no shot token or if
+the exchange returns `404`. It does not fall back on `401`: sign in by code
+again. A rejected legacy cookie reports `not-signed-in`.
+
+Sign-in failures exit 1:
+
+| Case | Message |
+|---|---|
+| Neither credential is stored | `mc: you are not signed in for shots — mc shot login prod` |
+| Exchange returns `401` | `mc: your shot token is no longer accepted — mc shot login prod` |
+| Route returns `404` at code login, or at exchange with no legacy cookie | `mc: production does not have shot sessions yet — use mc shot login prod --browser until memoro is deployed` |
+
+`mc shot logout prod` posts to `/api/auth/shot-session/revoke` before deleting
+both keychain entries. A successful response or `401` lets mc clear the
+entries; other revoke failures keep them so you can retry logout. With only
+a legacy cookie stored, logout forgets it locally without ending the
+underlying browser session.
 
 There is no `--me` on a dev server. A local server has only the managed accounts
 that `/dev/login` offers, and `mc shot dev` uses the table's default account
