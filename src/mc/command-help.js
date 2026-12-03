@@ -380,6 +380,8 @@ export const COMMAND_USAGE = Object.freeze({
     "                                      A kept browser keeps its starting viewport; next takes no --viewport,\n",
     "                                      so start another with --keep.\n",
     "          [--out <file.png>] [--open] [--json]\n",
+    "        mc shot <dev|prod> <target> --video <scenes.json> [--out <file>.mp4] [--captions burn]\n",
+    "          [--me]                      prod only: record as you\n",
     "        mc shot dev <target> --set <dir> --state <name>  four desktop/phone light/dark pictures;\n",
     "                                      actions repeat for each; omit --viewport, --theme, --out and --keep\n",
     "        mc shot next [<id>] [step flags]   one more step on a kept browser, answered as a shot;\n",

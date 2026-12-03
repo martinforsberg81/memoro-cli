@@ -9,7 +9,7 @@
  */
 import assert from 'node:assert/strict';
 import { spawnSync as realSpawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
@@ -114,6 +114,104 @@ async function shot(argv, fx, { behaviour, env = {}, ...deps } = {}) {
   });
   return { code, stdout: stdout.text, stderr: stderr.text };
 }
+
+describe('recording a scene file', () => {
+  const scene = { caption: 'Start here', steps: [] };
+  const doc = { scenes: [scene] };
+  const shouldNotRun = () => { throw new Error('an invalid command started a server, read a secret or ran a browser'); };
+  const unused = { ensureAppServer: shouldNotRun, tokenFor: shouldNotRun, getSecret: shouldNotRun, runCapture: shouldNotRun };
+
+  function videoFixture(t) {
+    const fx = fixture({ shot: PUBLIC_SHOT_JSON });
+    t.after(() => rmSync(fx.home, { recursive: true, force: true }));
+    return fx;
+  }
+
+  it('refuses the first invalid scene or step before starting the app', async (t) => {
+    const fx = videoFixture(t);
+    const cases = [
+      [{}, 'scene 1: caption must be a non-empty string'],
+      [{ ...scene, steps: ['--hover', '.row', '--hoover', '.row'] }, 'scene 1, step 2: --hoover is not an acting flag'],
+      [{ ...scene, steps: ['--press', 'Enter', 'leftover'] }, 'scene 1, step 2: leftover is not an acting flag'],
+      [{ ...scene, steps: ['--click', '--hover', '.row'] }, 'scene 1, step 1: --click needs a value'],
+      [{ ...scene, hold: 31 }, 'scene 1: hold must be 0 to 30 seconds'],
+      [{ ...scene, goto: '/app/../sv' }, 'scene 1: goto must be a path under /app'],
+      [null, 'scenes must be a non-empty list'],
+    ];
+    for (const [invalid, error] of cases) {
+      writeFileSync(join(fx.home, 'scenes.json'), JSON.stringify({ scenes: invalid ? [invalid, {}] : [] }));
+      assert.deepEqual(await shot(['dev', 'home', '--video', 'scenes.json'], fx, unused), {
+        code: 2, stdout: '', stderr: `mc: scenes.json: ${error}\n`,
+      });
+    }
+  });
+
+  it('refuses incompatible flags and public targets before any side effects', async (t) => {
+    const fx = videoFixture(t);
+    const cases = [
+      ['--keep'], ['--compare'], ['--set', 'dir', '--state', 'open'], ['--list'],
+      ['--el', '.row'], ['--shell', 'base'], ['--full'], ['--scroll', '@end'], ['--measure', '.row'], ['--json'],
+      ['--viewport', 'desktop'], ['--theme', 'light'], ['--locale', 'en-US'],
+      ['--click', '.row'], ['--context-click', '.row'], ['--hover', '.row'], ['--long-press', '.row'],
+      ['--fill', 'input=text'], ['--eval', 'true'], ['--eval-file', 'script.js'], ['--upload', 'input=file'],
+      ['--press', 'Enter'], ['--wait-for', '.row'],
+    ];
+    const args = ['dev', 'home', '--video', 'scenes.json'];
+    for (const extra of cases) {
+      assert.deepEqual(await shot([...args, ...extra], fx, unused), {
+        code: 2, stdout: '', stderr: `mc: --video cannot be used with ${extra[0]}\n`,
+      });
+    }
+    assert.deepEqual(await shot([...args, '--out', 'film.png'], fx, unused), {
+      code: 2, stdout: '', stderr: 'mc: --out ends in .mp4, and film.png does not\n',
+    });
+    assert.deepEqual(await shot(['dev', 'landing-sv', '--video', 'scenes.json'], fx, unused), {
+      code: 2, stdout: '', stderr: 'mc: --video is not for a public target\n',
+    });
+    assert.deepEqual(await shot([...args, '--me'], fx, unused), {
+      code: 2, stdout: '', stderr: 'mc: --me is for prod — a dev server has only the accounts /dev/login offers\n',
+    });
+  });
+
+  it('sends one video request with ordered, parsed scenes and reports only the WebM on stdout', async (t) => {
+    const fx = videoFixture(t);
+    const file = join(fx.home, 'film.webm');
+    let sent;
+    const reply = (result) => ({ ok: true, result });
+    const runCapture = ({ request }) => {
+      sent = request;
+      return reply({ ok: true, mode: 'video', file, scenes: [
+        { caption: scene.caption, start: 0, end: 2 },
+        { caption: 'Find mail', start: 2, end: 65 },
+      ] });
+    };
+    const args = ['prod', 'home', '--video', 'scenes.json', '--out', 'film.mp4', '--me', '--captions', 'burn'];
+    writeFileSync(join(fx.home, 'scenes.json'), JSON.stringify({ ...doc, scenes: [
+      scene,
+      { caption: 'Find mail', goto: '/app/inbox', steps: ['--hover', '.mail', '--fill', 'input[type=search]=demo', '--press', 'Enter'],
+        visible: '.row', hold: 1.5 },
+    ] }));
+    assert.deepEqual(await shot(args, fx, { runCapture }), {
+      code: 0, stdout: `${file}\n`, stderr: 'mc: video — 1920×1080, 1:05, 2 scenes\n',
+    });
+    assert.deepEqual(
+      { mode: sent.mode, out: sent.out, viewport: sent.viewport, theme: sent.theme, locale: sent.locale, scenes: sent.scenes, sign_in: sent.sign_in },
+      { mode: 'video', out: file, viewport: { width: 1920, height: 1080, dpr: 2, mobile: false }, theme: 'light', locale: null,
+        scenes: [
+          { caption: 'Start here', actions: [], hold: 2 },
+          { caption: 'Find mail', goto: '/app/inbox', visible: '.row', hold: 1.5, actions: [
+            { kind: 'hover', selector: '.mail' }, { kind: 'fill', selector: 'input[type=search]', text: 'demo' },
+            { kind: 'press', key: 'Enter' },
+          ] },
+        ], sign_in: { kind: 'session', cookie: COOKIE } },
+    );
+    assert.deepEqual(await shot(args, fx, {
+      runCapture: () => reply({ ok: false, code: 'scene', error: 'scene 2 (Find mail), step 3: bad key' }),
+    }), {
+      code: 1, stdout: '', stderr: 'mc: scene 2 (Find mail), step 3: bad key\n',
+    });
+  });
+});
 
 it('receipt: acted answers every action kind and clicked remains valid for all-click requests', async () => {
   const fx = fixture();

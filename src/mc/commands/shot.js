@@ -40,8 +40,9 @@ import { openCommandFor } from '../../lib/device-flow.js';
 import { run as runGit } from '../git.js';
 import { mcHome } from '../paths.js';
 import { compareSide, runCompare } from '../shot-compare.js';
+import { answerVideo, readVideo } from '../shot-video.js';
 import {
-  SESSION_SECRET, SHELLS, THEMES, accessLine, accountTable, actionGap, buildLoginRequest, buildRequest, outPath,
+  ACTING_FLAGS, SESSION_SECRET, SHELLS, THEMES, accessLine, accountTable, actionGap, buildLoginRequest, buildRequest, outPath,
   errorLines, parseActions, parseSafeArea, parseScroll, parseTimeout, parseViewport, predatesWaitFor, readShotDeclaration, reportLines,
   resolveAccount,
   resolveTarget, runCapture, shotWorktree,
@@ -69,7 +70,7 @@ export const ROUTES = {
     booleans: ['--full', '--me', '--here', '--main', '--open', '--json', '--list', '--onboarding', '--keep', '--compare', '--allow-unsettled'],
     strictValues: [
       '--el', '--shell', '--viewport', '--theme', '--locale', '--out',
-      '--safe-area', '--wait-for', '--scroll', '--measure', '--account', '--timeout', '--set', '--state',
+      '--safe-area', '--wait-for', '--scroll', '--measure', '--account', '--timeout', '--set', '--state', '--video', '--captions',
     ],
     repeatable: ['--click', '--context-click', '--hover', '--long-press', '--fill', '--eval', '--eval-file', '--upload', '--press'],
   },
@@ -80,9 +81,24 @@ export const ROUTES = {
   logout: { check: (scanned) => refuseAccount('logout', scanned) },
 };
 
+const VIDEO_CONFLICTS = [
+  '--keep', '--compare', '--set', '--list', '--el', '--shell', '--full', '--scroll', '--measure', '--json',
+  '--viewport', '--theme', '--locale', ...ACTING_FLAGS,
+];
+
 /** What a shot's arguments may not be, and whether the usage goes with saying so. */
 function refuseShot({ flags, positional }) {
   const [where, target, ...extra] = positional;
+  if (flags.video !== null) {
+    const conflict = VIDEO_CONFLICTS.find((flag) => {
+      const value = flags[flag.slice(2)];
+      return Array.isArray(value) ? value.length > 0 : value !== null && value !== false;
+    });
+    if (conflict) return { error: `--video cannot be used with ${conflict}` };
+  }
+  if (flags.captions !== null && (flags.captions !== 'burn' || flags.video === null)) {
+    return { error: '--captions takes burn and needs --video' };
+  }
   const setUsage = 'try mc shot dev <target> --set <dir> --state <name>';
   if (flags.set !== null) {
     if (!flags.set || !target || flags.state === null || !/^[a-z0-9][a-z0-9-]*$/u.test(flags.state)) return { error: `--set needs a target, directory and lowercase state name — ${setUsage}` };
@@ -159,7 +175,8 @@ export async function run(argv, deps = {}) {
   const scroll = parseScroll(flags.scroll);
   if (!scroll.ok) { stderr.write(`mc: ${scroll.error}\n`); return 2; }
   // The acting flags in the order given; --click's count must agree with scanArgs'.
-  const acting = parseActions(argv, { cwd: deps.cwd || process.cwd(), deps });
+  const isVideo = flags.video !== null;
+  const acting = isVideo ? { ok: true, actions: [] } : parseActions(argv, { cwd: deps.cwd || process.cwd(), deps });
   if (!acting.ok) { stderr.write(`mc: ${acting.error}\n`); return 2; }
   const timeout = parseTimeout(flags.timeout);
   if (!timeout.ok) { stderr.write(`mc: ${timeout.error}\n`); return 2; }
@@ -179,8 +196,9 @@ export async function run(argv, deps = {}) {
     stderr.write('mc: --el and --shell both pick what is pictured — give one\n');
     return 2;
   }
-  if (flags.out && !flags.out.endsWith('.png')) {
-    stderr.write(`mc: --out ends in .png, and ${flags.out} does not\n`);
+  const suffix = isVideo ? '.mp4' : '.png';
+  if (flags.out !== null && !flags.out.endsWith(suffix)) {
+    stderr.write(`mc: --out ends in ${suffix}, and ${flags.out} does not\n`);
     return 2;
   }
   if (!flags.list && !word) {
@@ -205,6 +223,7 @@ export async function run(argv, deps = {}) {
   const isPublic = target.public === true;
   if (isPublic) {
     // Refused before a server or a token: a public page is pictured signed out, in its URL's locale.
+    if (isVideo) { stderr.write('mc: --video is not for a public target\n'); return 2; }
     const flag = refusePublic(flags, entry);
     if (flag) { stderr.write(`mc: ${flag}\n`); return 2; }
   }
@@ -212,7 +231,9 @@ export async function run(argv, deps = {}) {
     stderr.write('mc: --set needs the declared desktop and iphone viewports — try mc shot dev <target> --set <dir> --state <name>\n');
     return 2;
   }
-  const viewport = parseViewport(flags.viewport ?? (isPublic ? entry.viewport : undefined), declared);
+  const video = isVideo ? readVideo(flags.video, declared, { cwd, deps }) : null;
+  if (video && !video.ok) { stderr.write(`mc: ${video.error}\n`); return 2; }
+  const viewport = video?.viewport ?? parseViewport(flags.viewport ?? (isPublic ? entry.viewport : undefined), declared);
   if (!viewport.ok) { stderr.write(`mc: ${viewport.error}\n`); return 2; }
 
   const read = readDeclaration(worktree);
@@ -281,7 +302,8 @@ export async function run(argv, deps = {}) {
     }
   }
 
-  const out = flags.set ? join(resolve(cwd, flags.set), `${flags.state}-desktop-light.png`) : flags.out
+  const theme = video?.theme ?? flags.theme;
+  const named = flags.set ? join(resolve(cwd, flags.set), `${flags.state}-desktop-light.png`) : flags.out
     ? resolve(cwd, flags.out)
     : outPath({
       dir: join(mcHome(), 'shots'),
@@ -292,8 +314,9 @@ export async function run(argv, deps = {}) {
       shell: flags.shell,
       element: flags.el,
       viewport: viewport.label,
-      theme: flags.theme,
+      theme,
     });
+  const out = isVideo ? `${named.slice(0, -4)}.webm` : named;
   mkdirSync(dirname(out), { recursive: true });
 
   const request = buildRequest({
@@ -305,8 +328,8 @@ export async function run(argv, deps = {}) {
     shell: flags.shell,
     full: flags.full,
     viewport: viewport.viewport,
-    theme: flags.theme,
-    locale: flags.locale,
+    theme,
+    locale: video?.locale ?? flags.locale,
     out,
     safeArea: safeArea.safeArea,
     scroll: scroll.scroll,
@@ -318,6 +341,15 @@ export async function run(argv, deps = {}) {
     public: isPublic,
   });
   const scrub = scrubber(secrets);
+  if (video) {
+    const recording = { ...request, mode: 'video', scenes: video.scenes };
+    const ran = (deps.runCapture || runCapture)({
+      worktree, declaration: declared, request: recording, env: withoutToken(env, declaration), deps,
+    });
+    const code = answerVideo(ran, { request: recording, video, stdout, stderr, scrub });
+    if (code === 0 && flags.open) openFile(out, deps);
+    return code;
+  }
   if (flags.set) {
     return captureSet({ worktree, declared, request, env: withoutToken(env, declaration), flags, served, who, scrub, stdout, stderr, deps, clock, serverTiming });
   }
