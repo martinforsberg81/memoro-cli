@@ -181,7 +181,7 @@ test('all implemented adapters support the same host execution contract', () => 
     if (base[0] === 'resume') assert.ok(args.indexOf('--sandbox') < args.indexOf(ID));
   }
   for (const args of [['PROMPT'], ['--resume', ID]]) {
-    assert.deepEqual(claude.args(args, interactiveAccessOptions(claude)), args);
+    assert.deepEqual(claude.args(args, interactiveAccessOptions(claude)), ['--permission-mode', 'acceptEdits', ...args]);
   }
   assert.throws(() => interactiveAccessOptions({ args: value => value }), /does not support/);
 });
@@ -195,6 +195,7 @@ test('the desk asks every adapter to skip approvals; other roles do not', () => 
   for (const args of [['PROMPT'], ['--resume', ID]]) {
     assert.deepEqual(claude.args(args, desk(claude)), ['--permission-mode', 'bypassPermissions', ...args]);
     assert.ok(!claude.args(args, interactiveAccessOptions(claude)).includes('bypassPermissions'));
+    assert.ok(!claude.args(args, interactiveAccessOptions(claude)).includes('auto'));
   }
   for (const base of [['PROMPT'], ['resume', ID, 'PROMPT']]) {
     const args = codex.args(base, desk(codex));

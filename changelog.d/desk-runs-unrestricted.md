@@ -5,5 +5,6 @@ section: Changed
   refuse a deploy and production acts Martin had ordered. A desk launch, new or
   resumed, now asks the adapter for `approval: 'never'`: Claude gets
   `--permission-mode bypassPermissions`, Codex `--ask-for-approval never`, agy
-  `--dangerously-skip-permissions`. No other role changes
+  `--dangerously-skip-permissions`. Every other interactive Claude launch gets
+  `--permission-mode acceptEdits`, so no mc session runs in auto mode
   (`docs/technical/mc-interactive-access.md`).

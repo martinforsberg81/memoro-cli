@@ -29,7 +29,11 @@ ordered). `work-open.js` passes `unrestricted` to `interactiveAccessOptions`
 when the launching role is `martin` (`UNRESTRICTED_ROLE`), which adds
 `approval: 'never'`. Each adapter renders it as its own bypass:
 
-- Claude: `--permission-mode bypassPermissions`.
+- Claude: `--permission-mode bypassPermissions`. Every other interactive
+  Claude launch gets `--permission-mode acceptEdits`, as the runner does, so
+  no mc session runs in Claude's auto mode, whose classifier routes Bash calls
+  past `~/.claude/settings.json`'s allow list ("Vi vill inte ha auto-läget
+  på.", Martin, 2026-12-03).
 - Codex: `--ask-for-approval never`, beside `--sandbox danger-full-access`.
   A remote resume carries no access flags, so a loaded thread keeps its policy.
 - agy: `--dangerously-skip-permissions`.
