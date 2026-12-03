@@ -216,8 +216,9 @@ describe('recording a scene file', () => {
         const filter = args[args.indexOf('-vf') + 1];
         assert.match(filter, /^drawbox=x=0:y=ih-ih\/10:w=iw:h=ih\/10:color=black@0\.6:t=fill,subtitles=captions\.srt:/u);
         assert.match(filter, /FontSize=9\.6,PrimaryColour=&H00FFFFFF/u);
-        assert.deepEqual(args.slice(args.indexOf('-i'), -1), [
-          '-i', file, '-an', '-vf', filter, '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-movflags', 'faststart',
+        assert.deepEqual(args.slice(args.indexOf('-nostdin'), -1), [
+          '-nostdin', '-sseof', '-65.125', '-i', file, '-an',
+          '-vf', filter, '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-movflags', 'faststart',
         ]);
         assert.equal(readFileSync(join(cwd, 'captions.srt'), 'utf8'), srt);
         writeFileSync(join(cwd, args.at(-1)), 'encoded video');

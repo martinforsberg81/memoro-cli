@@ -96,12 +96,16 @@ function writeCaptions(out, scenes) {
 const CAPTION_FILTER = "drawbox=x=0:y=ih-ih/10:w=iw:h=ih/10:color=black@0.6:t=fill,"
   + "subtitles=captions.srt:force_style='Alignment=2,FontSize=9.6,PrimaryColour=&H00FFFFFF,Outline=0,Shadow=0,MarginV=6'";
 
-function makeMp4(webm, out, srt, { env, spawn = spawnSync }) {
+function makeMp4(webm, out, srt, { seconds, env, spawn = spawnSync }) {
   // Only rename a finished encode into place. A fixed local subtitle name
   // also keeps the caller's path out of ffmpeg's filter expression.
   const dir = mkdtempSync(join(dirname(out), '.shot-video-'));
   try {
-    const args = ['-loglevel', 'error', '-nostdin', '-i', webm, '-an'];
+    const args = ['-loglevel', 'error', '-nostdin'];
+    // Playwright starts recording before app readiness and closes the context
+    // at the last scene's end. Keep the scene span, not the readiness lead-in.
+    if (seconds > 0) args.push('-sseof', `-${Math.max(seconds, 0.001).toFixed(3)}`);
+    args.push('-i', webm, '-an');
     if (srt !== null) {
       writeFileSync(join(dir, 'captions.srt'), srt);
       args.push('-vf', CAPTION_FILTER);
@@ -136,9 +140,10 @@ export function answerVideo(ran, { request, out, video, burn, stdout, stderr, sc
     return 1;
   }
   let error;
+  const seconds = result.scenes.at(-1).end;
   try {
     const srt = writeCaptions(out, result.scenes);
-    error = makeMp4(result.file, out, burn ? srt : null, { env, spawn: deps.spawnSync });
+    error = makeMp4(result.file, out, burn ? srt : null, { seconds, env, spawn: deps.spawnSync });
     if (!error) rmSync(result.file, { force: true });
   } catch (failure) {
     error = `could not finish the video: ${failure.message}`;
@@ -147,7 +152,7 @@ export function answerVideo(ran, { request, out, video, burn, stdout, stderr, sc
     stderr.write(`mc: ${oneLine(scrub(error))} — the WebM is kept at ${result.file}\n`);
     return 1;
   }
-  const duration = minuteTime(Math.round(result.scenes.at(-1).end));
+  const duration = minuteTime(Math.round(seconds));
   stdout.write(`${out}\n`);
   stderr.write(`mc: video — ${video.width}×${video.height}, ${duration}, ${result.scenes.length} scenes\n`);
   return 0;
