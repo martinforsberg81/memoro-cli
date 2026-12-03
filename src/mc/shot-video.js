@@ -1,5 +1,6 @@
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 
 import { ACTING_FLAGS, THEMES, parseActions, parseViewport } from './shot.js';
 
@@ -69,7 +70,57 @@ export function readVideo(file, declaration, options) {
   return { ok: true, scenes, viewport, width, height, theme, locale: doc.locale ?? null };
 }
 
-export function answerVideo(ran, { request, video, stdout, stderr, scrub }) {
+function minuteTime(seconds) {
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+}
+
+function srtTime(seconds) {
+  const ms = Math.round(seconds * 1000);
+  const hms = [Math.floor(ms / 3_600_000), Math.floor(ms / 60_000) % 60, Math.floor(ms / 1000) % 60];
+  return `${hms.map((part) => String(part).padStart(2, '0')).join(':')},${String(ms % 1000).padStart(3, '0')}`;
+}
+
+function writeCaptions(out, scenes) {
+  const stem = out.slice(0, -4);
+  const captions = scenes.map((scene) => oneLine(scene.caption).trim());
+  const chapters = scenes.map(({ start }, index) => `${minuteTime(Math.floor(start))} ${captions[index]}\n`);
+  const srt = scenes.map(({ start, end }, index) => (
+    `${index + 1}\n${srtTime(start)} --> ${srtTime(end)}\n${captions[index]}\n`
+  )).join('\n');
+  writeFileSync(`${stem}.chapters.txt`, chapters.join(''));
+  writeFileSync(`${stem}.srt`, srt);
+  return srt;
+}
+
+// SRT uses libass's 288-line script space: 9.6 units scale to 36 px at 1080 lines.
+const CAPTION_FILTER = "drawbox=x=0:y=ih-ih/10:w=iw:h=ih/10:color=black@0.6:t=fill,"
+  + "subtitles=captions.srt:force_style='Alignment=2,FontSize=9.6,PrimaryColour=&H00FFFFFF,Outline=0,Shadow=0,MarginV=6'";
+
+function makeMp4(webm, out, srt, { env, spawn = spawnSync }) {
+  // Only rename a finished encode into place. A fixed local subtitle name
+  // also keeps the caller's path out of ffmpeg's filter expression.
+  const dir = mkdtempSync(join(dirname(out), '.shot-video-'));
+  try {
+    const args = ['-loglevel', 'error', '-nostdin', '-i', webm, '-an'];
+    if (srt !== null) {
+      writeFileSync(join(dir, 'captions.srt'), srt);
+      args.push('-vf', CAPTION_FILTER);
+    }
+    args.push('-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-movflags', 'faststart', 'video.mp4');
+    const encoded = spawn('ffmpeg', args, { cwd: dir, env, encoding: 'utf8', stdio: ['ignore', 'ignore', 'pipe'] });
+    if (encoded.error?.code === 'ENOENT') return 'ffmpeg is needed to make the MP4';
+    if (encoded.status !== 0 || encoded.error) {
+      const detail = encoded.error?.message || encoded.stderr?.trim() || (encoded.signal ?? `exit ${encoded.status}`);
+      return `ffmpeg could not make the MP4: ${detail}`;
+    }
+    renameSync(join(dir, 'video.mp4'), out);
+    return null;
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+export function answerVideo(ran, { request, out, video, burn, stdout, stderr, scrub, env, deps }) {
   const { result } = ran;
   if (!ran.ok || !result?.ok || (ran.status != null && ran.status !== 0)) {
     stderr.write(`mc: ${oneLine(scrub(ran.error || result?.error || 'the video failed'))}\n`);
@@ -84,9 +135,20 @@ export function answerVideo(ran, { request, video, stdout, stderr, scrub }) {
     stderr.write('mc: the capture script did not return the requested video and scene times\n');
     return 1;
   }
-  const seconds = Math.round(result.scenes.at(-1).end);
-  const duration = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
-  stdout.write(`${result.file}\n`);
+  let error;
+  try {
+    const srt = writeCaptions(out, result.scenes);
+    error = makeMp4(result.file, out, burn ? srt : null, { env, spawn: deps.spawnSync });
+    if (!error) rmSync(result.file, { force: true });
+  } catch (failure) {
+    error = `could not finish the video: ${failure.message}`;
+  }
+  if (error) {
+    stderr.write(`mc: ${oneLine(scrub(error))} — the WebM is kept at ${result.file}\n`);
+    return 1;
+  }
+  const duration = minuteTime(Math.round(result.scenes.at(-1).end));
+  stdout.write(`${out}\n`);
   stderr.write(`mc: video — ${video.width}×${video.height}, ${duration}, ${result.scenes.length} scenes\n`);
   return 0;
 }

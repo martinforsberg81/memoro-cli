@@ -2204,6 +2204,26 @@ describe('(F) old Wrangler logs, MC shots and Codex generated images', () => {
     } finally { m.cleanup(); }
   });
 
+  it('sweeps old shot videos and sidecars, but keeps younger files and arbitrary text', () => {
+    const m = machine();
+    try {
+      const shots = join(m.env.MC_HOME, 'shots');
+      const suffixes = ['mp4', 'webm', 'chapters.txt', 'srt'];
+      const old = suffixes.map((suffix) => join(shots, 'nested', `old.${suffix}`));
+      const recent = suffixes.map((suffix) => join(shots, `recent.${suffix}`));
+      const text = join(shots, 'old.txt');
+      for (const path of [...old, text]) m.write(path, 'not inspected', NOW - 73 * HOUR);
+      for (const path of recent) m.write(path, 'not inspected', NOW - 71 * HOUR);
+      const doors = m.doors({ openIn: () => [] });
+      const { list, listPath } = runTidy(doors);
+      assert.deepEqual(list.targets.filter((item) => item.rule === 'F').map((item) => item.path).sort(), old.toSorted());
+      const { applied } = applyTidy({ listPath, ...doors });
+      assert.deepEqual(applied.filter((item) => item.ok).map((item) => item.path).sort(), old.toSorted());
+      for (const path of old) assert.equal(existsSync(path), false, path);
+      for (const path of [...recent, text]) assert.equal(existsSync(path), true, path);
+    } finally { m.cleanup(); }
+  });
+
   it('deletes only regular in-root targets and keeps active or uncertain inventories', () => {
     const m = machine();
     try {

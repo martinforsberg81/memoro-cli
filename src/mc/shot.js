@@ -425,7 +425,7 @@ export function uniqueSuffix() {
  */
 export function outPath({
   dir, now = new Date(), where, me = false, target, shell = null, element = null, viewport, theme = null,
-  random = uniqueSuffix,
+  random = uniqueSuffix, suffix = '.png',
 }) {
   const parts = [stamp(now), String(now.getMilliseconds()).padStart(3, '0'), random(), where];
   if (me) parts.push('me');
@@ -434,7 +434,7 @@ export function outPath({
   else if (shell) parts.push(shell);
   parts.push(viewport);
   if (theme) parts.push(theme);
-  return join(dir, `${parts.join('-')}.png`);
+  return join(dir, `${parts.join('-')}${suffix}`);
 }
 
 /**

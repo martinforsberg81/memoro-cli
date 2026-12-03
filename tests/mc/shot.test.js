@@ -173,33 +173,69 @@ describe('recording a scene file', () => {
     });
   });
 
-  it('sends one video request with ordered, parsed scenes and reports only the WebM on stdout', async (t) => {
+  it('refuses captions without video, without a value, or with any value other than burn', async (t) => {
     const fx = videoFixture(t);
-    const file = join(fx.home, 'film.webm');
+    const video = ['dev', 'home', '--video', 'scenes.json'];
+    const bad = 'mc: --captions takes burn and needs --video\n';
+    for (const [args, stderr] of [
+      [['dev', 'home', '--captions', 'burn'], bad],
+      [[...video, '--captions', 'soft'], bad],
+      [[...video, '--captions', 'soft', '--captions', 'burn'], bad],
+      [[...video, '--captions'], 'mc: --captions needs a value\n'],
+    ]) {
+      assert.deepEqual(await shot(args, fx, unused), { code: 2, stdout: '', stderr });
+    }
+  });
+
+  it('converts an ordered scene recording, writing exact chapters and SRT and burning on request', async (t) => {
+    const fx = videoFixture(t);
+    const stem = join(fx.home, "demo's [video]", 'film');
+    const file = `${stem}.webm`;
+    const out = `${stem}.mp4`;
+    const srt = '1\n00:00:00,000 --> 00:00:07,840\nStart here\n\n2\n00:00:07,950 --> 00:01:05,125\nFind mail\n';
     let sent;
     const reply = (result) => ({ ok: true, result });
     const runCapture = ({ request }) => {
       sent = request;
+      writeFileSync(file, 'raw video');
       return reply({ ok: true, mode: 'video', file, scenes: [
-        { caption: scene.caption, start: 0, end: 2 },
-        { caption: 'Find mail', start: 2, end: 65 },
+        { caption: scene.caption, start: 0, end: 7.84 },
+        { caption: 'Find\nmail', start: 7.95, end: 65.125 },
       ] });
     };
-    const args = ['prod', 'home', '--video', 'scenes.json', '--out', 'film.mp4', '--me', '--captions', 'burn'];
+    const args = ['prod', 'home', '--video', 'scenes.json', '--out', out, '--me', '--captions', 'burn'];
     writeFileSync(join(fx.home, 'scenes.json'), JSON.stringify({ ...doc, scenes: [
       scene,
-      { caption: 'Find mail', goto: '/app/inbox', steps: ['--hover', '.mail', '--fill', 'input[type=search]=demo', '--press', 'Enter'],
+      { caption: 'Find\nmail', goto: '/app/inbox', steps: ['--hover', '.mail', '--fill', 'input[type=search]=demo', '--press', 'Enter'],
         visible: '.row', hold: 1.5 },
     ] }));
-    assert.deepEqual(await shot(args, fx, { runCapture }), {
-      code: 0, stdout: `${file}\n`, stderr: 'mc: video — 1920×1080, 1:05, 2 scenes\n',
+    assert.deepEqual(await shot(args, fx, {
+      runCapture,
+      spawnSync: (command, args, { cwd }) => {
+        assert.equal(command, 'ffmpeg');
+        const filter = args[args.indexOf('-vf') + 1];
+        assert.match(filter, /^drawbox=x=0:y=ih-ih\/10:w=iw:h=ih\/10:color=black@0\.6:t=fill,subtitles=captions\.srt:/u);
+        assert.match(filter, /FontSize=9\.6,PrimaryColour=&H00FFFFFF/u);
+        assert.deepEqual(args.slice(args.indexOf('-i'), -1), [
+          '-i', file, '-an', '-vf', filter, '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-movflags', 'faststart',
+        ]);
+        assert.equal(readFileSync(join(cwd, 'captions.srt'), 'utf8'), srt);
+        writeFileSync(join(cwd, args.at(-1)), 'encoded video');
+        return { status: 0 };
+      },
+    }), {
+      code: 0, stdout: `${out}\n`, stderr: 'mc: video — 1920×1080, 1:05, 2 scenes\n',
     });
+    assert.equal(readFileSync(out, 'utf8'), 'encoded video');
+    assert.equal(readFileSync(`${stem}.chapters.txt`, 'utf8'), '0:00 Start here\n0:07 Find mail\n');
+    assert.equal(readFileSync(`${stem}.srt`, 'utf8'), srt);
+    assert.equal(existsSync(file), false);
     assert.deepEqual(
       { mode: sent.mode, out: sent.out, viewport: sent.viewport, theme: sent.theme, locale: sent.locale, scenes: sent.scenes, sign_in: sent.sign_in },
       { mode: 'video', out: file, viewport: { width: 1920, height: 1080, dpr: 2, mobile: false }, theme: 'light', locale: null,
         scenes: [
           { caption: 'Start here', actions: [], hold: 2 },
-          { caption: 'Find mail', goto: '/app/inbox', visible: '.row', hold: 1.5, actions: [
+          { caption: 'Find\nmail', goto: '/app/inbox', visible: '.row', hold: 1.5, actions: [
             { kind: 'hover', selector: '.mail' }, { kind: 'fill', selector: 'input[type=search]', text: 'demo' },
             { kind: 'press', key: 'Enter' },
           ] },
@@ -207,9 +243,69 @@ describe('recording a scene file', () => {
     );
     assert.deepEqual(await shot(args, fx, {
       runCapture: () => reply({ ok: false, code: 'scene', error: 'scene 2 (Find mail), step 3: bad key' }),
+      spawnSync: shouldNotRun,
     }), {
       code: 1, stdout: '', stderr: 'mc: scene 2 (Find mail), step 3: bad key\n',
     });
+  });
+
+  it('keeps the default shot naming for a plain MP4 and opens only the MP4', async (t) => {
+    const fx = videoFixture(t);
+    writeFileSync(join(fx.home, 'scenes.json'), JSON.stringify(doc));
+    const mcHome = join(fx.home, 'mc-home');
+    let file;
+    let opened;
+    const result = await shot(['prod', '/app', '--video', 'scenes.json', '--me', '--open'], fx, {
+      env: { MC_HOME: mcHome },
+      runCapture: ({ request }) => {
+        file = request.out;
+        writeFileSync(file, 'raw video');
+        return { ok: true, result: { ok: true, mode: 'video', file, scenes: [{ caption: scene.caption, start: 0, end: 2 }] } };
+      },
+      spawnSync: (command, args, { cwd }) => {
+        assert.equal(command, 'ffmpeg');
+        assert.ok(!args.includes('-vf'), 'no subtitles filter for a plain video');
+        writeFileSync(join(cwd, args.at(-1)), 'encoded video');
+        return { status: 0 };
+      },
+      platform: () => 'linux',
+      spawn: (_command, args) => { opened = args.at(-1); return {}; },
+    });
+    const out = `${file.slice(0, -5)}.mp4`;
+    assert.match(file, /\/shots\/20260926-140309-000-[a-f0-9]{4}-prod-me-app-1920x1080-light\.webm$/u);
+    assert.ok(out.startsWith(join(mcHome, 'shots') + '/'));
+    assert.deepEqual(result, { code: 0, stdout: `${out}\n`, stderr: 'mc: video — 1920×1080, 0:02, 1 scenes\n' });
+    assert.equal(opened, out);
+    assert.equal(readFileSync(out, 'utf8'), 'encoded video');
+    assert.equal(existsSync(file), false);
+  });
+
+  it('keeps the WebM and sidecars when ffmpeg is missing or fails the encode', async (t) => {
+    const fx = videoFixture(t);
+    writeFileSync(join(fx.home, 'scenes.json'), JSON.stringify(doc));
+    for (const [stem, ffmpeg, reason] of [
+      ['missing', { error: Object.assign(new Error('spawn ffmpeg'), { code: 'ENOENT' }), status: null }, 'ffmpeg is needed to make the MP4'],
+      ['failure', { status: 1, stderr: 'encoding failed\n' }, 'ffmpeg could not make the MP4: encoding failed'],
+    ]) {
+      const base = join(fx.home, stem);
+      const file = `${base}.webm`;
+      assert.deepEqual(await shot(['prod', 'home', '--video', 'scenes.json', '--out', `${base}.mp4`], fx, {
+        runCapture: ({ request }) => {
+          assert.equal(request.out, file);
+          writeFileSync(file, 'raw video');
+          return { ok: true, result: { ok: true, mode: 'video', file, scenes: [{ caption: scene.caption, start: 0, end: 2 }] } };
+        },
+        spawnSync: (command, args, { cwd }) => {
+          assert.equal(command, 'ffmpeg');
+          if (ffmpeg.status === 1) writeFileSync(join(cwd, args.at(-1)), 'partial encode');
+          return ffmpeg;
+        },
+      }), { code: 1, stdout: '', stderr: `mc: ${reason} — the WebM is kept at ${file}\n` });
+      assert.equal(readFileSync(file, 'utf8'), 'raw video');
+      assert.equal(readFileSync(`${base}.chapters.txt`, 'utf8'), '0:00 Start here\n');
+      assert.equal(readFileSync(`${base}.srt`, 'utf8'), '1\n00:00:00,000 --> 00:00:02,000\nStart here\n');
+      assert.equal(existsSync(`${base}.mp4`), false);
+    }
   });
 });
 
