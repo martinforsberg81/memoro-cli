@@ -37,7 +37,8 @@ const CONVERSATION_ID = '3f9d2c81-0000-4000-8000-000000000001';
 // role's prompt-cache TTL — an hour unless the caller says otherwise.
 const SETTINGS = [...toolArgs(), ...sessionArgs()];
 // A claude launch from the desk `manager` is Remote Control named after its session, leading the argv.
-const REMOTE = ['--remote-control', 'mc manager'];
+// Every interactive Claude launch names its permission mode, never auto (mc-interactive-access.md).
+const REMOTE = ['--remote-control', 'mc manager', '--permission-mode', 'acceptEdits'];
 const QUOTED_IDENTITY = ['env', ...SESSION_IDENTITY_ENV.flatMap((key) => ['-u', key]), 'MC_ROLE=work'].map((arg) => `'${arg}'`).join(' ');
 const QUOTED_SETTINGS = SETTINGS.map((arg) => `'${arg}'`).join(' ');
 
@@ -502,7 +503,7 @@ describe('startInBackground and --model', () => {
     assert.equal(started.ok, true);
     // Single-quoted for the shell tmux runs the command through: an embedded
     // quote becomes '\'' and spaces stay inside one argument.
-    assert.equal(creation(calls), `${QUOTED_IDENTITY} 'claude' '--model' 'o'\\''pus model' ${QUOTED_SETTINGS} 'fix it'`);
+    assert.equal(creation(calls), `${QUOTED_IDENTITY} 'claude' '--permission-mode' 'acceptEdits' '--model' 'o'\\''pus model' ${QUOTED_SETTINGS} 'fix it'`);
   });
 
   it('the model rides in front of the instructions, both quoted', () => {
@@ -513,7 +514,7 @@ describe('startInBackground and --model', () => {
     });
     assert.equal(started.ok, true);
     const quoted = `${expandRoleIncludes(sharedRoleText())}\n\n---\n\nTHE\nOVERLAY`.replace(/'/gu, "'\\''");
-    assert.equal(creation(calls), `${QUOTED_IDENTITY} 'claude' '--model' 'opus' '--append-system-prompt' '${quoted}' ${QUOTED_SETTINGS}`);
+    assert.equal(creation(calls), `${QUOTED_IDENTITY} 'claude' '--permission-mode' 'acceptEdits' '--model' 'opus' '--append-system-prompt' '${quoted}' ${QUOTED_SETTINGS}`);
   });
 
   it('without the flag only the session identity precedes the tool', () => {
@@ -523,7 +524,7 @@ describe('startInBackground and --model', () => {
       name: 'x', areaRoot, worktree, tool: 'claude', env, run,
     });
     assert.equal(started.ok, true);
-    assert.equal(creation(calls), `${QUOTED_IDENTITY} 'claude' ${QUOTED_SETTINGS}`);
+    assert.equal(creation(calls), `${QUOTED_IDENTITY} 'claude' '--permission-mode' 'acceptEdits' ${QUOTED_SETTINGS}`);
   });
 
   it('opening the area again removes the mark mc work stop left (KP-09)', async () => {
@@ -546,7 +547,7 @@ describe('startInBackground and --model', () => {
     const { areaRoot, worktree, env } = fixture();
     const fresh = tmux();
     startInBackground({ name: 'x', areaRoot, worktree, tool: 'claude', task: 'go', cache: '5m', env, run: fresh.run });
-    assert.equal(creation(fresh.calls), `${QUOTED_IDENTITY} 'claude' ${[...toolArgs(), ...sessionArgs({ cache: '5m' })].map((arg) => `'${arg}'`).join(' ')} 'go'`);
+    assert.equal(creation(fresh.calls), `${QUOTED_IDENTITY} 'claude' '--permission-mode' 'acceptEdits' ${[...toolArgs(), ...sessionArgs({ cache: '5m' })].map((arg) => `'${arg}'`).join(' ')} 'go'`);
     assert.match(creation(fresh.calls), /"CLAUDE_CODE_PROMPT_CACHE_TTL":"5m"/u);
     assert.ok(creation(fresh.calls).includes("'--tools' 'Bash,Read,Edit,Write,Grep,Glob,Agent,WebSearch,WebFetch' '--strict-mcp-config'"));
 
@@ -555,7 +556,7 @@ describe('startInBackground and --model', () => {
       name: 'x', areaRoot, worktree, tool: 'claude', task: 'go', env, run: resumed.run,
       conversation: { id: CONVERSATION_ID, model: null },
     });
-    assert.equal(creation(resumed.calls), `${QUOTED_IDENTITY} 'claude' '--resume' '${CONVERSATION_ID}' ${QUOTED_SETTINGS} 'go'`);
+    assert.equal(creation(resumed.calls), `${QUOTED_IDENTITY} 'claude' '--permission-mode' 'acceptEdits' '--resume' '${CONVERSATION_ID}' ${QUOTED_SETTINGS} 'go'`);
     assert.match(creation(resumed.calls), /"CLAUDE_CODE_PROMPT_CACHE_TTL":"1h"/u);
     assert.ok(creation(resumed.calls).includes("'--tools' 'Bash,Read,Edit,Write,Grep,Glob,Agent,WebSearch,WebFetch' '--strict-mcp-config'"));
   });
@@ -568,7 +569,7 @@ describe('startInBackground and --model', () => {
       defaultModel: 'gpt-5.3-codex', defaultModelTool: 'codex',
     });
     assert.equal(started.ok, true);
-    assert.equal(creation(calls), `${QUOTED_IDENTITY} 'claude' ${QUOTED_SETTINGS}`);
+    assert.equal(creation(calls), `${QUOTED_IDENTITY} 'claude' '--permission-mode' 'acceptEdits' ${QUOTED_SETTINGS}`);
   });
 });
 

@@ -113,10 +113,15 @@ export function detect() {
 export function launchSpec() {
   return {
     bin: CLAUDE_BIN,
-    // Claude already executes on the host; do not bypass its approval policy.
+    // Claude already executes on the host. An interactive launch never runs in
+    // auto mode (Martin, 2026-12-03: "Vi vill inte ha auto-läget på."): the desk,
+    // which asks for `approval: 'never'`, bypasses permissions; every other
+    // launch through mc's access contract gets acceptEdits, as the runner does
+    // (mc-interactive-access.md).
     executionAccess: 'host',
-    args: (argv = [], { startupMessage = null } = {}) => {
-      const base = [...argv];
+    args: (argv = [], { startupMessage = null, approval = null, executionAccess = null } = {}) => {
+      const mode = approval === 'never' ? 'bypassPermissions' : executionAccess === 'host' ? 'acceptEdits' : null;
+      const base = mode ? ['--permission-mode', mode, ...argv] : [...argv];
       if (!startupMessage) return base;
       return [...base, '--append-system-prompt', startupMessage];
     },

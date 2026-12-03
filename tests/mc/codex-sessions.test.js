@@ -151,7 +151,7 @@ test('client access: new threads carry exactly plan access and remote; resume ca
   try {
     const { session } = await w.driver.start(w.options, w.plan, 'mc martin example');
     await w.driver.join(w.options, session);
-    assert.deepEqual(w.run.calls[0].args, ['--sandbox', 'danger-full-access', '--remote', `unix://${session.socket}`, 'hello']);
+    assert.deepEqual(w.run.calls[0].args, ['--sandbox', 'danger-full-access', '--ask-for-approval', 'never', '--remote', `unix://${session.socket}`, 'hello']);
     const second = await resumed.driver.start(resumed.options, resumed.plan, 'mc martin example');
     await resumed.driver.join(resumed.options, second.session);
     const argv = resumed.run.calls[0].args;
@@ -324,7 +324,7 @@ test('a session whose conversation has had no turn is joined plainly, not resume
     const [row] = await w.driver.list(w.options);
     assert.deepEqual([row.sessionId, row.resume], ['conv-1', null]);
     await w.driver.join(w.options, row);
-    assert.deepEqual(w.run.calls[0].args, ['--sandbox', 'danger-full-access', '--remote', `unix://${session.socket}`]);
+    assert.deepEqual(w.run.calls[0].args, ['--sandbox', 'danger-full-access', '--ask-for-approval', 'never', '--remote', `unix://${session.socket}`]);
   } finally { w.cleanup(); }
 });
 

@@ -14,9 +14,32 @@ An adapter that cannot honor it is refused before launch, not silently run with
 a different access boundary. Planned, unimplemented tools remain unsupported.
 
 Codex renders the common contract as `--sandbox danger-full-access`. Claude
-already runs on the host and needs no additional execution flag. Approval
-policies remain independent: mc adds neither approval bypass nor an automatic
-escalation after failure. Headless runner access is unchanged.
+already runs on the host and needs no additional execution flag. For every
+role but the desk, approval policies remain independent: mc adds neither
+approval bypass nor an automatic escalation after failure. Headless runner
+access is unchanged.
+
+## The desk runs unrestricted
+
+A `mc martin` session, new or resumed, foreground or background, runs with no
+approval prompt and no permission classifier: "Allting ska vara tillåtet från
+en mc martin session." (Martin, 2026-12-03, after the auto-mode classifier of a
+background desk session refused a deploy and the production acts he had
+ordered). `work-open.js` passes `unrestricted` to `interactiveAccessOptions`
+when the launching role is `martin` (`UNRESTRICTED_ROLE`), which adds
+`approval: 'never'`. Each adapter renders it as its own bypass:
+
+- Claude: `--permission-mode bypassPermissions`. Every other interactive
+  Claude launch gets `--permission-mode acceptEdits`, as the runner does, so
+  no mc session runs in Claude's auto mode, whose classifier routes Bash calls
+  past `~/.claude/settings.json`'s allow list ("Vi vill inte ha auto-läget
+  på.", Martin, 2026-12-03).
+- Codex: `--ask-for-approval never`, beside `--sandbox danger-full-access`.
+  A remote resume carries no access flags, so a loaded thread keeps its policy.
+- agy: `--dangerously-skip-permissions`.
+
+No other role gets it. A session already running keeps the mode it was
+launched with, so the change reaches the desk at its next launch or resume.
 
 Normal commands suffice: `mc martin`. The temporary
 `MC_CODEX_WORKSPACE` switch introduced in #1152 is removed and has no effect.

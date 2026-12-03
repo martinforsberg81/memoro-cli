@@ -1,11 +1,18 @@
 import { dirname } from 'node:path';
 
-/** One execution boundary for every interactive mc tool, not a per-tool user knob. */
-export function interactiveAccessOptions(spec, writableDirectories = []) {
+/** The role whose interactive sessions run with no approval prompt or classifier (Martin, 2026-12-03). */
+export const UNRESTRICTED_ROLE = 'martin';
+
+/**
+ * One execution boundary for every interactive mc tool, not a per-tool user knob.
+ * `unrestricted` adds `approval: 'never'`, which each adapter renders as its own
+ * bypass of approvals: "Allting ska vara tillåtet från en mc martin session."
+ */
+export function interactiveAccessOptions(spec, writableDirectories = [], { unrestricted = false } = {}) {
   if (spec?.executionAccess !== 'host') {
     throw new Error('tool adapter does not support mc host execution access');
   }
-  return { executionAccess: 'host', writableDirectories };
+  return { executionAccess: 'host', writableDirectories, ...(unrestricted ? { approval: 'never' } : {}) };
 }
 
 /** Report a measured host directory refusal. Provider errors have their own channel. */
