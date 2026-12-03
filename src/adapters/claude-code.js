@@ -114,13 +114,14 @@ export function launchSpec() {
   return {
     bin: CLAUDE_BIN,
     // Claude already executes on the host. An interactive launch never runs in
-    // auto mode (Martin, 2026-12-03: "Vi vill inte ha auto-läget på."): the desk,
-    // which asks for `approval: 'never'`, bypasses permissions; every other
-    // launch through mc's access contract gets acceptEdits, as the runner does
+    // auto mode (Martin, 2026-12-03: "Vi vill inte ha auto-läget på."): every
+    // launch through mc's access contract, the desk's included, gets acceptEdits,
+    // as the runner does. With `~/.claude/settings.json` allowing Bash, nothing
+    // he has said yes to is stopped, and no bypass disclaimer is needed
     // (mc-interactive-access.md).
     executionAccess: 'host',
-    args: (argv = [], { startupMessage = null, approval = null, executionAccess = null } = {}) => {
-      const mode = approval === 'never' ? 'bypassPermissions' : executionAccess === 'host' ? 'acceptEdits' : null;
+    args: (argv = [], { startupMessage = null, executionAccess = null } = {}) => {
+      const mode = executionAccess === 'host' ? 'acceptEdits' : null;
       const base = mode ? ['--permission-mode', mode, ...argv] : [...argv];
       if (!startupMessage) return base;
       return [...base, '--append-system-prompt', startupMessage];
