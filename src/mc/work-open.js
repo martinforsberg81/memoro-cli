@@ -39,7 +39,7 @@ import { registerForeground } from './foreground.js';
 import { OWNERLESS_HINT, ownerOf } from './session-owner.js';
 import { clearStopMark } from './work-stop-marker.js';
 import { interactiveWorkspaceDirectories } from './interactive-workspace.js';
-import { interactiveAccessOptions } from './interactive-access.js';
+import { interactiveAccessOptions, UNRESTRICTED_ROLE } from './interactive-access.js';
 import { billingRouteNow, gatewayLaunch } from './billing-route.js';
 import { PROVIDER_API_ENV_NAMES, scrubProviderApiKeysFromEnv } from './runtime-secrets.js';
 import { BACKGROUND_REFUSALS, entersPersistentSession, heldRefusal, lockDesk, prepareSessionEntrance, selectTerminal, sessionName, withRemoteControl } from './session-entrance.js';
@@ -274,7 +274,7 @@ export async function interactiveLaunchPlan({
     ? [...resumeWith(toolId, resumed, [...handed, ...session]), ...(resumePrompt ? [resumePrompt] : [])]
     : [...(launch.adapter?.modelArgs?.(chosenModel) ?? []), ...handed, ...session, ...(launchedId ? launch.adapter.newSessionArgs({ sessionId: launchedId }) : []), ...(prompt ? [prompt] : [])];
 
-  const args = interactiveArgs(launch, baseArgs, { areaRoot, cwd: worktree.path, env });
+  const args = interactiveArgs(launch, baseArgs, { areaRoot, cwd: worktree.path, env, roleName });
   const provider = requireCapability(launch.id, 'BILLING_PROVIDER');
   const billing = billingRoute(provider, { env });
   // An interactive session's grant names no model: `/model` inside it changes
@@ -570,7 +570,8 @@ function sessionSwitches(launch, cache) {
 
 /** All interactive entry points pass through the adapter, including resumes. */
 function interactiveArgs(launch, args, context) {
-  const options = interactiveAccessOptions(launch.spec, interactiveWorkspaceDirectories(context));
+  const unrestricted = normalizeSessionRole(context.roleName) === UNRESTRICTED_ROLE;
+  const options = interactiveAccessOptions(launch.spec, interactiveWorkspaceDirectories(context), { unrestricted });
   return launch.spec.args(args, options);
 }
 
@@ -632,7 +633,7 @@ function launchCommand(launch, {
   const provider = requireCapability(launch.id, 'BILLING_PROVIDER');
   const billing = billingRouteNow(provider, { env });
   // No model on the grant, as in `openInWorkArea`: `/model` must keep working.
-  const toolLaunch = gatewayLaunch({ provider, model: null, bin: launch.spec.bin, args: interactiveArgs(launch, baseArgs, { areaRoot, cwd, env }), billing: billing.billing });
+  const toolLaunch = gatewayLaunch({ provider, model: null, bin: launch.spec.bin, args: interactiveArgs(launch, baseArgs, { areaRoot, cwd, env, roleName }), billing: billing.billing });
   const args = [toolLaunch.bin, ...toolLaunch.args];
   // tmux runs its command through a shell, so the instructions — kilobytes of
   // prose, with quotes and newlines in it — has to survive

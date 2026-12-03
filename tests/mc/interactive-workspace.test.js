@@ -8,6 +8,7 @@ import { interactiveWorkspaceDirectories } from '../../src/mc/interactive-worksp
 import { launchSpec, renderPolicy } from '../../src/adapters/codex.js';
 import { launchSpec as claudeLaunchSpec } from '../../src/adapters/claude-code.js';
 import { interactiveAccessOptions } from '../../src/mc/interactive-access.js';
+import { launchSpec as agyLaunchSpec } from '../../src/adapters/antigravity-cli.js';
 import { openInWorkArea, startInBackground, respawnInBackground } from '../../src/mc/work-open.js';
 
 const ID = '3f9d2c81-0000-4000-8000-000000000001';
@@ -101,6 +102,16 @@ for (const resume of [false, true]) {
   });
 }
 
+test('a desk launch, and only a desk launch, reaches the adapter unrestricted', async t => {
+  for (const [roleName, expected] of [['martin', true], ['manager', false]]) {
+    const f = fixture(t);
+    let captured;
+    await openInWorkArea({ ...f, verb: roleName, roleName, tool: 'codex', pick: 'new', prompt: 'OPEN', register: () => () => {}, spawn: (_bin, args) => { captured = args; return { error: new Error('fixture: no child launched') }; } });
+    assert.equal(captured.includes('--ask-for-approval'), expected, roleName);
+    if (expected) assert.equal(captured[captured.indexOf('--ask-for-approval') + 1], 'never');
+  }
+});
+
 for (const resume of [false, true]) {
   test(`background Codex ${resume ? 'resume' : 'new'} launch gets the same grants`, t => {
     const f = fixture(t);
@@ -173,6 +184,25 @@ test('all implemented adapters support the same host execution contract', () => 
     assert.deepEqual(claude.args(args, interactiveAccessOptions(claude)), args);
   }
   assert.throws(() => interactiveAccessOptions({ args: value => value }), /does not support/);
+});
+
+test('the desk asks every adapter to skip approvals; other roles do not', () => {
+  const codex = launchSpec({ resolveBinary: () => 'codex' });
+  const claude = claudeLaunchSpec();
+  const agy = agyLaunchSpec({ resolveBinary: () => 'agy' });
+  const desk = spec => interactiveAccessOptions(spec, [], { unrestricted: true });
+  assert.deepEqual(desk(claude), { executionAccess: 'host', writableDirectories: [], approval: 'never' });
+  for (const args of [['PROMPT'], ['--resume', ID]]) {
+    assert.deepEqual(claude.args(args, desk(claude)), ['--permission-mode', 'bypassPermissions', ...args]);
+    assert.ok(!claude.args(args, interactiveAccessOptions(claude)).includes('bypassPermissions'));
+  }
+  for (const base of [['PROMPT'], ['resume', ID, 'PROMPT']]) {
+    const args = codex.args(base, desk(codex));
+    assert.equal(args[args.indexOf('--ask-for-approval') + 1], 'never');
+    assert.equal(args[args.indexOf('--sandbox') + 1], 'danger-full-access');
+  }
+  assert.ok(agy.args(['-i', 'X'], desk(agy)).includes('--dangerously-skip-permissions'));
+  assert.ok(!agy.args(['-i', 'X'], interactiveAccessOptions(agy)).includes('--dangerously-skip-permissions'));
 });
 
 test('the removed Codex environment switch cannot select a different mc boundary', async t => {

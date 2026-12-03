@@ -113,10 +113,11 @@ export function detect() {
 export function launchSpec() {
   return {
     bin: CLAUDE_BIN,
-    // Claude already executes on the host; do not bypass its approval policy.
+    // Claude already executes on the host. Its approval policy is bypassed only
+    // when mc asks for `approval: 'never'` (the desk, mc-interactive-access.md).
     executionAccess: 'host',
-    args: (argv = [], { startupMessage = null } = {}) => {
-      const base = [...argv];
+    args: (argv = [], { startupMessage = null, approval = null } = {}) => {
+      const base = approval === 'never' ? ['--permission-mode', 'bypassPermissions', ...argv] : [...argv];
       if (!startupMessage) return base;
       return [...base, '--append-system-prompt', startupMessage];
     },

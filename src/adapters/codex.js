@@ -183,14 +183,16 @@ export function launchSpec({ resolveBinary = resolveRealCodexBinary } = {}) {
   try { bin = resolveBinary(); } catch { bin = null; }
   const buildArgs = (
     argv = [],
-    { startupMessage = null, executionAccess = null, effectivePolicy = null, gitCommonDir = null, writableDirectories = [] } = {},
+    { startupMessage = null, executionAccess = null, effectivePolicy = null, gitCommonDir = null, writableDirectories = [], approval = null } = {},
   ) => {
     const base = [...argv];
-    // mc owns its execution boundary; approval policy remains independent.
+    // mc owns its execution boundary; approval policy stays the user's unless
+    // mc asks for `approval: 'never'` (the desk, mc-interactive-access.md).
+    const never = approval === 'never';
     const policy = executionAccess === 'host' ? {
       ...effectivePolicy,
-      permissions: { ...effectivePolicy?.permissions, workspace: 'full' },
-      explicit_permissions: [...new Set([...(effectivePolicy?.explicit_permissions || []), 'workspace'])],
+      permissions: { ...effectivePolicy?.permissions, workspace: 'full', ...(never ? { approval: 'never' } : {}) },
+      explicit_permissions: [...new Set([...(effectivePolicy?.explicit_permissions || []), 'workspace', ...(never ? ['approval'] : [])])],
     } : effectivePolicy;
     const policyArgs = renderPolicy(policy).launchArgs;
     void startupMessage;

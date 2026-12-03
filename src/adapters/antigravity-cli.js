@@ -54,7 +54,11 @@ export function launchSpec({ resolveBinary = defaultWhich } = {}) {
     bin,
     executionAccess: 'host',
     // Interactive launches name their writable directories; a headless launch passes none.
-    args: (argv = [], { writableDirectories = [] } = {}) => [...argv, ...writableDirectories.flatMap(dir => ['--add-dir', dir])],
+    // `approval: 'never'` (the desk, mc-interactive-access.md) skips agy's permission prompts.
+    args: (argv = [], { writableDirectories = [], approval = null } = {}) => [
+      ...argv, ...writableDirectories.flatMap(dir => ['--add-dir', dir]),
+      ...(approval === 'never' ? ['--dangerously-skip-permissions'] : []),
+    ],
     spawn: (argv = []) => ({ bin, args: [...argv] }),
     heartbeatSource: 'agy',
     label: LABEL,
