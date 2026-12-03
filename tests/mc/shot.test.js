@@ -23,6 +23,8 @@ import {
 
 const TOKEN = 'tok-5ecret-7e57';
 const COOKIE = 'cookie-5ecret-me';
+const SHOT_TOKEN = 'mem_shot-fixture-secret';
+const SHOT_ROUTE_MISSING = 'mc: production does not have shot sessions yet — use mc shot login prod --browser until memoro is deployed\n';
 
 const FAKE_SCRIPT = `
 import { readFileSync, statSync, writeFileSync } from 'node:fs';
@@ -109,7 +111,8 @@ async function shot(argv, fx, { behaviour, env = {}, ...deps } = {}) {
     now: () => new Date(2026, 8, 26, 14, 3, 9),
     ensureDevServer: async () => ({ ok: true, server: { url: 'http://127.0.0.1:8787/', instance_id: 'srv-1' }, started: false }),
     tokenFor: async () => ({ name: 'TEST_SEEDED_TOKEN', token: TOKEN, from: 'keychain' }),
-    getSecret: async () => COOKIE,
+    getSecret: async (name) => name === 'MEMORO_SHOT_SESSION' ? COOKIE : null,
+    fetch: async () => { throw new Error('unexpected network in shot fixture'); },
     ...deps,
   });
   return { code, stdout: stdout.text, stderr: stderr.text };
@@ -357,7 +360,7 @@ it('--locale, --account, --onboarding, --shell, --me, --keep and --compare are r
 describe('mc shot — the surface', () => {
   it('usage starts with usage and names every form', () => {
     assert.match(usage(), /^usage/u);
-    for (const form of ['--list', 'login prod', '--paste', 'logout prod', '--me', '--here']) assert.ok(usage().includes(form), form);
+    for (const form of ['--list', 'login prod', '--browser', '--paste', 'logout prod', '--me', '--here']) assert.ok(usage().includes(form), form);
   });
 
   it('refuses what does not belong, each in one line', async () => {
@@ -906,11 +909,75 @@ describe('mc shot — the run', () => {
     assert.ok(!result.stdout.includes(COOKIE) && !result.stderr.includes(COOKIE));
   });
 
+  it('--me exchanges the shot token for a fresh script session on each shot', async () => {
+    const fx = fixture();
+    const exchanges = [];
+    const reads = [];
+    const deps = {
+      env: { MEMORO_SHOT_TOKEN: SHOT_TOKEN },
+      getSecret: async (name) => {
+        reads.push(name);
+        return name === 'MEMORO_SHOT_TOKEN' ? SHOT_TOKEN : COOKIE;
+      },
+      fetch: async (url, options) => {
+        exchanges.push({ url, options });
+        return Response.json({ ok: true }, {
+          headers: { 'Set-Cookie': `memoro_session=s_shot-${exchanges.length}; Path=/; HttpOnly; Secure; Max-Age=3600` },
+        });
+      },
+    };
+    for (const n of [1, 2]) {
+      const result = await shot(['prod', 'home', '--me', '--json'], fx, deps);
+      assert.equal(result.code, 0, result.stderr);
+      assert.equal(exchanges.length, n, 'each shot must exchange the token');
+      const { url, options } = exchanges.at(-1);
+      assert.equal(url, 'https://meetmemoro.app/api/auth/shot-session');
+      assert.equal(options.method, 'POST');
+      assert.equal(new Headers(options.headers).get('Authorization'), `Bearer ${SHOT_TOKEN}`);
+      assert.equal(options.redirect, 'error');
+      const side = sideOf(fx);
+      assert.deepEqual(side.request.sign_in, { kind: 'session', cookie: `s_shot-${n}` });
+      assert.ok(!JSON.stringify(side).includes(SHOT_TOKEN));
+      for (const secret of [SHOT_TOKEN, `s_shot-${n}`]) {
+        assert.ok(!result.stdout.includes(secret) && !result.stderr.includes(secret));
+      }
+    }
+    assert.deepEqual(reads, ['MEMORO_SHOT_TOKEN', 'MEMORO_SHOT_TOKEN']);
+  });
+
   it('--me with nothing stored says mc shot login prod', async () => {
     const fx = fixture();
     const result = await shot(['prod', 'home', '--me'], fx, { getSecret: async () => '' });
     assert.equal(result.code, 1);
-    assert.equal(result.stderr, 'mc: no session of yours is stored — mc shot login prod\n');
+    assert.equal(result.stderr, 'mc: you are not signed in for shots — mc shot login prod\n');
+    assert.equal(existsSync(fx.side), false);
+  });
+
+  it('--me reports an unauthorized token or missing route without starting the script', async () => {
+    for (const [status, message] of [
+      [401, 'mc: your shot token is no longer accepted — mc shot login prod\n'],
+      [404, SHOT_ROUTE_MISSING],
+    ]) {
+      const fx = fixture();
+      const result = await shot(['prod', 'home', '--me'], fx, {
+        getSecret: async (name) => name === 'MEMORO_SHOT_TOKEN' ? SHOT_TOKEN : status === 401 ? COOKIE : null,
+        fetch: async () => new Response(SHOT_TOKEN, { status }),
+      });
+      assert.equal(result.code, 1);
+      assert.equal(result.stdout, '');
+      assert.equal(result.stderr, message);
+      assert.equal(existsSync(fx.side), false);
+    }
+  });
+
+  it('--me can still use the stored browser session if production lacks the exchange route', async () => {
+    const fx = fixture();
+    const result = await shot(['prod', 'home', '--me'], fx, {
+      getSecret: async (name) => name === 'MEMORO_SHOT_TOKEN' ? SHOT_TOKEN : COOKIE,
+      fetch: async () => new Response(null, { status: 404 }),
+    });
+    assert.equal(result.code, 0, result.stderr);
+    assert.deepEqual(sideOf(fx).request.sign_in, { kind: 'session', cookie: COOKIE });
   });
 
   it('not-signed-in for me points at the login', async () => {
@@ -1202,10 +1269,74 @@ describe('mc shot — eval, upload, press, timeout, and what comes back', () => 
 });
 
 describe('mc shot login | logout prod', () => {
-  it('login runs the script in login mode and stores the session without printing it', async () => {
+  function deviceLogin({ status = 'authorized', preflight = 401 } = {}) {
+    const requests = [];
+    const stored = {};
+    const opened = [];
+    const deps = {
+      fetch: async (url, options) => {
+        requests.push({ url, method: options.method, body: JSON.parse(options.body ?? 'null'), headers: new Headers(options.headers) });
+        switch (new URL(url).pathname) {
+          case '/api/auth/shot-session': return new Response(null, { status: preflight });
+          case '/api/auth/device/init': return Response.json({
+            user_code: 'KQ7M-3RTX', device_code: 'secret-device-code',
+            verification_url: 'https://meetmemoro.app/auth/device',
+            expires_in: 600, interval: 5,
+          });
+          case '/api/auth/device/poll': return Response.json({ status, token: SHOT_TOKEN, token_prefix: 'mem_shot…' });
+          default: return new Response(null, { status: 500 });
+        }
+      },
+      sleep: async () => {},
+      openBrowserFn: async (url) => { opened.push(url); return true; },
+      setSecret: async (key, value) => { stored[key] = value; },
+    };
+    return { deps, requests, stored, opened };
+  }
+
+  it('login prints a code and stores only the shot token without opening a browser', async () => {
+    const fx = fixture();
+    const { deps, opened, requests, stored } = deviceLogin();
+    const result = await shot(['login', 'prod'], fx, deps);
+    assert.equal(result.code, 0, result.stderr);
+    assert.deepEqual(requests.map(({ url, method, headers }) => [url, method, headers.get('Authorization')]), [
+      ['https://meetmemoro.app/api/auth/shot-session', 'POST', null],
+      ['https://meetmemoro.app/api/auth/device/init', 'POST', null],
+      ['https://meetmemoro.app/api/auth/device/poll', 'POST', null],
+    ]);
+    assert.equal(requests[1].body.client, 'mc-shot');
+    assert.deepEqual(requests[2].body, { device_code: 'secret-device-code' });
+    assert.deepEqual(stored, { MEMORO_SHOT_TOKEN: SHOT_TOKEN });
+    assert.deepEqual(opened, []);
+    assert.equal(existsSync(fx.side), false);
+    assert.equal(result.stderr,
+      'Open https://meetmemoro.app/auth/device?code=KQ7M-3RTX on any device where you are signed in,\n'
+      + 'check that it says mc shot and the code KQ7M-3RTX, and press Allow. Waiting (10 min)…\n');
+    assert.equal(result.stdout, 'mc: your shot token is stored — mc shot prod <target> --me\n');
+  });
+
+  it('denial reports that nothing was stored', async () => {
+    const { deps, stored } = deviceLogin({ status: 'denied' });
+    const result = await shot(['login', 'prod'], fixture(), deps);
+    assert.equal(result.code, 1);
+    assert.ok(result.stderr.endsWith('mc: the sign-in was denied — nothing was stored\n'));
+    assert.equal(result.stdout, '');
+    assert.deepEqual(stored, {});
+  });
+
+  it('does not request a general device token from production before the shot route is deployed', async () => {
+    const { deps, requests, stored } = deviceLogin({ preflight: 404 });
+    const result = await shot(['login', 'prod'], fixture(), deps);
+    assert.equal(result.code, 1);
+    assert.equal(result.stderr, SHOT_ROUTE_MISSING);
+    assert.deepEqual(requests.map(({ url }) => url), ['https://meetmemoro.app/api/auth/shot-session']);
+    assert.deepEqual(stored, {});
+  });
+
+  it('--browser runs the script in login mode and stores the session without printing it', async () => {
     const fx = fixture();
     const stored = {};
-    const result = await shot(['login', 'prod'], fx, { setSecret: async (k, v) => { stored[k] = v; } });
+    const result = await shot(['login', 'prod', '--browser'], fx, { setSecret: async (k, v) => { stored[k] = v; } });
     assert.equal(result.code, 0, result.stderr);
     const { request } = sideOf(fx);
     assert.equal(request.mode, 'login');
@@ -1232,12 +1363,44 @@ describe('mc shot login | logout prod', () => {
     assert.match(empty.stderr, /nothing was pasted/u);
   });
 
-  it('logout forgets it', async () => {
+  it('logout revokes the shot token before forgetting both local credentials', async () => {
+    const fx = fixture();
+    const actions = [];
+    const result = await shot(['logout', 'prod'], fx, {
+      getSecret: async (name) => name === 'MEMORO_SHOT_TOKEN' ? SHOT_TOKEN : COOKIE,
+      fetch: async (url, options) => {
+        actions.push([url, options.method, new Headers(options.headers).get('Authorization')]);
+        return Response.json({ ok: true });
+      },
+      deleteSecret: async (name) => { actions.push(name); },
+    });
+    assert.equal(result.code, 0, result.stderr);
+    assert.deepEqual(actions, [
+      ['https://meetmemoro.app/api/auth/shot-session/revoke', 'POST', `Bearer ${SHOT_TOKEN}`],
+      'MEMORO_SHOT_TOKEN', 'MEMORO_SHOT_SESSION',
+    ]);
+    assert.ok(!result.stdout.includes(SHOT_TOKEN) && !result.stderr.includes(SHOT_TOKEN));
+  });
+
+  it('logout keeps the token for a retry if revocation fails', async () => {
+    const deleted = [];
+    const result = await shot(['logout', 'prod'], fixture(), {
+      getSecret: async () => SHOT_TOKEN,
+      fetch: async () => new Response(SHOT_TOKEN, { status: 503 }),
+      deleteSecret: async (name) => { deleted.push(name); },
+    });
+    assert.equal(result.code, 1);
+    assert.match(result.stderr, /could not revoke your shot token/u);
+    assert.ok(!result.stderr.includes(SHOT_TOKEN));
+    assert.deepEqual(deleted, []);
+  });
+
+  it('logout still forgets a legacy session without a shot token', async () => {
     const fx = fixture();
     const deleted = [];
     const result = await shot(['logout', 'prod'], fx, { deleteSecret: async (k) => { deleted.push(k); } });
     assert.equal(result.code, 0);
-    assert.deepEqual(deleted, ['MEMORO_SHOT_SESSION']);
+    assert.deepEqual(deleted, ['MEMORO_SHOT_TOKEN', 'MEMORO_SHOT_SESSION']);
   });
 });
 
@@ -1508,7 +1671,7 @@ describe('mc shot — wait-for in order, the login timeout, and an app that is n
       return realSpawnSync(command, args, options);
     };
     const stored = {};
-    const login = await shot(['login', 'prod'], fx, { spawnSync: recording, setSecret: async (k, v) => { stored[k] = v; } });
+    const login = await shot(['login', 'prod', '--browser'], fx, { spawnSync: recording, setSecret: async (k, v) => { stored[k] = v; } });
     assert.equal(login.code, 0, login.stderr);
     const ordinary = await shot(['dev', 'home'], fx, { spawnSync: recording });
     assert.equal(ordinary.code, 0, ordinary.stderr);

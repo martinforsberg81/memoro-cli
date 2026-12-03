@@ -283,6 +283,10 @@ export async function runDeviceFlow(deps = {}) {
     scope = null,
     audience = null,
     client = null,
+    startMessage = null,
+    launchBrowser = true,
+    successMessage = null,
+    deniedMessage = '\nmc: authorization denied. No token stored.',
     successLabel = 'Device',
     nextMessage = 'Next: run your command again.',
     initPath = '/api/auth/device/init',
@@ -327,24 +331,29 @@ export async function runDeviceFlow(deps = {}) {
   // ── prompt + browser-open ──────────────────────────────────────────────
   // Stderr keeps stdout clean for scripting. The user code is printed
   // prominently; the verification URL gets two forms (bare + ?code=…).
-  stderr.write('\n');
-  stderr.write(`Sign in to Memoro to authorize this device:\n`);
-  stderr.write(`\n`);
-  stderr.write(`  Code:    ${init.user_code}\n`);
-  stderr.write(`  Open:    ${completeUrl}\n`);
-  stderr.write(`  Keep this terminal open until the token is saved.\n`);
-  stderr.write(`\n`);
+  if (startMessage) {
+    stderr.write(`${startMessage({
+      url: completeUrl, code: init.user_code, minutes: Math.ceil(expiresInMs / 60_000),
+    })}\n`);
+  } else {
+    stderr.write(`\nSign in to Memoro to authorize this device:\n\n`);
+    stderr.write(`  Code:    ${init.user_code}\n`);
+    stderr.write(`  Open:    ${completeUrl}\n`);
+    stderr.write(`  Keep this terminal open until the token is saved.\n\n`);
+  }
 
   let opened = false;
-  try {
-    opened = await openBrowserFn(completeUrl);
-  } catch {
-    opened = false;
-  }
-  if (!opened) {
-    stderr.write(`(Couldn't open the browser automatically. Open the URL manually.)\n\n`);
-  } else {
-    stderr.write(`Opened your browser. Waiting for approval`);
+  if (launchBrowser) {
+    try {
+      opened = await openBrowserFn(completeUrl);
+    } catch {
+      opened = false;
+    }
+    if (!opened) {
+      stderr.write(`(Couldn't open the browser automatically. Open the URL manually.)\n\n`);
+    } else {
+      stderr.write(`Opened your browser. Waiting for approval`);
+    }
   }
 
   // ── poll loop ──────────────────────────────────────────────────────────
@@ -411,7 +420,7 @@ export async function runDeviceFlow(deps = {}) {
       }
 
       if (status === 'denied') {
-        stderr.write(`\nmc: authorization denied. No token stored.\n`);
+        stderr.write(`${deniedMessage}\n`);
         exitCode = 1;
         break;
       }
@@ -443,17 +452,21 @@ export async function runDeviceFlow(deps = {}) {
       try {
         await setSecret(account, token);
       } catch (err) {
-        stderr.write(`\nmc: failed to store token: ${err.message}\n`);
+        stderr.write(`\nmc: failed to store token: ${String(err.message).replaceAll(token, '<redacted>')}\n`);
         exitCode = 1;
         break;
       }
-      stderr.write('\n\n');
-      const expiryLine = formatExpiresAt(expiresAt);
-      stderr.write(`✓ ${successLabel} authorized. Token saved to keychain.\n`);
-      if (tokenPrefix) stderr.write(`  Prefix:  ${tokenPrefix}\n`);
-      if (expiryLine)  stderr.write(`  Expires: ${expiryLine}\n`);
-      stderr.write(`\n`);
-      if (nextMessage) stderr.write(`${nextMessage}\n`);
+      if (successMessage) {
+        stdout.write(`${successMessage}\n`);
+      } else {
+        stderr.write('\n\n');
+        const expiryLine = formatExpiresAt(expiresAt);
+        stderr.write(`✓ ${successLabel} authorized. Token saved to keychain.\n`);
+        if (tokenPrefix) stderr.write(`  Prefix:  ${tokenPrefix}\n`);
+        if (expiryLine)  stderr.write(`  Expires: ${expiryLine}\n`);
+        stderr.write(`\n`);
+        if (nextMessage) stderr.write(`${nextMessage}\n`);
+      }
       exitCode = 0;
       break;
     }

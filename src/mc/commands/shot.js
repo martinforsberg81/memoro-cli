@@ -14,7 +14,7 @@
  *   mc shot <dev|prod> --list
  *   mc shot <dev|prod> <target> --keep [shot flags]
  *   mc shot next [<id>] [step flags] · mc shot close [<id>|--all] · mc shot sessions
- *   mc shot login prod [--paste]
+ *   mc shot login prod [--browser | --paste]
  *   mc shot logout prod
  *
  * The worktree is the one you stand in when it is a memoro worktree (it has
@@ -35,8 +35,9 @@ import { mkdirSync, rmSync } from 'node:fs';
 import { platform } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 
+import { memoroFetchAnon } from '../../lib/api.js';
 import { deleteSecret, getSecret, setSecret } from '../../lib/keychain.js';
-import { openCommandFor } from '../../lib/device-flow.js';
+import { openCommandFor, runDeviceFlow } from '../../lib/device-flow.js';
 import { run as runGit } from '../git.js';
 import { mcHome } from '../paths.js';
 import { compareSide, runCompare } from '../shot-compare.js';
@@ -57,6 +58,10 @@ import {
 import { commandUsage } from '../command-help.js';
 
 const PLACES = ['dev', 'prod'];
+const SHOT_TOKEN = 'MEMORO_SHOT_TOKEN';
+const SHOT_PROD_URL = 'https://meetmemoro.app';
+const SHOT_SESSION_PATH = '/api/auth/shot-session';
+const SHOT_SESSIONS_NOT_DEPLOYED = 'production does not have shot sessions yet — use mc shot login prod --browser until memoro is deployed';
 
 /**
  * Each subcommand and the scan it is read with; '' is the bare verb, '*' a
@@ -77,7 +82,7 @@ export const ROUTES = {
   next: STEP_FLAGS,
   close: CLOSE_FLAGS,
   sessions: SESSIONS_FLAGS,
-  login: { booleans: ['--paste'], check: (scanned) => refuseAccount('login', scanned) },
+  login: { booleans: ['--browser', '--paste'], check: (scanned) => refuseAccount('login', scanned) },
   logout: { check: (scanned) => refuseAccount('logout', scanned) },
 };
 
@@ -139,9 +144,11 @@ function refusePublic(flags, entry) {
   return hit ? `--${hit[0]} is not for a public target — ${hit[1]}` : null;
 }
 
-function refuseAccount(verb, { positional }) {
+function refuseAccount(verb, { flags, positional }) {
   const [where, ...extra] = positional;
-  return where !== 'prod' || extra.length ? `mc shot ${verb} is for prod only — a dev server signs in through /dev/login` : null;
+  if (where !== 'prod' || extra.length) return `mc shot ${verb} is for prod only — a dev server signs in through /dev/login`;
+  if (flags.browser && flags.paste) return 'give --browser or --paste, not both';
+  return null;
 }
 
 export async function run(argv, deps = {}) {
@@ -289,10 +296,10 @@ export async function run(argv, deps = {}) {
     baseUrl = prodBase(declaration);
     if (!baseUrl) { stderr.write(`mc: ${worktree} declares no production base_url\n`); return 1; }
     if (flags.me) {
-      const cookie = String(await (deps.getSecret || getSecret)(SESSION_SECRET).catch(() => '') || '').trim();
-      if (!cookie) { stderr.write('mc: no session of yours is stored — mc shot login prod\n'); return 1; }
-      secrets.push(cookie);
-      signIn = { kind: 'session', cookie };
+      const session = await sessionForShot(baseUrl, deps);
+      if (session.error) { stderr.write(`mc: ${session.error}\n`); return 1; }
+      secrets.push(session.cookie, session.token);
+      signIn = { kind: 'session', cookie: session.cookie };
       who = 'me';
     } else {
       const held = await (deps.tokenFor || tokenFor)(declaration, env);
@@ -546,17 +553,110 @@ export function answer(result, {
   return code;
 }
 
-/** `mc shot login prod [--paste]` and `mc shot logout prod`. */
+async function storedSecret(name, deps) {
+  return String(await (deps.getSecret || getSecret)(name) || '').trim();
+}
+
+/** Do not send a bearer to a worktree-configurable URL or follow redirects. */
+async function postShotSession(path, deps, token) {
+  try {
+    return await (deps.fetch || globalThis.fetch)(`${SHOT_PROD_URL}${path}`, {
+      method: 'POST',
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      redirect: 'error',
+      signal: AbortSignal.timeout(20_000),
+    });
+  } catch {
+    return null;
+  }
+}
+
+async function sessionForShot(baseUrl, deps) {
+  const token = await storedSecret(SHOT_TOKEN, deps).catch(() => '');
+  if (!token) {
+    const cookie = await storedSecret(SESSION_SECRET, deps).catch(() => '');
+    return cookie ? { cookie } : { error: 'you are not signed in for shots — mc shot login prod' };
+  }
+  if (baseUrl !== SHOT_PROD_URL) return { error: `shot tokens are only for ${SHOT_PROD_URL}` };
+
+  const response = await postShotSession(SHOT_SESSION_PATH, deps, token);
+  if (response?.status === 401) return { error: 'your shot token is no longer accepted — mc shot login prod' };
+  if (response?.status === 404) {
+    // Keep an explicitly stored browser session usable if production is rolled back.
+    const cookie = await storedSecret(SESSION_SECRET, deps).catch(() => '');
+    return cookie ? { cookie, token } : { error: SHOT_SESSIONS_NOT_DEPLOYED };
+  }
+  if (!response?.ok) return { error: `could not exchange your shot token${response ? ` (HTTP ${response.status})` : ''}` };
+
+  const cookie = response.headers.getSetCookie()
+    .map((header) => /^memoro_session=([^;\s]+)/u.exec(header)?.[1])
+    .find(Boolean);
+  return cookie ? { cookie, token } : { error: 'production returned no shot session' };
+}
+
+async function loginByCode({ stdout, stderr, deps }) {
+  // The new route rejects a request without a token before doing any work.
+  // Older production accepts device init but would issue a general device token.
+  const response = await postShotSession(SHOT_SESSION_PATH, deps);
+  if (response?.status !== 401) {
+    stderr.write(`mc: ${response?.status === 404 ? SHOT_SESSIONS_NOT_DEPLOYED : 'could not check whether production supports shot sessions'}\n`);
+    return 1;
+  }
+  const fetchImpl = deps.fetch || globalThis.fetch;
+  return runDeviceFlow({
+    apiUrl: SHOT_PROD_URL,
+    client: 'mc-shot',
+    account: SHOT_TOKEN,
+    launchBrowser: false,
+    openBrowserFn: deps.openBrowserFn,
+    sleep: deps.sleep,
+    memoroFetchAnon: (url, path, options) => memoroFetchAnon(url, path, {
+      ...options,
+      fetchImpl: (requestUrl, request) => fetchImpl(requestUrl, { ...request, redirect: 'error' }),
+      curlFallback: false,
+    }),
+    setSecret: deps.setSecret,
+    startMessage: ({ url, code, minutes }) => (
+      `Open ${url} on any device where you are signed in,\n`
+      + `check that it says mc shot and the code ${code}, and press Allow. Waiting (${minutes} min)…`
+    ),
+    successMessage: 'mc: your shot token is stored — mc shot prod <target> --me',
+    deniedMessage: 'mc: the sign-in was denied — nothing was stored',
+    stdout,
+    stderr,
+  });
+}
+
+async function logout({ stdout, stderr, deps }) {
+  let token;
+  try {
+    token = await storedSecret(SHOT_TOKEN, deps);
+  } catch {
+    stderr.write('mc: could not read your shot token from the keychain\n');
+    return 1;
+  }
+  if (token) {
+    const response = await postShotSession(`${SHOT_SESSION_PATH}/revoke`, deps, token);
+    if (!response?.ok && response?.status !== 401) {
+      stderr.write('mc: could not revoke your shot token — nothing was deleted; try mc shot logout prod again\n');
+      return 1;
+    }
+  }
+  const forget = deps.deleteSecret || deleteSecret;
+  await forget(SHOT_TOKEN);
+  await forget(SESSION_SECRET);
+  stdout.write('mc: your session is forgotten\n');
+  return 0;
+}
+
+/** `mc shot login prod [--browser | --paste]` and `mc shot logout prod`. */
 async function account(verb, argv, { stdout, stderr, deps }) {
   const scanned = scanArgs(argv, ROUTES[verb]);
   if (scanned.error) { stderr.write(`mc: ${scanned.error}\n${usage()}`); return 2; }
   const refused = ROUTES[verb].check(scanned);
   if (refused) { stderr.write(`mc: ${refused}\n`); return 2; }
-  if (verb === 'logout') {
-    await (deps.deleteSecret || deleteSecret)(SESSION_SECRET);
-    stdout.write('mc: your session is forgotten\n');
-    return 0;
-  }
+  if (verb === 'logout') return logout({ stdout, stderr, deps });
+  if (!scanned.flags.browser && !scanned.flags.paste) return loginByCode({ stdout, stderr, deps });
 
   let session = null;
   if (scanned.flags.paste) {
@@ -615,12 +715,12 @@ export function servedTree(worktree, server, deps = {}) {
 }
 
 /**
- * The environment the script gets, less the test account: a token exported in
- * this shell reaches the script through the request file and nowhere else.
+ * The script gets no sign-in credentials in its environment, even if they
+ * were exported in the shell. Its sign-in is in the request file alone.
  */
 function withoutToken(env, declaration) {
   const next = { ...env };
-  for (const name of [declaration?.account?.token_env, declaration?.account?.url_env]) {
+  for (const name of [declaration?.account?.token_env, declaration?.account?.url_env, SHOT_TOKEN, SESSION_SECRET]) {
     if (name) delete next[name];
   }
   return next;
