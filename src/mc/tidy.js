@@ -708,7 +708,9 @@ function generatedStat(path) {
   return { mtime_ms: stat.mtimeMs, bytes: stat.size, identity: { dev: stat.dev, ino: stat.ino, size: stat.size, mtime_ms: stat.mtimeMs } };
 }
 
-/** Gather only the three approved file shapes; directory and lsof failures become kept entries. */
+const SHOT_FILE_SUFFIX = /\.(?:png|mp4|webm|chapters\.txt|srt)$/u;
+
+/** Gather only approved generated files; directory and lsof failures become kept entries. */
 function gatherGeneratedFiles(facts, { roots, now, running, openIn, filesOpen, readDir }) {
   const addError = (path, kind, error) => facts.generated_files.push({ path, kind, error: message(error) });
   const walkShots = (dir, active, open) => {
@@ -720,7 +722,7 @@ function gatherGeneratedFiles(facts, { roots, now, running, openIn, filesOpen, r
       const path = join(dir, entry.name);
       if (entry.isSymbolicLink()) continue;
       if (entry.isDirectory()) { walkShots(path, active, open); continue; }
-      if (!entry.isFile() || !entry.name.endsWith('.png')) continue;
+      if (!entry.isFile() || !SHOT_FILE_SUFFIX.test(entry.name)) continue;
       try { facts.generated_files.push({ path, kind: 'mc-shot', ...generatedStat(path), active, open }); }
       catch (error) { addError(path, 'mc-shot', error); }
     }
@@ -1873,7 +1875,7 @@ export function outsideRoots(target, roots) {
     // `<scratch>/<stem>/exports/<id>`: exactly three levels, no link on the way, and a receipt-shaped id.
     'scratch-export': exportShapeOk(target.path, roots.scratch) && real.startsWith(`${base}/`),
     'wrangler-log': parent === base && name.endsWith('.log') && lstatSync(real).isFile() && !lstatSync(real).isSymbolicLink(),
-    'mc-shot': (parent === base || parent.startsWith(`${base}/`)) && name.endsWith('.png') && lstatSync(real).isFile() && !lstatSync(real).isSymbolicLink()
+    'mc-shot': (parent === base || parent.startsWith(`${base}/`)) && SHOT_FILE_SUFFIX.test(name) && lstatSync(real).isFile() && !lstatSync(real).isSymbolicLink()
       && real.slice(base.length + 1).split('/').every((part) => !part.startsWith('.') && part !== 'sessions'),
     'codex-image': dirname(parent) === base && UUID_DIRECTORY.test(basename(parent)) && GENERATED_IMAGE.test(name) && lstatSync(real).isFile() && !lstatSync(real).isSymbolicLink(),
     // `<scratch>/<stem>`: the whole session directory, a real directory directly under the scratch root.

@@ -75,9 +75,9 @@ export const ROUTES = {
     booleans: ['--full', '--me', '--here', '--main', '--open', '--json', '--list', '--onboarding', '--keep', '--compare', '--allow-unsettled'],
     strictValues: [
       '--el', '--shell', '--viewport', '--theme', '--locale', '--out',
-      '--safe-area', '--wait-for', '--scroll', '--measure', '--account', '--timeout', '--set', '--state', '--video', '--captions',
+      '--safe-area', '--wait-for', '--scroll', '--measure', '--account', '--timeout', '--set', '--state', '--video',
     ],
-    repeatable: ['--click', '--context-click', '--hover', '--long-press', '--fill', '--eval', '--eval-file', '--upload', '--press'],
+    repeatable: ['--click', '--context-click', '--hover', '--long-press', '--fill', '--eval', '--eval-file', '--upload', '--press', '--captions'],
   },
   next: STEP_FLAGS,
   close: CLOSE_FLAGS,
@@ -101,7 +101,7 @@ function refuseShot({ flags, positional }) {
     });
     if (conflict) return { error: `--video cannot be used with ${conflict}` };
   }
-  if (flags.captions !== null && (flags.captions !== 'burn' || flags.video === null)) {
+  if (flags.captions.length && (flags.video === null || flags.captions.some((value) => value !== 'burn'))) {
     return { error: '--captions takes burn and needs --video' };
   }
   const setUsage = 'try mc shot dev <target> --set <dir> --state <name>';
@@ -172,7 +172,10 @@ export async function run(argv, deps = {}) {
     compareArgv.push(arg);
   }
   const scanned = scanArgs(compareArgv, ROUTES['*']);
-  if (scanned.error) { stderr.write(`mc: ${scanned.error}\n${usage()}`); return 2; }
+  if (scanned.error) {
+    stderr.write(`mc: ${scanned.error}\n${scanned.error === '--captions needs a value' ? '' : usage()}`);
+    return 2;
+  }
   const { flags, positional } = scanned;
   const [where, word] = positional;
   const refused = refuseShot(scanned);
@@ -313,7 +316,7 @@ export async function run(argv, deps = {}) {
   const named = flags.set ? join(resolve(cwd, flags.set), `${flags.state}-desktop-light.png`) : flags.out
     ? resolve(cwd, flags.out)
     : outPath({
-      dir: join(mcHome(), 'shots'),
+      dir: join(mcHome(env), 'shots'),
       now: deps.now ? deps.now() : new Date(),
       where,
       me: who === 'me',
@@ -322,6 +325,7 @@ export async function run(argv, deps = {}) {
       element: flags.el,
       viewport: viewport.label,
       theme,
+      suffix,
     });
   const out = isVideo ? `${named.slice(0, -4)}.webm` : named;
   mkdirSync(dirname(out), { recursive: true });
@@ -350,11 +354,14 @@ export async function run(argv, deps = {}) {
   const scrub = scrubber(secrets);
   if (video) {
     const recording = { ...request, mode: 'video', scenes: video.scenes };
+    const captureEnv = withoutToken(env, declaration);
     const ran = (deps.runCapture || runCapture)({
-      worktree, declaration: declared, request: recording, env: withoutToken(env, declaration), deps,
+      worktree, declaration: declared, request: recording, env: captureEnv, deps,
     });
-    const code = answerVideo(ran, { request: recording, video, stdout, stderr, scrub });
-    if (code === 0 && flags.open) openFile(out, deps);
+    const code = answerVideo(ran, {
+      request: recording, out: named, video, burn: flags.captions.length > 0, stdout, stderr, scrub, env: captureEnv, deps,
+    });
+    if (code === 0 && flags.open) openFile(named, deps);
     return code;
   }
   if (flags.set) {
