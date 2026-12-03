@@ -328,8 +328,11 @@ describe('runDeviceFlow — happy path', () => {
     const stderr = makeFakeWritable();
 
     let pollCount = 0;
+    let initRequest;
+    const opened = [];
     const memoroFetchAnon = async (apiUrl, path, opts) => {
       if (path === '/api/auth/device/init') {
+        initRequest = opts;
         return {
           ok: true,
           user_code: 'ABCD-1234',
@@ -358,7 +361,7 @@ describe('runDeviceFlow — happy path', () => {
       apiUrl: 'http://test',
       memoroFetchAnon,
       setSecret: async (acct, val) => { stored[acct] = val; return 'keychain'; },
-      openBrowserFn: async () => true,
+      openBrowserFn: async (url) => { opened.push(url); return true; },
       deriveIdentity: () => ({ deviceName: 'TestHost', deviceOs: 'darwin 25.4' }),
       sleep: async () => {},
       now: () => 1000,
@@ -369,6 +372,11 @@ describe('runDeviceFlow — happy path', () => {
     });
 
     assert.equal(code, 0);
+    assert.deepEqual(initRequest, {
+      method: 'POST', body: { device_name: 'TestHost', device_os: 'darwin 25.4' },
+    });
+    assert.deepEqual(opened, ['https://example.com/auth/device?code=ABCD-1234']);
+    assert.match(stderr.text, /Opened your browser\. Waiting for approval/);
     assert.equal(stored['memoro-api-token'], 'mem_secrettokenvaluethatshouldneverechoexceptprefix');
     // Success message printed
     assert.match(stderr.text, /✓ Device authorized/);
@@ -380,6 +388,37 @@ describe('runDeviceFlow — happy path', () => {
     // device_code never echoed
     assert.doesNotMatch(stderr.text, /secret-device-code-deadbeef/);
     assert.doesNotMatch(stdout.text, /secret-device-code-deadbeef/);
+  });
+
+  test('a caller can name the client, print its own lines and leave browser opening off', async () => {
+    const stdout = makeFakeWritable();
+    const stderr = makeFakeWritable();
+    const calls = [];
+    const opened = [];
+    const stored = [];
+    const code = await runDeviceFlow({
+      client: 'another-device',
+      launchBrowser: false,
+      startMessage: ({ url, code, minutes }) => `Approve ${code} at ${url} within ${minutes} minutes.`,
+      successMessage: 'Ready.',
+      memoroFetchAnon: async (_url, path, options) => {
+        calls.push({ path, ...options });
+        return path.endsWith('/init')
+          ? { device_code: 'secret-code', user_code: 'CODE-1234', verification_url: 'https://example.com/auth/device', expires_in: 600 }
+          : { status: 'authorized', token: 'mem_custom-secret', token_prefix: 'mem_cu…' };
+      },
+      setSecret: async (account, value) => { stored.push([account, value]); },
+      openBrowserFn: async (url) => { opened.push(url); return true; },
+      sleep: async () => {},
+      stdout, stderr,
+    });
+    assert.equal(code, 0);
+    assert.equal(calls[0].path, '/api/auth/device/init');
+    assert.equal(calls[0].body.client, 'another-device');
+    assert.deepEqual(opened, []);
+    assert.deepEqual(stored, [['memoro-api-token', 'mem_custom-secret']]);
+    assert.equal(stderr.text, 'Approve CODE-1234 at https://example.com/auth/device?code=CODE-1234 within 10 minutes.\n');
+    assert.equal(stdout.text, 'Ready.\n');
   });
 
   test('no-leak invariant: device_code is never in any user-visible output', async () => {
