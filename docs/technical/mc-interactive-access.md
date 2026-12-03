@@ -29,14 +29,15 @@ ordered). `work-open.js` passes `unrestricted` to `interactiveAccessOptions`
 when the launching role is `martin` (`UNRESTRICTED_ROLE`), which adds
 `approval: 'never'`. Each adapter renders it as its own bypass:
 
-- Claude: `--permission-mode bypassPermissions`. A background launch (`--bg`)
-  is refused until the bypass disclaimer has been accepted once on the machine:
-  run `claude --dangerously-skip-permissions` interactively and accept it. mc
-  does not accept it on the user's behalf, and a refusal carries Claude's line. Every other interactive
-  Claude launch gets `--permission-mode acceptEdits`, as the runner does, so
-  no mc session runs in Claude's auto mode, whose classifier routes Bash calls
-  past `~/.claude/settings.json`'s allow list ("Vi vill inte ha auto-läget
-  på.", Martin, 2026-12-03).
+- Claude: `--permission-mode acceptEdits`, the same as every other interactive
+  Claude launch and the runner. What stopped the desk was not a prompt but auto
+  mode's classifier, which refuses commands past both `~/.claude/settings.json`'s
+  allow list and Martin's explicit word ("Problemet var inte 'utan att fråga',
+  problemet var att det spärrades efter mitt uttryckliga ok.", Martin,
+  2026-12-03). No mc session runs in auto mode ("Vi vill inte ha auto-läget
+  på."). With Bash allowed in the settings, acceptEdits stops nothing he has
+  said yes to. `bypassPermissions` is not used: a background launch with it is
+  refused until its disclaimer has been accepted interactively.
 - Codex: `--ask-for-approval never`, beside `--sandbox danger-full-access`.
   A remote resume carries no access flags, so a loaded thread keeps its policy.
 - agy: `--dangerously-skip-permissions`.
