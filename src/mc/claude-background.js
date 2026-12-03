@@ -194,7 +194,9 @@ export async function holdClaudeBackground(request, {
       if (String(launched.stderr || '').includes('Workspace not trusted')) {
         return failure(`Claude refused background launch because this workspace is not trusted: mc could not record trust for ${request.cwd} (work.claude-trust-failed in mc's log names why)`);
       }
-      return failure(`Claude background launch did not exit successfully (status ${launched.status ?? 'unknown'}); no session was registered`);
+      // Claude's own last line says why (e.g. bypassPermissions needs its disclaimer accepted once, 2026-12-03).
+      const said = String(launched.stderr || '').trim().split('\n').filter(Boolean).at(-1)?.slice(0, 300);
+      return failure(`Claude background launch did not exit successfully (status ${launched.status ?? 'unknown'}${said ? `: ${said}` : ''}); no session was registered`);
     }
     accepted = true;
     // --bg returns before agents necessarily publishes its row. Never invent a pid

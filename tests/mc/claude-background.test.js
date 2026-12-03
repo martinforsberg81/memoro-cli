@@ -433,6 +433,14 @@ test('a refused background launch names workspace trust without registering a no
   assert.deepEqual(f.removed, [f.request.directory]);
 });
 
+test('a refused background launch carries Claude\'s own reason', async () => {
+  const f = holderFixture();
+  const said = '--bg with bypassPermissions requires accepting the disclaimer first. Run `claude --dangerously-skip-permissions` once interactively.';
+  f.deps.run = () => ({ status: 1, stderr: `\n${said}\n` });
+  const result = await holdClaudeBackground(f.request, f.deps);
+  assert.equal(result.reason, `Claude background launch did not exit successfully (status 1: ${said}); no session was registered`);
+  assert.deepEqual(f.calls, []);
+});
 
 test('background argv preserves the single launch plan including role, model, effort, tools, access and opening prompt', async () => {
   const plan = await interactiveLaunchPlan({ ...base, verb: 'martin', roleName: 'martin', programme: 'example',
