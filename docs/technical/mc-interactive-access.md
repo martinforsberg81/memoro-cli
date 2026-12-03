@@ -29,7 +29,10 @@ ordered). `work-open.js` passes `unrestricted` to `interactiveAccessOptions`
 when the launching role is `martin` (`UNRESTRICTED_ROLE`), which adds
 `approval: 'never'`. Each adapter renders it as its own bypass:
 
-- Claude: `--permission-mode bypassPermissions`. Every other interactive
+- Claude: `--permission-mode bypassPermissions`. A background launch (`--bg`)
+  is refused until the bypass disclaimer has been accepted once on the machine:
+  run `claude --dangerously-skip-permissions` interactively and accept it. mc
+  does not accept it on the user's behalf, and a refusal carries Claude's line. Every other interactive
   Claude launch gets `--permission-mode acceptEdits`, as the runner does, so
   no mc session runs in Claude's auto mode, whose classifier routes Bash calls
   past `~/.claude/settings.json`'s allow list ("Vi vill inte ha auto-läget
