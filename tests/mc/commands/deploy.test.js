@@ -14,7 +14,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import { beforeEach, describe, it } from 'node:test';
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 
@@ -46,6 +46,7 @@ import {
 } from '../../../src/mc/deploys.js';
 import { endRun, startRun } from '../../../src/mc/language-runs.js';
 import { claimLease, readLease, releaseLease } from '../../../src/mc/repo-lease.js';
+import { setLogPath } from '../../../src/mc/logger.js';
 import { realLock } from '../../../src/mc/runner-lock.js';
 import { runSuites } from '../../../src/mc/test-environment.js';
 import { whyCell } from '../../../src/mc/take-back.js';
@@ -5113,15 +5114,31 @@ describe('mc deploy — the check after a deploy: its verdict in the plan, the b
       taken.push(options?.name);
       return realLock(root, fn, { ...options, log: (event, fields) => events.push({ event, fields }) });
     };
-    const began = Date.now();
-    const { code, row } = await attempt([], { extra: { lock } });
+    // A writer inside the admission that takes the runner lock itself, past the
+    // injected `lock`, waits out its own hold and then writes `runner-lock-unlocked`
+    // through mc's logger, naming this process as the holder. That line, not the
+    // wall clock, is the proof: a loaded host makes any time bound a measure of the
+    // machine (the full run once took 5.7 s here with no nested take at all).
+    const logFile = join(mkdtempSync(join(tmpdir(), 'mc-deploy-log-')), 'mc.log');
+    setLogPath(logFile);
+    let result;
+    try {
+      result = await attempt([], { extra: { lock } });
+    } finally {
+      setLogPath(null);
+    }
+    const { code, row } = result;
     assert.equal(code, 0);
     assert.equal(row.outcome, 'deployed');
     assert.deepEqual(events.filter((e) => e.event === 'runner-lock-unlocked'), [], 'the lock was never taken without being held');
     // The preparation takes its own lock (`deploy-prepare`), before the admission and apart from it.
     assert.deepEqual(taken.filter((name) => name === 'deploy'), ['deploy'], 'one lock for the whole admission');
-    // A writer inside the admission that waited for its own hold would wait out the lock's five seconds.
-    assert.ok(Date.now() - began < 3000, `the admission took ${Date.now() - began} ms`);
+    const logged = existsSync(logFile) ? readFileSync(logFile, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line)) : [];
+    assert.deepEqual(
+      logged.filter((e) => e.event === 'runner-lock-unlocked'),
+      [],
+      'no writer inside the admission waited out its own hold',
+    );
   });
 });
 
