@@ -1,7 +1,7 @@
 /**
  * `mc helper --collect` — the digest on stubbed script output and stubbed
  * routes, the delta against a previous digest, and the failure domains that
- * must stay separate: wrangler being unauthenticated costs the AI-provider
+ * must stay separate: a failed AI count request costs the AI-provider
  * section and nothing else.
  *
  * The surface these fixtures imitate was measured against production on
@@ -48,7 +48,7 @@ const PROVIDER = {
   env: 'production',
   days: 1,
   reasons: [
-    { provider: 'anthropic', model: 'claude-sonnet-5', task: 'distil', requestType: 'messages', status: 'error', errorCode: '400', providerErrorType: 'invalid_request_error', providerErrorMessage: 'too many tokens', callType: 'sync', calls: 12, firstSeen: '2026-08-29T02:00:00Z', lastSeen: '2026-08-29T05:00:00Z' },
+    { provider: 'anthropic', model: 'claude-sonnet-5', task: 'distil', status: 'error', errorCode: '400', providerErrorType: 'invalid_request_error', calls: 12, firstSeen: '2026-08-29T02:00:00Z', lastSeen: '2026-08-29T05:00:00Z' },
   ],
 };
 
@@ -150,13 +150,12 @@ function deploysTsv(root, { sha = DEPLOYED_SHA, ended = '2026-08-29T05:00:00.000
   writeFileSync(join(root, 'runner', 'log', 'deploys.tsv'), [DEPLOYS_HEADER.join('\t'), DEPLOYS_HEADER.map((name) => row[name] ?? '').join('\t'), ''].join('\n'));
 }
 
-/** A work root plus a memoro checkout with the two admin scripts present. */
+/** A work root plus a memoro checkout with the error survey script present. */
 function ground() {
   const root = mkdtempSync(join(tmpdir(), 'mc-helper-'));
   const memoro = join(root, 'memoro');
   mkdirSync(join(memoro, 'scripts', 'admin'), { recursive: true });
   writeFileSync(join(memoro, 'scripts', 'admin', 'survey-errors.mjs'), '// stub\n');
-  writeFileSync(join(memoro, 'scripts', 'admin', 'inspect-ai-provider-errors.mjs'), '// stub\n');
   return { root, memoro, env: { MC_WORK_ROOT: root, ADMIN_TOKEN: 'test-token' } };
 }
 
@@ -165,13 +164,14 @@ function stubs(overrides = {}) {
   const calls = { scripts: [], urls: [], auth: new Map() };
   const script = async (cwd, args) => {
     calls.scripts.push(args);
-    if (args[0].includes('survey-errors')) return overrides.survey ?? { ok: true, json: SURVEY };
-    return overrides.provider ?? { ok: true, json: PROVIDER };
+    assert.equal(args[0], 'scripts/admin/survey-errors.mjs');
+    return overrides.survey ?? { ok: true, json: SURVEY };
   };
   const getJson = async (url, token) => {
     const path = new URL(url).pathname;
     calls.urls.push(url);
     calls.auth.set(path, token);
+    if (path === '/admin/ai-usage/provider-errors') return overrides.provider ?? { ok: true, json: PROVIDER };
     if (path === '/admin/analysis') return overrides.analysis ?? { ok: true, json: ANALYSIS };
     if (path === '/admin/health') return overrides.services ?? { ok: true, json: HEALTH };
     if (path === '/admin/operations/status') return overrides.operations ?? { ok: true, json: OPS };
@@ -195,22 +195,23 @@ describe('mc helper --collect — the sources', () => {
     const g = ground();
     const { calls } = await collect(g);
     const survey = calls.scripts.find((args) => args[0].includes('survey-errors'));
-    const provider = calls.scripts.find((args) => args[0].includes('inspect-ai-provider'));
     assert.equal(survey[survey.indexOf('--env') + 1], 'production');
-    assert.equal(provider[provider.indexOf('--env') + 1], 'production');
+    assert.deepEqual(calls.scripts, [survey], 'AI counts use HTTP only');
+    assert.ok(calls.urls.includes('https://meetmemoro.app/admin/ai-usage/provider-errors?days=1'));
   });
 
   it('uses the admin-token surface, not the session-admin one', async () => {
     const g = ground();
     const { calls } = await collect(g);
     const paths = calls.urls.map((u) => new URL(u).pathname).sort();
-    assert.deepEqual(paths, ['/admin/analysis', '/admin/health', '/admin/operations/status', '/api/admin/suggestions', '/api/version', '/ping-d1']);
+    assert.deepEqual(paths, ['/admin/ai-usage/provider-errors', '/admin/analysis', '/admin/health', '/admin/operations/status', '/api/admin/suggestions', '/api/version', '/ping-d1']);
     assert.deepEqual(paths.filter((p) => p.startsWith('/api/admin/')), ['/api/admin/suggestions'], 'only the token-admitted suggestion route uses /api/admin');
   });
 
   it('sends the token to the admin routes and nothing to the public probe', async () => {
     const g = ground();
     const { calls } = await collect(g);
+    assert.equal(calls.auth.get('/admin/ai-usage/provider-errors'), 'test-token');
     assert.equal(calls.auth.get('/admin/analysis'), 'test-token');
     assert.equal(calls.auth.get('/admin/health'), 'test-token');
     assert.equal(calls.auth.get('/admin/operations/status'), 'test-token');
@@ -320,10 +321,10 @@ describe('mc helper --collect — health and operations', () => {
 });
 
 describe('mc helper --collect — the failure domains', () => {
-  it('keeps wrangler failing to itself', async () => {
+  it('keeps an unavailable AI count route failing to itself', async () => {
     const g = ground();
-    const result = await collect(g, { provider: { ok: false, error: 'wrangler d1 execute failed (1)' } });
-    assert.match(result.text, /## AI-provider errors\n\n_could not read: wrangler d1 execute failed \(1\)_/u);
+    const result = await collect(g, { provider: { ok: false, error: '/admin/ai-usage/provider-errors returned 404' } });
+    assert.match(result.text, /## AI-provider errors\n\n_could not read: \/admin\/ai-usage\/provider-errors returned 404_/u);
     assert.match(result.text, /\| `aaa111` \| 34 \|/u);
     assert.match(result.text, /D1: \*\*healthy\*\*/u);
     assert.equal(result.data.errors.error, undefined);
@@ -338,21 +339,12 @@ describe('mc helper --collect — the failure domains', () => {
 
   it('names a failed script by its exit code and first meaningful line, not its last', async () => {
     const g = ground();
-    // The two shapes measured in the digests: `wranglerD1Json`'s three writes,
-    // the last a pretty-printed JSON dump whose final line is a lone `}`
-    // (2026-08-30), and an uncaught exception, whose last line is Node's
-    // version banner (2026-09-15). Real child processes, through the real runner.
-    writeFileSync(join(g.memoro, 'scripts', 'admin', 'inspect-ai-provider-errors.mjs'), [
-      "process.stderr.write('wrangler d1 execute failed (1)\\n');",
-      "process.stderr.write('stderr: X [ERROR] Authentication error [code: 10000]\\n');",
-      "process.stderr.write('stdout: {\\n  \"error\": {\\n    \"code\": 10000\\n  }\\n}\\n');",
-      'process.exit(1);',
-    ].join('\n'));
+    // A real child process: the last line of the exception is Node's version banner.
     writeFileSync(join(g.memoro, 'scripts', 'admin', 'survey-errors.mjs'),
       "\nthrow new Error('D1_ERROR: no such table: error_groups');\n");
     const s = stubs();
     const result = await collectHelper({ env: g.env, now: NOW, memoro: g.memoro, getJson: s.getJson, git: s.git });
-    assert.match(result.text, /## AI-provider errors\n\n_could not read: exit 1: wrangler d1 execute failed \(1\)_/u);
+    assert.match(result.text, /\| anthropic \| claude-sonnet-5 \| invalid_request_error \| 12 \|/u);
     assert.match(result.text, /## Error fingerprints\n\n_could not read: exit 1: Error: D1_ERROR: no such table: error_groups_/u);
     assert.doesNotMatch(result.text, /could not read: \}_|could not read: Node\.js/u);
   });
@@ -361,6 +353,7 @@ describe('mc helper --collect — the failure domains', () => {
     const g = ground();
     const result = await collect({ ...g, memoro: join(g.root, 'nowhere') });
     assert.match(result.text, /> no memoro checkout at .*nowhere/u);
+    assert.match(result.text, /\| anthropic \| claude-sonnet-5 \| invalid_request_error \| 12 \|/u);
     assert.match(result.text, /## Error fingerprints\n\n_could not read: no memoro checkout/u);
     assert.match(result.text, /origin\/main: not read from a local checkout/u);
   });
@@ -415,11 +408,11 @@ describe('mc helper --collect — the delta', () => {
       failing: [],
     }));
     const down = { ok: false, error: 'fetch failed', unreached: true };
-    const result = await collect(g, { analysis: down, services: down, operations: down, ping: down, version: down });
+    const result = await collect(g, { provider: down, analysis: down, services: down, operations: down, ping: down, version: down });
     assert.deepEqual(result.data.delta.failing, [], 'no request answered, so nothing was measured about D1');
     assert.doesNotMatch(result.text, /! `d1-unreachable`|failing d1-unreachable/u, 'neither in the alarm list nor the state');
     assert.doesNotMatch(result.text, /failing /u, 'no service or operation condition either');
-    assert.match(result.text, /> This machine could not reach the network in this run: all 5 requests to production went unanswered \(fetch failed\)/u);
+    assert.match(result.text, /> This machine could not reach the network in this run: all 6 requests to production went unanswered \(fetch failed\)/u);
     assert.match(result.text, /`\/admin\/health`: _could not read: fetch failed_/u);
     assert.match(result.text, /## Operations\n\n_could not read: fetch failed_/u);
   });

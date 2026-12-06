@@ -12,9 +12,8 @@
  *   - the analysis items behind `/improve` — `GET /admin/analysis`, the
  *     server's own LLM pass over errors and feedback, read here rather than
  *     synced into docs/TODO.md (decision mc-2);
- *   - AI-provider errors — `inspect-ai-provider-errors.mjs`, which does not
- *     use the admin token at all but shells out to `wrangler d1 execute
- *     --remote`, so it fails alone and differently;
+ *   - AI-provider error counts — `GET /admin/ai-usage/provider-errors`,
+ *     using the admin token and no provider messages;
  *   - deploys — `~/mc/runner/log/deploys.tsv`, which is what `mc deploy`
  *     wrote around the deploy itself, read from this disk;
  *   - what is live — `GET /api/version`, public like the D1 probe, kept in
@@ -37,7 +36,7 @@
  * section for the first two. memoro #12461 (production build 24645,
  * 2026-10-03) put `GET /admin/health` and `GET /admin/operations/status` on
  * the token surface, and both answered 200 to the token this file reads the
- * same day. The `/api/admin/*` paths are still session-only and are not used.
+ * same day. The digest uses the token surface for its own reads.
  *
  * The delta is the point of the file. Neither the scripts nor the routes know
  * what a previous run saw, so the previous digest is the only baseline there
@@ -85,7 +84,7 @@ const TOKEN_FILE = '.dev.vars';
 /**
  * The checkout the admin scripts and the local secrets file live in: memoro's
  * `checkout` (repos.js). Null in a bare layout without `self/memoro`, and then
- * the digest says the two scripts cannot run.
+ * the digest says the error survey cannot run.
  */
 export function memoroRoot(env = process.env) {
   return env.MC_MEMORO_ROOT || defaultRepos(env).find((repo) => repo.name === 'memoro')?.checkout || null;
@@ -818,8 +817,7 @@ function runGitDefault(cwd, args) {
  * Returns the path, the rendered text, and the data behind it.
  *
  * Nothing here is fatal on its own. A section that could not be read says so
- * in the digest and the run still succeeds — wrangler being unauthenticated
- * must not cost us the others.
+ * in the digest and the run still succeeds.
  */
 export async function collectHelper({
   env = process.env,
@@ -832,7 +830,7 @@ export async function collectHelper({
   getJson = getJsonDefault,
   postJson = receiptJson,
   git = runGitDefault,
-  // Which repository's production to read. memoro's is four remote sources;
+  // Which repository's production to read. memoro's includes remote sources;
   // memoro-cli's is this machine (helper-cli-collect.js). Same delta, same
   // state block, same threshold — one notion of "new since yesterday".
   repo = 'memoro',
@@ -849,7 +847,7 @@ export async function collectHelper({
 
   const haveCheckout = Boolean(memoro) && existsSync(join(memoro, 'scripts', 'admin', 'survey-errors.mjs'));
   const where = memoro ? `no memoro checkout at ${memoro}` : 'no memoro checkout — ~/mc/self/memoro is missing';
-  if (!haveCheckout) notes.push(`${where} — the two admin scripts cannot run`);
+  if (!haveCheckout) notes.push(`${where} — the error survey cannot run`);
   const token = readAdminToken(memoro, env);
   const base = baseUrl(env);
   const suggestions = await collectImprovementSuggestions({ env, now, base, token, getJson, postJson });
@@ -861,9 +859,7 @@ export async function collectHelper({
       ? script(memoro, ['scripts/admin/survey-errors.mjs', '--env', 'production',
         '--limit', String(limit), '--since', windowStart.toISOString()], 60_000)
       : missing,
-    haveCheckout
-      ? script(memoro, ['scripts/admin/inspect-ai-provider-errors.mjs', '--env', 'production', '--days', '1'], 180_000)
-      : missing,
+    getJson(`${base}/admin/ai-usage/provider-errors?days=1`, token),
     getJson(`${base}/admin/analysis`, token),
     // On the token surface since memoro #12461 (2026-10-03). Both are GETs
     // that read: `/admin/health` heads an R2 key and gets a KV key, it puts
@@ -901,7 +897,7 @@ export async function collectHelper({
   const deploy = deployState(lastDeploy(env), { now, live, checking: attemptInFlight(env) });
   if (versionRaw.ok) writeLiveVersion(versionRaw.json, { env, now });
 
-  const requests = [analysisRaw, servicesRaw, operationsRaw, pingRaw, versionRaw];
+  const requests = [providerRaw, analysisRaw, servicesRaw, operationsRaw, pingRaw, versionRaw];
   const offline = networkDown(requests);
   if (offline) {
     const asked = requests.filter((result) => result.error !== NO_TOKEN);
