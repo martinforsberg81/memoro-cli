@@ -46,6 +46,7 @@ Keep the findings for the chosen technical solution in the programme's evidence 
   Describe failed, empty, working, cut and return states in words, naming the app component they follow.
   Name and show an unchanged component in place. Show text as text. Say "Nothing a user sees" where true. At most ten pictures across the document. A picture is a static sketch in the app's tokens and components, detailed enough that the result is predictable; the feature is never built, even partly, to design it (Martin, 2026-11-20).
 - **Proved by.** What would fail if the user outcome were wrong and how to check it. Name the workspace, prerequisites and usable data or fixtures; dependency setup in a memoro worktree is `npm run deps:ensure`, never `npm ci` or `npm install`, which a build is refused ([publish-and-merge](publish-and-merge.md)).
+  A check that calls a model runs on the cheapest model that serves the instruction, as [the test strategy](references/test-strategy.md) says; never a dearer model beside it.
   Verify the setup that can be checked now. The build exercises the finished behaviour. The check runs where the build runs; what only a device can show is recorded as not run, with its reason, and is never a gate (Martin, 2026-11-20).
 - **Not in this part.** The nearest thing someone would expect and does not get.
 
