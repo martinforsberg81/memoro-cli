@@ -38,16 +38,13 @@ Keep the findings for the chosen technical solution in the programme's evidence 
 ## A part
 
 - **Closes.** What is wrong or missing today, as the user meets it.
-- **Solution.** The user's steps and every exception: empty, too much, failure, return visit, phone.
-  Include only the construction the order relies on: required reuse, unchanged behaviour and binding limits.
-- **Design.** What the user gets and how one sees that it works.
-  Show the new thing at one width in light theme, one picture per choice Martin makes.
-  Add a phone picture only for a distinct choice. Do not picture dark: it follows memoro's `docs/technical/design-tokens.md`.
+- **Solution.** Give the user's steps and every exception (empty, too much, failure, return visit, phone). Include only required reuse, unchanged behaviour and binding limits.
+- **Design.** Show what the user gets and how one sees it works: one width in light theme, one picture per choice Martin makes.
+  Picture the phone only for a distinct choice. Dark follows memoro's `docs/technical/design-tokens.md`; do not picture it.
   Describe failed, empty, working, cut and return states in words, naming the app component they follow.
   Name and show an unchanged component in place. Show text as text. Say "Nothing a user sees" where true. At most ten pictures across the document. A picture is a static sketch in the app's tokens and components, detailed enough that the result is predictable; the feature is never built, even partly, to design it (Martin, 2026-11-20).
-- **Proved by.** What would fail if the user outcome were wrong and how to check it. Name the workspace, prerequisites and usable data or fixtures; dependency setup in a memoro worktree is `npm run deps:ensure`, never `npm ci` or `npm install`, which a build is refused ([publish-and-merge](publish-and-merge.md)).
-  A check that calls a model runs on the cheapest model that serves the instruction, as [the test strategy](references/test-strategy.md) says; never a dearer model beside it.
-  Verify the setup that can be checked now. The build exercises the finished behaviour. The check runs where the build runs; what only a device can show is recorded as not run, with its reason, and is never a gate (Martin, 2026-11-20).
+- **Proved by.** Say what would fail if the user outcome were wrong and how to check it. Name the workspace, prerequisites and usable data or fixtures. Set up memoro worktree dependencies with `npm run deps:ensure`, not `npm ci` or `npm install` ([publish-and-merge](publish-and-merge.md)).
+  Verify the setup now where possible. The build checks the finished behaviour in its own environment. Use only the cheapest model that serves the instruction ([test strategy](references/test-strategy.md)). Record device-only checks as not run, with the reason; they are never gates (Martin, 2026-11-20).
 - **Not in this part.** The nearest thing someone would expect and does not get.
 
 ## What is Martin's
