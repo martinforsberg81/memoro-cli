@@ -2498,6 +2498,8 @@ describe('a repository that selects by diff', () => {
         assert.equal(runs[1].env.MC_TEST_LANES, '1');
         assert.equal(runs[1].lanes, 1);
         assert.deepEqual(report.alone.files[0].argv.filter(arg => arg.startsWith('--test-timeout')), ['--test-timeout=600000']);
+        // No clock bounds a round's runs: one that still progresses goes to its end (Martin, 2026-12-06).
+        assert.deepEqual(runs.map(options => options.timeoutMs), [null, null]);
       } finally { fx.cleanup(); }
     });
 

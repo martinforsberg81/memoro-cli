@@ -145,8 +145,12 @@ Only **no progress** — no test file finished, test file's process exited
 (a whole suite's heartbeat, *A whole suite's progress*), command gate ended or
 alone member ended — for `MC_ROUND_STALL_MINUTES` (default 15, `ROUND_STALL_MS`)
 stops the process group early. The `stalled` report names files and gates in
-flight, phase and load, and releases the lane. The sixty-minute process bound
-(`MC_GATE_SUITE_MINUTES`) remains a last bound and also stops stalled.
+flight, phase and load, and releases the lane. No clock stops a round: a merge,
+check or full run that still makes progress runs to its end, however long it
+takes (Martin, 2026-12-06: "När ett test körs för att vi ska bli klara och
+kunna få ut det i prod så ska det gå klart"). A slow test is reported, in the
+round's `slow_tests` and the too-slow file, for development to make faster; it
+is never what stops the work. A hang is the watchdog's.
 The merger's `REQUEUE_STOPS` is only `['stalled']`: it puts the round back in
 line after fifteen minutes, without a session, with `MAX_REQUEUES` unchanged.
 Exhausted requeues are answered as before. The session's `mc gate` retains its
@@ -737,14 +741,15 @@ over 1 s is the writing session's to rebuild before it publishes; the merge
 round still runs every file, so a slow test is red there only under the
 repository's own per-test limit.
 
-**A suite runs in its own environment, and for at most an hour.** The round
+**A suite runs in its own environment; outside a round, for at most an hour.** The round
 hands a suite the caller's environment without `NODE_TEST_CONTEXT`,
 `MC_WORK_ROOT` and `MC_HOME` (`suiteEnv` in `src/mc/repo-gate.js`): the last two
 are the runner's real `~/mc`, and `tests/_isolate-home.mjs` replaces them only
 when they are unset, so memoro-cli's runner tests once read the real programmes
-and one of them waited for a STOP it never wrote. A suite, a selected run, or a
-file measured alone that is still running after `MC_GATE_SUITE_MINUTES` (default
-60) is killed with its process group, and the round stops with `ran past N min
+and one of them waited for a STOP it never wrote. Outside a gate round (a
+round's runs have no clock; its no-progress watchdog is the bound), a suite, a
+selected run, or a file measured alone that is still running after
+`MC_GATE_SUITE_MINUTES` (default 60) is killed with its process group, and the round stops with `ran past N min
 and was stopped — a test that never ends` as `stalled` instead of holding the lane. Before
 2026-10-19 nothing bounded it, and memoro-cli #1009 held the light lane for
 hours with no line in the log.
