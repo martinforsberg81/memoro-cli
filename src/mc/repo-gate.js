@@ -354,7 +354,9 @@ export async function runGate({
   const runSuite = async (options) => {
     // `times` goes to an injected suite too: it is how a suite reports its
     // files' progress to the stall watchdog, and a test drives that through it.
-    const result = await (suite || ((one) => realSuite({ ...one, env, lanes, signal })))({ ...options, times: timesOf });
+    // No clock in a round: a suite that still makes progress runs to its end
+    // (Martin, 2026-12-06); the round's no-progress watchdog is the hang guard.
+    const result = await (suite || ((one) => realSuite({ ...one, env, lanes, signal })))({ timeoutMs: null, ...options, times: timesOf });
     measuredTests.push(...(result?.tests || []));
     progressed();
     return result;
@@ -367,7 +369,7 @@ export async function runGate({
       track: (file) => { progress.track(file); ownProgress.track(file); },
       complete: (file) => { progress.complete(file); ownProgress.complete(file); },
     };
-    const result = await (tests || realTests)({ env, lanes, classes: fileClasses, signal, ...options, times });
+    const result = await (tests || realTests)({ env, lanes, classes: fileClasses, signal, timeoutMs: null, ...options, times });
     progressed();
     measuredTests.push(...(result?.tests || []));
     if (tapTotals(result.tap).finished && !result.aborted && !result.timedOut && !result.error) pendingTestRuns.delete(request);
@@ -2783,6 +2785,8 @@ export function directGitDir({ home = mcHome(), platform = process.platform, tar
  * since npm, a shell and node's per-file runners sit between it and the test.
  */
 function stopAfter(child, ms, onStop) {
+  // No bound (`null`): the caller's own watchdog decides when a run has hung.
+  if (ms === null) return () => {};
   const timer = setTimeout(() => {
     onStop();
     try { process.kill(-child.pid, 'SIGKILL'); } catch { try { child.kill('SIGKILL'); } catch { /* gone */ } }
@@ -2851,8 +2855,8 @@ export async function realTests({ cwd, files, flags = [], plan = null, onBatch =
   const tests = [];
   const cut = [];
   for (const batch of batches) {
-    const left = timeoutMs - (Date.now() - started);
-    const ran = await runBatch({ cwd, files: batch.files, plan: resolved, flags: resolved.flags, onBatch: noteBatch, onLine, env, timeoutMs: Math.max(1000, left), lanes: batch.lanes, resource: batch.name, signal, times, progressMs });
+    const left = timeoutMs === null ? null : Math.max(1000, timeoutMs - (Date.now() - started));
+    const ran = await runBatch({ cwd, files: batch.files, plan: resolved, flags: resolved.flags, onBatch: noteBatch, onLine, env, timeoutMs: left, lanes: batch.lanes, resource: batch.name, signal, times, progressMs });
     tap += ran.tap;
     stderr += ran.stderr || '';
     tests.push(...(ran.tests || []));
