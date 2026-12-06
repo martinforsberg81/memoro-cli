@@ -117,9 +117,14 @@ the actual code and evidence. Diagnose the open finding and settle it within
 the goal. For a choice still open after reading the standards, use goal-bound
 `mc ask` once if it has not already been consulted for that choice. Record
 a concrete recovery before returning the goal to build or independent review.
-A further limit stop after that recovery goes to decision for the brief.
-The command refuses another automated resume after a second stop. Preserve
-the gate, the failed verdict and the independent review requirement.
+A further limit stop after that recovery comes back to decision, and you
+finish the repair yourself: in the goal's worktree, fix what the verdict
+found, run every criterion's check and record it met, `mc gate`, `mc publish`,
+then `mc goal ready` to hand it to independent review. The command refuses a
+move back to build at that stop, and refuses review until every criterion is
+met (Martin, 2026-12-06). Brief only what is Martin's
+([asking-martin](../tasks/asking-martin.md)). Preserve the gate, the failed
+verdict and the independent review requirement.
 
 ## Brief what is Martin's
 

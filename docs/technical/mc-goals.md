@@ -1404,8 +1404,9 @@ review-to-build moves since the latest draft, a further NOT OK verdict stays in
 internal status `Martin`. It archives the verdict, removes the rejected
 evidence and opens a stop for automatic decision. A decision can recover and
 return the goal to delivery once. If that recovery reaches the limit again,
-a subsequent decision must brief the unresolved stop. The goal verbs refuse
-its automatic resume until an interactive intervention. See
+the next decision builds the repair itself in the goal's worktree: the goal
+verbs refuse its move back to build, and its move on to review (`ready`,
+`stage review`) until every criterion is met (Martin, 2026-12-06). See
 [mc-martin.md](mc-martin.md#unattended-decision-pass).
 
 The archive number starts at one plus the count of review-to-build moves

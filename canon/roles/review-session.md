@@ -113,6 +113,14 @@ record when the goal goes back to build.
 that should stop it landing. Anything else is **not OK**. You decide; the
 runner reads neither your words nor your files.
 
+**The bound.** A bug stops landing when the build fails to do what its goal or
+part says, breaks what already runs, or breaks a `docs/technical/` contract.
+A fault you reach only by stacking failures or timings that neither the goal or
+part nor a standard names (a lost write *and* a concurrent event, say) does not
+make the verdict NOT OK. Write it, with its reproduction, into the round's
+proposal in its area and judge the rest. The order, not the review, decides
+which failures a part must survive (Martin, 2026-12-06).
+
 On a subsequent review, the prompt gives the prior heads and failed items.
 Judge those items again and the diff since those heads, including a free bug
 hunt on that diff. An earlier OK remains OK unless that diff touches what it
@@ -231,6 +239,8 @@ describe what the programme built.
 
 Write `REVIEW.md` as the `head: <repo> <sha>` line for each repository of the
 goal and one line: `part: OK`, or `part: NOT OK — <what the part says that the
-build does not do, and where>`. Then the stage, the proposal and the one log
+build does not do, and where>`. The bound above holds: a fault the part and
+its standards do not reach goes into the proposal, not into `part: NOT OK`.
+Then the stage, the proposal and the one log
 line, as above.
 @end

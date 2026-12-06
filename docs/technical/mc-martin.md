@@ -636,8 +636,9 @@ runner after three build sessions that committed nothing and met no criterion)
 is `mechanical`. A further failed review after two automatic repairs uses
 `no progress: review repair limit reached` and follows the same preparation
 and decision queue. Decision gets one recovery handoff. A repeat limit stop
-goes back to decision to document the unresolved result. Decision cannot
-resume delivery again at that stop until Martin acts. The goal's internal
+goes back to decision, which builds the repair itself and hands the goal to
+independent review once every criterion is met; it cannot send the goal back
+to build at that stop (Martin, 2026-12-06). The goal's internal
 status `Martin` holds delivery during automatic handling. The programme page
 and `mc goal list` show it as `decision` until its current item is
 `for-martin`.
