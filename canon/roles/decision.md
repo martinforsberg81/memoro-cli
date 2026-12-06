@@ -126,6 +126,8 @@ the gate, the failed verdict and the independent review requirement.
 Write `brief.md` beside the item, in Swedish. When you cannot settle a mechanical
 stop, record why it stopped, what you tried, what remains and what would unblock
 it. Run `mc martin item <id> brief --sort mechanical` and leave the goal held.
+The desk finishes such a goal itself (martin.md § Goals), so the brief names the
+remaining work for the desk to do, not a move back to build for the runner.
 
 **A change to a text he holds** (a text as [asking-martin](../tasks/asking-martin.md)
 names them). Exactly three `##` parts, in this order, each with content, and no
