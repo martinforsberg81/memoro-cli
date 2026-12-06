@@ -99,7 +99,7 @@ one of its parts. Work through the order in this sequence.
    page says. Keep the proposals apart from the order and put the chosen
    design in `designs/part-<n>/`.
    Use one picture per decision, up to ten per order; a redesign of how a
-   surface looks has one per state it changes, as that page says. For a change in behaviour
+   surface looks has one per state a builder could not predict, as that page says. For a change in behaviour
    on an existing surface, show that surface and state the change. Show a text
    surface as text.
 3. **Finish and review the order.** Check that each part has a settled user
