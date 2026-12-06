@@ -22,6 +22,8 @@ An order is built to its end without him (Martin, 2026-11-17). Between ready and
 
 No verification by Martin, on a Mac or on a device is written in an order (Martin, 2026-11-21): no Proved by line, no "after the order" check, no trial of his. Where the work needs such verification, it stands as information under the horizon the order serves, in its `basis.md`, and the order holds at most one sentence saying so.
 
+A redesign of how a surface looks (a new hero, paintings, layout, navigation) is not handed to headless build (Martin, 2026-12-06: "Vi kan inte lämna över denna typ av design till headless."). Its document is written and reviewed as above but stays `draft`; it is built interactively with Martin in a new desk session, opened from a start prompt in Swedish at `~/mc/martin/design-work/<programme>-start-prompt.md` that names the document, its pictures and what is still open. Behaviour-only changes and repairs are set ready as usual.
+
 An order is temporary: archived when its work has landed and not read again. What must last is written where it lasts before then: what runs in `docs/technical/`, aims and decisions on the area page, findings as proposals in their area ([proposals](proposals.md)).
 
 Keep the findings for the chosen technical solution in the programme's evidence or an area proposal the part names (Martin, 2026-11-18). The builder settles routine construction within that solution. Include the technical details the order depends on and keep the document short enough to read in full.
