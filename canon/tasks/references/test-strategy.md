@@ -46,7 +46,7 @@ a cost, not a gain.
 | Request or component integration | Real collaborating application code around the boundary being proved; replace unrelated remote dependencies with controlled responses. |
 | DOM, focus, layout or interaction | A real browser and observable user outcomes. Source strings and simulated DOMs do not prove rendering or interaction. Keep full journeys few and selected. |
 | External-service handling | Controlled success, failure and retry responses for our decisions; separately scoped live probes when the provider's real behaviour is the question. No credentials or live network in the ordinary fast lane. |
-| AI output quality | Separate evaluations with explicit criteria and representative cases. Exact generated wording is not a stable oracle. Deterministic parsing and tool/permission rules can have ordinary tests. |
+| AI output quality | Separate evaluations with explicit criteria and representative cases. Exact generated wording is not a stable oracle. Deterministic parsing and tool/permission rules can have ordinary tests. An evaluation of how the app instructs models runs on the cheapest model that serves the instruction, never on a dearer model alongside it: what the cheapest model holds, the dearer ones hold too (Martin, 2026-12-06: "Vi kör enbart billigaste modellen. Om den klarar det går dyrare modeller också bra."). A specific model is evaluated only when that model's own behaviour is the question. |
 | Architecture restrictions | Narrow source analysis only for an explicit invariant, such as a forbidden dependency. Explain why behavioural checks cannot establish it. |
 
 The level is determined by what can expose the fault, not by the available
