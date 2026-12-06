@@ -24,6 +24,7 @@ import { manifest } from '../_helpers/language-manifest.js';
 
 const SHA = '1a2b3c4d5e6f70819293a4b5c6d7e8f900112233';
 const TOKEN = 'cfT0kenSecretValue123';
+const ADMIN = 'bound-admin-token-example';
 
 function sink() {
   const chunks = [];
@@ -147,6 +148,7 @@ describe('mc language key set', () => {
 describe('mc language status <lang>', () => {
   it('runs the four reads in the deploy worktree without CLOUDFLARE_*, prints the block and writes the cache', async () => {
     env.CLOUDFLARE_API_TOKEN = TOKEN;
+    env.ADMIN_TOKEN = ADMIN;
     const spawnCalls = [];
     const stdout = sink();
     const code = await run(['status', 'sv'], statusDeps({ stdout, stderr: sink(), spawnRead: fakeSpawn({ calls: spawnCalls }) }));
@@ -157,6 +159,7 @@ describe('mc language status <lang>', () => {
       assert.equal(call.cwd, worktree);
       assert.ok(call.args.includes('--json'));
       assert.deepEqual(Object.keys(call.env).filter((name) => name.startsWith('CLOUDFLARE_')), []);
+      assert.equal(call.env.ADMIN_TOKEN, undefined);
     }
     const out = stdout.text();
     assert.match(out, /CLOUDFLARE_API_TOKEN set here — not passed to the reads/u);
@@ -385,13 +388,18 @@ describe('mc language run', () => {
     env.CLOUDFLARE_API_TOKEN = PARENT_TOKEN;
     env.CLOUDFLARE_ACCOUNT_ID = 'parentAccount';
     env.CLOUDFLARE_EMAIL = 'me@example.com';
+    env.ADMIN_TOKEN = ADMIN;
+    const cutover = structuredClone(CUTOVER);
+    cutover.acts.find(act => act.id === 'purge-forms').expect.execute.push({ path: 'echo', advisory: 'not a secret' });
+    installCutover(cutover);
     const memoro = fakeMemoro({
       answer: {
         // A script that echoes the token it was given, to stderr and in its report.
         'purge.mjs --execute': (world, call) => {
           call.onStderr(`deleting with ${call.env.CLOUDFLARE_API_TOKEN}\n`);
+          call.onStderr(`admin call with ${call.env.ADMIN_TOKEN}\n`);
           world.remaining = 0;
-          return { remaining: 0, token: call.env.CLOUDFLARE_API_TOKEN };
+          return { remaining: 0, echo: call.env.ADMIN_TOKEN };
         },
       },
     });
@@ -406,23 +414,31 @@ describe('mc language run', () => {
       const credentialed = ['purge.mjs', 'sync.mjs'].includes(call.argv[1].split('/').at(-1));
       assert.equal(call.env.CLOUDFLARE_API_TOKEN, credentialed ? TOKEN : undefined);
       assert.equal(call.env.CLOUDFLARE_ACCOUNT_ID, credentialed ? ACCOUNT : undefined);
+      assert.equal(call.env.ADMIN_TOKEN, credentialed ? ADMIN : undefined);
       assert.equal(call.env.CLOUDFLARE_EMAIL, undefined, 'the parent\'s CLOUDFLARE_* are stripped');
       assert.ok(!Object.values(call.env).includes(PARENT_TOKEN));
     }
-    assert.ok(!stdout.text().includes(TOKEN));
-    assert.ok(!stderr.text().includes(TOKEN));
+    for (const secret of [TOKEN, ADMIN]) {
+      assert.ok(!stdout.text().includes(secret));
+      assert.ok(!stderr.text().includes(secret));
+      assert.ok(!memoro.calls.some(call => call.argv.some(arg => arg.includes(secret))));
+    }
     assert.match(stderr.text(), /deleting with <redacted>/u);
     const logs = readdirSync(languageDir(env)).filter((file) => file.endsWith('.log'));
     assert.equal(logs.length, 1);
     const log = readFileSync(join(languageDir(env), logs[0]), 'utf8');
     assert.match(log, /deleting with <redacted>/u);
     assert.ok(!log.includes(TOKEN));
+    assert.match(log, /admin call with <redacted>/u);
+    assert.ok(!log.includes(ADMIN));
     const runFile = readdirSync(join(languageDir(env), 'runs'))[0];
     assert.ok(!readFileSync(join(languageDir(env), 'runs', runFile), 'utf8').includes(TOKEN), 'nor does the record');
+    assert.equal(readRuns(env)[0].acts.find(act => act.id === 'purge-forms' && act.phase === 'execute').observed.echo, '<redacted>');
     if (existsSync(logPath())) assert.ok(!readFileSync(logPath(), 'utf8').includes(TOKEN), 'mc.log never carries it');
   });
 
   it('with no key kept, a writing act runs on wrangler\'s login: the marker, never a token', async () => {
+    writeFileSync(join(worktree, '.dev.vars'), `ADMIN_TOKEN="${ADMIN}"\n`);
     const memoro = fakeMemoro();
     const stdout = sink();
     const { ask } = answers('y', 'y', 'y', 'y', 'y');
@@ -434,6 +450,7 @@ describe('mc language run', () => {
     for (const call of memoro.calls) {
       assert.equal(call.env.CLOUDFLARE_API_TOKEN, undefined);
       assert.equal(call.env.CLOUDFLARE_ACCOUNT_ID, undefined);
+      assert.equal(call.env.ADMIN_TOKEN, call.env.MEMORO_D1_WRITE_AUTH ? ADMIN : undefined);
     }
     assert.ok(memoro.calls.some((call) => call.env.MEMORO_D1_WRITE_AUTH === undefined), 'an act that names no credential gets no marker');
   });
@@ -839,6 +856,7 @@ describe('mc language promote', () => {
   it('the key goes into the execute child only, never an argument, never printed or logged', async () => {
     env.CLOUDFLARE_API_TOKEN = PARENT_TOKEN;
     env.CLOUDFLARE_ZONE = 'zone';
+    env.ADMIN_TOKEN = ADMIN;
     const memoro = fakePromote({
       world: WAITING,
       execute: (call) => {
@@ -852,7 +870,9 @@ describe('mc language promote', () => {
     assert.equal(code, 0, stderr.text());
     const [checkCall, writeCall] = memoro.calls;
     assert.equal(checkCall.env.CLOUDFLARE_API_TOKEN, undefined, 'the check reads on wrangler\'s login');
+    assert.equal(checkCall.env.ADMIN_TOKEN, undefined, 'check_without_key omits both credentials');
     assert.equal(writeCall.env.CLOUDFLARE_API_TOKEN, TOKEN);
+    assert.equal(writeCall.env.ADMIN_TOKEN, ADMIN);
     assert.equal(writeCall.env.CLOUDFLARE_ACCOUNT_ID, ACCOUNT);
     for (const call of memoro.calls) {
       assert.ok(!call.argv.some((arg) => arg.includes(TOKEN)));

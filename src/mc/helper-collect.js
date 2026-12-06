@@ -53,6 +53,7 @@ import { execFile } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
+import { NO_TOKEN, readAdminToken } from './admin-token.js';
 import { attemptInFlight, checkWords } from './deploy-check.js';
 import { lastDeploy } from './deploys.js';
 import { runAsync as runGitAsync } from './git.js';
@@ -76,10 +77,6 @@ export const DEFAULT_THRESHOLD = 20;
  * GitHub deploy webhook it read were removed (2026-10-03); the digest kept it.
  */
 export const DEPLOY_STALE_HOURS = 36;
-
-/** The name of the secret the admin surface wants. */
-const TOKEN_KEY = 'ADMIN_TOKEN';
-const TOKEN_FILE = '.dev.vars';
 
 /**
  * The checkout the admin scripts and the local secrets file live in: memoro's
@@ -192,23 +189,7 @@ export function baseUrl(env = process.env) {
   return env.MEMORO_BASE_URL || 'https://meetmemoro.app';
 }
 
-/**
- * The admin token, from the same places `sync-todo.mjs` looks: the
- * environment first, then the local secrets file in the memoro checkout. It
- * is never rendered, logged or returned — only handed to `fetch` as a bearer.
- */
-export function readAdminToken(root, env = process.env) {
-  if (env[TOKEN_KEY]) return env[TOKEN_KEY];
-  try {
-    const line = new RegExp(`^${TOKEN_KEY}\\s*=\\s*(.+)$`, 'mu');
-    const match = readFileSync(join(root, TOKEN_FILE), 'utf8').match(line);
-    if (match) return match[1].trim().replace(/^"|"$/gu, '');
-  } catch { /* no checkout, no file, no token */ }
-  return null;
-}
-
-/** What to say when there is no token, without naming a value. */
-export const NO_TOKEN = `no ${TOKEN_KEY} in the environment or in the memoro checkout`;
+export { NO_TOKEN, readAdminToken };
 
 /* -------------------------------------------------------------------- state */
 

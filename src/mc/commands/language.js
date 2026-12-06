@@ -41,10 +41,10 @@
  * `resume` exit 2 before reading anything, as `mc deploy` does. An `exact`
  * expectation that does not hold stops the run before the next write, with
  * the act's `if_not`; `advisory` ones are printed and never enforced. The key
- * goes into the environment of a child whose act names `cloudflare-d1-edit`,
- * and nowhere else. Every run is a record (`language-runs.js`), and a run and
- * a deploy never write at the same time: each reads the other's record under
- * the register's lock before it writes its own.
+ * and the admin token go into the environment of a child whose act names
+ * `cloudflare-d1-edit`, and nowhere else. Every run is a record
+ * (`language-runs.js`), and a run and a deploy never write at the same time:
+ * each reads the other's record under the register's lock before writing its own.
  *
  * Exit codes: 0 for a reading with every read answered, the cache shown, a
  * key kept or a run whose every act held; 1 for a reading with a failed read,
@@ -59,6 +59,7 @@ import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 
 import { getSecret as realGetSecret, setSecret as realSetSecret } from '../../lib/keychain.js';
+import { ADMIN_TOKEN_ENV, readAdminToken } from '../admin-token.js';
 import { writeJsonAtomic } from '../atomic-write.js';
 import { defaultRepos } from '../brief-collect.js';
 import { runningDeploy } from '../deploys.js';
@@ -427,6 +428,7 @@ async function statusReads({ lang, worktree, git, stdout, stderr, env, deps }) {
   }
 
   const { env: childEnv, removed } = withoutCloudflare(env);
+  delete childEnv[ADMIN_TOKEN_ENV];
   if (removed.length) stdout.write(`mc: ${removed.join(', ')} set here — not passed to the reads, which use wrangler's login\n`);
   const spawnRead = deps.spawnRead || spawnReadDefault;
   const reads = {};
@@ -738,7 +740,8 @@ async function resumeVerb(argv, io) {
 async function conduct({
   name, manifest: built = null, dryRun = false, prior = null, fromHead = false, word = null,
 }, { stdout, stderr, env, deps }) {
-  const path = (deps.repos || defaultRepos(env)).find((repo) => repo.name === REPO)?.path;
+  const repo = (deps.repos || defaultRepos(env)).find((repo) => repo.name === REPO);
+  const path = repo?.path;
   if (!path) {
     stderr.write(`mc: no checkout of ${REPO} on this machine — the acts run in its main\n`);
     return 1;
@@ -754,6 +757,7 @@ async function conduct({
   try {
     return await conductHeld({
       name, built, dryRun, prior, fromHead, word, worktree: prepared.worktree, git, alive,
+      tokenRoot: repo.checkout || prepared.worktree,
     }, { stdout, stderr, env, deps });
   } finally {
     prepared.release();
@@ -762,7 +766,7 @@ async function conduct({
 
 /** `conduct` from the prepared worktree on — the part the holder is held for. */
 async function conductHeld({
-  name, built, dryRun, prior, fromHead, word, worktree, git, alive,
+  name, built, dryRun, prior, fromHead, word, worktree, git, alive, tokenRoot,
 }, { stdout, stderr, env, deps }) {
   if (!(deps.exists || existsSync)(join(worktree, 'node_modules', '.bin', 'wrangler'))) {
     stderr.write(`mc: no wrangler in ${worktree} — run npm ci there; nothing was read\n`);
@@ -828,6 +832,7 @@ async function conductHeld({
   // The environment every child gets: mc's own, without the runtime secrets
   // and without any CLOUDFLARE_* — the key is added to one child at a time.
   const { env: bare, removed } = withoutCloudflare(scrubRuntimeSecretsFromEnv(env));
+  delete bare[ADMIN_TOKEN_ENV];
   if (removed.length || Object.keys(env).some((key) => key.startsWith('CLOUDFLARE_'))) {
     stdout.write('mc: CLOUDFLARE_* set in this shell are ignored — the key comes from the keychain or wrangler\'s login\n');
   }
@@ -843,9 +848,10 @@ async function conductHeld({
   if (needed.length) {
     const getSecret = deps.getSecret || realGetSecret;
     const [token, account] = [await getSecret(TOKEN_SECRET), await getSecret(ACCOUNT_SECRET)];
+    ctx.adminToken = readAdminToken(tokenRoot, env);
+    ctx.scrub = scrubber([token, ctx.adminToken]);
     if (token && account) {
       ctx.key = { token, account };
-      ctx.scrub = scrubber([token]);
     } else {
       // No key kept: the writes run on wrangler's login, the authority
       // `mc deploy` already uses on this machine (Martin, 2026-11-22). memoro's
@@ -990,6 +996,7 @@ async function child(ctx, act, argv) {
   const env = { ...ctx.bare };
   delete env[LOGIN_VARIABLE];
   if (ctx.key && act.credentials.includes(CREDENTIAL) && !(act.check_without_key && argv === act.check)) {
+    if (ctx.adminToken) env[ADMIN_TOKEN_ENV] = ctx.adminToken;
     if (ctx.key.login) {
       env[LOGIN_VARIABLE] = LOGIN_VALUE;
     } else {
@@ -1004,7 +1011,8 @@ async function child(ctx, act, argv) {
     try { appendFileSync(ctx.logFile, clean); } catch { /* the log is a copy */ }
   };
   const result = await ctx.spawnAct({ argv, cwd: ctx.worktree, env, onStderr });
-  return { ...result, json: parseLastJson(result.stdout) };
+  const stdout = ctx.scrub(result.stdout ?? '');
+  return { ...result, stdout, json: parseLastJson(stdout) };
 }
 
 /**
