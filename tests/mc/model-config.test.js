@@ -64,7 +64,7 @@ test('a catalog whose review is one object reads as a list of it, and is written
 test('mc model add and remove review change the list as they do build; set review replaces it whole', async () => {
   const c = catalogAt(null);
   try {
-    assert.equal((await c.verb('remove', 'review', 'agy:gemini-4-argon-high')).code, 0);
+    assert.equal((await c.verb('remove', 'review', 'agy:gemini-4-hydrogen-high')).code, 0);
     assert.equal((await c.verb('remove', 'review', 'codex:gpt-6.2-sol')).code, 0);
     const added = await c.verb('add', 'review', 'codex:gpt-6.2-sol:high');
     assert.equal(added.code, 0, added.err);
@@ -244,10 +244,10 @@ test('decision defaults read without rewriting old catalogs and mc model lists a
   } finally { c.done(); }
 });
 
-test('the default review list starts with agy:gemini-4-argon-high:high', () => {
+test('the default review list starts with agy:gemini-4-hydrogen-high:high', () => {
   const c = catalogAt(null);
   try {
-    assert.deepEqual(readModels(c.env).review.map(({ tool, model, effort }) => `${tool}:${model}:${effort}`), ['agy:gemini-4-argon-high:high', 'claude:opus:medium', 'codex:gpt-6.2-sol:medium']);
+    assert.deepEqual(readModels(c.env).review.map(({ tool, model, effort }) => `${tool}:${model}:${effort}`), ['agy:gemini-4-hydrogen-high:high', 'claude:opus:medium', 'codex:gpt-6.2-sol:medium']);
   } finally { c.done(); }
 });
 
