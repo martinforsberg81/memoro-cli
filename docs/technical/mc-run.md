@@ -892,7 +892,7 @@ written whole or not at all:
   well, never `build`.
 
 With no file, the defaults are: `build`, `codex:gpt-6.2-sol:high` then
-`claude:opus:high`; review, `agy:gemini-4-argon-high:high`, then
+`claude:opus:high`; review, `agy:gemini-4-hydrogen-high:high`, then
 `claude:opus:medium`, then `codex:gpt-6.2-sol:medium`; finish, `claude:opus:high` then
 `codex:gpt-6.2-sol:high`; mend, `codex:gpt-6.2-sol:high` then
 `claude:opus:medium`; manager, `claude:opus:medium` then

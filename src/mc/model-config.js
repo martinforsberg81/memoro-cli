@@ -79,7 +79,7 @@ const candidate = (tool, model, effort) => Object.freeze({ tool, model, effort }
 /** What an absent catalog reads as, and what a file lacking one of the defaulted lists reads for it. */
 export const DEFAULT_CATALOG = Object.freeze({
   build: Object.freeze([candidate('codex', 'gpt-6.2-sol', 'high'), candidate('claude', 'opus', 'high')]),
-  review: Object.freeze([candidate('agy', 'gemini-4-argon-high', 'high'), candidate('claude', 'opus', 'medium'), candidate('codex', 'gpt-6.2-sol', 'medium')]),
+  review: Object.freeze([candidate('agy', 'gemini-4-hydrogen-high', 'high'), candidate('claude', 'opus', 'medium'), candidate('codex', 'gpt-6.2-sol', 'medium')]),
   finish: Object.freeze([candidate('claude', 'opus', 'high'), candidate('codex', 'gpt-6.2-sol', 'high')]),
   mend: Object.freeze([candidate('codex', 'gpt-6.2-sol', 'high'), candidate('claude', 'opus', 'medium')]),
   manager: Object.freeze([candidate('claude', 'opus', 'medium'), candidate('codex', 'gpt-6.2-sol', 'medium')]),
