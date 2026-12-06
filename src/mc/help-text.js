@@ -96,6 +96,8 @@ ${commandReference('dev')}
 
 ${commandReference('shot')}
 
+${commandReference('me')}
+
 ${commandReference('image')}
 
 ${commandReference('deploy')}
