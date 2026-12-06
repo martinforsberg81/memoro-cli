@@ -7,8 +7,9 @@ description: What reaches Martin and what a session decides itself, how a call i
 ## The rule
 
 Three things reach Martin, at the desk (`mc martin`) and nowhere else, and none of them as a question to answer in a conversation. Everything else a session decides itself. A delivery stop enters automatic
-decision first. An unresolved stop reaches Martin after that recovery has
-been tried, with the evidence and what would unblock it.
+decision first, and decision or the desk finishes the work itself; a stop
+reaches Martin only when one of the three things below remains
+(Martin, 2026-12-06).
 
 1. A horizon that is reached, with what is now true for the user.
 2. A proposed change to a text he holds, in one form: what it says, what is proposed, what was found. He holds the page for memoro me (`docs/technical/memoro-me.md` in the repository memoro), an area's aim and design decisions, a horizon's wording, a programme page's Aim (`~/mc/programs/<programme>/README.md`, section Aim) until that aim has moved to an area, and any decision recorded with his name and a date until an area page holds it or a later decision of his supersedes it. A change to the test strategy, or an exception to it, is one. Of these only the page for memoro me, the Aim and his dated decisions exist today; give no path for a text not yet written and hold no decision back for it. A line is not his text by its form: a dated line that a later dated decision of his and the running code contradict is a stale description that the manager or the desk corrects; a gate a programme page lists under "Martin's" (a map's acceptance, a reading sample, an artefact's acceptance, a readiness review) is decided against the written contract; and a requirement in a horizon or programme text that states no reason binds nothing until its reason is found, and is then reworded or dropped. None of them reaches him.

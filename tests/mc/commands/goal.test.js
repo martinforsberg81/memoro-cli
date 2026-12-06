@@ -1616,19 +1616,30 @@ test('a failed review exhausts automatic repairs, preserves the verdict and wait
   assert.equal(stateOf(firstDecision), 'build · ready');
 });
 
-test('a second review repair stop requires a brief after the decision recovery', async () => {
+test('after a second review repair stop the decision builds the repair itself and hands it to review only with every criterion met', async () => {
   const stop = '## 2026-11-06T12:00Z · claude · review · Martin · by review\n\nComment: no progress: review repair limit reached after 2 automatic repairs. Failed: bugs. See REVIEW.md.\n';
   const log = withLog(rejectedLog(2))[`${DIR}/LOG.md`] + '\n' + stop
     + '\n## 2026-11-06T13:00Z · claude · build · ready · by decision\n\nDone: recovery handoff\n'
     + '\n## 2026-11-06T14:00Z · claude · review · ready · by build\n\nDone: repaired\n'
     + '\n' + stop.replace('T12:', 'T15:');
-  const files = reviewFiles(verdictText({ notOk: { 'criterion 1': 'still red' } }), { log, goal: { status: 'Martin' } });
-  for (const args of [['stage', 'mc/plain', 'build'], ['ready', 'mc/plain']]) {
+  const verdict = verdictText({ notOk: { 'criterion 1': 'still red' } });
+  const unmetFiles = reviewFiles(verdict, { log, goal: { status: 'Martin', success_criteria: [{ criterion: 'it works', check: 'a test', met: false }] } });
+  const metFiles = reviewFiles(verdict, { log, goal: { status: 'Martin' } });
+  for (const [files, args, said] of [
+    [unmetFiles, ['stage', 'mc/plain', 'build'], /further automated repair is refused/u],
+    [metFiles, ['stage', 'mc/plain', 'build'], /further automated repair is refused/u],
+    [unmetFiles, ['ready', 'mc/plain'], /criterion 1 is not met/u],
+  ]) {
     const f = fixture({ files, env: { MC_ROLE: 'decision', MC_HEADLESS: '1' } });
     assert.equal(await run(args, f.deps), 2, f.err());
-    assert.match(f.err(), /brief --sort mechanical/u);
+    assert.match(f.err(), said);
+    assert.match(f.err(), /Build the repair yourself/u);
     assert.equal(stateOf(f), 'review · Martin');
   }
+  const handed = fixture({ files: metFiles, env: { MC_ROLE: 'decision', MC_HEADLESS: '1' } });
+  assert.equal(await run(['ready', 'mc/plain'], handed.deps), 0, handed.err());
+  assert.equal(stateOf(handed), 'review · ready');
+  const files = unmetFiles;
   const person = fixture({ files, env: { MC_ROLE: 'martin' } });
   assert.equal(await run(['stage', 'mc/plain', 'build'], person.deps), 0, person.err());
   assert.equal(stateOf(person), 'build · ready');

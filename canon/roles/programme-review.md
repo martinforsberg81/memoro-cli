@@ -40,9 +40,13 @@ Answer these questions, in order, with the evidence you read:
    Distinguish an ineffective check from an input that cannot exercise its case.
    Name missing evidence and what must be corrected before build; do not treat
    missing evidence as a pass.
-7. Does the document contradict itself or what runs, and is there a moment
+7. Does a part that sends, delivers, retries or queues something leave open
+   what holds when that fails (at most once, at least once with a receiver
+   that ignores a repeat, exactly once) or which failures it must survive?
+   Name the part.
+8. Does the document contradict itself or what runs, and is there a moment
    in its Order where the system is worse than before?
-8. Does any part, rather than the documentation goal, take on writing a page
+9. Does any part, rather than the documentation goal, take on writing a page
    in `docs/technical/`? Name the part and the page; the narrowest fix moves
    the page to Order, as input to the documentation goal the cut adds.
 

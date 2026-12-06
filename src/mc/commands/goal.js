@@ -475,9 +475,14 @@ function logEntry(args, fields, ctx) {
   if (env.MC_ROLE === 'decision' && goal.stage === 'review' && goal.status === 'Martin'
       && (fields.stage !== null || fields.status === 'ready')) {
     const log = parseLog(read(join(target.dir, LOG_FILE)) ?? '');
+    // After the recovery reached the limit again, no further automated repair: the decision builds the repair itself
+    // in the goal's worktree and hands it to independent review once every criterion is met (Martin, 2026-12-06).
     if (reviewRecoveryExhausted(log)) {
-      stderr.write('mc: the decision recovery already returned to the review repair limit. Record what remains with mc martin item <id> brief --sort mechanical.\n');
-      return 2;
+      const unmet = fields.stage === 'build' ? 'a further automated repair is refused' : unmetGoalWords(goal, target.name);
+      if (unmet) {
+        stderr.write(`mc: the decision recovery already returned to the review repair limit; ${unmet}. Build the repair yourself in the goal's worktree, meet every criterion, publish, then hand it to review.\n`);
+        return 2;
+      }
     }
   }
   // A review's move out of review follows its verdict (REVIEW.md): complete for the heads judged and the tripped areas, no NOT OK to merge, one to build.
