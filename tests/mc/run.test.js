@@ -5371,6 +5371,26 @@ test('decision reconsideration can use another enabled reserve, and an explicitl
   assert.equal(f.log.some(line => line.includes('decision session exited')), false);
 });
 
+test('under auto priority, build and main-red mend pass over an API-off provider for an enabled Claude API reserve', async () => {
+  const build = reserveFixture(goalFixture({ resume: {} }), { build: [CODEX_RESERVE, CLAUDE_RESERVE] });
+  build.deps.billing.readApi = () => ({ codex: false, claude: 'first' });
+  build.answer = okSession();
+  const buildRun = await createRunner({ deps: build.deps }).pass({ repo: 'memoro' });
+  assert.equal(buildRun.ran, 1);
+  assert.equal(build.calls.sessions.length, 1);
+  assert.equal(build.calls.sessions[0].env.MC_TOOL, 'claude');
+  assert.match(build.calls.sessions[0].args[0], /billing-gateway-session\.js$/u);
+
+  const main = reserveFixture(mainRedFixture(), { mend: [CODEX_RESERVE, CLAUDE_RESERVE] });
+  main.deps.billing.readApi = () => ({ codex: false, claude: 'first' });
+  main.answer = okSession();
+  const mendRun = await createRunner({ deps: main.deps }).pass({ repo: 'memoro' });
+  assert.equal(mendRun.ran, 1);
+  assert.equal(main.calls.sessions.length, 1);
+  assert.equal(main.calls.sessions[0].env.MC_TOOL, 'claude');
+  assert.match(main.calls.sessions[0].args[0], /billing-gateway-session\.js$/u);
+});
+
 // Retired with the planning session (2026-11-21): 'a reserve refusal during a switch race spends no planning attempt'
 // protected that an API reserve refused at the planning session's launch counted no failure against the programme.
 // No session cuts an order now, so no launch can be refused.
@@ -5602,7 +5622,7 @@ test('a goal review with no candidate on plan goes to the API reserve, and waits
   f.deps.capacity.write(capacityWith({ claude: 0.1, codex: 1, refuse: { claude: '2026-08-29T13:00:00Z' } }));
   assert.equal((await createRunner({ deps: f.deps }).pass({ repo: 'memoro' })).ran, 0);
   assert.equal(f.calls.sessions.length, 0);
-  assert.ok(f.log.some((line) => /goal:prog\/judged: its review waits — .*; API reserve; codex API off/u.test(line)));
+  assert.ok(f.log.some((line) => /goal:prog\/judged: its review waits — .*codex API off.*claude API off/u.test(line)));
 });
 
 test('a review decides: merge is the merger\'s — the runner queues nothing and reads nothing, and starts no session after it', async () => {

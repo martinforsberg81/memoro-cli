@@ -5,6 +5,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { requireCapability, resolveLaunch } from '../adapters/index.js';
+import { readBillingApi } from './billing.js';
 import { billingRouteNow, gatewayLaunch } from './billing-route.js';
 import { registerForeground } from './foreground.js';
 import { runnerDir } from './paths.js';
@@ -41,7 +42,11 @@ export async function runManagerTurn({ prompt, tool = null, model = null, minute
     const managerList = catalog.manager || DEFAULT_CATALOG.manager;
     if (tool) routeCandidate = managerList.find((candidate) => candidate.tool === tool) || null;
     else {
-      const chosen = chooseCandidate({ cls: 'manager', catalog: { manager: managerList }, capacity: (deps.capacity || (() => readCapacity({ root: runnerDir(env) })))(), now, priority });
+      const chosen = chooseCandidate({
+        cls: 'manager', catalog: { manager: managerList },
+        capacity: (deps.capacity || (() => readCapacity({ root: runnerDir(env) })))(),
+        now, priority, api: (deps.billingApi || (() => readBillingApi({ root: runnerDir(env) })))(),
+      });
       if (!chosen.ok) return { ok: false, reason: chosen.reason, providerPriority: priority };
       routeCandidate = chosen.candidate;
       routeWhy = chosen.why;

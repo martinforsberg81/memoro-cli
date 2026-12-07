@@ -979,8 +979,9 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
   const apiOff = provider => deps.billing?.readApi?.()?.[provider] === false;
   function waitForReserve(tool) {
     const provider = declared(tool, 'BILLING_PROVIDER');
+    if (apiOff(provider)) return { reason: disabledReserve(provider), retry_at: null };
     const until = reserveHolds.get(provider);
-    if (!until || until <= deps.now().getTime() || apiOff(provider)) return null;
+    if (!until || until <= deps.now().getTime()) return null;
     const retry_at = new Date(until).toISOString();
     return { reason: heldReserve(provider, retry_at), retry_at };
   }

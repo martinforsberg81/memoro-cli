@@ -637,7 +637,9 @@ nothing to `runner.log`. `--refresh` goes only with `--billing` alone:
 The API reserve is switched per provider:
 `mc run --billing <claude|codex> <on|off>`. Off, a spent plan stays the plan —
 the session meets the plan's own refusal and the runner waits it out — and a
-catalog-routed goal routed to the reserve waits instead of starting. The wrapper reads
+catalog-routed goal passes over that provider's reserve for the next enabled
+reserve in its configured list, waiting when no candidate has an eligible
+subscription or enabled reserve. The wrapper reads
 the switch again before it opens the key, so a launch decided before the switch
 was turned off never reaches the API. A running session keeps its billing.
 Absent, both are on.
@@ -662,10 +664,13 @@ stream rules. A refusal spends no work retry or scheduled turn. The runner
 releases the claim, restores any queue request or cadence marker still
 owned by this launch, and records the reason without model usage.
 
-An unavailable enabled reserve is held for that provider for 60 seconds.
-The chooser considers eligible subscriptions first, including the held
-provider's plan, then the remaining reserves in its configured list. If the
-selected reserve is explicitly disabled, work waits. Both the final billing
+An unavailable enabled reserve is held for that provider for 60 seconds, and an
+explicitly disabled reserve (`mc run --billing <provider> off`) is passed over
+for the next enabled reserve in the configured list. The chooser considers
+eligible subscriptions first, including a held or API-off provider's plan, then
+the enabled, unheld reserves in its configured list. When no candidate in the
+list has an eligible subscription or enabled reserve, work waits and names each
+candidate's reason. Both the final billing
 choice and dispatch check the hold, including a plan pick now billed on the
 reserve. The wrapper still checks the switch before opening the grant.
 
