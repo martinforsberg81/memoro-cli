@@ -55,7 +55,15 @@ On main now:
 - A review that finds a goal not OK returns it to build for a repair build, up
   to two automatic repairs for the current brief; a further failed verdict
   holds delivery for an automatic desk decision ([goal stages](../mc-goals.md)).
+  If that decision's recovery reaches the limit again, the next decision
+  builds the repair itself in the goal's worktree; the goal verbs refuse its
+  move back to build, and its move to review until every criterion is met
+  ([unattended decision pass](../mc-martin.md#unattended-decision-pass)).
 - The [runner](../mc-run.md#the-session) distinguishes a provider refusal from a review verdict. A review cut short without a new verdict can run again without counting as a death, and any other session cut short by its provider before it produced anything spends no attempt, failure or stop count.
+- A merge, check or full run that still makes progress
+  [runs to its end](../mc-merge.md#the-round-runs-to-its-verdict): no clock
+  stops a round, only its no-progress watchdog (default fifteen minutes). A slow test is
+  reported for development, not a reason to stop.
 - [Gate receipts](../mc-gate-evidence.md#resuming-on-unchanged-content) can carry eligible passes forward after an interruption on unchanged inputs. A run with a caller-supplied code loader is [diagnostic](../mc-gate-evidence.md#diagnostic-runs-with-caller-supplied-loaders): it neither reuses passes nor supplies landing evidence.
 - The runner's archive turn and `mc programs archive <programme>` share one
   writer, which records the retained trees in a versioned receipt before the
