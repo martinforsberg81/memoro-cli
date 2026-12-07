@@ -233,28 +233,32 @@ mc: from /Users/martinforsberg/memoro — main, 1 behind origin/main, fast-forwa
 ### Cut and record
 
 With no open release, a green pick after live ships without a branch. With no
-green pick, an unmeasured tip is measured first and a full run already in
-flight is allowed to finish. Only a red or stalled full run of the tip can
-cut a release, and only if live is known, the tip moves production forward
-and the take-back floor permits it. A stopped run that measured nothing
-does not qualify. A typed `--accept-red` does not cut a new branch.
+green pick, a tip whose full run is red, stalled or not measured yet cuts a
+release immediately, provided live is known, the tip moves production forward
+and the take-back floor permits it. (When a tip has an older red verdict and a
+newer full run of that same commit is already in flight, `mc deploy` waits for
+that run's verdict on the same commit before deciding whether to ship or cut.)
+A stopped run that measured nothing (`unmeasured`) does not qualify. A typed
+`--accept-red` does not cut a new branch.
 
 The verb reads main on origin, then pushes `release/<short sha of the
 tip>` at that exact commit. It does not overwrite a branch at another commit.
-The full run takes long and main keeps landing meanwhile: a main that moved
-on while the tip was measured still cuts at the measured commit, as long as
-origin's main contains it. Under admission the commits after it are read too,
-and a green one among them ships instead of a cut; otherwise they wait for the
-release to go back to main, and the cut says so in one line before the cut
-line, *"main moved to `<y>` while `<x>` was measured; the newer commits wait
-for the release to go back to main"*, and names the cut by its sha
-(*"cut release/`<x>` at `<x>`"*). Only a main that no longer contains the
-measured commit refuses the cut. (Until 2026-11-24 any move of main between
-the measurement and the cut refused it, *"main moved to `<y>`; mc deploy reads
-the new tip"*, so a busy main never got a release; Martin, 2026-11-24.)
-The tip's recorded verdict is the first release measurement; the cut does not
-run that sha again. The take-back reading is made from live to the cut and
-printed as for main; the release keeps that reading through the repairs.
+When the tip already has a recorded red or stalled verdict, the release starts
+in `red` and queues its repairs at once without measuring that sha again. When
+the tip has not been measured yet, the release starts in `measuring` and wakes
+the runner so the runner measures, repairs if needed, and ships that exact
+commit on its own — even if the terminal closes or main keeps moving. If the
+first measurement is green, the release ships and closes without a merge-back
+PR because the shipped commit is already an ancestor of `origin/main`. Under
+admission the commits after the cut are read too, and a green one among them
+ships instead of a cut; otherwise they wait for the release to go back to main,
+and when main moved while the commit was being waited on, the cut says so in
+one line before the cut line, *"main moved to `<y>` while `<x>` was measured;
+the newer commits wait for the release to go back to main"*, and names the cut
+by its sha (*"cut release/`<x>` at `<x>`"*). Only a main that no longer
+contains the measured commit refuses the cut. The take-back reading is made
+from live to the cut and printed as for main; the release keeps that reading
+through the repairs.
 
 ```
 mc: main's tip 1a2b3c4 is RED (3), and nothing after live 9f8e7d6 is green
@@ -665,7 +669,8 @@ two terminals cannot both start one (`prepareStage`):
 | running, same sha | follows it — *"already being prepared … following it, not starting a second"* — and goes on to the deployer when it is green |
 | done, same sha, green | goes straight to the deployer; nothing is measured again |
 | done, same sha, red | the refusal as if it had run here; `--accept-red` reads the same result. The main-red mends that hold the red are read as they stand now (`withMendsNow`): one landed or dropped since is not named |
-| another sha (main moved) | a new preparation, said in one line: *"the last preparation was of `<x>`, main is `<y>` now — starting a new one"* |
+| another sha, still running (main moved) | refuses without replacing it — *"a preparation of `<x>` is still running … let it finish, or stop it with `mc deploy --stop-preparation`"* — so the running preparation finishes uninterrupted |
+| another sha, already ended (main moved) | a new preparation, said in one line: *"the last preparation was of `<x>`, main is `<y>` now — starting a new one"* |
 | its process gone before it ended | *"interrupted at `<stage>`"*, and a new one |
 | stopped by a person | *"the preparation of `<sha>` was stopped: `<reason>`"*, and a new one when asked and its preparer and local groups have let go |
 | done without suites and `--accept-red` given, whether found done or joined while running | prepares again, once: the suites are what a red needs |

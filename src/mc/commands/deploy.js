@@ -103,7 +103,7 @@ import { DEPLOY_MODE, holdName } from '../await-deploy.js';
 import { branchNamed, openBranchPr, pinNote } from '../deploy-branch.js';
 import { deployProgress } from '../deploy-progress.js';
 import {
-  beginCut, cutTipOnMain, openRelease, readClosedRelease, readRelease, releaseHolder as releaseAuthority, releaseRef,
+  beginCut, cutTipOnMain, openRelease, readClosedRelease, readRelease, releaseHolder as releaseAuthority, releaseRedNames, releaseRef,
   releaseCutLines, releaseOpenLine, releaseShippedLines, releaseStateLine, releaseSummary, releaseWaitLine, sameRelease, settleCut, RELEASE_CUTTING,
 } from '../deploy-release.js';
 import { changeRelease, ensureMergeBack, finishReleaseRow, settleReleaseReturn } from '../release-return.js';
@@ -136,6 +136,7 @@ import { nightlyReading, readNightlyHistory } from '../nightly-history.js';
 import { takeBackCells, takeBackLines, takeBackReading } from '../take-back.js';
 import { mcHome, workRoot } from '../paths.js';
 import { realLock } from '../runner-lock.js';
+import { wakeRunner } from '../run-control.js';
 import { currentHolder } from '../repo-lease.js';
 import { ghCommand } from './publish.js';
 import { run as mergeRun } from './merge.js';
@@ -1009,9 +1010,11 @@ export async function attemptRelease(release, deps) {
       const suites = (gate.exercise?.suites || []).filter(({ state }) => state === 'red').map((suite) => ({
         name: suite.name, exit: suite.status ?? null, verdict: suite.verdict || [], output_path: suite.output_path || null, sha: release.head,
       }));
+      const fullReds = suites.length ? [] : releaseRedNames(gate.full.run);
+      const nextReds = suites.length ? suites.map(({ name }) => `suite:${name}`) : fullReds;
       const red = changeRelease(release, deps, (r) => owns(r) ? {
-        ...r, state: 'red', state_at: now(), activity: null, suite_reds: suites, reds: suites.map(({ name }) => `suite:${name}`),
-        claimed_reds: [...new Set([...r.claimed_reds, ...suites.map(({ name }) => `suite:${name}`)])],
+        ...r, state: 'red', state_at: now(), activity: null, suite_reds: suites, reds: nextReds,
+        claimed_reds: [...new Set([...r.claimed_reds, ...nextReds])],
       } : null);
       if (red) {
         if (suites.length) (deps.mainRepair || requestMainRepair)({ repo: REPO, root, base: red.head, release: red.branch, suites, ...deps.mend });
@@ -1131,7 +1134,10 @@ export async function run(argv, deps = {}) {
     }
     const prior = settleCut(pending, { root, env, path, git, admit, dryRun: opts.dryRun || opts.follow });
     if (prior.release) {
-      if (!opts.dryRun && !opts.follow) queueCutRed(prior.release);
+      if (!opts.dryRun && !opts.follow) {
+        if (prior.release.cut_run) queueCutRed(prior.release);
+        (deps.wake || wakeRunner)(root);
+      }
       return opts.follow ? followRelease(prior.release, { root, stdout, deps, opts }) : handleRelease(prior.release);
     }
     if (prior.error) {
@@ -1164,23 +1170,33 @@ export async function run(argv, deps = {}) {
     stderr.write(`mc: ${path} has no origin/main — mc deploy needs ${REPO}'s main checkout\n`);
     return 1;
   }
-  const cutPossible = cutting && !deps.retry && branchable(base, opts);
-  const observed = { state: base.pick.tip_state, run: base.pick.tip_run, commit: base.tip };
+  const cuttableObserved = (full) => isRed(full) || full.state === 'none';
+  let cutPossible = cutting && !deps.retry && branchable(base, opts);
+  let observed = { state: base.pick.tip_state, run: base.pick.tip_run, commit: base.tip };
   // A run in flight is newer than the recorded red. Let it finish before
-  // deciding to cut; an ordinary unmeasured tip still joins via preparation.
+  // deciding whether to ship or cut this exact commit — never jump to a newer
+  // main that moved while waiting.
   if (cutPossible && !opts.dryRun && isRed(observed)) {
     const active = activeFullRun(base.tip);
     if (active) {
       if (!opts.json) stdout.write(`mc: a full run of ${base.short} is in flight (pid ${active.pid}); waiting for its verdict before cutting\n`);
       await awaitClaim(active, { root: historyRoot, alive: deps.alive || processAlive, sleep: deps.sleep });
-      return run(argv, deps);
+      const after = fullRunVerdict(history(), base.tip);
+      observed = { state: after.state, run: after.run, commit: base.tip };
+      if (after.state === 'green') {
+        base.pick = { ...base.pick, green: base.tip, older: false, tip_state: 'green', tip_run: after.run, tip_red: [], behind: 0 };
+        cutPossible = false;
+      } else {
+        base.pick = { ...base.pick, tip_state: after.state, tip_run: after.run, tip_red: after.run?.red || [] };
+      }
     }
   }
 
   // Where the script will run, and in what state that `main` is. A dry run
   // makes nothing, so it reports the worktree it would make rather than a
   // state it cannot read.
-  const source = deploySource({ path, git, env, create: !opts.dryRun && !(cutPossible && isRed(observed)) });
+  const immediateCut = cutPossible && cuttableObserved(observed);
+  const source = deploySource({ path, git, env, create: !opts.dryRun && !immediateCut });
   const state = source.absent
     ? { dirty: [], ahead: null, behind: null }
     : worktreeState({ worktree: source.worktree, git });
@@ -1223,7 +1239,7 @@ export async function run(argv, deps = {}) {
   // `--dry-run` is the plan alone: it starts nothing and deploys nothing, so it
   // is the safe thing to type when you are not sure.
   if (opts.dryRun) {
-    if (cutPossible && isRed(observed) && !activeFullRun(plan.tip)) return sayCut(observed);
+    if (immediateCut && !(isRed(observed) && activeFullRun(plan.tip))) return sayCut(observed);
     if (!opts.json) { for (const line of planLines(plan)) stdout.write(`${line}\n`); repairLine({ stdout, root: deps.root || workRoot(env), deps }); }
     // Production never moves backwards, and a taken-back commit does not come back: there is nothing to gate, and the reading has said why.
     if (plan.backwards || plan.taken_back) {
@@ -1259,8 +1275,7 @@ export async function run(argv, deps = {}) {
     if (opts.json) stdout.write(`${JSON.stringify({ ...plan, dry_run: false }, null, 2)}\n`);
     else { for (const line of planLines(plan)) stdout.write(`${line}\n`); repairLine({ stdout, root, deps }); }
   };
-  const recordedCut = cutPossible && isRed(observed);
-  if (!recordedCut && !(opts.json && cutPossible)) showPlan();
+  if (!immediateCut && !(opts.json && cutPossible)) showPlan();
 
   // The holder is who the record names, and it is needed before it: a
   // refusal is written by somebody too.
@@ -1335,10 +1350,12 @@ export async function run(argv, deps = {}) {
       }
       // Recheck the decision with the history as it stands under admission.
       // Another full run might have finished while the reading was made.
-      const active = activeFullRun(plan.tip);
-      if (active) return { wait: active };
       const runs = history();
       const verdict = fullRunVerdict(runs, plan.tip);
+      // Only wait before cutting when an active run supersedes an older recorded red;
+      // an unmeasured tip cuts straight into `measuring` and joins that run there.
+      const active = activeFullRun(plan.tip);
+      if (isRed(verdict) && active) return { wait: active };
       // A commit that landed after the measured one and is green ships instead.
       const chainTip = onMain.tip || plan.tip;
       const chain = plan.live ? git(path, ['rev-list', '--first-parent', `${plan.live}..${chainTip}`]) : chainTip;
@@ -1348,11 +1365,9 @@ export async function run(argv, deps = {}) {
         takenBack: floor.covers,
       }).pick;
       if (green || (verdict.state !== 'none' && !isRed(verdict))) return { replan: true };
-      // Only the exact run recorded for the tip can authorize a cut.
-      if (!isRed(verdict)) return { error: `no recorded red or stalled full run of ${plan.short}; nothing cut` };
-      const measured = { ...full, ...verdict, commit: plan.tip };
+      const measured = isRed(verdict) ? { ...full, ...verdict, commit: plan.tip } : { state: 'none', run: null, commit: plan.tip };
       const intent = beginCut({ root, plan, full: measured, holder: holder.name,
-        claimFiles: mainRecord(historyRoot, REPO, plan.tip)?.files,
+        claimFiles: isRed(verdict) ? mainRecord(historyRoot, REPO, plan.tip)?.files : [],
         gate: gateRecord({ full: measured }), reading, now: () => new Date(deps.clock?.() ?? Date.now()) });
       return { intent, measured };
     });
@@ -1365,10 +1380,11 @@ export async function run(argv, deps = {}) {
       stderr.write(`mc: ${settled.error || 'the release cut could not be recorded'} — nothing was deployed\n`);
       return 1;
     }
-    queueCutRed(settled.release);
+    if (settled.release.cut_run) queueCutRed(settled.release);
+    (deps.wake || wakeRunner)(root);
     return sayCut(result.measured, settled.release, { includeReading, mainTip: onMain.tip });
   };
-  if (recordedCut) return attemptCut(observed, true);
+  if (immediateCut) return attemptCut(observed, true);
 
   // Nothing here stashes, resets or discards anything: the worktree that has
   // `main` may well be somebody's, and a `main` that is not exactly
@@ -2068,6 +2084,7 @@ async function prepareStage({ plan, opts, env, root, holder, say, stdout, stderr
     const state = preparationState(record, { alive });
     const same = record?.sha === plan.sha && (record.release || null) === (release?.cut.at || null);
     if (same && state === 'running') return { join: record };
+    if (!release && !record?.release && record && !same && state === 'running') return { busy: record };
     if (state === 'stopped') {
       // In particular, don't move the shared checkout while the stopped
       // preparer is still unwinding its local exercise.
@@ -2086,7 +2103,7 @@ async function prepareStage({ plan, opts, env, root, holder, say, stdout, stderr
     if (same && state === 'done' && preparationServes(record, opts) &&
         (!release || (!deps.retry && !release.stop) || (!record.result.exercise?.error &&
           !record.result.exercise?.suites?.some(({ state }) => state === 'cannot-run')))) {
-      const runs = release && release.head === release.cut.sha ? [release.cut_run]
+      const runs = release && release.head === release.cut.sha && release.cut_run ? [release.cut_run]
         : (deps.gate?.history || readNightlyHistory)(plan.path, { root: deps.gate?.root ?? mcHome(env) }).runs;
       const now = fullRunVerdict(runs, record.sha).state;
       const then = record.result?.full?.state;
@@ -2110,7 +2127,7 @@ async function prepareStage({ plan, opts, env, root, holder, say, stdout, stderr
     // Each preparation its own log, named in its record (`deploy-prepare.js`).
     const log = preparationLogPath(root, started);
     const job = { root, sha: plan.sha, path: plan.path, started, acceptRed: Boolean(opts.acceptRed), log, holder: holder.name, ownWorktree: own,
-      ...(release ? { branch: release.branch, release, ...(release.head === release.cut.sha ? { recorded: release.cut_run } : {}) } : {}),
+      ...(release ? { branch: release.branch, release, ...(release.head === release.cut.sha && release.cut_run ? { recorded: release.cut_run } : {}) } : {}),
       ...(deferMainRepair ? { deferMainRepair: true } : {}) };
     // The record is written before the process exists, so that its first
     // word about itself finds it and a second asker finds it too.
@@ -2124,6 +2141,11 @@ async function prepareStage({ plan, opts, env, root, holder, say, stdout, stderr
     return { started: { job, preparer }, said };
   }, { name: 'deploy-prepare', strict: true });
 
+  if (chosen.busy) {
+    const note = `a preparation of ${short(chosen.busy.sha)} is still running (${STAGE_WORDS[chosen.busy.stage] || chosen.busy.stage}, pid ${chosen.busy.pid}, since ${when(chosen.busy.started)})`;
+    stderr.write(`mc: ${note} — let it finish, or stop it with mc deploy --stop-preparation "<reason>"; mc deploy --follow watches it; nothing was deployed\n`);
+    return { code: 1, note, stop: 'running' };
+  }
   if (chosen.draining || chosen.error) {
     const note = chosen.error || `${preparationStopNote(chosen.draining)}; its processes are still ending`;
     stderr.write(`mc: ${note} — nothing was deployed\n`);

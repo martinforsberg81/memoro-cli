@@ -101,11 +101,15 @@ export function beginCut({ root, plan, full, holder, gate, reading, claimFiles =
   const sha = plan.tip;
   const branch = releaseBranch(sha);
   const at = now().toISOString();
-  const reds = releaseRedNames(full.run);
+  const measured = Boolean(full?.run) && (full.state === 'red' || full.state === 'stalled');
+  const reds = measured ? releaseRedNames(full.run) : [];
   const record = {
-    branch, cut: { sha, at }, head: sha, live: plan.live, state: 'red', state_at: at,
+    branch, cut: { sha, at }, head: sha, live: plan.live,
+    state: measured ? 'red' : 'measuring', state_at: at,
     row: { started: at, sha }, holder, reds, repairs: [], merge_back: null,
-    cut_run: full.run, claimed_reds: [...new Set([...reds, ...claimFiles])], take_back: plan.take_back,
+    cut_run: measured ? full.run : null,
+    claimed_reds: measured ? [...new Set([...reds, ...claimFiles])] : [],
+    take_back: plan.take_back,
     take_back_cells: reading, gate, push_pending: true, push_pid: process.pid,
   };
   writeRelease(root, record);
@@ -154,8 +158,9 @@ export function releaseStateLine({ state, state_at, head, reds, build, merge_bac
 
 export function releaseCutLines(plan, full, { dryRun, mainTip = null }) {
   const branch = releaseBranch(plan.tip);
-  const count = releaseRedNames(full.run).length;
-  const verdict = full.state === 'stalled' ? 'STALLED' : `RED (${count})`;
+  const measured = Boolean(full?.run) && (full.state === 'red' || full.state === 'stalled');
+  const verdict = !measured ? 'not measured yet'
+    : full.state === 'stalled' ? 'STALLED' : `RED (${releaseRedNames(full.run).length})`;
   const gap = plan.gap == null ? 'the number of commits is unknown' : `${plan.gap} commit${plan.gap === 1 ? '' : 's'} would ship`;
   return [
     `mc: main's tip ${short(plan.tip)} is ${verdict}, and nothing after live ${short(plan.live)} is green`,
@@ -164,6 +169,8 @@ export function releaseCutLines(plan, full, { dryRun, mainTip = null }) {
       : []),
     `mc: ${dryRun ? 'would cut' : 'cut'} ${branch} at ${mainTip && mainTip !== plan.tip ? short(plan.tip) : "main's tip"} — ${gap}`,
     dryRun ? 'mc: --dry-run — nothing was cut'
-      : 'mc: the release is repaired, measured and shipped by itself; mc deploy --follow watches it',
+      : measured
+        ? 'mc: the release is repaired, measured and shipped by itself; mc deploy --follow watches it'
+        : 'mc: the release is measured, repaired if needed and shipped by itself; mc deploy --follow watches it',
   ];
 }

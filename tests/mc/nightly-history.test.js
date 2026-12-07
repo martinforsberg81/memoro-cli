@@ -101,6 +101,63 @@ it('measures the named release, ahead of waiting main, and records the verdict b
   assert.equal(nightlyReading(fx.dir, { root }).measured, null, 'no named run stands for main');
 });
 
+it('a deploy full run pins its requested main commit even when origin/main moves while waiting', async (t) => {
+  const model = fakeGitModel();
+  if (model) {
+    model.cmd_reset = function ({ dir, gitDir, argv }) {
+      assert.deepEqual(argv, ['--hard']);
+      const { repo, worktree, state } = this.worktreeOf(dir, gitDir);
+      this.checkout(repo, state, worktree, this.headSha(repo, state));
+      return '';
+    };
+    t.after(() => { delete model.cmd_reset; });
+  }
+  const fx = fixture({ name: 'pinned-main-full', gh: true });
+  t.after(fx.cleanup);
+  mkdirSync(join(fx.dir, '.mc'));
+  writeFileSync(join(fx.dir, '.mc', 'test.json'), JSON.stringify({
+    prepare: null, prepare_why: 'no dependencies', suite: 'node main-suite.js', suite_why: 'fixture main suite',
+  }));
+  writeFileSync(join(fx.dir, 'marker.txt'), 'pinned commit\n');
+  git(fx.dir, 'add .mc/test.json marker.txt');
+  git(fx.dir, 'commit -qm "Pinned main commit"');
+  git(fx.dir, 'push -q origin main');
+  git(fx.dir, 'symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main');
+  const pinned = git(fx.dir, 'rev-parse HEAD');
+
+  // Another full run holds the checkout; while this deploy waits, origin/main advances to a newer commit.
+  const root = fx.mcHome;
+  const repo = { path: fx.dir, name: 'repo' };
+  const env = { ...process.env, ...fx.env, PATH: `${fx.bin}:${process.env.PATH}` };
+  const active = claimFullRun({ root, repo: repo.name, sha: '0'.repeat(40) }).claim;
+  let movedTip = null;
+  const seen = [];
+  const ran = await fullRun(repo, {
+    root, env, sha: pinned, deploy: true,
+    claims: { pid: 111, alive: () => true, sleep: () => {
+      writeFileSync(join(fx.dir, 'marker.txt'), 'moved main\n');
+      git(fx.dir, 'add marker.txt');
+      git(fx.dir, 'commit -qm "Main moved while waiting"');
+      git(fx.dir, 'push -q origin main');
+      movedTip = git(fx.dir, 'rev-parse HEAD');
+      releaseClaim(active, { root });
+    } },
+    repair: () => assert.fail('a green run queues nothing'),
+    round: (options) => scheduledRound({ ...options, gate: (options) => runGate({
+      ...options, candidateCwds: () => [], suite: ({ cwd }) => {
+        seen.push(readFileSync(join(cwd, 'marker.txt'), 'utf8'));
+        return { code: 0, tap: 'TAP version 13\n1..1\nok 1 - fixture\n# tests 1\n# pass 1\n# fail 0\n' };
+      },
+    }) }),
+  });
+  assert.notEqual(movedTip, pinned);
+  assert.equal(ran.commit, pinned, ran.reason);
+  assert.deepEqual(seen, ['pinned commit\n']);
+  const { runs } = readNightlyHistory(fx.dir, { root });
+  assert.equal(fullRunVerdict(runs, pinned).state, 'green');
+  assert.equal(fullRunVerdict(runs, movedTip).state, 'none');
+});
+
 /** One measured run: it reached its summary, and these names were red. */
 function measured(n, red, { commit = `${n}`.repeat(40).slice(0, 40), tests = 17_982 } = {}) {
   return {

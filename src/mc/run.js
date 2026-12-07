@@ -2884,8 +2884,9 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
         requestMainRepair({ ...mendState(repo.name), repo: repo.name, base: release.head, release: release.branch, suites: release.suite_reds });
       }
       const historyRoot = mcHome(deps.env);
-      const run = release.head === release.cut.sha ? release.cut_run
-        : readNightlyHistory(repo.path, { root: historyRoot }).runs.findLast((run) => run.commit === release.head && run.ref === releaseRef(release.branch));
+      const run = (release.head === release.cut.sha && release.cut_run)
+        || readNightlyHistory(repo.path, { root: historyRoot }).runs.findLast((run) =>
+          run.commit === release.head && (run.ref === releaseRef(release.branch) || (release.state === 'red' && !run.ref)));
       if (run) repairReleaseRun(repo, release, run, { ...mendState(repo.name), historyRoot, say, now: deps.now });
     } catch (error) { say(`release mend: red not settled — ${error.message}`); }
   }
