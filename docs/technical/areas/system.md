@@ -84,6 +84,10 @@ On main now:
 - [`mc-admin`](../mc-admin.md) shows the latest completed nightly app and
   assistant usage ahead of the other usage windows and distinguishes a missing
   rollup from a measured zero.
+- [`mc me`](../mc-admin.md#mc-me--the-owners-diagnostics) reads and repairs
+  only the account it is signed in as, on production, through memoro's owner
+  diagnostics door; it refuses any flag that names an account. The helper
+  reads AI-provider error counts through the admin-token route, not Wrangler.
 - The skill's `SKILL.md` has every image a session makes generated with
   [`mc image`](../mc-image.md), never by calling Codex, an image API or
   another tool directly.

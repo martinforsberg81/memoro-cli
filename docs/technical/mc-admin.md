@@ -89,3 +89,77 @@ null for an omitted or rejected extension. Older clients can ignore the
 additive server fields. Fetch-time/age semantics, costs and existing
 operation/service fields are retained. A server without the GET-only report
 routes still reports those sources unavailable rather than omitting them.
+
+## `mc me` — the owner's diagnostics
+
+`mc me` reads and repairs the account it is signed in as, on production, and
+no other. It is the client of memoro's owner diagnostics door
+([memoro `docs/technical/owner-diagnostics.md`](https://github.com/martinforsberg81/memoro/blob/main/docs/technical/owner-diagnostics.md));
+`mc-admin` reads metadata and counts across accounts and never content. The
+verb is `src/mc/commands/me.js`.
+
+```
+mc me login | logout | whoami | list
+mc me help <kind>
+mc me <kind> [--<param> <value>]… [--json]            GET  /api/me/diagnostics/reads/<kind>
+mc me logs [--since <iso>] [--until <iso>] [--needle <text>] [--limit <n>] [--json]
+mc me debug on [--ttl <s>] | off | status [--json]     PUT/GET /api/me/debug
+mc me act <action> [--<param> <value>]… [--apply --reason "<why>"] [--json]
+                                                       POST /api/me/diagnostics/actions/<action>
+```
+
+**Sign-in.** `mc me login` first asks the catalogue without a token: a 401
+means production has the door, and a 404 means it does not yet, so no token
+is issued. It then runs the device flow with client `diagnostics`; the code
+is approved in a browser signed in as the admin account. The token is stored
+in the keychain as `MEMORO_DIAGNOSTICS_TOKEN`, sent only to
+`https://meetmemoro.app`, never printed and never in argv. `mc me logout`
+forgets it here; production has no route by which a token revokes itself, so
+it is revoked under the account's devices.
+
+**Production only.** Every request goes to `https://meetmemoro.app` with
+redirects refused and a 20-second timeout; no environment or worktree
+setting changes the destination.
+
+**No account.** Before any request, mc refuses a flag that names an account
+(`--userId`, `--user_id`, `--uid`, `--user`, `--targetUserId`, `--email`,
+`--account`, `--accountId`, `--founderAccountId`, `--ownerUserId`), the same
+names the door refuses. The account is always the one the token was issued
+to; `mc me whoami` says which.
+
+**Reads and actions.** `mc me list` prints the catalogue production serves:
+each read, each action (with its scope when it is not `account`), and whether
+the log reader is configured. `mc me help <kind>` names a kind's parameters,
+bounds and defaults, and whether it needs debug on. Any `--<name> <value>`
+that is not one of the verb's own flags is passed as the kind's parameter. An
+action is a dry run unless it has `--apply --reason "<why>"`: the dry run
+prints its plan and counts, says on stderr that nothing changed, and exits 0.
+`--reason` without `--apply`, and `--apply` without a reason, are refused
+before the request.
+
+**Logs and debug.** `mc me logs` prints the account's own log lines, at most
+seven days back. `mc me debug on` switches the account's debug capture on
+(default 3600 s, `--ttl` in whole seconds); `off` and `status` do what they
+say.
+
+**Refusals.** Each refusal is one line on stderr, `mc: …`, exit 2:
+
+| Production answers | mc says |
+|---|---|
+| 404 without a known error | production does not have diagnostics yet |
+| 404 `unknown_read` / `unknown_action` | no read named `<kind>` — `mc me list` |
+| 401 `diagnostics_token_required`, or no token stored | not signed in — `mc me login` |
+| 401 otherwise | the token is no longer accepted — `mc me login` |
+| 403 `not_a_diagnostics_token` | not a diagnostics token — `mc me login` |
+| 403 `admin_role_required` | diagnostics are for the admin account |
+| 400 `account_selector_refused` | `mc me` takes no account — `mc me whoami` |
+| `param_not_admitted` / `param_invalid` | the kind does not take that parameter or value — `mc me help <kind>` |
+| `debug_required` | debug capture is off — `mc me debug on --ttl 3600` |
+| `reason_required` | the action needs `--apply --reason` |
+| `window_too_wide` | the log window is at most seven days |
+| `log_reader_unconfigured` | production has no log reader configured |
+| `owner_required` | the action is for the owner account only |
+
+Production not reachable is exit 1 (`could not reach production`), and any
+other answer is exit 1 with its HTTP status and error code. Usage errors are
+exit 2.

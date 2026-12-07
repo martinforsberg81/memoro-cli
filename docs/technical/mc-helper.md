@@ -86,14 +86,14 @@ notifier and no Logpush. The eye does not add a monitoring system. It adds a
 reader.
 
 Eight sources, and they do not share one failure domain. Each section of the
-digest says what it could not read, and the run still succeeds: wrangler
-being unauthenticated must not cost us the other seven.
+digest says what it could not read, and the run still succeeds: one source
+that does not answer must not cost us the other seven.
 
 | section | how it is read | credential | timeout |
 |---|---|---|---|
-| error fingerprints | `scripts/admin/survey-errors.mjs --env production --limit <n> --since <iso>`, JSON on stdout | the script resolves `ADMIN_TOKEN` itself | 60 s |
+| error fingerprints | `scripts/admin/survey-errors.mjs --env production --limit <n> --since <iso>`, JSON on stdout; the script reads the counts from `GET /admin/errors/counts` | the script resolves `ADMIN_TOKEN` itself | 60 s |
 | analysis items | `GET /admin/analysis` — the server's own LLM pass over errors and feedback | bearer `ADMIN_TOKEN` | 30 s |
-| AI-provider errors | `scripts/admin/inspect-ai-provider-errors.mjs --env production --days 1` | **none** — it shells out to `wrangler d1 execute memoro-db --remote` | 180 s |
+| AI-provider errors | `GET /admin/ai-usage/provider-errors?days=1` — counts only, no provider messages | bearer `ADMIN_TOKEN` | 30 s |
 | deploys | the last `deployed` row of `~/mc/runner/log/deploys.tsv`, which `mc deploy` wrote — read from disk | none | — |
 | what is live | `GET /api/version` — `{ commit, build, build_time }`, kept in `~/mc/runner/version.json` for the page | none | 30 s |
 | service health | `GET /admin/health` — secrets, D1, R2, KV, both Vectorize indexes, queues | bearer `ADMIN_TOKEN` | 30 s |
@@ -101,11 +101,9 @@ being unauthenticated must not cost us the other seven.
 | operations | `GET /admin/operations/status` — the nightly scheduler and its tasks, the claims resolver, the AI batches, the incident summary | bearer `ADMIN_TOKEN` | 30 s |
 
 A script that fails is named by how it ended and the first line of its stderr
-that says anything — `exit 1: wrangler d1 execute failed (1)`, or an uncaught
-exception's own `Error: …` line. The last line was read until 2026-10-03, and
-it was `}` (the close of `wranglerD1Json`'s JSON dump) or `Node.js v24.10.0`
-(Node's banner under a crash), so the AI-provider section said
-`_could not read: }_` from 2026-08-30 on without naming a cause.
+that says anything — `exit 1: <that line>`, or an uncaught exception's own
+`Error: …` line — never a closing `}` of a JSON dump or Node's `Node.js v…`
+banner under a crash.
 
 The deploy section reads **mc's own record and what production answers**.
 `deploys.tsv` is written by `mc deploy` around the deploy itself; `/api/version`
@@ -232,8 +230,8 @@ delta.
 
 ## Two repositories, one eye
 
-memoro's production is the deployed service — seven remote sources, an admin
-token, wrangler. memoro-cli has no server, and for a week that was read as
+memoro's production is the deployed service — seven remote sources and an admin
+token. memoro-cli has no server, and for a week that was read as
 "nothing to collect", so every failure in mc itself was found by a person
 noticing it. On 2026-08-30 sixteen gate rounds stopped on a held lease in one
 day, and that was a feeling rather than a number.
@@ -246,7 +244,7 @@ finished), `repo-leases/leases.log` (claims, releases, reaps) and
 
 The second half reads no network and holds no credential, which is why it can
 run every day without asking anybody for a token — and why a memoro collect
-that fails on an expired wrangler login does not cost memoro-cli its digest.
+that fails on a missing admin token does not cost memoro-cli its digest.
 
 It is the **same** delta, state block and threshold, deliberately: a second
 implementation of "new since yesterday" would be a second answer waiting to
