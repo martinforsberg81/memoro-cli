@@ -737,6 +737,10 @@ describe('the scheduled round', () => {
       assert.equal(options.env.MC_TEST_LANES, '3');
       await scheduledRound({ repoPath: '/repos/memoro', root, env: {}, gate });
       assert.equal(asked[1].lanes, 2, 'the declared default is two lanes');
+      assert.equal(asked[1].expectedSha, undefined);
+      await scheduledRound({ repoPath: '/repos/memoro', root, env: {}, sha: SHA, gate });
+      assert.equal(asked[2].fullRef, undefined);
+      assert.equal(asked[2].expectedSha, SHA, 'a requested sha on main is passed through to pin the checkout');
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 });

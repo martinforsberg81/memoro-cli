@@ -128,7 +128,7 @@ export async function scheduledRound({ repoPath, root = mcHome(), env = process.
   const report = await gate({
     repoPath, full: true, isolated: true, holdLease: false, signals: false, lanes, signal,
     ...(onSpawn ? { onSpawn } : {}),
-    ...(ref ? { fullRef: ref, expectedSha: sha } : {}),
+    ...(ref ? { fullRef: ref, expectedSha: sha } : sha ? { expectedSha: sha } : {}),
     // The suite's own runner reads the lanes from here (memoro's `runner.mjs`,
     // memoro-cli's `npm test`); the full run's lanes win over the runner's.
     holder, root, env: { ...env, MC_TEST_LANES: String(lanes) }, onProgress: say,
@@ -261,7 +261,7 @@ export async function fullRun(repo, {
       // its claim, which stays live while one of them does (`full-run-claim.js`).
       const onSpawn = (pgid) => addClaimGroup(taken.claim, pgid, { root, ...claims });
       try {
-        return await measure(repo, { root, env, say, narrate, round, clock, signal, repair, repairFullRun, ref, sha, deferMainRepair, onSpawn, preparation });
+        return await measure(repo, { root, env, say, narrate, round, clock, signal, repair, repairFullRun, ref, sha, pinSha: deploy || Boolean(ref), deferMainRepair, onSpawn, preparation });
       } finally {
         releaseClaim(taken.claim, { root, ...claims });
       }
@@ -466,13 +466,13 @@ function dropped(repo, say) {
 }
 
 async function measure(repo, {
-  root, env, say, narrate, round, clock, signal, repair, repairFullRun, ref, sha, deferMainRepair, onSpawn = null, preparation = null,
+  root, env, say, narrate, round, clock, signal, repair, repairFullRun, ref, sha, pinSha = false, deferMainRepair, onSpawn = null, preparation = null,
 }) {
   const startedAt = clock();
   say(`${repo.name} — full run started`);
   let report = null;
   try {
-    report = await round({ repoPath: repo.path, root, env, say: narrate, signal, ...(onSpawn ? { onSpawn } : {}), ...(ref ? { ref, sha } : {}) });
+    report = await round({ repoPath: repo.path, root, env, say: narrate, signal, ...(onSpawn ? { onSpawn } : {}), ...(ref ? { ref, sha } : pinSha && sha ? { sha } : {}) });
   } catch (error) {
     if (preparation && signal?.aborted) return null;
     // What it must not do is look like a run that found no failures.

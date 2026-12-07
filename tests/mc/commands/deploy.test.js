@@ -2558,12 +2558,31 @@ describe('mc deploy — the preparation, in a process of its own', () => {
     assert.equal(started.length, 1, 'one deployer');
   });
 
-  it('main moved: a new preparation of the new commit, in one line, and the old one is left to finish', async () => {
+  it('main moved while a preparation is still running: leaves it alone and refuses rather than replacing it', async () => {
     const fake = gateFake({ runs: [] });
     const { state, extra } = detachedPreparer(fake);
     writePreparation(work, { sha: OLDER, pid: 31337, started: new Date().toISOString(), stage: 'full-run', log: join(work, 'runner', 'log', 'old.log') });
     const { out, stdout, stderr } = io();
-    // Stopped at a refusing admission (refusingAdmission): the new preparation is asserted, not the shipping.
+    const code = await run([], {
+      ...deps({ ...extra, sleep: async () => { await state.pending(); } }),
+      stdout, stderr,
+    });
+    assert.equal(code, 1, 'refused rather than replacing the live preparation');
+    assert.equal(state.starts, 0, 'no second preparer started');
+    assert.match(out.stderr, /a preparation of 0123456 is still running .* let it finish, or stop it with mc deploy --stop-preparation/u);
+    assert.equal(readPreparation(work).sha, OLDER, 'the live preparation record is untouched');
+    assert.deepEqual(readDeployMends({ root: work }), [], 'not technical — no deploy mend queued');
+  });
+
+  it('main moved after a preparation ended: starts a new preparation of the new commit', async () => {
+    const fake = gateFake({ runs: [] });
+    const { state, extra } = detachedPreparer(fake);
+    writePreparation(work, {
+      sha: OLDER, pid: 31337, started: '2026-11-14T10:00:00Z', ended: '2026-11-14T10:20:00Z',
+      stage: 'done', log: join(work, 'runner', 'log', 'old.log'),
+      result: { full: { state: 'red', commit: OLDER, run: fullRunOf(OLDER, { red: ['a'] }), mends: [] }, exercise: null },
+    });
+    const { out, stdout, stderr } = io();
     const stop = refusingAdmission();
     const code = await run([], {
       ...deps({ ...extra, lock: stop.lock, startDeployer: stop.startDeployer, sleep: async () => { await state.pending(); } }),
@@ -2576,7 +2595,7 @@ describe('mc deploy — the preparation, in a process of its own', () => {
     assert.equal(state.starts, 1);
     const said = out.stdout.match(/^mc: the last preparation was of .*$/gmu);
     assert.equal(said.length, 1, 'one line');
-    assert.match(said[0], /the last preparation was of 0123456 and is still running, main is 1a2b3c4 now — starting a new one, of 1a2b3c4/u);
+    assert.match(said[0], /the last preparation was of 0123456, main is 1a2b3c4 now — starting a new one, of 1a2b3c4/u);
     assert.equal(readPreparation(work).sha, SHA);
   });
 
@@ -5378,11 +5397,10 @@ describe('mc deploy — cutting a measured release', () => {
       gate: { fullRun: async (repo, options) => {
         calls.full.push(options.sha);
         assert.equal(options.sha, tip);
-        assert.deepEqual(remoteReleases(), [], 'measure before cutting');
         return fullRun(repo, { ...options,
           round: async () => ({ base: { commit: tip }, candidate: { red: [reds[1]], red_files: [reds[1]] },
             extra_gates: [{ name: 'sql:budgets:check', ok: false }], stopped_at: 'red' }),
-          repair: () => { calls.mainRepair = true; return {}; },
+          repair: (req) => { if (!req?.release) calls.mainRepair = true; return {}; },
         });
       } },
       suites: gateFake({ head: older, served: older }).suites,
@@ -5440,33 +5458,105 @@ describe('mc deploy — cutting a measured release', () => {
     assert.deepEqual(f.calls.pushes, [`${f.tip}:refs/heads/${f.branch}`]);
   });
 
-  it('measures a tip without history before cutting it', async (t) => {
+  it('cuts an unmeasured tip immediately in measuring state and continues it when main moves on', async (t) => {
     const f = releaseFixture(t);
     assert.equal(await run([], f.d), 0, f.output.out.stderr);
+    assert.deepEqual([f.calls.full, f.calls.ship, f.calls.prepare], [[], [], 0], 'cuts before measuring so main cannot move it');
+    assert.deepEqual(f.remoteReleases(), [`${f.tip}\trefs/heads/${f.branch}`]);
+    const cut = readRelease(f.root);
+    assert.deepEqual({ branch: cut.branch, cut: cut.cut, head: cut.head, state: cut.state, reds: cut.reds, cut_run: cut.cut_run }, {
+      branch: f.branch, cut: { sha: f.tip, at }, head: f.tip, state: 'measuring', reds: [], cut_run: null,
+    });
+    assert.match(f.output.out.stdout, new RegExp(
+      `mc: main's tip ${f.tip.slice(0, 7)} is not measured yet, and nothing after live ${f.live.slice(0, 7)} is green\n`
+      + `mc: cut ${f.branch} at main's tip — 2 commits would ship\n`
+      + 'mc: the release is measured, repaired if needed and shipped by itself; mc deploy --follow watches it', 'u'));
+
+    // Main moves on before the runner measures; a second typed deploy reports the open release instead of restarting.
+    fixtureGit(f.dir, 'commit --allow-empty -qm "landed after the cut"');
+    fixtureGit(f.dir, 'push -q origin main');
+    const second = io();
+    assert.equal(await run([], { ...f.d, ...second }), 0);
+    assert.match(second.out.stdout, new RegExp(`mc: ${f.branch} is open — cut 2026-11-23 01:10, 0 repairs landed\nmc: full run of ${f.tip.slice(0, 7)} \\(the release head\\): measuring since`, 'u'));
+
+    // The runner measures the pinned release head; when it comes back red, reds are recorded and queued on the release.
+    const result = await continueRelease({ ...f.d, path: f.dir, root: f.root, mainRepair: requestMainRepair });
+    assert.equal(result.result, 'stopped');
     assert.deepEqual(f.calls.full, [f.tip]);
     assert.deepEqual(f.calls.ship, []);
-    assert.deepEqual(f.remoteReleases(), [`${f.tip}\trefs/heads/${f.branch}`]);
-    assert.deepEqual(readRelease(f.root).reds, [reds[1], reds[0]]);
+    const after = readRelease(f.root);
+    assert.equal(after.state, 'red');
+    assert.deepEqual(after.reds, [reds[1], reds[0]]);
     assert.deepEqual(f.history().map(({ commit, red }) => [commit, red]), [[f.tip, [reds[1], reds[0]]]]);
     assert.equal(f.calls.mainRepair, undefined, 'release reds go to the release, not a main mend');
+    assert.deepEqual(readMainMends({ root: f.root, repo: 'memoro' }).map(({ file, release_branch }) => [file, release_branch]),
+      [[reds[1], f.branch], [reds[0], f.branch]]);
   });
 
-  it('cuts at the measured tip when main moved on while it was measured', async (t) => {
+  it('ships an unmeasured cut directly when its first measurement is green and closes without a merge-back PR', async (t) => {
     const f = releaseFixture(t);
+    assert.equal(await run([], f.d), 0, f.output.out.stderr);
+    fixtureGit(f.dir, 'commit --allow-empty -qm "landed while measuring"');
+    fixtureGit(f.dir, 'push -q origin main');
+    const greenDeps = {
+      ...f.d, path: f.dir, root: f.root,
+      suites: { ...gateFake({ head: f.tip, served: f.tip }).suites, git: tryGit },
+      gate: { fullRun: async (repo, options) => {
+        f.calls.full.push(options.sha);
+        assert.equal(options.ref, `origin/${f.branch}`);
+        return fullRun(repo, { ...options,
+          round: async () => ({ base: { commit: f.tip }, candidate: { red: [], red_files: [] }, extra_gates: [], stopped_at: null }),
+        });
+      } },
+      startDeployer: (job) => {
+        f.calls.ship.push(job.sha);
+        return { pid: process.pid, inline: () => {
+          writeRelease(f.root, { ...readRelease(f.root), state: 'deployed', build: '28500', deployer: null,
+            shipped: { key: job.key, patch: { outcome: 'deployed', build: '28500' } }, row_finished: true });
+          return 0;
+        } };
+      },
+    };
+    const measured = await continueRelease(greenDeps);
+    assert.equal(measured.result, 'deployed');
+    assert.deepEqual(f.calls.full, [f.tip]);
+    assert.deepEqual(f.calls.ship, [f.tip]);
+    // Because the cut commit is already an ancestor of main, return closes and deletes the branch with no forge call.
+    await continueRelease({ ...greenDeps, alive: () => false });
+    assert.equal(readRelease(f.root).closed, 'merged');
+    assert.deepEqual(f.remoteReleases(), []);
+  });
+
+  it('forecasts an unmeasured cut on --dry-run without pushing or recording a row', async (t) => {
+    const f = releaseFixture(t);
+    assert.equal(await run(['--dry-run'], f.d), 0, f.output.out.stderr);
+    assert.match(f.output.out.stdout, new RegExp(
+      `mc: main's tip ${f.tip.slice(0, 7)} is not measured yet, and nothing after live ${f.live.slice(0, 7)} is green\n`
+      + `mc: would cut ${f.branch} at main's tip — 2 commits would ship\nmc: --dry-run — nothing was cut`, 'u'));
+    assert.deepEqual(f.remoteReleases(), []);
+    assert.deepEqual(readDeploys(f.env), []);
+    assert.equal(readRelease(f.root), null);
+    assert.deepEqual([f.calls.full, f.calls.ship, f.calls.prepare], [[], [], 0]);
+  });
+
+  it('stays on the waited commit if main moves while waiting on an in-flight run of a red tip', async (t) => {
+    const f = releaseFixture(t);
+    f.record(f.tip, { red: reds });
+    const active = claimFullRun({ root: f.env.MC_HOME, repo: 'memoro', sha: f.tip }).claim;
     let newer = null;
-    const measured = f.d.gate.fullRun;
-    const d = { ...f.d, gate: { fullRun: async (repo, options) => {
-      const result = await measured(repo, options);
-      fixtureGit(f.dir, 'commit --allow-empty -qm "landed during the full run"');
+    const d = { ...f.d, sleep: async () => {
+      fixtureGit(f.dir, 'commit --allow-empty -qm "landed while waiting"');
       newer = fixtureGit(f.dir, 'rev-parse HEAD');
       fixtureGit(f.dir, 'push -q origin main');
-      return result;
-    } } };
+      f.record(f.tip, { at, red: reds });
+      releaseClaim(active, { root: f.env.MC_HOME });
+    } };
     assert.equal(await run([], d), 0, f.output.out.stderr);
-    assert.deepEqual([f.calls.full, f.calls.ship], [[f.tip], []]);
     assert.deepEqual(f.remoteReleases(), [`${f.tip}\trefs/heads/${f.branch}`]);
     assert.equal(readRelease(f.root).cut.sha, f.tip);
-    assert.match(f.output.out.stdout, new RegExp(`mc: main moved to ${newer.slice(0, 7)} while ${f.tip.slice(0, 7)} was measured; the newer commits wait for the release to go back to main\nmc: cut ${f.branch} at ${f.tip.slice(0, 7)} — 2 commits would ship`, 'u'));
+    assert.match(f.output.out.stdout, new RegExp(
+      `mc: main moved to ${newer.slice(0, 7)} while ${f.tip.slice(0, 7)} was measured; the newer commits wait for the release to go back to main\n`
+      + `mc: cut ${f.branch} at ${f.tip.slice(0, 7)} — 2 commits would ship`, 'u'));
   });
 
   it('uses the verdict of a run in flight rather than cutting from its older red', async (t) => {

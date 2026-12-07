@@ -148,8 +148,10 @@ export async function runGate({
   // (`holdLease: false`), since it merges nothing. A `--full` asked about a pull
   // request stays in the lane.
   isolated = false,
-  // A named remote-tracking ref for an isolated full run. Pin the resolved
-  // commit, and do not start if it has moved past the caller's expected head.
+  // A named remote-tracking ref for an isolated full run, and/or an exact commit
+  // to pin. With `fullRef`, do not start if the ref moved past `expectedSha`.
+  // With `expectedSha` alone (a deploy's main full run), measure that exact
+  // commit even if `origin/main` has moved on meanwhile.
   fullRef = null,
   expectedSha = null,
   // The test lanes, when the caller declares them (the full run's
@@ -702,10 +704,14 @@ export async function runGate({
     // a stop.
     const baseRef = facts.pr ? `origin/${facts.pr.base}` : fullRef || await defaultBaseRef({ git: askGit, repoPath });
     if (!baseRef) return finish('base', 'no pull request named a base and origin does not say which branch is its default');
-    const resolved = await askGit(fullRef ? ['rev-parse', '--verify', `${baseRef}^{commit}`] : ['rev-parse', baseRef], { cwd: repoPath });
-    report.base = { ref: baseRef, commit: (!fullRef || resolved.status === 0) ? trim(resolved.stdout) || null : null };
+    const pinSha = !facts.pr && !fullRef && expectedSha ? expectedSha : null;
+    const resolved = await askGit(fullRef || pinSha ? ['rev-parse', '--verify', `${pinSha || baseRef}^{commit}`] : ['rev-parse', baseRef], { cwd: repoPath });
+    report.base = { ref: baseRef, commit: (!(fullRef || pinSha) || resolved.status === 0) ? trim(resolved.stdout) || null : null };
     if (fullRef && (!report.base.commit || (expectedSha && report.base.commit !== expectedSha))) {
       return finish('base', `${fullRef} does not resolve to the expected full-run head${expectedSha ? ` ${expectedSha}` : ''}`);
+    }
+    if (pinSha && (!report.base.commit || report.base.commit !== expectedSha)) {
+      return finish('base', `${baseRef} does not have the expected full-run commit ${expectedSha}`);
     }
 
     const suitePlan = (contentDir) => {
@@ -717,7 +723,7 @@ export async function runGate({
     if (planForSuite && !planForSuite.commandLine.ok && !planForSuite.selects) return finish('suite', planForSuite.commandLine.reason);
 
     const candidate = await measurementCheckout({
-      repoPath, sha: facts.pr && !batch ? facts.pr.head_sha : fullRef ? report.base.commit : baseRef,
+      repoPath, sha: facts.pr && !batch ? facts.pr.head_sha : (fullRef || pinSha) ? report.base.commit : baseRef,
       git: askGit, cwds: candidateCwds, root: workRoot(env), name: checkoutName,
     });
     if (!candidate.ok) {
@@ -749,7 +755,9 @@ export async function runGate({
     else if (!selects) report.full_suite = { command: commandLine.run, source: commandLine.source };
 
     if (!facts.pr) {
-      say(`measuring ${baseRef} as fetched — the whole suite, one tree`);
+      say(pinSha
+        ? `measuring ${baseRef} at ${report.base.commit.slice(0, 7)} — the whole suite, one tree`
+        : `measuring ${baseRef} as fetched — the whole suite, one tree`);
     } else if (!batch) {
       // The candidate is measured *after* merging the current base into it. A PR
       // that is green against the main its author branched from and red against
