@@ -167,10 +167,18 @@ it('preserves the API reserve decision for an unusable subscription and refuses 
     assert.equal(result.billing, 'credits');
     assert.match(result.routeWhy, /API reserve/u);
     writeBillingApi('codex', false, { root });
+    writeBillingApi('claude', true, { root });
+    const fallback = await runManagerTurn(options);
+    assert.equal(fallback.ok, true, 'with codex API off and claude API on, falls through to claude API');
+    assert.equal(fallback.billing, 'credits');
+    assert.equal(calls.length, 2);
+    assert.deepEqual(calls[1].args.slice(1, 3), ['claude', 'opus']);
+    writeBillingApi('claude', false, { root });
     const off = await runManagerTurn(options);
     assert.equal(off.ok, false);
     assert.match(off.reason, /codex API off/u);
-    assert.equal(calls.length, 1, 'API off must launch neither API nor an unusable subscription');
+    assert.match(off.reason, /claude API off/u);
+    assert.equal(calls.length, 2, 'with every API off, launches neither API nor an unusable subscription');
   }
 });
 

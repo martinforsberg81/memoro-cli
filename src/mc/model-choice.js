@@ -48,6 +48,7 @@
  *     inference; an `account/read` would make it a fact.
  */
 import { apiProviders, declared } from '../adapters/index.js';
+import { disabledReserve } from './billing-route.js';
 import { candidateSpec, LISTS } from './model-config.js';
 import { codexCandidateAt, providerAt, STALE_MS } from './model-capacity.js';
 import { REVIEW_CLASS } from './plan-schema.js';
@@ -96,6 +97,11 @@ function judge(capacity, candidate, now) {
 
 /** Whether a candidate's tool declares an API route its reserve can use. */
 const hasApiRoute = (candidate) => apiProviders().includes(declared(candidate.tool, 'BILLING_PROVIDER'));
+const reserveWaitOf = (tool, api, wait) => {
+  const provider = declared(tool, 'BILLING_PROVIDER');
+  if (provider && api?.[provider] === false) return { reason: disabledReserve(provider), retry_at: null };
+  return wait(tool);
+};
 const usableReserve = (entry, wait) => hasApiRoute(entry.candidate) && !wait(entry.candidate.tool);
 const reserveWaits = (judged, wait) => judged.map(entry => {
   const reserve = hasApiRoute(entry.candidate) ? wait(entry.candidate.tool) : null;
@@ -190,8 +196,9 @@ function chooseReview(cls, catalog, capacity, now, avoid, priority = 'auto', lau
  * default yes), and the catalog's first candidate when the list given is a
  * reduction of it (`null` when the reduction removed it).
  */
-export function chooseCandidate({ cls, catalog, capacity, now = new Date(), avoid = null, priority = 'auto', launchable = () => true, first, waitForReserve = () => null }) {
-  if (cls === REVIEW_CLASS) return chooseReview(cls, catalog, capacity, now, avoid, priority, launchable, first, waitForReserve);
+export function chooseCandidate({ cls, catalog, capacity, now = new Date(), avoid = null, priority = 'auto', launchable = () => true, first, api = null, waitForReserve = () => null }) {
+  const wait = api ? (tool) => reserveWaitOf(tool, api, waitForReserve) : waitForReserve;
+  if (cls === REVIEW_CLASS) return chooseReview(cls, catalog, capacity, now, avoid, priority, launchable, first, wait);
   if (!LISTS.includes(cls)) throw new Error(`"${cls}" is not a list — ${LISTS.join(', ')}`);
   const judged = catalog[cls].map((candidate) => ({ candidate, ...judge(capacity, candidate, now) }));
   if (cls === 'decision') {
@@ -212,7 +219,7 @@ export function chooseCandidate({ cls, catalog, capacity, now = new Date(), avoi
       return answer(cls, best.candidate, best.state === 'unknown' ? 'bootstrap' : 'known', best.headroom, `${best.why} — ${priority} provider priority${fallback}`);
     }
     const ordered = [...judged.filter((entry) => entry.candidate.tool === priority), ...judged.filter((entry) => entry.candidate.tool !== priority)];
-    const reserve = ordered.find((entry) => ['exhausted', 'refused', 'unavailable'].includes(entry.state) && usableReserve(entry, waitForReserve));
+    const reserve = ordered.find((entry) => ['exhausted', 'refused', 'unavailable'].includes(entry.state) && usableReserve(entry, wait));
     if (reserve) return { ...answer(cls, reserve.candidate, 'api', null, `${reserve.why}; ${priority} priority has no usable subscription; API reserve`), billing: 'credits' };
   }
   const known = judged.filter((entry) => entry.state === 'known');
@@ -222,7 +229,7 @@ export function chooseCandidate({ cls, catalog, capacity, now = new Date(), avoi
   }
   const bootstrap = judged.find((entry) => entry.state === 'unknown' && bootstraps(entry.candidate.tool));
   if (bootstrap) return answer(cls, bootstrap.candidate, 'bootstrap', null, `${bootstrap.why} — bootstrapped on the included plan`);
-  const reserve = judged.find((entry) => ['exhausted', 'refused', 'unavailable'].includes(entry.state) && usableReserve(entry, waitForReserve));
+  const reserve = judged.find((entry) => ['exhausted', 'refused', 'unavailable'].includes(entry.state) && usableReserve(entry, wait));
   if (reserve) return { ...answer(cls, reserve.candidate, 'api', null, `${reserve.why}; API reserve`), billing: 'credits' };
-  return waiting(cls, reserveWaits(judged, waitForReserve));
+  return waiting(cls, reserveWaits(judged, wait));
 }

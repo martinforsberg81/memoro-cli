@@ -48,6 +48,7 @@ import { chooseCandidate } from './model-choice.js';
 import { runnerDir, workRoot } from './paths.js';
 import { realLock } from './runner-lock.js';
 import { declared, requireCapability, resolveLaunch, toolShortName } from '../adapters/index.js';
+import { readBillingApi } from './billing.js';
 import { billingRouteNow, gatewayLaunch } from './billing-route.js';
 import { scrubProviderApiKeysFromEnv } from './runtime-secrets.js';
 import { defaultRepos, proposalSystem } from './brief-collect.js';
@@ -341,7 +342,12 @@ export async function runHelperTurn({
         { tool: 'claude', model: role.model || 'sonnet', effort: 'medium' },
         ...(catalog.build || []).filter((candidate) => fromCatalog(candidate.tool)),
       ];
-      const chosen = chooseCandidate({ cls: 'build', catalog: { build: roleCandidates }, capacity: (deps.capacity || (() => readCapacity({ root: runnerDir(env) })))(), now, priority: savedPriority });
+      const chosen = chooseCandidate({
+        cls: 'build', catalog: { build: roleCandidates },
+        capacity: (deps.capacity || (() => readCapacity({ root: runnerDir(env) })))(),
+        now, priority: savedPriority, api: (deps.billingApi || (() => readBillingApi({ root: runnerDir(env) })))(),
+      });
+      if (!chosen.ok) return { ok: false, reason: chosen.reason, providerPriority: savedPriority };
       routeCandidate = chosen.candidate;
       routeWhy = chosen.why;
       routeBilling = chosen.billing;

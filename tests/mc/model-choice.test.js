@@ -407,3 +407,19 @@ test('a model refused by a model-scoped quota is passed by and the provider\'s o
   assert.equal(chooseCandidate({ cls: 'review', catalog: { ...TEST_CATALOG, review: [ARGON, OPUS] }, capacity: refusedArgon, now: new Date(Date.parse(AHEAD) + 1) }).spec, 'agy:gemini-4-argon-high:high', 'its instant has passed');
   assert.equal(list([ARGON, FLASH, OPUS], applyRefusal(refusedArgon, 'agy', AHEAD)).spec, 'claude:opus:high', 'a provider-wide refusal still passes every agy model');
 });
+
+test('a provider with API off is passed over for the next enabled API reserve in list order', () => {
+  const spent = codex(claude(empty(), win(1, LATER)), win(1, LATER));
+  const catalog = { ...TEST_CATALOG, build: [SOL, OPUS], mend: [SOL, OPUS], review: [SOL, OPUS] };
+  for (const cls of ['build', 'mend', 'review']) {
+    const chosen = chooseCandidate({ cls, catalog, capacity: spent, now: NOW, priority: 'auto', api: { codex: false, claude: 'first' } });
+    assert.equal(chosen.ok, true, `${cls} falls through codex API off to claude`);
+    assert.equal(chosen.spec, 'claude:opus:high', `${cls} picks claude`);
+    assert.equal(chosen.billing, 'credits', `${cls} uses API credits`);
+  }
+  const allOff = chooseCandidate({ cls: 'build', catalog, capacity: spent, now: NOW, priority: 'auto', api: { codex: false, claude: false } });
+  assert.equal(allOff.ok, false);
+  assert.equal(allOff.transient, true);
+  assert.match(allOff.reason, /codex API off/u);
+  assert.match(allOff.reason, /claude API off/u);
+});
