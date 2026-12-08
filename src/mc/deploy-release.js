@@ -145,11 +145,17 @@ export function releaseOpenLine({ branch, cut, repairs }) {
   return `mc: ${branch} is open — cut ${when(cut.at)}, ${repairs.length} repair${repairs.length === 1 ? '' : 's'} landed`;
 }
 
-export function releaseStateLine({ state, state_at, head, reds, build, merge_back }) {
+export function releaseStateLine({ state, state_at, head, reds, suite_reds, stop, build, merge_back }) {
+  if (stop && stop.code !== 'stopped') {
+    const tail = stop.retry ? 'automatic retry spent; waiting on Martin' : 'a deploy repair is on its way';
+    return `mc: ${short(head)} (the release head): stopped (${stop.code}) — ${tail}`;
+  }
   const full = `mc: full run of ${short(head)} (the release head):`;
+  const redSubject = suite_reds?.length && reds.every((name) => name.startsWith('suite:'))
+    ? `mc: suites of ${short(head)} (the release head):` : full;
   switch (state) {
     case 'measuring': return `${full} measuring since ${when(state_at)}`;
-    case 'red': return `${full} RED (${reds.length})${reds.length ? `: ${reds.join(', ')}` : ''} — a repair is on its way`;
+    case 'red': return `${redSubject} RED (${reds.length})${reds.length ? `: ${reds.join(', ')}` : ''} — a repair is on its way`;
     case 'green': return `${full} green — the suites run against a local server of it`;
     case 'deploying': return `mc: deploying ${short(head)} since ${when(state_at)}`;
     case 'deployed': return `mc: deployed as build ${build}; ${merge_back ? `going back to main through memoro#${merge_back}` : 'returning to main'}`;
