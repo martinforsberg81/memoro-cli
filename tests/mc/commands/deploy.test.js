@@ -19,7 +19,7 @@ import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 
 import {
-  continueRelease, deployPlan, deploySource, deployWorktreePath, leftoverStamps, parseDeployArgs, planLines, readScriptOutput, run,
+  attemptRelease, continueRelease, deployPlan, deploySource, deployWorktreePath, leftoverStamps, parseDeployArgs, planLines, readScriptOutput, run,
   deployLogPath, followDeploy, ship, spawnDeployDefault, startDeployerDefault, startPreparerDefault,
   worktreeState, DISK_BUSY_WAIT_MS, takenBackFloor,
 } from '../../../src/mc/commands/deploy.js';
@@ -28,7 +28,7 @@ import { classifyStop, readDeployMends, requestDeployRepair, retryVerdict } from
 import { readMainMends, requestMainRepair } from '../../../src/mc/main-repair.js';
 import { createDiskPressure } from '../../../src/mc/disk-pressure.js';
 import { exerciseApp, gateSet, measureGate, pickCommit } from '../../../src/mc/deploy-gate.js';
-import { readRelease, releaseBranch, writeRelease } from '../../../src/mc/deploy-release.js';
+import { readRelease, releaseBranch, releaseStateLine, writeRelease } from '../../../src/mc/deploy-release.js';
 import { addClaimGroup, claimFullRun, releaseClaim } from '../../../src/mc/full-run-claim.js';
 import { readNightlyHistory, recordNightlyRun } from '../../../src/mc/nightly-history.js';
 import { fullRun } from '../../../src/mc/nightly-loop.js';
@@ -5866,5 +5866,96 @@ describe('mc deploy — cutting a measured release', () => {
     const result = await measureGate({ sha: SHA, path: PATH, branch: releaseBranch(SHA), deps: fake.gate, suites: fake.suites });
     assert.deepEqual(result.exercise.suites.map(({ name, state }) => [name, state]), [['release-smoke', 'ok']]);
     assert.equal(fake.calls.git.some(({ args }) => args[1] === 'origin/main:.mc/test.json'), false);
+  });
+
+  it('clears a prior technical stop when a retry hits a gate red so main-mend is queued instead of deadlocking', async (t) => {
+    const f = releaseFixture(t);
+    f.record(f.tip, { red: reds });
+    assert.equal(await run([], f.d), 0);
+    const head = repairCommit(f);
+    writeRelease(f.root, {
+      ...readRelease(f.root), head, state: 'measuring', repairs: [16460, 16467],
+      stop: { row: '2026-11-23T01:15:00.000Z', code: 'suites', retry: false },
+    });
+    const fake = gateFake({
+      head, served: head, runs: [fullRunOf(head)],
+      suites: ['write-smoke'],
+      outcomes: { 'write-smoke': 'red', 'write-smoke:tail': 'verdict: wrote a calendar export token failed — status 403\n' },
+    });
+    const result = await attemptRelease(readRelease(f.root), {
+      ...f.d, path: f.dir, root: f.root, retry: true,
+      mainRepair: requestMainRepair,
+      gate: fake.gate,
+      suites: { ...fake.suites, git: tryGit },
+    });
+    assert.equal(result.result, 'stopped');
+    const after = readRelease(f.root);
+    assert.equal(after.state, 'red');
+    assert.equal(after.stop, null, 'the resolved prior technical stop must be cleared when entering red');
+    assert.deepEqual(after.reds, ['suite:write-smoke']);
+    assert.deepEqual(
+      readMainMends({ root: f.root, repo: 'memoro' }).map(({ state, file, base, release_branch }) => [state, file, base, release_branch]),
+      [['queued', 'suite:write-smoke', head, f.branch]],
+    );
+  });
+
+  it('clears a prior technical stop when a retry passes its gate and enters deploying', async (t) => {
+    const f = releaseFixture(t);
+    f.record(f.tip, { red: reds });
+    assert.equal(await run([], f.d), 0);
+    const head = repairCommit(f);
+    writeRelease(f.root, {
+      ...readRelease(f.root), head, state: 'measuring', repairs: [16460, 16467],
+      stop: { row: '2026-11-23T01:15:00.000Z', code: 'suites', retry: false },
+    });
+    const fake = gateFake({ head, served: head, runs: [fullRunOf(head)], suites: ['write-smoke'] });
+    const result = await attemptRelease(readRelease(f.root), {
+      ...f.d, path: f.dir, root: f.root, retry: true,
+      gate: fake.gate,
+      suites: { ...fake.suites, git: tryGit },
+    });
+    assert.equal(result.result, 'deployed');
+    const after = readRelease(f.root);
+    assert.equal(after.state, 'deploying');
+    assert.equal(after.stop, null, 'the resolved prior technical stop must be cleared when entering deploying');
+    assert.deepEqual(f.calls.ship, [head]);
+  });
+
+  it('reports suite reds and stops accurately and exits --follow on a spent retry', async () => {
+    const base = {
+      branch: releaseBranch(SHA), cut: { sha: SHA, at }, head: SHA, state: 'red',
+      state_at: at, row: { started: at, sha: SHA }, reds: ['suite:write-smoke'],
+      suite_reds: [{ name: 'write-smoke', sha: SHA }], repairs: [16460, 16467], merge_back: null,
+    };
+    assert.equal(
+      releaseStateLine(base),
+      'mc: suites of 1a2b3c4 (the release head): RED (1): suite:write-smoke — a repair is on its way',
+    );
+    assert.equal(
+      releaseStateLine({ ...base, stop: { row: at, code: 'suites', retry: false } }),
+      'mc: 1a2b3c4 (the release head): stopped (suites) — a deploy repair is on its way',
+    );
+    assert.equal(
+      releaseStateLine({ ...base, state: 'measuring', stop: { row: at, code: 'deployer', retry: true } }),
+      'mc: 1a2b3c4 (the release head): stopped (deployer) — automatic retry spent; waiting on Martin',
+    );
+
+    const spent = { ...base, state: 'measuring', stop: { row: at, code: 'deployer', retry: true } };
+    writeRelease(work, spent);
+    const out = io();
+    const dry = io();
+    try {
+      const followCode = await run(['--follow'], deps({
+        ...out, releaseCutting: true, alive: () => false,
+        sleep: async () => assert.fail('--follow must not poll forever on a spent retry'),
+      }));
+      assert.equal(followCode, 1);
+      assert.match(out.out.stdout, /stopped \(deployer\) — automatic retry spent; waiting on Martin/u);
+
+      const dryCode = await run(['--dry-run'], deps({ ...dry, releaseCutting: true, alive: () => false }));
+      assert.equal(dryCode, 0);
+      assert.doesNotMatch(dry.out.stdout, /it ships by itself when it is green/u);
+      assert.match(dry.out.stdout, /mc deploy --accept-red|mc deploy --drop-release/u);
+    } finally { rmSync(work, { recursive: true, force: true }); }
   });
 });

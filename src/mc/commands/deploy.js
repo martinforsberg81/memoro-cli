@@ -834,7 +834,9 @@ function reportOpenRelease(release, { stdout, opts, root }) {
   else {
     stdout.write(`${releaseOpenLine(release)}\n${releaseStateLine(release)}\n`);
     stdout.write(stopped ? `mc: ${stopped}; mc deploy starts a new one\n`
-      : 'mc: it ships by itself when it is green; mc deploy --follow watches it\n');
+      : release.stop?.retry
+        ? 'mc: the automatic retry stopped; mc deploy --accept-red "<reason>" ships it or mc deploy --drop-release "<reason>" drops it\n'
+        : 'mc: it ships by itself when it is green; mc deploy --follow watches it\n');
   }
   return 0;
 }
@@ -1013,7 +1015,7 @@ export async function attemptRelease(release, deps) {
       const fullReds = suites.length ? [] : releaseRedNames(gate.full.run);
       const nextReds = suites.length ? suites.map(({ name }) => `suite:${name}`) : fullReds;
       const red = changeRelease(release, deps, (r) => owns(r) ? {
-        ...r, state: 'red', state_at: now(), activity: null, suite_reds: suites, reds: nextReds,
+        ...r, state: 'red', state_at: now(), activity: null, stop: null, suite_reds: suites, reds: nextReds,
         claimed_reds: [...new Set([...r.claimed_reds, ...nextReds])],
       } : null);
       if (red) {
@@ -1050,7 +1052,7 @@ export async function attemptRelease(release, deps) {
       }
       recordStart({ ...key, holder: holder.name, pid: deployer.pid, releaseBranch: release.branch, gate: cells, takeBack: release.take_back_cells }, env);
       started = deployer;
-      return { ...r, state: 'deploying', state_at: key.started, deployer: { key, pid: deployer.pid, log: deployer.log, retry, acceptRed: Boolean(acceptRed) }, activity: null };
+      return { ...r, state: 'deploying', state_at: key.started, stop: null, deployer: { key, pid: deployer.pid, log: deployer.log, retry, acceptRed: Boolean(acceptRed) }, activity: null };
     });
     if (refused) return stop(refused.why, refused.code);
     if (!started) return { result: 'busy' };
@@ -2444,6 +2446,7 @@ async function followRelease(first, { root, stdout, deps, opts }) {
           logOut.write(`mc: ${note}; mc deploy starts a new one\n`);
           return 1;
         }
+        if (release.stop?.retry) return 1;
         await sleep(FOLLOW_POLL_MS);
       }
       release = readRelease(root);
