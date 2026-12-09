@@ -5410,6 +5410,51 @@ test('a locked reserve returns both goal-less mends to their queues without spen
   }
 });
 
+test('an API reserve refused as unusable waits until its recorded retry time instead of looping', async () => {
+  const f = reserveFixture(mainRedFixture(), { mend: [CODEX_RESERVE, CLAUDE_RESERVE] }, { claude: 'first', codex: false });
+  const state = { plan: {}, credits: {} };
+  f.deps.billing = {
+    ...f.deps.billing,
+    readState: () => state,
+    patchState: (patch) => {
+      if (patch.plan) state.plan = { ...state.plan, ...patch.plan };
+      if (patch.credits) state.credits = { ...state.credits, ...patch.credits };
+    },
+  };
+  let now = ROUTING_NOW.getTime();
+  f.deps.now = () => new Date(now);
+  const retryDate = new Date(now + 48 * 60 * 60 * 1000).toISOString().slice(0, 10);
+  f.answer = streamed(apiEndedSession(
+    `API Error: 400 You have reached your specified workspace API usage limits. You will regain access on ${retryDate} at 00:00 UTC.`,
+    { api_error_status: 400 },
+  ));
+  const runner = createRunner({ deps: f.deps });
+  assert.equal((await runner.pass({ repo: 'memoro' })).ran, 1);
+  assert.equal(f.calls.sessions.length, 1);
+  assert.equal(state.credits.why, 'workspace API usage limit reached');
+  assert.equal(state.credits.unusable_until, `${retryDate}T00:00:00.000Z`);
+
+  // Next pick must not relaunch Claude while credits.unusable_until is in the future.
+  assert.equal((await runner.pass({ repo: 'memoro' })).ran, 0);
+  assert.equal(f.calls.sessions.length, 1, 'unusable Claude API reserve is not retried while held');
+  assert.match(f.log.at(-1), /claude API reserve unusable until/u);
+  for (const entry of f.mainEntries()) assert.deepEqual([entry.state, entry.failures ?? 0], ['queued', 0]);
+
+  // Enabling Codex API falls over to Codex's reserve while Claude's stays unusable.
+  f.deps.billing.readApi = () => ({ claude: 'first', codex: true });
+  f.answer = okSession();
+  assert.equal((await runner.pass({ repo: 'memoro' })).ran, 1);
+  assert.equal(f.calls.sessions.length, 2);
+  assert.equal(f.calls.sessions[1].env.MC_TOOL, 'codex');
+
+  // Once the unusable mark expires, Claude's API reserve can run again.
+  f.deps.billing.readApi = () => ({ claude: 'first', codex: false });
+  now = Date.parse(state.credits.unusable_until) + 1000;
+  assert.equal((await runner.pass({ repo: 'memoro' })).ran, 1);
+  assert.equal(f.calls.sessions.length, 3);
+  assert.equal(f.calls.sessions[2].env.MC_TOOL, 'claude');
+});
+
 test('a locked reserve leaves scheduled learning eligible', async t => {
   const l = learningFixture(t, { ages: [7] });
   const { f } = l;

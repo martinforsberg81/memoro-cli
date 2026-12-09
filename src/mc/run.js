@@ -134,7 +134,7 @@ import { applyCutShort, applyRefusal, CAPACITY_POLL_MS, cutShortCount, normalise
 import { chooseCandidate } from './model-choice.js';
 import { claudeHostMissing, hostRefusedStream } from './claude-host.js';
 import { readModels } from './model-config.js';
-import { billingRoute, billingRouteNow, disabledReserve, gatewayLaunch, gatewayRefusal, heldReserve, RESERVE_RETRY_MS } from './billing-route.js';
+import { billingRoute, billingRouteNow, disabledReserve, gatewayLaunch, gatewayRefusal, heldReserve, RESERVE_RETRY_MS, unusableCredits } from './billing-route.js';
 import { instructionsFor, readCanonRole, roleFileText, roleRecord, roleSourceOf, textDigest } from './roles.js';
 import { keepAwake, onACPower } from './stay-awake.js';
 import { attachRepoDepsAsync } from './shared-deps.js';
@@ -980,6 +980,8 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
   function waitForReserve(tool) {
     const provider = declared(tool, 'BILLING_PROVIDER');
     if (apiOff(provider)) return { reason: disabledReserve(provider), retry_at: null };
+    const unusable = unusableCredits(provider, deps.billing?.readState?.(), deps.now());
+    if (unusable) return { reason: unusable.reason, retry_at: unusable.until };
     const until = reserveHolds.get(provider);
     if (!until || until <= deps.now().getTime()) return null;
     const retry_at = new Date(until).toISOString();
@@ -988,6 +990,8 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
   function blockedReserve(provider) {
     if (!provider) return null;
     if (apiOff(provider)) return disabledReserve(provider);
+    const unusable = unusableCredits(provider, deps.billing?.readState?.(), deps.now());
+    if (unusable) return unusable.reason;
     const until = reserveHolds.get(provider);
     return until > deps.now().getTime() ? heldReserve(provider, new Date(until).toISOString()) : null;
   }
