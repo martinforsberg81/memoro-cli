@@ -664,10 +664,14 @@ stream rules. A refusal spends no work retry or scheduled turn. The runner
 releases the claim, restores any queue request or cadence marker still
 owned by this launch, and records the reason without model usage.
 
-An unavailable enabled reserve is held for that provider for 60 seconds, and an
+An unavailable enabled reserve is held for that provider for 60 seconds, a
+credit marked unusable in `billing-state.json` (`credits.unusable_until`, such
+as an exhausted balance, rejected key, or spent workspace limit) holds that
+provider's reserve until its recorded retry time, and an
 explicitly disabled reserve (`mc run --billing <provider> off`) is passed over
 for the next enabled reserve in the configured list. The chooser considers
-eligible subscriptions first, including a held or API-off provider's plan, then
+eligible subscriptions first, including a held, unusable-credit or API-off
+provider's plan, then
 the enabled, unheld reserves in its configured list. When no candidate in the
 list has an eligible subscription or enabled reserve, work waits and names each
 candidate's reason. Both the final billing

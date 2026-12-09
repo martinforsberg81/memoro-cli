@@ -22,8 +22,20 @@ export function gatewayRefusal(launch, result) {
 
 export const disabledReserve = provider => `${provider} API off — waiting for an eligible route`;
 export const heldReserve = (provider, until) => `${provider} API reserve unavailable before launch — eligible again after ${until}`;
+export const unusableReserve = (provider, until, why = null) =>
+  `${provider} API reserve unusable until ${until}${why ? ` (${why})` : ''} — waiting for an eligible route`;
 
 const after = (value, now) => Number.isFinite(Date.parse(value || '')) && Date.parse(value) > now.getTime();
+
+/** The live unusable-credits mark in billing-state.json for a provider that records one (`PLAN_STATE`), or null. */
+export function unusableCredits(provider, state, now = new Date()) {
+  if (!provider || adapterOfProvider(provider)?.PLAN_STATE == null) return null;
+  const until = state?.credits?.unusable_until;
+  if (!after(until, now)) return null;
+  const retryAt = new Date(Date.parse(until)).toISOString();
+  const why = typeof state.credits.why === 'string' && state.credits.why ? state.credits.why : null;
+  return { until: retryAt, why, reason: unusableReserve(provider, retryAt, why) };
+}
 
 /**
  * `api` is `readBillingApi`'s switch per API provider: a provider switched off
