@@ -30,7 +30,8 @@
  */
 import { deployWorktreePath, ensureReleaseWorktree, placeWorktree, strayLines, takeHolder } from './deploy-worktree.js';
 import { setTimeout as delay } from 'node:timers/promises';
-import { KEPT_HOLD_SECONDS, mainIdleSecondsOf, stopServer } from './dev-servers.js';
+import { KEPT_HOLD_SECONDS, mainIdleSecondsOf, stopServer, waitingLine } from './dev-servers.js';
+import { slotCapOf } from './dev-reservations.js';
 import { verdictOf } from './gate-output.js';
 import { run as runGit } from './git.js';
 import { readMainMends } from './main-repair.js';
@@ -456,13 +457,11 @@ function stopExerciseServer(server, d, say) {
  * deploy worktree, at the pick, and never in the shared checkout — nothing of it is read, moved,
  * waited for or served. In this order:
  *
- * 1. the worktree's holder is taken (`takeHolder`): waited for while another process has the
- *    tree, up to its bound, and then every suite is cannot-run naming the holder;
+ * 1. the worktree's holder is taken (`takeHolder`): waited for while another process has the tree;
  * 2. the tree is placed at `sha` (`placeWorktree`, the function `ship` places with), and a tree it
  *    cannot place — modified tracked files, commits origin/main lacks, off its line, a failed
  *    reading — is every suite cannot-run naming what stood;
- * 3. the servers the exercise starts take dev-pool slots, in turn, within the pool's wait — a slot
- *    not had is cannot-run with the pool's reason — and each is checked against `sha`;
+ * 3. the servers the exercise starts take dev-pool slots in turn and each is checked against `sha`;
  * 4. whatever happened, the servers the exercise started are stopped and the holder is released;
  *    a server that was already there is left.
  */
@@ -515,8 +514,18 @@ async function runDeclared({ d, deps, worktree, sha, env, say, pinned, outputDir
   const stopped = (error, commit = null) => cannotRun(error, commit, notGate, notInCommit, notOnTip);
 
   const staticService = serviceFor(declaration, 'static');
+  const appService = serviceFor(declaration, 'app');
   const wantsApp = gating.some((suite) => tierOf(suite) === 'app' || !staticService);
   const wantsStatic = Boolean(staticService) && gating.some((suite) => tierOf(suite) === 'static');
+  // Both tiers, when gated, are kept until the exercise ends. An impossible
+  // configured cap is a refusal, not something a queue can make room for.
+  const capped = new Set([...(wantsStatic ? [staticService] : []), ...(wantsApp ? [appService] : [])]);
+  // On the pinned route this is the shared checkout; only its configured app is MAIN.
+  if (pinned && appService) capped.delete(appService);
+  const serverEnv = deps.env || env;
+  const cap = slotCapOf(serverEnv);
+  if (capped.size > cap) return stopped(`the gate suites need ${capped.size} dev-server slots in ${worktree}, but the configured cap is ${cap}`);
+
   const refuseTree = (what, server) => {
     const served = servedCommit(server, worktree, d.head);
     if (!sameCommit(served, sha)) {
@@ -536,12 +545,18 @@ async function runDeclared({ d, deps, worktree, sha, env, say, pinned, outputDir
     return result;
   };
   const cancel = signal ? { signal, onSpawn: onLocalSpawn } : {};
-  const staticEnsure = () => tracked(d.ensureDevServer(worktree, declaration, { holderVerb: 'deploy', ...deps, service: staticService, ...pin, ...cancel }));
-  const appEnsure = (json) => tracked(d.ensureAppServer(worktree, declaration, {
-    json,
-    stdout: { write: (text) => { if (!json) say(String(text).replace(/\n$/u, '')); } },
+  // A capacity wait is not a suite verdict. Keep the ticket, using the
+  // ordinary cap and memory checks, until admission or preparation stop.
+  // Registration and health still have their own bounds after admission.
+  const ensure = { holderVerb: 'deploy', ...deps, env: serverEnv, admitWaitSeconds: Infinity, ...pin, ...cancel };
+  const staticEnsure = () => tracked(d.ensureDevServer(worktree, declaration, {
+    ...ensure, service: staticService,
+    onWaiting: (verdict) => say(waitingLine(verdict, { now: d.now() })),
+  }));
+  const appEnsure = () => tracked(d.ensureAppServer(worktree, declaration, {
+    stdout: { write: (text) => say(String(text).replace(/\n$/u, '')) },
     answer: { write: () => {} },
-    deps: { holderVerb: 'deploy', ...deps, ...pin, ...cancel },
+    deps: ensure,
   }));
 
   let server = null;
@@ -558,7 +573,7 @@ async function runDeclared({ d, deps, worktree, sha, env, say, pinned, outputDir
     say(`mc: static tier — ${staticBaseUrl} (${staticServer.instance_id})`);
   }
   if (wantsApp) {
-    const app = await appEnsure(false);
+    const app = await appEnsure();
     if (!app.ok) return stopped(app.error);
     server = app.server;
     baseUrl = app.baseUrl;
@@ -582,7 +597,7 @@ async function runDeclared({ d, deps, worktree, sha, env, say, pinned, outputDir
       staticBaseUrl = String(staticServer.url).replace(/\/+$/u, '');
       return { ok: true, baseUrl: staticBaseUrl };
     }
-    const app = await appEnsure(true);
+    const app = await appEnsure();
     if (!app.ok) return app;
     const wrong = refuseTree('app', app.server);
     if (wrong) return { ok: false, error: wrong.error };

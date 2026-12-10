@@ -28,6 +28,8 @@ import { classifyStop, readDeployMends, requestDeployRepair, retryVerdict } from
 import { readMainMends, requestMainRepair } from '../../../src/mc/main-repair.js';
 import { createDiskPressure } from '../../../src/mc/disk-pressure.js';
 import { exerciseApp, gateSet, measureGate, pickCommit } from '../../../src/mc/deploy-gate.js';
+import { admit, refusalText } from '../../../src/mc/dev-servers.js';
+import { devPoolPath, disownReservation } from '../../../src/mc/dev-reservations.js';
 import { readRelease, releaseBranch, releaseStateLine, writeRelease } from '../../../src/mc/deploy-release.js';
 import { addClaimGroup, claimFullRun, releaseClaim } from '../../../src/mc/full-run-claim.js';
 import { readNightlyHistory, recordNightlyRun } from '../../../src/mc/nightly-history.js';
@@ -4218,12 +4220,34 @@ describe('mc deploy — the own route: the suites run in the deploy worktree, at
   });
 
   describe('the dev pool and the servers the exercise started', () => {
-    it('a slot not had within the pool\'s wait is cannot-run with the pool\'s reason', async () => {
-      const reason = 'no dev-pool slot for app within 900 s — 6 of 6 are taken (memoro-12, memoro-13)';
-      const { result, calls } = await exercise({ appError: reason });
-      assert.equal(result.error, reason);
-      assert.deepEqual(result.suites, []);
-      assert.equal(calls.suites.length, 0);
+    it('runs the suites when a full pool frees a slot after the interactive wait would expire', async () => {
+      const root = join(home, 'dev-servers');
+      const began = clock;
+      const pool = { root, env: { ...env, MC_DEV_MAX_SERVERS: '1' }, now: () => clock, freeMemory: () => 75, logEvent: () => {} };
+      const held = await admit({ ...pool, service: 'app', worktree: '/another-worktree' });
+      assert.ok(held.ok && held.reservation);
+      const { result, calls } = await exercise({}, { swap: { deps: (fake) => ({
+        ensureAppServer: async (worktree, declaration, options) => {
+          const admitted = await admit({
+            ...pool, service: 'app', worktree, waitSeconds: options.deps.admitWaitSeconds ?? 900,
+            sleep: async (ms) => {
+              const before = clock;
+              clock += ms;
+              if (before - began < 960_000 && clock - began >= 960_000) {
+                disownReservation({ file: devPoolPath(root), id: held.reservation, pids: [process.pid] });
+              }
+              assert.ok(clock - began <= 970_000, 'the freed slot must be admitted');
+            },
+          });
+          return admitted.ok ? fake.suites.ensureAppServer(worktree, declaration, options)
+            : { ok: false, error: refusalText(admitted) };
+        },
+      }) } });
+      assert.equal(result.error, null);
+      assert.equal(result.commit, MID);
+      assert.deepEqual(result.suites.map(({ state }) => state), ['ok']);
+      assert.equal(calls.suites.length, 1);
+      assert.equal(readHolder(env), null);
     });
 
     it('the servers it started are stopped after a pass, and the holder is gone', async () => {
