@@ -97,12 +97,11 @@ falling back to `see the desk` for a missing line, heading or reading verdict.
 An earlier archive destination holding a successor's turn shows as a previous
 archive repair.
 
-A done record with no live goal leaves the page. A local directory or live goal
-otherwise takes precedence over an earlier archive. Repository membership is
-removed only when the shared shelved-receipt reader validates the repository,
-path, main ancestry, retained tree and directory presence along that ancestry.
-Absent, unreadable or mismatched proof leaves the membership visible. Residual
-sessions and PRs are reported in Strays. Open archive items
+A done record with no live goal leaves the page. Live programme membership comes
+solely from `~/mc/programs/` (local programme directories and live goals);
+legacy `docs/project/<programme>/` directories in repositories never revive an
+archived programme on the page or `mc programs list` (Martin, 2026-12-10).
+Residual sessions and PRs are reported in Strays. Open archive items
 remain on the desk after the move.
 Held, blocked and malformed goals and sessions are drawn in their programme.
 Programme headings and tree text, including goal titles, metadata, holds and

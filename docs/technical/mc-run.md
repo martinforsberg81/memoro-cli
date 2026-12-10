@@ -1356,10 +1356,9 @@ the desk sync reports it and the item stays open.
 
 ## Programme archive turn
 
-The runner and manual archive use the same writer: after the repository step,
-it records retained trees in a versioned receipt in the programme directory.
-It checks the fence after receipt preparation and immediately before shelving.
-The receipt travels with the directory. See
+The runner and manual archive use the same writer. It checks the fence after
+the repository step, before releasing the worktrees and immediately before
+shelving the programme directory. See
 [archiving a programme](mc-plan.md#archiving-a-programme).
 
 For a repair order the current reconciled release also gates archival. The

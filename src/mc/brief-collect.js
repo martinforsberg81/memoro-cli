@@ -3,8 +3,7 @@
  * page, the runner and the helper each read, so that they read the
  * same thing.
  *
- * Programmes come from `docs/project/` on `origin/main` (`listProgrammes`);
- * the runs are the rows of `~/mc/runner/log/runs.tsv` (`parseRuns`,
+ * The runs are the rows of `~/mc/runner/log/runs.tsv` (`parseRuns`,
  * `runsFor`); what a proposal's file name says (`proposalSystem`) — the
  * proposals themselves are listed by `area-proposals.js`. The pure readers take text and return data so a test
  * can feed them fixtures; the git calls are injected. The plan readers went
@@ -16,11 +15,6 @@
  * modules import from it.
  */
 import { basename } from 'node:path';
-
-import { run as runGitSync } from './git.js';
-
-/** Where the programmes are, in each repository. */
-const PROJECT_DIR = 'docs/project';
 
 export const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -36,24 +30,6 @@ export const PROPOSAL_SYSTEMS = Object.freeze(['mc', 'memoro']);
 export function proposalSystem(file) {
   const match = /^\d{4}-\d{2}-\d{2}-(mc|memoro)-[^/]+\.md$/u.exec(basename(String(file || '')));
   return match ? match[1] : null;
-}
-
-/* ---------------------------------------------------------------- programmes */
-
-/**
- * The programmes on a ref: the directories directly under `docs/project/`.
- *
- * Asked of the tree, because a programme outlives its work: one whose work is
- * finished for now holds only its own document and its rulings, and it is
- * still a programme, and still the place the next piece of that work belongs.
- */
-export function listProgrammes(repo, { ref = 'origin/main', git = runGit } = {}) {
-  const tree = git(repo.path, ['ls-tree', '-d', '--name-only', ref, `${PROJECT_DIR}/`]);
-  if (tree == null) return [];
-  return tree.split('\n')
-    .map((path) => path.split('/')[2])
-    .filter(Boolean)
-    .sort();
 }
 
 /* -------------------------------------------------------------------- runner */
@@ -105,10 +81,3 @@ export function summariseRuns(rows) {
   }
   return { steps: rows.length, kinds, merged, open, failed, timeout, other, cacheRead, output, seconds };
 }
-
-/** `git -C <cwd> …` as text, or `null` when it fails — the default `git` of the readers above. */
-function runGit(cwd, args) {
-  const r = runGitSync(undefined, ['-C', cwd, ...args]);
-  return r.status === 0 ? r.stdout.trimEnd() : null;
-}
-

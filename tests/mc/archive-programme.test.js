@@ -22,7 +22,6 @@ import {
 import { formatRow, logRows } from '../../src/mc/archive-plan.js';
 import { run } from '../../src/mc/commands/programs.js';
 import { renderGoal } from '../../src/mc/goals.js';
-import { shelvedMembership, shelvedProgrammes } from '../../src/mc/archive-receipt.js';
 import { collectPage, readProgrammes } from '../../src/mc/page-collect.js';
 
 function git(cwd, args) {
@@ -432,13 +431,12 @@ describe('archiveProgramme with the runner\'s fence', () => {
     assert.deepEqual(calls.release, [true, false]);
   });
 
-  it('only a matching shelved receipt removes retained repository membership', async (t) => {
+  it('retained docs/project/ directories on main never create or revive programme membership after shelving', async (t) => {
     const { fx, area } = layout2();
     t.after(() => rmSync(fx.root, { recursive: true, force: true }));
     const { deps, calls } = stubs();
     const a = args(fx, deps, { areaName: 'programs/gone', areaPath: area });
-    const readGit = (cwd, argv) => { const r = git(cwd, argv); return r.ok ? r.stdout.trimEnd() : null; };
-    const listed = () => readProgrammes({ env: fx.env, repos: fx.repos }).section.programmes.map((p) => p.programme);
+    const listed = () => readProgrammes({ env: fx.env }).section.programmes.map((p) => p.programme);
     const overview = async () => {
       const page = await collectPage({ env: fx.env, repos: fx.repos, offline: true, checkout: null,
         claudeSettings: () => null, exec: async () => ({ ok: false, stdout: '' }),
@@ -452,168 +450,21 @@ describe('archiveProgramme with the runner\'s fence', () => {
     };
     await check(['gone']);
     assert.equal(await archiveProgramme('gone', a), 0, a.stderr.out.text);
-    const receipt = join(fx.root, 'work', 'archive', 'programs', 'gone', '.archive-receipt.json');
-    const saved = readFileSync(receipt, 'utf8');
-    assert.equal(shelvedMembership('gone', fx.repos[0], { env: fx.env, git: readGit }), true);
+    assert.equal(existsSync(join(fx.root, 'work', 'archive', 'programs', 'gone', '.archive-receipt.json')), false);
     await check([]);
-    const mismatch = JSON.parse(saved);
-    mismatch.entries[0].path = 'docs/project/other';
-    writeFileSync(receipt, JSON.stringify(mismatch));
-    await check(['gone']);
-    rmSync(receipt);
-    await check(['gone']);
-    writeFileSync(receipt, saved);
-    mkdirSync(area, { recursive: true });
-    await check(['gone']); // A recordless successor takes precedence.
-    rmSync(area, { recursive: true });
-    const tree = join(fx.repo, 'docs', 'project', 'gone');
-    const tracked = join(tree, 'README.md');
-    const contents = readFileSync(tracked, 'utf8');
-    rmSync(tree, { recursive: true });
-    writeFileSync(tree, 'temporary file at the programme path\n');
-    land(fx.repo, 'replace directory with file');
-    const removed = git(fx.repo, ['rm', '--', 'docs/project/gone']);
-    assert.ok(removed.ok, removed.stderr);
-    mkdirSync(tree);
-    writeFileSync(tracked, contents);
-    land(fx.repo, 'restore directory after file');
-    await check(['gone']);
 
-    // The successor's only file is still read by code, so its archive has no PR.
-    mkdirSync(join(fx.repo, 'tests'));
+    // Even when docs/project/gone remains or is reintroduced in git, live membership comes only from ~/mc/programs/.
+    mkdirSync(join(fx.repo, 'tests'), { recursive: true });
     writeFileSync(join(fx.repo, 'tests', 'x.test.js'), "readFileSync('docs/project/gone/README.md', 'utf8');\n");
-    land(fx.repo, 'read retained programme file from code');
-    mkdirSync(area);
-    assert.equal(await archiveProgramme('gone', a), 0, a.stdout.out.text + a.stderr.out.text);
-    assert.deepEqual(calls.merges, [42]);
+    land(fx.repo, 'retain docs/project/gone in git');
     await check([]);
-    rmSync(tree, { recursive: true });
-    land(fx.repo, 'delete membership');
-    mkdirSync(tree);
-    writeFileSync(tracked, contents);
-    land(fx.repo, 'restore directory after deletion');
-    await check(['gone']); // Deletion and reintroduction break path identity.
-  });
 
-  it('keeps a repository successor introduced after the archive merge visible', async (t) => {
-    const { fx, area } = layout2();
-    t.after(() => rmSync(fx.root, { recursive: true, force: true }));
-    const { deps } = stubs();
-    deps.docsMerge = async () => {
-      const tree = join(fx.repo, 'docs', 'project', 'gone');
-      rmSync(tree, { recursive: true });
-      land(fx.repo, 'archive the original directory');
-      const merge = git(fx.repo, ['rev-parse', 'origin/main']);
-      assert.ok(merge.ok, merge.stderr);
-      mkdirSync(tree);
-      writeFileSync(join(tree, 'README.md'), '# programme\n');
-      land(fx.repo, 'introduce the successor before the receipt fetch');
-      return { merged: true, merged_into: 'main', merge_commit: merge.stdout.trim() };
-    };
-    const a = args(fx, deps, { areaName: 'programs/gone', areaPath: area });
-    assert.equal(await archiveProgramme('gone', a), 0, a.stderr.out.text);
-    assert.equal(existsSync(area), false);
-    const listed = readProgrammes({ env: fx.env, repos: fx.repos }).section.programmes.map((p) => p.programme);
-    assert.deepEqual(listed, ['gone']);
-  });
-
-  it('a programme already shelved, whose every file code reads, gets its receipt on the shelf and leaves the list', async (t) => {
-    const programme = 'gone';
-    const fx = fixture();
-    t.after(() => rmSync(fx.root, { recursive: true, force: true }));
-    mkdirSync(join(fx.repo, 'tests'), { recursive: true });
-    writeFileSync(join(fx.repo, 'tests', 'y.test.js'), "readFileSync('docs/project/gone/README.md', 'utf8');\n");
-    land(fx.repo, 'code reads the whole programme directory');
-    const shelf = join(fx.root, 'work', 'archive', 'programs', programme);
-    mkdirSync(shelf, { recursive: true });
-    writeFileSync(join(shelf, 'README.md'), '# shelved before receipts\n');
-    const { deps, calls } = stubs();
-    const listed = () => readProgrammes({ env: fx.env, repos: fx.repos }).section.programmes.map((p) => p.programme);
-    assert.deepEqual(listed(), [programme]);
-    const a = args(fx, deps, { areaName: `programs/${programme}`, areaPath: join(fx.root, 'work', 'programs', programme) });
-    assert.equal(await archiveProgramme(programme, a), 0, a.stderr.out.text);
-    assert.deepEqual(calls.prs, [], 'nothing to remove opens no pull request');
-    assert.equal(readFileSync(join(shelf, 'README.md'), 'utf8'), '# shelved before receipts\n');
-    assert.ok(existsSync(join(shelf, '.archive-receipt.json')));
-    assert.deepEqual(listed(), []);
-  });
-
-  it('shelvedProgrammes batches receipts and skips ls-tree on unrelated commits while isolating sibling deletions', async (t) => {
-    const fx = fixture();
-    t.after(() => rmSync(fx.root, { recursive: true, force: true }));
-    const land = (msg) => {
-      git(fx.repo, ['add', '-A']);
-      git(fx.repo, ['commit', '-q', '-m', msg]);
-      git(fx.repo, ['push', '-q', 'origin', 'HEAD:main']);
-      git(fx.repo, ['fetch', '-q', 'origin']);
-    };
-    mkdirSync(join(fx.repo, 'docs', 'project', 'kept'), { recursive: true });
-    writeFileSync(join(fx.repo, 'docs', 'project', 'kept', 'README.md'), '# kept\n');
-    mkdirSync(join(fx.repo, 'tests'), { recursive: true });
-    writeFileSync(join(fx.repo, 'tests', 'x.test.js'), "readFileSync('docs/project/gone/README.md'); readFileSync('docs/project/kept/README.md');\n");
-    land('add sibling retained programme');
-
-    for (const name of ['gone', 'kept']) {
-      const shelf = join(fx.root, 'work', 'archive', 'programs', name);
-      mkdirSync(shelf, { recursive: true });
-      const { deps } = stubs();
-      const a = args(fx, deps, { areaName: `programs/${name}`, areaPath: join(fx.root, 'work', 'programs', name) });
-      assert.equal(await archiveProgramme(name, a), 0, a.stderr.out.text);
-    }
-
-    for (let i = 0; i < 15; i += 1) {
-      writeFileSync(join(fx.repo, `unrelated-${i}.txt`), `n=${i}\n`);
-      land(`unrelated ${i}`);
-    }
-
-    const calls = [];
-    const countingGit = (cwd, argv) => {
-      calls.push(argv[0]);
-      const r = git(cwd, argv);
-      return r.ok ? r.stdout.trimEnd() : null;
-    };
-    const first = shelvedProgrammes(['gone', 'kept'], fx.repos[0], { env: fx.env, git: countingGit });
-    assert.deepEqual([...first].sort(), ['gone', 'kept']);
-    const lsTreeCalls = calls.filter((cmd) => cmd === 'ls-tree').length;
-    assert.ok(lsTreeCalls <= 3, `expected O(1) ls-tree calls across 15 unrelated commits, got ${lsTreeCalls}`);
-
-    // Repeated call against the same origin/main uses the immutable SHA cache (no rev-list or ls-tree).
-    calls.length = 0;
-    const second = shelvedProgrammes(['gone', 'kept'], fx.repos[0], { env: fx.env, git: countingGit });
-    assert.deepEqual([...second].sort(), ['gone', 'kept']);
-    assert.deepEqual(calls.filter((cmd) => cmd === 'rev-list' || cmd === 'ls-tree'), []);
-
-    // Deleting and recreating only `gone` invalidates `gone` while keeping `kept` shelved.
-    rmSync(join(fx.repo, 'docs', 'project', 'gone'), { recursive: true });
-    land('delete gone');
-    mkdirSync(join(fx.repo, 'docs', 'project', 'gone'), { recursive: true });
-    writeFileSync(join(fx.repo, 'docs', 'project', 'gone', 'README.md'), '# programme\n');
-    land('recreate gone');
-    const after = shelvedProgrammes(['gone', 'kept'], fx.repos[0], { env: fx.env, git: countingGit });
-    assert.deepEqual([...after], ['kept']);
-  });
-
-  it('stops the local archive when a goal arrives during the receipt fetch', async (t) => {
-    const { fx, area } = layout2();
-    t.after(() => rmSync(fx.root, { recursive: true, force: true }));
-    const { deps, calls } = stubs();
-    const live = join(area, 'goals', 'new-work');
-    let fetches = 0;
-    deps.git = (cwd, command) => {
-      if (cwd === fx.repo && command[0] === 'fetch' && ++fetches === 2) {
-        mkdirSync(live, { recursive: true });
-      }
-      return git(cwd, command);
-    };
-    const a = args(fx, deps, {
-      areaName: 'programs/gone', areaPath: area,
-      fence: () => existsSync(live) ? 'a goal appeared in the programme' : null,
-    });
-    assert.equal(await archiveProgramme('gone', a), 1, a.stderr.out.text);
-    assert.match(a.stderr.out.text, /a goal appeared in the programme/u);
-    assert.ok(existsSync(live));
-    assert.deepEqual(calls.release, [true], 'the live goal stopped the actual release');
-    assert.equal(existsSync(join(fx.root, 'work', 'archive', 'programs', 'gone')), false);
+    // Creating a new local programme directory brings it back immediately.
+    mkdirSync(area, { recursive: true });
+    await check(['gone']);
+    assert.equal(await archiveProgramme('gone', a), 0, a.stdout.out.text + a.stderr.out.text);
+    assert.deepEqual(calls.merges, [42], 'no new PR when every repository file is retained');
+    await check([]);
   });
 
   it('a fence that fires after the docs PR landed stops before any release: the planning session, the directory and restricted data are as they were, and the landed PR stays', async () => {

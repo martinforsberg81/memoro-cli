@@ -1,4 +1,3 @@
-import { shelvedProgrammes } from './archive-receipt.js';
 import { suggestionReading } from './helper-suggestions.js';
 /**
  * The page — the sections `mc` prints, gathered from files the runner, the
@@ -52,7 +51,7 @@ import { run as runGitSync, runAsync as runGitAsync } from './git.js';
 import { join } from 'node:path';
 
 import {
-  DAY_MS, defaultRepos, listProgrammes, proposalSystem, runsSince, summariseRuns,
+  DAY_MS, defaultRepos, proposalSystem, runsSince, summariseRuns,
 } from './brief-collect.js';
 import { SESSION_KINDS, sessionKind } from './session-kind.js';
 import { attemptInFlight } from './deploy-check.js';
@@ -1244,11 +1243,8 @@ export function programmesSection({
     .sort((a, b) => String(a.programme).localeCompare(String(b.programme)) || a.name.localeCompare(b.name));
   let number = 0;
   for (const goal of goalList) { number += 1; goal.number = number; }
-  // Every programme that has a goal, plus every one that exists only as a
-  // session's or as a directory with nothing under it yet.
-  // `programmes` is the tree's own answer (`listProgrammes`), which is what
-  // keeps a programme whose work has all been archived on the page — that is
-  // exactly the heading the next piece of its work belongs under.
+  // Assemble groups from local programme directories, goals and sessions.
+  // The collector checks current membership before showing each group.
   const names = [...new Set([
     ...Object.keys(programmeSessions),
     ...goalList.map((goal) => goal.programme),
@@ -1559,7 +1555,7 @@ export function archiveStatus({ programme, home, root, items, env }) {
 }
 
 /** A completed local programme is not revived by its sessions, PRs or retained tree. */
-function archiveCompleted({ programme, home, repositoryMembership = false }) {
+function archiveCompleted({ programme, home }) {
   const list = (dir) => { try { return readdirSync(dir); } catch { return []; } };
   const read = (path) => { try { return readFileSync(path, 'utf8'); } catch (error) { if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return null; throw error; } };
   if (liveGoals({ home, programme, list }).length) return false;
@@ -1567,8 +1563,7 @@ function archiveCompleted({ programme, home, repositoryMembership = false }) {
   const record = readRecord(dir, { read });
   if (record.status === 'valid' && record.record.state === 'done') return true;
   // A current directory is a successor, including one without a record.
-  if (existsSync(dir)) return false;
-  return !repositoryMembership;
+  return !existsSync(dir);
 }
 
 // A recordless programme directory is still current membership.
@@ -1577,44 +1572,28 @@ function localProgrammes(home) {
 }
 
 /**
- * PROGRAMMES alone, from the sources `collectPage` reads it from — the goals,
- * the tree's own programmes (`listProgrammes`) — and through the same `programmesSection`, so
- * `mc programs list` and the page cannot give a programme two verdicts. No
- * fetch, no GitHub, no tmux: none of those decide whether a programme is
- * active, and the verb answers in the time it takes to read files.
+ * PROGRAMMES alone, from `~/mc/programs/` — the live programme directories and
+ * goals — and through the same `programmesSection`, so `mc programs list` and
+ * the page cannot give a programme two verdicts. Repository `docs/project/`
+ * directories are history and never create live programme membership.
  */
 export function readProgrammes({
   env = process.env,
-  now = new Date(),
-  repos = defaultRepos(env),
   alive = pidAlive,
-  programmes = (repo) => listProgrammes(repo),
 } = {}) {
   const root = workRoot(env);
-  const present = repos.filter((repo) => existsSync(gitDirOf(repo)));
-  const sessions = sessionsSection({ foreground: readForeground(join(root, 'runner', 'foreground')), now, alive });
   const currents = readCurrents(join(root, 'runner'));
-  // Which repository's tree each programme is a directory in: the one fact a
-  // programme with no goal has about where it lives.
-  const homes = {};
-  for (const repo of present) {
-    const names = programmes(repo);
-    const shelved = shelvedProgrammes(names, repo, { env, git: runGit });
-    for (const name of names) {
-      if (!shelved.has(name)) (homes[name] ||= []).push(repo.name);
-    }
-  }
   const order = orderReader(env);
   const section = programmesSection({
     goalRows: goalsOf({ goals: programsGoals({ home: programsHome(env) }), currents, alive, order }),
-    programmes: [...Object.keys(homes), ...localProgrammes(programsHome(env))],
+    programmes: localProgrammes(programsHome(env)),
     priority: (name) => readProgrammePriority(name, { home: programsHome(env) }),
     order,
   });
-  section.programmes = section.programmes.filter((group) => !archiveCompleted({ programme: group.programme, home: programsHome(env), repositoryMembership: !!homes[group.programme]?.length }));
+  section.programmes = section.programmes.filter((group) => !archiveCompleted({ programme: group.programme, home: programsHome(env) }));
   section.dormant = section.programmes.filter((group) => group.dormant).length;
   section.active = section.programmes.length - section.dormant;
-  return { section, homes };
+  return { section, homes: {} };
 }
 
 /* ----------------------------------------------------------------- collect */
@@ -1784,19 +1763,11 @@ export async function collectPage({
   });
   const records = recordReader(env);
   const order = records.order;
-  const repositoryNames = new Set();
-  for (const repo of present) {
-    const names = listProgrammes(repo);
-    const shelved = shelvedProgrammes(names, repo, { env, git: runGit });
-    for (const name of names) {
-      if (!shelved.has(name)) repositoryNames.add(name);
-    }
-  }
   const programmes = programmesSection({
     programmeSessions: sessions.programme_sessions,
     sessionStrays: sessions.strays,
     goalRows: goalsOf({ goals, currents, alive, order, deskItem: goal => readGoalDeskItem(goal, { env }) }),
-    programmes: [...repositoryNames, ...localProgrammes(programsHome(env))],
+    programmes: localProgrammes(programsHome(env)),
     priority: (name) => readProgrammePriority(name, { home: programsHome(env) }),
     order,
     strays: readStrays(root, { git }),
@@ -1814,7 +1785,7 @@ export async function collectPage({
     group.archive = archiveStatus({ programme: group.programme, home: programsHome(env), root, items: archiveItems, env });
   }
   programmes.programmes = programmes.programmes.filter((group) => !archiveCompleted({
-    programme: group.programme, home: programsHome(env), repositoryMembership: repositoryNames.has(group.programme),
+    programme: group.programme, home: programsHome(env),
   }));
   // A PR attached before completion filtering now belongs to the existing
   // outside-goal rows, not to an invisible programme frame.

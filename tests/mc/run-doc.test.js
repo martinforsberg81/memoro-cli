@@ -130,7 +130,7 @@ describe('docs/technical/mc-run.md says what the runner does', () => {
     assert.ok(text.includes('Not verified live.'), 'the doc no longer says the Codex collector is not verified live');
   });
 
-  it('says how review picks from its ordered list in the same words as mc-goals, mc-plan, ruling 59 and mc model --help', () => {
+  it('says how review picks from its ordered list in the same words as mc-goals, mc-plan and mc model --help', () => {
     const flat = (text) => text.replace(/\s+/gu, ' ');
     const sentence = 'Review ranks usable subscriptions by provider priority, then headroom; ties avoid the build model, then follow catalog order.';
     const read = (path) => readFileSync(fileURLToPath(new URL(`../../${path}`, import.meta.url)), 'utf8');
@@ -138,7 +138,6 @@ describe('docs/technical/mc-run.md says what the runner does', () => {
       'docs/technical/mc-run.md': DOC,
       'docs/technical/mc-goals.md': read('docs/technical/mc-goals.md'),
       'docs/technical/mc-plan.md': read('docs/technical/mc-plan.md'),
-      'docs/project/mc/rulings.md': read('docs/project/mc/rulings.md'),
       'mc model --help': commandUsage('model'),
     };
     for (const [place, text] of Object.entries(places)) assert.ok(flat(text).includes(sentence), `${place} no longer says how review picks its candidate`);

@@ -58,13 +58,11 @@ is refused, the order is not cut, no session starts on its goals).
 only interactive Martin can prepare its goals while it is draft; a declined
 repair with landed work reads ready for write-back only.
 
-Both the overview and `mc programs list` include current local programme
-directories, including recordless directories. They share the same rules
-for omitting finished entries: a done record leaves both views when no live
-goal remains, and a retained repository tree alone stops counting as
-membership only with a validated receipt on the shelf. A current local
-directory or live goal takes precedence over an earlier receipt. See
-[the overview](mc-ui.md#the-overview) for what the receipt proves.
+Both the overview and `mc programs list` read live programme membership solely
+from `~/mc/programs/` (current local programme directories, including recordless
+directories, and live goals). A done record leaves both views when no live goal
+remains. Legacy `docs/project/<programme>/` directories in repositories are
+history and never create live programme membership (Martin, 2026-12-10).
 
 Reading an older record normalizes it in memory: `open` reads as `ready`, `dropped`
 as `done`, and removed fields are ignored. It does not change disk bytes or state.
@@ -528,20 +526,11 @@ PRs land are the worktrees a plan session left in the directory released. In lay
 copied to the programme's `evidence/<entry>/RESTRICTED-README.md`
 ([mc-layout.md § Data outside the repositories](mc-layout.md#data-outside-the-repositories)),
 and the programme's directory is moved whole to `~/mc/archive/programs/<programme>/` (a dated
-name if needed); its remaining documents are not deleted. Before the move the shared
-writer records a versioned receipt of retained repository trees, their repository
-identity, tracked paths and inspected main commits in the programme directory.
-It takes the tree from the archive merge commit or, when every file is kept,
-from the main commit inspected for that decision.
-The rename carries that receipt to the shelf; older shelves need not have one.
-When no programme directory is left (an older archive shelved it, or there was
-none) and every file under `docs/project/<programme>/` is kept, the receipt is
-written to `~/mc/archive/programs/<programme>/`, made if absent; so running
-`mc programs archive` again on a programme shelved before receipts takes it off the page
-and `mc programs list` (Martin, 2026-11-20).
+name if needed); its remaining documents are not deleted. No shelving receipt is
+written or checked: repository `docs/project/<programme>/` directories do not
+create live programme membership.
 A failure to land the repository change leaves the programme directory intact so
-a later attempt can continue. A failed receipt fetch leaves that repository's
-membership unproven.
+a later attempt can continue.
 
 `mc programs archive` requires an explicit name.
 No-record programmes are not automatically archived or migrated. The manual
