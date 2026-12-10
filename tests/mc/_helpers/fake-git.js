@@ -777,10 +777,13 @@ export class FakeGit {
   }
 
   cmd_rev_list({ dir, gitDir, argv }) {
-    const flags = parse(argv, { 'max-count': 1, n: 1 }, ['count', 'left-right', 'first-parent', 'reverse', 'no-merges', 'cherry-pick', 'right-only', 'ancestry-path']);
+    const flags = parse(argv, { 'max-count': 1, n: 1 }, ['count', 'left-right', 'first-parent', 'reverse', 'no-merges', 'cherry-pick', 'right-only', 'ancestry-path', 'full-history']);
     const { repo, worktree } = this.repoAt(dir, gitDir);
     const state = worktree ? repo.worktrees.get(worktree) : null;
-    const [range] = flags.rest;
+    const sepAt = flags.rest.indexOf('--');
+    const revs = sepAt >= 0 ? flags.rest.slice(0, sepAt) : flags.rest;
+    const paths = sepAt >= 0 ? flags.rest.slice(sepAt + 1).map((p) => p.replace(/\/$/u, '')) : [];
+    const [range] = revs;
     const list = (ref) => { const sha = this.resolveRev(repo, state, ref); if (!sha) this.die(`fatal: bad revision '${ref}'`); return sha; };
     if (range?.includes('...')) {
       const [l, r] = range.split('...').map(list);
@@ -802,6 +805,26 @@ export class FakeGit {
       shas = this.ordered(repo, r).filter((sha) => !exclude.has(sha));
       if (flags['ancestry-path']) shas = shas.filter((sha) => this.ancestors(repo, sha).has(l));
     } else shas = this.ordered(repo, list(range ?? 'HEAD'));
+    if (paths.length) {
+      const matches = (key) => paths.some((p) => key === p || key.startsWith(`${p}/`));
+      const slice = (sha) => {
+        const tree = repo.trees.get(repo.commits.get(sha)?.tree) ?? new Map();
+        const out = new Map();
+        for (const [k, v] of tree) if (matches(k)) out.set(k, v);
+        return out;
+      };
+      const same = (a, b) => {
+        if (a.size !== b.size) return false;
+        for (const [k, v] of a) if (b.get(k) !== v) return false;
+        return true;
+      };
+      shas = shas.filter((sha) => {
+        const commit = repo.commits.get(sha);
+        const cur = slice(sha);
+        if (!commit?.parents?.length) return cur.size > 0;
+        return commit.parents.some((parent) => !same(cur, slice(parent)));
+      });
+    }
     if (flags['max-count'] ?? flags.n) shas = shas.slice(0, Number(flags['max-count'] ?? flags.n));
     if (flags.count) return `${shas.length}\n`;
     return shas.map((sha) => `${sha}\n`).join('');

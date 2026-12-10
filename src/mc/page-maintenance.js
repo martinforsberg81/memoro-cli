@@ -267,6 +267,9 @@ export function aimsOf(text) {
   return section.split(/\r?\n/u).filter((line) => /^[-*] /u.test(line)).length;
 }
 
+const AREA_PAGE_CACHE_LIMIT = 64;
+const areaPageCache = new Map();
+
 /**
  * Each area page of each repository that declares areas, read at `origin/main`: `{ pages, problems }`. A page is shared by
  * the areas that name it and is one page. What cannot be read is a problem, said on the row; the pages that could be read stay.
@@ -274,20 +277,43 @@ export function aimsOf(text) {
 export function readAreaPages({ repos, git = areaGit }) {
   const pages = []; const problems = [];
   for (const repo of repos) {
-    const read = readAreas(repo.path, { git, repo: repo.name });
-    if (!read.ok) { problems.push(read.reason); continue; }
-    if (!read.declared) continue;
-    for (const path of [...new Set(read.areas.map((area) => area.page).filter(Boolean))]) {
-      const shown = git(repo.path, ['show', `origin/main:${path}`]);
-      if (!shown.ok) { problems.push(`${repo.name}: could not read ${path} at origin/main — ${shown.stderr.trim() || 'git failed'}`); continue; }
-      const log = git(repo.path, ['log', '-1', '--format=%cI', 'origin/main', '--', path]);
-      const changed = log.ok ? log.stdout.trim() : '';
-      if (!changed) problems.push(`${repo.name}: no commit of ${path} on origin/main`);
-      pages.push({
-        repo: repo.name, page: path, name: /^# (.+)$/mu.exec(shown.stdout)?.[1].trim() || path.replace(/^.*\//u, '').replace(/\.md$/u, ''),
-        changed_at: changed || null, aims: aimsOf(shown.stdout),
-      });
+    let cacheKey = null;
+    if (git === areaGit) {
+      const head = git(repo.path, ['rev-parse', 'origin/main']);
+      const sha = head.ok ? head.stdout.trim() : '';
+      if (/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u.test(sha)) {
+        cacheKey = `${repo.path}\0${repo.name}\0${sha}`;
+        const cached = areaPageCache.get(cacheKey);
+        if (cached) {
+          pages.push(...cached.pages);
+          problems.push(...cached.problems);
+          continue;
+        }
+      }
     }
+    const repoPages = [];
+    const repoProblems = [];
+    const read = readAreas(repo.path, { git, repo: repo.name });
+    if (!read.ok) { repoProblems.push(read.reason); }
+    else if (read.declared) {
+      for (const path of [...new Set(read.areas.map((area) => area.page).filter(Boolean))]) {
+        const shown = git(repo.path, ['show', `origin/main:${path}`]);
+        if (!shown.ok) { repoProblems.push(`${repo.name}: could not read ${path} at origin/main — ${shown.stderr.trim() || 'git failed'}`); continue; }
+        const log = git(repo.path, ['log', '-1', '--format=%cI', 'origin/main', '--', path]);
+        const changed = log.ok ? log.stdout.trim() : '';
+        if (!changed) repoProblems.push(`${repo.name}: no commit of ${path} on origin/main`);
+        repoPages.push({
+          repo: repo.name, page: path, name: /^# (.+)$/mu.exec(shown.stdout)?.[1].trim() || path.replace(/^.*\//u, '').replace(/\.md$/u, ''),
+          changed_at: changed || null, aims: aimsOf(shown.stdout),
+        });
+      }
+    }
+    if (cacheKey) {
+      if (areaPageCache.size >= AREA_PAGE_CACHE_LIMIT) areaPageCache.clear();
+      areaPageCache.set(cacheKey, { pages: repoPages, problems: repoProblems });
+    }
+    pages.push(...repoPages);
+    problems.push(...repoProblems);
   }
   return { pages, problems };
 }

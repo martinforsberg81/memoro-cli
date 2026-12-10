@@ -15,7 +15,7 @@
  * in the merge log (which is a human document with a different owner), and
  * a line that cannot be written never fails the round it describes.
  */
-import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
+import { appendFileSync, closeSync, mkdirSync, openSync, readFileSync, readSync, statSync } from 'node:fs';
 import { basename, join } from 'node:path';
 
 import { log, runId } from './logger.js';
@@ -216,7 +216,7 @@ export function settleInterruptedRounds({
 } = {}) {
   const { rounds } = readRounds({ root });
   for (const start of unfinishedRounds(rounds, { alive }).filter((round) => round.verdict === 'died')) {
-    append({
+    const ended = append({
       schema: ROUND_LOG_SCHEMA,
       version: ROUND_LOG_VERSION,
       phase: 'end',
@@ -233,9 +233,10 @@ export function settleInterruptedRounds({
       stopped_at: 'interrupted',
       reason: `process ${start.pid ?? 'unknown'} ended without an end record`,
     }, root);
+    if (ended) rounds.push({ lanes: null, load: null, ...ended });
   }
   const since = now.getTime() - shownMs;
-  return readRounds({ root }).rounds
+  return rounds
     .filter((round) => round.phase === 'end' && round.stopped_at === 'interrupted' && Date.parse(round.ended_at || round.at) >= since)
     .map((round) => ({
       repo: round.repo, mode: round.mode, pid: round.pid, prs: round.prs || [],
@@ -253,13 +254,12 @@ function capped(names) {
   return [...names.slice(0, NAME_CAP), `… and ${names.length - NAME_CAP} more, not named here`];
 }
 
-/** Every recorded round, oldest first; lines that will not parse are skipped, counted. */
-export function readRounds({ root = mcHome() } = {}) {
-  let raw = '';
-  try { raw = readFileSync(roundLogPath(root), 'utf8'); } catch { return { rounds: [], skipped: 0 }; }
-  const rounds = [];
-  let skipped = 0;
-  for (const line of raw.split('\n')) {
+const ROUND_CACHE_LIMIT = 64;
+const VERIFY_TAIL_BYTES = 64;
+const roundCache = new Map();
+
+function parseRoundLines(text, rounds, skipped) {
+  for (const line of text.split('\n')) {
     if (!line.trim()) continue;
     try {
       const value = JSON.parse(line);
@@ -268,7 +268,76 @@ export function readRounds({ root = mcHome() } = {}) {
       else skipped += 1;
     } catch { skipped += 1; }
   }
-  return { rounds, skipped };
+  return skipped;
+}
+
+function readRange(file, start, length) {
+  const fd = openSync(file, 'r');
+  try {
+    const buf = Buffer.allocUnsafe(length);
+    let offset = 0;
+    while (offset < length) {
+      const n = readSync(fd, buf, offset, length - offset, start + offset);
+      if (n <= 0) return buf.subarray(0, offset);
+      offset += n;
+    }
+    return buf;
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/**
+ * Every recorded round, oldest first; lines that will not parse are skipped, counted.
+ * Cached incrementally per path so repeated draws read only bytes appended since the
+ * last read (verified against the previous tail bytes to catch same-inode rewrites).
+ */
+export function readRounds({ root = mcHome() } = {}) {
+  const file = roundLogPath(root);
+  let st;
+  try { st = statSync(file, { bigint: true }); } catch { roundCache.delete(file); return { rounds: [], skipped: 0 }; }
+
+  const cached = roundCache.get(file);
+  if (cached && cached.ino === st.ino) {
+    if (st.size === cached.size && st.mtimeNs === cached.mtimeNs && st.ctimeNs === cached.ctimeNs) {
+      return { rounds: [...cached.rounds], skipped: cached.skipped };
+    }
+    if (st.size > cached.size && cached.size > 0n && cached.endsWithNewline) {
+      const prevSize = Number(cached.size);
+      const nextSize = Number(st.size);
+      const checkLen = cached.endBytes.length;
+      try {
+        const chunk = readRange(file, prevSize - checkLen, checkLen + (nextSize - prevSize));
+        if (chunk.length >= checkLen && chunk.subarray(0, checkLen).equals(cached.endBytes)) {
+          const added = chunk.subarray(checkLen);
+          cached.skipped = parseRoundLines(added.toString('utf8'), cached.rounds, cached.skipped);
+          cached.size = BigInt(prevSize + added.length);
+          cached.mtimeNs = st.mtimeNs;
+          cached.ctimeNs = st.ctimeNs;
+          cached.endsWithNewline = added.length > 0 ? added[added.length - 1] === 0x0a : cached.endsWithNewline;
+          cached.endBytes = Buffer.from(chunk.subarray(Math.max(0, chunk.length - VERIFY_TAIL_BYTES)));
+          return { rounds: [...cached.rounds], skipped: cached.skipped };
+        }
+      } catch { /* fall through to a full read */ }
+    }
+  }
+
+  let bytes;
+  try { bytes = readFileSync(file); } catch { roundCache.delete(file); return { rounds: [], skipped: 0 }; }
+  const rounds = [];
+  const skipped = parseRoundLines(bytes.toString('utf8'), rounds, 0);
+  if (roundCache.size >= ROUND_CACHE_LIMIT) roundCache.clear();
+  roundCache.set(file, {
+    ino: st.ino,
+    size: BigInt(bytes.length),
+    mtimeNs: st.mtimeNs,
+    ctimeNs: st.ctimeNs,
+    endsWithNewline: bytes.length > 0 && bytes[bytes.length - 1] === 0x0a,
+    endBytes: Buffer.from(bytes.subarray(Math.max(0, bytes.length - VERIFY_TAIL_BYTES))),
+    rounds,
+    skipped,
+  });
+  return { rounds: [...rounds], skipped };
 }
 
 /**
