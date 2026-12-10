@@ -77,7 +77,7 @@ import { cutFromOrder } from './goal-parts.js';
 import { GOAL_WORKTREE_LOCK, realLock } from './runner-lock.js';
 import { drainingOwners, drainState, drainWaiting, fullRunWords, handOver, mcCheckout, readRunner } from './run-control.js';
 import { collectHelper, describeDigest, HELPER_REPOS, unreadableSections } from './helper-collect.js';
-import { describeTurn, drainIntake, runHelperTurn } from './helper-turn.js';
+import { describeTurn, drainIntake, PROMPT_LIMIT_BYTES, runHelperTurn } from './helper-turn.js';
 import { loggedTick, repairReleaseRun } from './nightly-loop.js';
 import { readNightlyHistory } from './nightly-history.js';
 import { canRepairRelease, openRelease, releaseHolder, releaseRef } from './deploy-release.js';
@@ -339,7 +339,16 @@ export function streamSession({ bin, args, cwd, env, unsetEnv = [], prompt = nul
       childEnv = { ...env };
       for (const name of unsetEnv) delete childEnv[name];
     }
-    const child = spawnFn(bin, args, { cwd, stdio: [piped ? 'pipe' : 'ignore', 'pipe', 'pipe'], env: childEnv, detached: Boolean(handoff) });
+    const launchFailure = (error) => ({
+      status: 1, stdout: '', stderr: String(error.message), spawnError: String(error.message), timedOut: false, stalled: false,
+    });
+    let child;
+    try {
+      child = spawnFn(bin, args, { cwd, stdio: [piped ? 'pipe' : 'ignore', 'pipe', 'pipe'], env: childEnv, detached: Boolean(handoff) });
+    } catch (error) {
+      resolve(launchFailure(error));
+      return;
+    }
     // A record, not the session, so a throwing recorder must not end the run.
     if (child.pid && onSpawn) { try { onSpawn(child.pid); } catch { /* recorded elsewhere */ } }
     let logFd = null;
@@ -498,7 +507,7 @@ export function streamSession({ bin, args, cwd, env, unsetEnv = [], prompt = nul
     }, maxRunMs);
     child.on('error', (error) => {
       failure = error;
-      if (!child.pid) { closeLog(); done({ status: 1, stdout: '', stderr: String(error.message), timedOut: false, stalled: false }); }
+      if (!child.pid) { closeLog(); done(launchFailure(error)); }
     });
     child.on('close', (status, signal) => {
       closeLog();
@@ -2514,13 +2523,20 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
       claimed = true;
       const history = readMainMends(state).filter((entry) => entries.some((current) => current.file === entry.file &&
         current.release_started === entry.release_started) && ['landed', 'dropped'].includes(entry.state));
-      const prompt = releaseReturn
+      let prompt = releaseReturn
         ? `You are a merge-failure mend session on memoro#${releaseReturn.job.pr}, ${branch} → main, with no goal.\n`
           + `The measured merge stopped: ${releaseReturn.job.reason || 'see the merger log'}.\n`
           + `Resolve it in this PR's existing worktree at ${worktree}. Fetch and integrate origin/main without rewriting the release's commits. Preserve ${releaseReturn.release.head}, the immutable release head, in its ancestry. Do not deploy. Run the affected gate and bare mc gate, then use mc publish --base main on this branch to requeue the same PR.\n`
         : mainMendPrompt({ repo: repoName, entries, branch, worktree, history, exists: existsSync });
       const instructions = instructionsFor(launch.id, role.overlay);
-      const args = headlessArgs({ toolId: launch.id, adapter: launch.adapter, model: settings.model, effort: settings.effort, advisor: settings.advisor, instructions, prompt, profileArgs, cache: role.cache });
+      const argsFor = (prompt) => headlessArgs({ toolId: launch.id, adapter: launch.adapter, model: settings.model, effort: settings.effort, advisor: settings.advisor, instructions, prompt, profileArgs, cache: role.cache });
+      let args = argsFor(prompt);
+      if (args.some((arg) => Buffer.byteLength(arg, 'utf8') > PROMPT_LIMIT_BYTES)) {
+        const promptPath = join(scratch, 'mend-prompt.md');
+        deps.write(promptPath, prompt);
+        prompt = `Read the complete repair task and its evidence in ${promptPath} before making changes. Follow the task there in this worktree.`;
+        args = argsFor(prompt);
+      }
       const current = { name, kind: 'mend', variant: null, repo: repoName, lane, pid, worktree, started: stamp(), tool: settings.tool, model: settings.model,
         effort: settings.effort, billing: picked.billing,
         ...(marked?.generation ? { generation: marked.generation } : {}), ...(deps.identity?.(pid) || {}),
@@ -2571,6 +2587,7 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
           for (const entry of entries) {
             if (!ids.has(entry.id) || entry.state !== 'running' || entry.owner !== name || entry.session_log !== `${out}.jsonl`) continue;
             if (reserveRefusal || cutShort) returnMendToQueue(entry);
+            else if (result?.spawnError) failMainMend(entry, `could not start the mend session (${result.spawnError}); inspect ${out}.json.err`);
             else failMainMend(entry, `session ended without a published PR (exit ${result?.status ?? 'unknown'}); inspect ${entry.session_log}`);
           }
         });

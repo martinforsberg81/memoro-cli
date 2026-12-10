@@ -1497,6 +1497,10 @@ scratch and session logs. Goal/programme identity is unset. The main-red prompt
 carries the files, errors, base and finder, each red test's place and stack, the
 retained record of the measuring run, and earlier finished repairs of the same
 file; no goal files or proposal are written.
+If an assembled mend argument exceeds 120 KiB, the runner writes the full
+task and evidence to the session's scratch directory and starts the session
+with instructions to read that file. A provider launch error is logged as a
+failed session start and the runner continues serving its lanes.
 
 The [merge contract](mc-merge.md) defines request deduplication, acceptance,
 publication and the two attempts (a third waits on Martin), without a goal.
