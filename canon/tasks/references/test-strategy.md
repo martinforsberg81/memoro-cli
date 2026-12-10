@@ -90,8 +90,9 @@ directly imports an added or modified source (one hop, read at head), and, for
 a deleted or renamed source, its direct importer tests at the base. Memoro
 also runs the eight-file mandatory core in `config/testing-registry.mjs`.
 No transitive import closure, pin, scan, area blanket or registry target widens
-this set. Bare `mc gate` and the merge round use the same scope without cost
-deferral or command gates.
+this set. In memoro-cli, a changed root package in the npm lockfile is also a
+source for tests that directly import it. Bare `mc gate` and the merge round use
+the same scope without cost deferral or command gates.
 
 The full run, which follows main, retains every test, including deferred tests and main-only
 ratchets, every CI binding command and all three contract suites, including

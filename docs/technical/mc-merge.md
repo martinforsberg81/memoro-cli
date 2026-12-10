@@ -677,7 +677,11 @@ full plan. All print JSON with `files` and optional `commands`. The full plan
 keeps command-suite membership beside the commands; it never filters the
 six live `main_only` ratchets in `repo-gate-table.js`. Wide selection retains its
 legacy main-only filtering; changed tests and direct importers are not filtered
-out of the change scope. Repositories without full-plan declarations retain
+out of the change scope. In memoro-cli, a changed version, tarball or
+integrity at the npm lockfile root also selects the tests that directly
+import that package or its subpaths. A package change with no direct test
+importer still reports the manifest and lockfile as unexplained.
+Repositories without full-plan declarations retain
 their declared `suite` fallback. Repository `full_tests_imports` apply only to
 full execution; memoro uses them to retain its existing scan-edge recorder
 when mc executes the full file plan directly. Contract commands load the same

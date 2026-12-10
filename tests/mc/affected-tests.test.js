@@ -60,6 +60,29 @@ function repo({ base = {}, change = {}, remove = [] } = {}) {
 }
 
 describe('which tests a change reaches', () => {
+  it('selects direct importers of a changed npm package from the lockfile', () => {
+    const lockfile = (version) => JSON.stringify({
+      lockfileVersion: 3,
+      packages: {
+        '': { dependencies: { '@fixture/socket': '^8.0.0', 'unchanged': '^1.0.0' } },
+        'node_modules/@fixture/socket': { version },
+        'node_modules/unchanged': { version: '1.0.0' },
+      },
+    });
+    const fx = repo({
+      base: {
+        'package-lock.json': lockfile('8.0.0'),
+        'tests/socket.test.js': "import socket from '@fixture/socket/client';",
+        'tests/unrelated.test.js': "import unchanged from 'unchanged';",
+      },
+      change: { 'package-lock.json': lockfile('8.0.1') },
+    });
+    try {
+      const { files, why } = fx.select(null);
+      assert.deepEqual(files, ['tests/socket.test.js']);
+      assert.deepEqual(why.selected_by['tests/socket.test.js'], ['imports:node_modules/@fixture/socket']);
+    } finally { fx.cleanup(); }
+  });
   it('follows imports through a chain, not just the direct one', () => {
     // The edge a one-level graph misses: the test imports the wrapper, the
     // wrapper imports the thing that changed.
