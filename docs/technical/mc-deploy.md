@@ -751,8 +751,8 @@ chosen by `isOwnWorktree` on the worktree step 2 found:
   on it, it is not moved, no hold on its main server is asked or waited for, and it
   is never served — however dirty, on whatever branch, or held it is. This is the
   tree the script then builds in, so the suites measure what is built. The order
-  is fixed: the **holder** is taken (§ *No lease*; waited for up to 90 minutes, then
-  every suite is cannot-run naming the holder); the tree is **placed** at the pick
+  is fixed: the **holder** is taken (§ *No lease*; the exercise waits while the
+  holder lives); the tree is **placed** at the pick
   by `placeWorktree`, the function `ship` places with (step 9), and a tree it cannot
   place makes every suite cannot-run naming what stood; the declaration is read from
   the tree at the pick; each server is **ensured in that worktree** — the static
@@ -760,8 +760,7 @@ chosen by `isOwnWorktree` on the worktree step 2 found:
   since the tree was placed and nothing follows main; and the commit each server
   serves is checked against the pick after every ensure and revive: a server of
   another commit, or one started on uncommitted changes, makes the remaining suites
-  cannot-run. The servers take **dev-pool slots** and wait in turn within the pool's
-  wait; a slot not had is cannot-run with the pool's reason. After the exercise,
+  cannot-run. The servers take **dev-pool slots** and wait in turn. After the exercise,
   passed or refused, the servers it started are stopped and the holder is released;
   a server that was already there is left running.
 - **The shared-checkout route — main is held in a worktree that is not mc's
@@ -788,6 +787,15 @@ chosen by `isOwnWorktree` on the worktree step 2 found:
   where it stood. Every ensure **pins** the
   commit and never follows main, and the commit the server serves is checked
   against the pick after every ensure.
+
+On both routes an initial server or a revive waits in the dev pool's existing
+order, naming its place and the holders each minute. A deploy preparation does
+not inherit the interactive 15-minute admission deadline: it stays in the queue
+until the pool admits it or the preparation is stopped. The configured cap, memory
+floor and rules for reclaiming stale servers are unchanged. If the required tiers
+cannot fit under the configured cap even with an empty pool, the exercise refuses
+before starting a server. A pool fault still refuses, and the registration and
+health bounds still apply once the slot has been reserved.
 
 On both routes the gate refuses, as suites that cannot run, when the checkout has
 uncommitted changes (`git status --porcelain`, read before any server is asked for
@@ -1560,9 +1568,10 @@ shared checkout (also when that is dirty, on another branch or held, and no git
 call is made on it); a server serving another commit makes the rest cannot-run;
 each way `placeWorktree` refuses (modified tracked files, commits `origin/main`
 lacks, off the line, a failed reading) is cannot-run naming what stood, and
-untracked strays are removed; a slot not had is cannot-run with the pool's
-reason; the servers the exercise started are stopped after a pass and a
-refusal, and one already there is left; a finished preparation reused after
+untracked strays are removed; a saturated pool that frees a slot after the
+interactive deadline still runs the suites at the pick; the servers the exercise
+started are stopped after a pass and a refusal, and one already there is left;
+a finished preparation reused after
 the worktree was moved elsewhere on `origin/main`'s line ships because `ship`
 places it at the pick again; and the holder — a live one waited for, with no bound, and the
 exercise then runs, a deployer's 90 minutes of a live one ends `failed`, a
