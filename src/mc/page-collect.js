@@ -1,4 +1,4 @@
-import { shelvedMembership } from './archive-receipt.js';
+import { shelvedProgrammes } from './archive-receipt.js';
 import { suggestionReading } from './helper-suggestions.js';
 /**
  * The page — the sections `mc` prints, gathered from files the runner, the
@@ -52,7 +52,7 @@ import { run as runGitSync, runAsync as runGitAsync } from './git.js';
 import { join } from 'node:path';
 
 import {
-  DAY_MS, defaultRepos, listProgrammes, proposalSystem, parseRuns, runsSince, summariseRuns,
+  DAY_MS, defaultRepos, listProgrammes, proposalSystem, runsSince, summariseRuns,
 } from './brief-collect.js';
 import { SESSION_KINDS, sessionKind } from './session-kind.js';
 import { attemptInFlight } from './deploy-check.js';
@@ -1598,8 +1598,10 @@ export function readProgrammes({
   // programme with no goal has about where it lives.
   const homes = {};
   for (const repo of present) {
-    for (const name of programmes(repo)) {
-      if (!shelvedMembership(name, repo, { env, git: runGit })) (homes[name] ||= []).push(repo.name);
+    const names = programmes(repo);
+    const shelved = shelvedProgrammes(names, repo, { env, git: runGit });
+    for (const name of names) {
+      if (!shelved.has(name)) (homes[name] ||= []).push(repo.name);
     }
   }
   const order = orderReader(env);
@@ -1721,9 +1723,10 @@ export async function collectPage({
 
   let tsv = '';
   try { tsv = readFileSync(join(root, 'runner', 'log', 'runs.tsv'), 'utf8'); } catch { notes.push('no runner/log/runs.tsv'); }
-  // Read with the current header, so each row keeps its `model` for pricing (landed.js).
+  // Read once with the current header, so each row keeps its `model` for pricing (landed.js) and intake shares the parse.
+  const allRunRows = readRunRows(tsv);
   const daySince = now.getTime() - DAY_MS;
-  const rows = readRunRows(tsv).filter((row) => Date.parse(row.ts) >= daySince);
+  const rows = allRunRows.filter((row) => Date.parse(row.ts) >= daySince);
   const live = liveAreas(run);
 
   const stop = existsSync(join(root, 'runner', 'STOP'));
@@ -1782,8 +1785,12 @@ export async function collectPage({
   const records = recordReader(env);
   const order = records.order;
   const repositoryNames = new Set();
-  for (const repo of present) for (const name of listProgrammes(repo)) {
-    if (!shelvedMembership(name, repo, { env, git: runGit })) repositoryNames.add(name);
+  for (const repo of present) {
+    const names = listProgrammes(repo);
+    const shelved = shelvedProgrammes(names, repo, { env, git: runGit });
+    for (const name of names) {
+      if (!shelved.has(name)) repositoryNames.add(name);
+    }
   }
   const programmes = programmesSection({
     programmeSessions: sessions.programme_sessions,
@@ -1848,10 +1855,10 @@ export async function collectPage({
     // File reads only, as the rest of the page: the runtime is never asked.
     docker: dockerSection({ state: readJson(statePath(home)), now, alive }),
     // What landed in the last 24 hours and what each goal took (landed.js).
-    landed: landedSection({ rows: readRunRows(tsv), now }),
+    landed: landedSection({ rows: allRunRows, now }),
     // The interactive sessions' cost, from the tools' own transcripts (desk-cost.js).
     desk_cost: readDeskCost({ root, claudeDir: claudeHome(env), codexDir: codexHome(env), agyDir: agyBrainDir(env), now, read: readText }),
-    intake: intakeSection({ runs: parseRuns(tsv), digests: readDigests(env), proposals: listAllProposals(env).map((p) => p.file).sort(), intakeFiles: directFiles(intakeDir(env)), now }),
+    intake: intakeSection({ runs: allRunRows, digests: readDigests(env), proposals: listAllProposals(env).map((p) => p.file).sort(), intakeFiles: directFiles(intakeDir(env)), now }),
     // MAINTENANCE's one row per source, filled in below once the rest of the page is read (page-maintenance.js).
     maintenance: null,
     programmes,

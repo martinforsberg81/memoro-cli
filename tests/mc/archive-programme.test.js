@@ -22,7 +22,7 @@ import {
 import { formatRow, logRows } from '../../src/mc/archive-plan.js';
 import { run } from '../../src/mc/commands/programs.js';
 import { renderGoal } from '../../src/mc/goals.js';
-import { shelvedMembership } from '../../src/mc/archive-receipt.js';
+import { shelvedMembership, shelvedProgrammes } from '../../src/mc/archive-receipt.js';
 import { collectPage, readProgrammes } from '../../src/mc/page-collect.js';
 
 function git(cwd, args) {
@@ -536,6 +536,61 @@ describe('archiveProgramme with the runner\'s fence', () => {
     assert.equal(readFileSync(join(shelf, 'README.md'), 'utf8'), '# shelved before receipts\n');
     assert.ok(existsSync(join(shelf, '.archive-receipt.json')));
     assert.deepEqual(listed(), []);
+  });
+
+  it('shelvedProgrammes batches receipts and skips ls-tree on unrelated commits while isolating sibling deletions', async (t) => {
+    const fx = fixture();
+    t.after(() => rmSync(fx.root, { recursive: true, force: true }));
+    const land = (msg) => {
+      git(fx.repo, ['add', '-A']);
+      git(fx.repo, ['commit', '-q', '-m', msg]);
+      git(fx.repo, ['push', '-q', 'origin', 'HEAD:main']);
+      git(fx.repo, ['fetch', '-q', 'origin']);
+    };
+    mkdirSync(join(fx.repo, 'docs', 'project', 'kept'), { recursive: true });
+    writeFileSync(join(fx.repo, 'docs', 'project', 'kept', 'README.md'), '# kept\n');
+    mkdirSync(join(fx.repo, 'tests'), { recursive: true });
+    writeFileSync(join(fx.repo, 'tests', 'x.test.js'), "readFileSync('docs/project/gone/README.md'); readFileSync('docs/project/kept/README.md');\n");
+    land('add sibling retained programme');
+
+    for (const name of ['gone', 'kept']) {
+      const shelf = join(fx.root, 'work', 'archive', 'programs', name);
+      mkdirSync(shelf, { recursive: true });
+      const { deps } = stubs();
+      const a = args(fx, deps, { areaName: `programs/${name}`, areaPath: join(fx.root, 'work', 'programs', name) });
+      assert.equal(await archiveProgramme(name, a), 0, a.stderr.out.text);
+    }
+
+    for (let i = 0; i < 15; i += 1) {
+      writeFileSync(join(fx.repo, `unrelated-${i}.txt`), `n=${i}\n`);
+      land(`unrelated ${i}`);
+    }
+
+    const calls = [];
+    const countingGit = (cwd, argv) => {
+      calls.push(argv[0]);
+      const r = git(cwd, argv);
+      return r.ok ? r.stdout.trimEnd() : null;
+    };
+    const first = shelvedProgrammes(['gone', 'kept'], fx.repos[0], { env: fx.env, git: countingGit });
+    assert.deepEqual([...first].sort(), ['gone', 'kept']);
+    const lsTreeCalls = calls.filter((cmd) => cmd === 'ls-tree').length;
+    assert.ok(lsTreeCalls <= 3, `expected O(1) ls-tree calls across 15 unrelated commits, got ${lsTreeCalls}`);
+
+    // Repeated call against the same origin/main uses the immutable SHA cache (no rev-list or ls-tree).
+    calls.length = 0;
+    const second = shelvedProgrammes(['gone', 'kept'], fx.repos[0], { env: fx.env, git: countingGit });
+    assert.deepEqual([...second].sort(), ['gone', 'kept']);
+    assert.deepEqual(calls.filter((cmd) => cmd === 'rev-list' || cmd === 'ls-tree'), []);
+
+    // Deleting and recreating only `gone` invalidates `gone` while keeping `kept` shelved.
+    rmSync(join(fx.repo, 'docs', 'project', 'gone'), { recursive: true });
+    land('delete gone');
+    mkdirSync(join(fx.repo, 'docs', 'project', 'gone'), { recursive: true });
+    writeFileSync(join(fx.repo, 'docs', 'project', 'gone', 'README.md'), '# programme\n');
+    land('recreate gone');
+    const after = shelvedProgrammes(['gone', 'kept'], fx.repos[0], { env: fx.env, git: countingGit });
+    assert.deepEqual([...after], ['kept']);
   });
 
   it('stops the local archive when a goal arrives during the receipt fetch', async (t) => {

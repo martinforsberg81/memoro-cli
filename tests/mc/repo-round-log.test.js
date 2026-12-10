@@ -246,4 +246,29 @@ describe('a round that was killed is still a fact', () => {
       assert.deepEqual(settleInterruptedRounds({ root, alive: () => false, now: tomorrow }), []);
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
+
+  it('readRounds serves appends incrementally and invalidates on overwrite or removal', () => {
+    const root = home();
+    try {
+      recordRound({ repo: '/x/memoro', pr: { number: 1 }, ok: true, merged: true }, { root, now: NOW });
+      assert.deepEqual(readRounds({ root }).rounds.map((r) => r.prs), [[1]]);
+      // Unchanged cache hit returns a fresh array copy so callers cannot corrupt the cache.
+      const hit = readRounds({ root }).rounds;
+      hit.push({ prs: [999] });
+      assert.deepEqual(readRounds({ root }).rounds.map((r) => r.prs), [[1]]);
+      // Append-only growth reads only the new line cleanly.
+      recordRound({ repo: '/x/memoro', pr: { number: 2 }, ok: true, merged: true }, { root, now: NOW });
+      assert.deepEqual(readRounds({ root }).rounds.map((r) => r.prs), [[1], [2]]);
+      // In-place overwrite with larger content on the same inode invalidates the cache.
+      const replaced = [3, 4, 5].map((n) => JSON.stringify({
+        schema: 'mc-gate-round', version: 1, phase: 'end', at: NOW.toISOString(),
+        repo: 'memoro', mode: 'merge', prs: [n], ok: true, merged: [n], stopped_at: null,
+      })).join('\n') + '\n';
+      writeFileSync(roundLogPath(root), replaced);
+      assert.deepEqual(readRounds({ root }).rounds.map((r) => r.prs), [[3], [4], [5]]);
+      // Removal clears the cache.
+      rmSync(roundLogPath(root));
+      assert.deepEqual(readRounds({ root }), { rounds: [], skipped: 0 });
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
 });
