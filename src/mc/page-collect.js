@@ -1243,11 +1243,8 @@ export function programmesSection({
     .sort((a, b) => String(a.programme).localeCompare(String(b.programme)) || a.name.localeCompare(b.name));
   let number = 0;
   for (const goal of goalList) { number += 1; goal.number = number; }
-  // Every programme that has a goal, plus every one that exists only as a
-  // session's or as a directory with nothing under it yet.
-  // `programmes` is the tree's own answer (`listProgrammes`), which is what
-  // keeps a programme whose work has all been archived on the page — that is
-  // exactly the heading the next piece of its work belongs under.
+  // Assemble groups from local programme directories, goals and sessions.
+  // The collector checks current membership before showing each group.
   const names = [...new Set([
     ...Object.keys(programmeSessions),
     ...goalList.map((goal) => goal.programme),

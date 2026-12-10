@@ -58,7 +58,6 @@ import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { appendRow, keptFiles, keptParagraph, relinkRemoved, remoteSlug } from './archive-plan.js';
-import { listProgrammes } from './brief-collect.js';
 import { FINISHED, programsGoals } from './goals.js';
 import { archivedProgramsHome, programsHome, restrictedProgrammeDir } from './paths.js';
 import { landingNote } from './run-plan.js';
@@ -163,7 +162,11 @@ export async function archiveProgramme(programme, { repos, env = process.env, ar
   }
   const goals = programsGoals({ home: programsHome(env) })
     .filter((goal) => goal.programme === programme && !FINISHED.includes(goal.stage));
-  const homes = present.filter((repo) => listProgrammes(repo, { git: gitOut }).includes(programme));
+  const legacyDir = join('docs', 'project', programme);
+  const homes = present.filter((repo) => {
+    const directories = gitOut(repo.path, ['ls-tree', '-d', '--name-only', 'origin/main', 'docs/project/']);
+    return directories?.split('\n').includes(legacyDir);
+  });
   const areaExists = existsSync(areaPath);
   const beside = isProgrammeArea(areaName, env);
   const forecast = areaExists ? deps.release(areaName, { env, dryRun: true }) : null;
@@ -301,7 +304,7 @@ export function shelveProgramme(areaPath, programme, env = process.env) {
   return to;
 }
 
-/** The archive PR, the inspected commit when only retained files remain, or null on failure. */
+/** The archive PR, an empty result if every file is retained, or null on failure. */
 async function archiveOnMain(repo, programme, { deps, gitOut, say, now }) {
   const stamp = now().toISOString();
   const branch = `${PROGRAMME_ARCHIVE_PREFIX}${programme}-${stamp.replace(/[-:]/gu, '').slice(0, 15)}`;
@@ -325,7 +328,7 @@ async function archiveOnMain(repo, programme, { deps, gitOut, say, now }) {
       // Nothing left that may go: main is as archived as it can be (an
       // earlier run landed the rest), and the planning session goes next.
       say(`${repo.name}: every file left under ${dir} is read by code outside docs/ — nothing more to take off main`);
-      return { keptAt: cutFrom };
+      return {};
     }
     const lines = (out) => String(out || '').split('\n').filter(Boolean);
     const before = lines(gitOut(worktree, ['ls-files', '--', dir]));
