@@ -515,7 +515,10 @@ anything the release forecast of the programme directory's worktrees would keep,
 `~/mc/restricted/<programme>/` without a README.md. It checks before changing
 anything.
 
-In each repository that holds `docs/project/<programme>/`, archive retains
+Code, comments, tests and live production never reference archived programmes
+or `docs/project/`; descriptions of landed functionality belong in
+`docs/technical/`, which is what code and tests reference (Martin, 2026-12-10).
+While legacy repositories still hold `docs/project/<programme>/`, archive retains
 files that code or tests still read. It removes the other files and adds a
 `closed` row for the programme in `project_log.md` in a docs-only pull
 request. If all files are kept, there is nothing to remove and no row or PR

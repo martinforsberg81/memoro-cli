@@ -31,7 +31,10 @@ for every programme. What is being built — decisions, findings and design whil
 the work is under way — is in `~/mc/programs/<programme>/`: its README and
 goals. The programme's last goal writes the functionality into
 `docs/technical/`, and the programme README drops what `docs/technical/` now
-describes. No session writes `docs/project/`; it is history. A goal narrows
+describes. No session writes `docs/project/`; it is history. Code, comments,
+tests and live production never reference archived programmes or
+`docs/project/` — they reference `docs/technical/`, where landed functionality
+is described (Martin, 2026-12-10). A goal narrows
 these for its own work and never contradicts them. Where one of them answers a
 question, apply it without asking.
 
