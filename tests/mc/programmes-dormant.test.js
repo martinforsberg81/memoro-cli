@@ -194,7 +194,7 @@ describe('mc programs', () => {
     assert.equal(await programs(['list', '--all'], deps), 2);
   });
 
-  it('reads the page’s sources: the tree’s programmes, the goals and the programme directories', () => {
+  it('reads the page’s sources: the goals and local programme directories, ignoring repository docs/project/', () => {
     const root = mkdtempSync(join(tmpdir(), 'mc-programs-'));
     try {
       const goal = join(root, 'programs', 'goal-only', 'goals', 'rollout');
@@ -202,17 +202,14 @@ describe('mc programs', () => {
       writeFileSync(join(goal, 'GOAL.json'), goalJson({ status: 'open', repos: ['memoro'], created: '2026-11-02T00:00:00Z', title: 'Rollout' }));
       writeFileSync(join(goal, 'LOG.md'), '');
       mkdirSync(join(root, 'programs', 'planned'), { recursive: true });
-      const repo = { name: 'memoro', git: root, path: root };
       const { section: read, homes } = readProgrammes({
         env: { MC_WORK_ROOT: root, MC_HOME: join(root, 'home') },
         now: NOW,
-        repos: [repo],
         alive: () => true,
-        programmes: () => ['empty'],
       });
-      assert.deepEqual(homes, { empty: ['memoro'] });
+      assert.deepEqual(homes, {});
       const verdict = Object.fromEntries(read.programmes.map((group) => [group.programme, group.dormant]));
-      assert.deepEqual(verdict, { empty: true, 'goal-only': false, planned: true });
+      assert.deepEqual(verdict, { 'goal-only': false, planned: true });
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

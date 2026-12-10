@@ -3,7 +3,9 @@
  * page, the runner and the helper each read, so that they read the
  * same thing.
  *
- * Programmes come from `docs/project/` on `origin/main` (`listProgrammes`);
+ * Legacy repository directories under `docs/project/` are read only during
+ * `mc programs archive` cleanup (`listProgrammes`), never for live programme
+ * membership (which lives under `~/mc/programs/`);
  * the runs are the rows of `~/mc/runner/log/runs.tsv` (`parseRuns`,
  * `runsFor`); what a proposal's file name says (`proposalSystem`) — the
  * proposals themselves are listed by `area-proposals.js`. The pure readers take text and return data so a test
@@ -41,11 +43,9 @@ export function proposalSystem(file) {
 /* ---------------------------------------------------------------- programmes */
 
 /**
- * The programmes on a ref: the directories directly under `docs/project/`.
- *
- * Asked of the tree, because a programme outlives its work: one whose work is
- * finished for now holds only its own document and its rulings, and it is
- * still a programme, and still the place the next piece of that work belongs.
+ * Legacy programme directories on a ref: the directories directly under `docs/project/`.
+ * Used only by `mc programs archive` to remove legacy repository folders; live
+ * programme membership comes solely from `~/mc/programs/` (Martin, 2026-12-10).
  */
 export function listProgrammes(repo, { ref = 'origin/main', git = runGit } = {}) {
   const tree = git(repo.path, ['ls-tree', '-d', '--name-only', ref, `${PROJECT_DIR}/`]);

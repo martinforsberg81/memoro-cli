@@ -57,7 +57,6 @@ import {
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { writeArchiveReceipt } from './archive-receipt.js';
 import { appendRow, keptFiles, keptParagraph, relinkRemoved, remoteSlug } from './archive-plan.js';
 import { listProgrammes } from './brief-collect.js';
 import { FINISHED, programsGoals } from './goals.js';
@@ -181,15 +180,11 @@ export async function archiveProgramme(programme, { repos, env = process.env, ar
     return 1;
   }
 
-  const inspections = [];
   for (const repo of homes) {
     const pending = openPr(repo);
     const step = pending ? { pr: pending } : await archiveOnMain(repo, programme, { deps, gitOut, say, now });
     if (!step) return 1;
-    if (!step.pr) {
-      if (step.keptAt) inspections.push({ ...repo, commit: step.keptAt });
-      continue;
-    }
+    if (!step.pr) continue;
     const { pr } = step;
     const report = await deps.docsMerge({
       repoPath: repo.path,
@@ -201,14 +196,11 @@ export async function archiveProgramme(programme, { repos, env = process.env, ar
       stderr.write(`mc: ${repo.name} #${pr} did not merge — ${report?.reason || 'the docs merge said nothing'}; the planning session is kept. Run it again to carry on.\n`);
       return 1;
     }
-    if (report.merge_commit) inspections.push({ ...repo, commit: report.merge_commit });
     say(`${repo.name}: merged #${pr} — repository archive landed`);
     if (fenced()) return 1;
   }
 
   if (areaExists) {
-    // Fetch the results of the repository step before the last local checks.
-    const inspected = beside ? inspections.filter((repo) => deps.git(repo.path, ['fetch', '-q', 'origin']).ok) : [];
     if (fenced()) return 1;
     const released = deps.release(areaName, { env, dryRun: false });
     for (const item of released.removed) say(`${item.path} — ${item.what} removed${item.branch ? ` (${item.branch})` : ''}`);
@@ -236,7 +228,6 @@ export async function archiveProgramme(programme, { repos, env = process.env, ar
       // projects and documents with it — for archive/programs/ (ruling 57).
       let moved;
       try {
-        writeArchiveReceipt(areaPath, programme, inspected, gitOut);
         if (fenced(true)) return 1;
         moved = shelveProgramme(areaPath, programme, env);
         onShelved?.(moved);
@@ -247,21 +238,6 @@ export async function archiveProgramme(programme, { repos, env = process.env, ar
       say(`${tilde(areaPath)} — the planning session's worktrees released; the programme's directory moved to ${tilde(moved)}`);
     } else {
       say(`${tilde(areaPath)}/ removed${released.conversations.length ? `, with ${released.conversations.length} conversation(s)` : ''}`);
-    }
-  } else if (inspections.length && beside) {
-    // No planning directory left: an older archive shelved it, or there never
-    // was one, while files code reads keep docs/project/<programme>/ on main.
-    // The receipt goes on the shelf, so the page stops listing the programme
-    // (Martin, 2026-11-20: archived programmes leave mc ui).
-    if (fenced(true)) return 1;
-    try {
-      const shelf = join(archivedProgramsHome(env), programme);
-      mkdirSync(shelf, { recursive: true });
-      writeArchiveReceipt(shelf, programme, inspections, gitOut);
-      say(`${tilde(shelf)}/ — the receipt of the retained files recorded`);
-    } catch (error) {
-      stderr.write(`mc: the archive receipt could not be written — ${error.message}. Run it again to carry on.\n`);
-      return 1;
     }
   }
   say(`${programme} archived`);

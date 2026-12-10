@@ -92,8 +92,8 @@ contract kept the files; the capability was already gone.
 **`memoro` and `memoro-cli` were the one decision this change left standing,
 and ruling 24 made it.** They were `package.json`'s other two `bin` entries,
 reaching 20 files no mc verb touched, and this change's contract forbade
-deleting them because no prior change had removed a `memoro` verb. Ruling 24
-(`docs/project/mc/rulings.md` § 24) decided that memoro holds nothing about
+deleting them because no prior change had removed a `memoro` verb. An
+earlier mc ruling decided that memoro holds nothing about
 mc, so nothing here reports sessions into it; `memoro-client-cut` removed
 both binaries, `main`, `src/commands/` and the 22 files only they reached on
 2026-10-03, made the package private, and left `mc` the one command it ships.

@@ -34,8 +34,8 @@
  * The rows are the page and its verbs, then `mc vault`, then the rest of
  * `src/vault/` — the one cost the contract accepts: it stays whole (Martin,
  * 2026-08-29). `mc` is the only command `package.json` installs; the
- * `memoro` and `memoro-cli` binaries were removed by ruling 24
- * (`docs/project/mc/rulings.md` § 24).
+ * `memoro` and `memoro-cli` binaries were removed on 2026-10-03
+ * (see `docs/technical/mc-cut.md`).
  *
  *   npm run reach              # per-directory totals for whatever is unreached
  *   npm run reach -- --list    # every unreached file, largest first
