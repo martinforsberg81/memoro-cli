@@ -156,6 +156,8 @@ export class FakeGit {
     if (command === '--version') return this.cmd_version() && ok(this.cmd_version());
     const handler = this[`cmd_${command?.replace(/-/gu, '_')}`];
     if (!handler) return this.refuse(args, `no such command in the model: ${command}`);
+    // As spawnSync does: a string input is encoded with the output encoding, and 'buffer' is no text encoding.
+    if (options.encoding === 'buffer' && typeof options.input === 'string') throw new TypeError('Unknown encoding: buffer');
     try {
       const result = handler.call(this, { dir, gitDir, argv, env: options.env || process.env, input: options.input, args });
       return typeof result === 'string' ? ok(result) : result;

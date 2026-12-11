@@ -234,7 +234,8 @@ function readBlobs(cwd, objects) {
   const found = new Map();
   for (let at = 0; at < objects.length; at += BATCH) {
     const names = objects.slice(at, at + BATCH);
-    let raw = git(cwd, ['cat-file', '--batch'], { input: `${names.join('\n')}\n`, buffer: true }).stdout;
+    // The input goes as bytes: spawnSync encodes a string input with the output encoding, and 'buffer' is none.
+    let raw = git(cwd, ['cat-file', '--batch'], { input: Buffer.from(`${names.join('\n')}\n`), buffer: true }).stdout;
     raw = Buffer.isBuffer(raw) ? raw : Buffer.from(String(raw ?? ''), 'utf8');
     let offset = 0;
     for (const name of names) {
