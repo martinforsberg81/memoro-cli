@@ -110,6 +110,8 @@ ${commandReference('scratch')}
 
 ${commandReference('layout')}
 
+${commandReference('backup')}
+
 ${commandReference('repos')}
 
 ${commandReference('repo')}

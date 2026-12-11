@@ -22,6 +22,7 @@ import { isTextSort } from './desk-texts.js';
 import { buildChanges, listLessons } from './desk-lessons.js';
 import { areaKeysOnDisk, areaKeysToName, areasHome, FALLBACK_AREAS } from './area-proposals.js';
 import { programmeRoutes } from './helper-turn.js';
+import { backupLate, readBackupStatus } from './backup-status.js';
 
 export const DAY_MS = 24 * 60 * 60 * 1000;
 const PASSES = ['desk-prepare', 'decision', 'learning', 'ask-reader'];
@@ -247,11 +248,13 @@ export function buildOpening({ env = process.env, home = programsHome(env), now 
     const item = readGoalDeskItem(goal, { env });
     return item?.state === 'for-martin' ? [{ id: item.id, reference: item.reference, reason: oneLine(question.reason) }] : [];
   });
+  const backup = backupLate({ status: readBackupStatus({ env }), now });
   return {
     generated_at: now.toISOString(), last_opened: last, since,
     texts: openingTexts({ items, env, home, goals }), acts: openingActs({ items, env, home, goals }),
     ...(repairStops.length ? { repair_stops: repairStops } : {}),
     ...(reviewStops.length ? { review_stops: reviewStops } : {}),
+    ...(backup ? { backup } : {}),
     decided: openingDecided({ items, since, now, ledger: ledgerRows({ env, read }) }),
     not_ready: openingNotReady({ items, stuck, now }),
     cost: costReading({ env, now, read }),
