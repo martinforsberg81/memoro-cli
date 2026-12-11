@@ -173,6 +173,12 @@ escape, the Bash rule has the `MC_HOOK_ALLOW=1` escape, and the reason names
 the `mc programs create`, `record` or `state` verbs and `mc programs show`. GOAL.json
 keeps `goal-file`.
 
+Neither guard applies in Martin's interactive desk session (`MC_ROLE=martin`
+without `MC_HEADLESS=1`): there everything may be done, including changing a
+goal or programme record by hand where no verb does it (Martin, 2026-12-11:
+"I interaktiva sessioner med mig ska allt kunna göras."). A headless session
+in the martin role is guarded as any other.
+
 The answer is a `deny` with the reason, which names the verb and the escape: a
 command (or a written file) that contains `MC_HOOK_ALLOW=1` passes — a
 `--force-with-lease` after rebasing a stack, a drag `mc shot` cannot do — and

@@ -245,6 +245,18 @@ describe('mc hook — a goal file under ~/mc/programs is mc\'s to change', () =>
     assert.equal(deny({ tool_name: 'Edit', tool_input: { file_path: join(programs, 'a', 'README.md') } }), null);
   });
 
+  it('lets Martin at the desk write goal and programme records by hand, and still refuses them headless', () => {
+    const desk = { MC_ROLE: 'martin' };
+    for (const file of [join(programs, 'a', 'PROGRAMME.json'), join(programs, 'a', 'goals', 'x', 'GOAL.json')]) {
+      for (const tool of ['Write', 'Edit', 'MultiEdit']) {
+        assert.equal(preToolDecision({ tool_name: tool, tool_input: { file_path: file } }, { programs, env: desk }), null, `${tool} ${file}`);
+        assert.ok(preToolDecision({ tool_name: tool, tool_input: { file_path: file } }, { programs, env: { ...desk, MC_HEADLESS: '1' } }), `${tool} ${file} headless`);
+      }
+      assert.equal(preToolDecision(bash(`jq . > ${file}`), { programs, env: desk }), null, `bash ${file}`);
+    }
+    assert.ok(preToolDecision(bash('jq . > PROGRAMME.json'), { programs, env: { MC_ROLE: 'decision' } }), 'another role is still refused');
+  });
+
   it('refuses a shell command that writes a programme record, with the escape named, and lets a read through', () => {
     const file = join(programs, 'a', 'PROGRAMME.json');
     for (const command of [`jq . > ${file}`, "sed -i '' s/a/b/ PROGRAMME.json", 'mv x.json PROGRAMME.json', 'echo x | tee PROGRAMME.json']) {
