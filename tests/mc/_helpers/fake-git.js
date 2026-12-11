@@ -776,15 +776,28 @@ export class FakeGit {
     return `${base}\n`;
   }
 
-  cmd_rev_list({ dir, gitDir, argv }) {
-    const flags = parse(argv, { 'max-count': 1, n: 1 }, ['count', 'left-right', 'first-parent', 'reverse', 'no-merges', 'cherry-pick', 'right-only', 'ancestry-path', 'full-history']);
+  cmd_rev_list({ dir, gitDir, argv, input }) {
+    const flags = parse(argv, { 'max-count': 1, n: 1 }, ['count', 'left-right', 'first-parent', 'reverse', 'no-merges', 'cherry-pick', 'right-only', 'ancestry-path', 'full-history', 'parents', 'stdin']);
     const { repo, worktree } = this.repoAt(dir, gitDir);
     const state = worktree ? repo.worktrees.get(worktree) : null;
     const sepAt = flags.rest.indexOf('--');
-    const revs = sepAt >= 0 ? flags.rest.slice(0, sepAt) : flags.rest;
+    const revs = [...(sepAt >= 0 ? flags.rest.slice(0, sepAt) : flags.rest), ...(flags.stdin ? String(input ?? '').split('\n').map((line) => line.trim()).filter(Boolean) : [])];
     const paths = sepAt >= 0 ? flags.rest.slice(sepAt + 1).map((p) => p.replace(/\/$/u, '')) : [];
     const [range] = revs;
     const list = (ref) => { const sha = this.resolveRev(repo, state, ref); if (!sha) this.die(`fatal: bad revision '${ref}'`); return sha; };
+    const withParents = (shas) => shas.map((sha) => `${[sha, ...(repo.commits.get(sha)?.parents ?? [])].join(' ')}\n`).join('');
+    if (flags.parents && !flags.count && !range?.includes('...') && !paths.length) {
+      // Several tips and `^rev` exclusions (mc backup): reachable from any tip, from no exclusion.
+      const exclude = new Set();
+      const shas = [];
+      for (const rev of revs) {
+        if (rev.startsWith('^')) for (const sha of this.ancestors(repo, list(rev.slice(1)))) exclude.add(sha);
+        else if (rev.includes('..')) { const [l, r] = rev.split('..').map(list); for (const sha of this.ancestors(repo, l)) exclude.add(sha); shas.push(...this.ordered(repo, r)); }
+        else shas.push(...this.ordered(repo, list(rev)));
+      }
+      if (!revs.length) shas.push(...this.ordered(repo, list('HEAD')));
+      return withParents([...new Set(shas)].filter((sha) => !exclude.has(sha)));
+    }
     if (range?.includes('...')) {
       const [l, r] = range.split('...').map(list);
       const left = [...this.ancestors(repo, l)].filter((sha) => !this.ancestors(repo, r).has(sha));
@@ -891,8 +904,11 @@ export class FakeGit {
 
   cmd_diff({ dir, gitDir, argv }) {
     const flags = parse(argv, { unified: 1, 'diff-filter': 1 }, ['name-only', 'no-renames', 'z', 'cached', 'staged', 'quiet', 'exit-code', 'stat']);
-    const { repo, worktree, state } = this.worktreeOf(dir, gitDir);
+    const { repo, worktree } = this.repoAt(dir, gitDir);
+    const state = worktree ? repo.worktrees.get(worktree) : null;
     const revs = flags.rest.filter((arg) => arg !== '--' && (arg.includes('..') || this.resolveRev(repo, state, arg)));
+    // Two commits compare in a bare repository too; the working copy needs a work tree.
+    if (!worktree && !(revs.length >= 2 || revs[0]?.includes('..'))) this.die('fatal: this operation must be run in a work tree');
     const pathspecs = flags.rest.filter((arg) => arg !== '--' && !revs.includes(arg));
     const treeOf = (rev) => { const sha = this.resolveRev(repo, state, rev); return repo.trees.get(repo.commits.get(sha)?.tree ?? sha); };
     let left;

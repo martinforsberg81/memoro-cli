@@ -13,6 +13,7 @@ export const VERB_MODULES = {
   tidy: './mc/commands/tidy.js',
   scratch: './mc/commands/scratch.js',
   layout: './mc/commands/layout.js',
+  backup: './mc/commands/backup.js',
   repos: './mc/commands/repos.js',
   repo: './mc/commands/repo.js',
   merge: './mc/commands/merge.js',

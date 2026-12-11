@@ -22,6 +22,7 @@ import { writeJsonAtomic } from '../atomic-write.js';
 import { HORIZON_STATES, PLAYBACK_PARTS, horizonsDir, parsePlaybackInput, planDrop, planMove, planReached, planReopen, planSet, readHorizon, readHorizons, renderHorizons, updateDeskHorizons, validSlug } from '../desk-horizons.js';
 import { isTextSort, proposeText, textForm, textName } from '../desk-texts.js';
 import { DAY_MS, buildOpening, lastOpenPath, oneLine, readLastOpen } from '../desk-opening.js';
+import { backupDeskLine } from '../backup-status.js';
 import { addLesson, briefLesson, briefOptions, carryLesson, dismissLesson, lessonRefusal, listLessons, parseLessonInput, recordAnswerDiffers, renderChanges, LESSON_STATES } from '../desk-lessons.js';
 import { LEARNING_STATES, lessonLandedAt, projectedLessonState } from '../lesson-learning.js';
 
@@ -514,6 +515,7 @@ function renderLaunchSnapshot(data) {
   return [
     `Martin's desk, opened ${data.generated_at}.`,
     `Waiting: ${plural(data.texts.length, 'proposed text change')}, ${plural(data.acts.length, 'reserved act')}.`,
+    ...(data.backup ? [backupDeskLine(data.backup)] : []),
     ...(data.repair_stops?.length ? ['', ...renderRepairStops(data.repair_stops)] : []),
     ...(data.review_stops?.length ? ['', ...renderReviewStops(data.review_stops)] : []),
     ...(first ? [`First: ${oneLine(first.text ?? first.reference).slice(0, 160)} (mc martin item ${first.id}).`] : []),
@@ -543,6 +545,7 @@ function renderReviewStops(items) {
 export function renderOpening(data) {
   const out = [];
   out.push(`Martin's desk, opened ${data.generated_at}. Decided-without-you covers ${data.since} to ${data.generated_at}${data.last_opened ? '' : ' (first opening)'}.`);
+  if (data.backup) out.push('', backupDeskLine(data.backup));
   if (data.horizons) out.push('', ...renderHorizons(data.horizons));
   out.push('', `## Proposed changes to your texts (${data.texts.length})`);
   if (!data.texts.length) out.push('', 'No change to a text of yours is proposed.');
