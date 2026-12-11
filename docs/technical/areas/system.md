@@ -40,7 +40,7 @@ On main now:
   ([goal verbs](../mc-goals.md#the-verbs)).
 - Setting a revised order ready from draft after dropping old goals allows those parts, including a dropped Documentation goal, to be cut again. A drop after the recorded ready minute does not by itself start replacement work, and setting an order that is already ready ready again keeps its ready time and cuts nothing new ([the cut of a ready order](../mc-run.md#the-cut-of-a-ready-order)).
 - A cut goal never takes a name a goal has used in any programme, live or archived. Setting an order ready is refused if the order already names a Documentation part, and [programme review](../mc-plan.md#programme-state-and-advisory-reading) refuses such a desk order before spending a reading on it; the [cut adds that goal itself](../mc-run.md#the-cut-of-a-ready-order).
-- [`mc run --billing <provider> first`](../mc-run.md#billing) uses the provider's API reserve for runner launches even before the plan is spent. It does not change provider selection or the plan-first route for interactive sessions. When the reserve is unusable or held, the runner falls back to a plan that still has room.
+- [`mc run --billing <provider> first`](../mc-run.md#billing) uses the provider's API reserve for runner launches even before the plan is spent. It does not change provider selection or the plan-first route for interactive sessions. When the reserve is unusable or held, the runner falls back to a plan that still has room. A credit marked unusable in `billing-state.json` holds that provider's reserve until its recorded retry time, and a reserve switched off passes work to the next enabled reserve in the configured list; with no candidate left, work waits and names each reason.
 - [`mc run --billing --refresh`](../mc-run.md#billing) runs the capacity readers once and reports the routes and refusals that remain. A current provider read can lift a quota or login refusal; it does not lift a host refusal.
 - After a landing on the default branch, the merger [fast-forwards a clean source-linked installation](../mc-merge.md#the-installation-pull) of that repository on the machine; a failed pull never undoes the landing and is reported for a pull by hand.
 - [`mc ask`](../mc-jev.md#the-context-sent) can still send a goal's documents after its worktree is released. It reads the goal branch, then `origin/main`, and says which supplied each document without creating another checkout.
@@ -62,14 +62,21 @@ On main now:
   reported for development, not a reason to stop.
 - [Gate receipts](../mc-gate-evidence.md#resuming-on-unchanged-content) can carry eligible passes forward after an interruption on unchanged inputs. A run with a caller-supplied code loader is [diagnostic](../mc-gate-evidence.md#diagnostic-runs-with-caller-supplied-loaders): it neither reuses passes nor supplies landing evidence.
 - The runner's archive turn and `mc programs archive <programme>` share one
-  writer, which records the retained trees in a versioned receipt before the
-  programme is shelved. For a ready programme with at least one done goal and
-  no live goals, the runner can archive without a second write-back reading or
-  an archive-reader session. The overview and list show a programme's archive status
-  and attention reason, and a programme leaves the page only when that receipt
-  validates against main ([programme archive turn](../mc-run.md#programme-archive-turn),
+  writer. For a ready programme with at least one done goal and no live goals,
+  the runner can archive without a second write-back reading or an
+  archive-reader session. The overview and `mc programs list` show a
+  programme's archive status and attention reason, and read live programme
+  membership only from `~/mc/programs/` and live goals: a repository's
+  `docs/project/<programme>/` never keeps or revives a programme there, and no
+  shelving receipt is written or checked
+  ([programme archive turn](../mc-run.md#programme-archive-turn),
   [archiving a programme](../mc-plan.md#archiving-a-programme)).
-- [Deploy](../mc-deploy.md#the-release-branch) can ship a green pick from main directly. If nothing after live is green, a typed deploy can cut a red or stalled main tip into its own release branch, subject to the forward and take-back checks. The runner only continues a release that a typed deploy cut: it measures that head ahead of a waiting main measurement, routes its reds to release mends, and runs the gate suites at the exact release head before shipping.
+- Every session is told that code, comments, tests and live production never
+  reference archived programmes or `docs/project/`; they reference
+  `docs/technical/` ([archiving a programme](../mc-plan.md#archiving-a-programme)).
+- [Deploy](../mc-deploy.md#the-release-branch) can ship a green pick from main directly. If nothing after live is green, a typed deploy [cuts a main tip](../mc-deploy.md#cut-and-record) whose full run is red, stalled or not yet measured into its own release branch at once, subject to the forward and take-back checks. The runner only continues a release that a typed deploy cut: it measures that head ahead of a waiting main measurement, routes its reds to release mends, runs the gate suites at the exact release head and ships it, also when the terminal has closed. A release whose first measurement is green ships without a merge-back pull request.
+- A deploy preparation's servers wait in the dev pool's queue until a slot is free or the preparation is stopped; they do not take the interactive 15-minute admission deadline. A preparation of an older sha that is still running is not replaced when main moves ([mc-deploy.md](../mc-deploy.md#the-gate)).
+- A goal-less mend whose launch argument would exceed 120 KiB has its prompt written to the session's scratch directory and the session is told to read it, rather than passed as a process argument ([goal-less main-red mend](../mc-run.md#goal-less-main-red-mend)).
 - If main advances during measurement, the [release cut](../mc-deploy.md#cut-and-record) can still use the measured commit while main contains it. A newer eligible green commit ships instead of cutting that release.
 - After shipping from a release branch, the [return to main](../mc-deploy.md#merge-back-and-drop) preserves the shipped commit by ancestry. A return interrupted by a forge outage can resume without shipping again. The next deploy waits for the return, and any pin pull request is opened against main only afterwards.
 - Deploy reads a live commit reported with a `-dirty` suffix from stamped pins as the source commit it was built from; the no-backwards check still applies.
