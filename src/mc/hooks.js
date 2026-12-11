@@ -764,6 +764,14 @@ export function headlessSession(env = process.env) {
   return env?.MC_HEADLESS === '1';
 }
 
+/** The rules that keep goal and programme records to their verbs. */
+const RECORD_RULES = new Set(['goal-file', 'programme-file']);
+
+/** Whether Martin is at the terminal in his own desk session (MC_ROLE martin, not headless). */
+export function deskAtTerminal(env = {}) {
+  return env?.MC_ROLE === 'martin' && !headlessSession(env);
+}
+
 /**
  * The PreToolUse answer for one tool call: `null` to let it run, or the reason
  * it is turned to an mc verb. `inRepo` says whether a written file lands inside
@@ -773,6 +781,9 @@ export function headlessSession(env = process.env) {
 export function preToolDecision(input, { inRepo = () => false, programs = programsHome(), env = {} } = {}) {
   const tool = input?.tool_name;
   const args = input?.tool_input || {};
+  // Martin at the desk may do everything (Martin, 2026-12-11): a goal or programme
+  // record he has the desk change by hand is not turned to a verb there.
+  const atDesk = deskAtTerminal(env);
   if (tool === 'Bash' && headlessSession(env)) {
     const rule = headlessRule(String(args.command || ''));
     if (rule) return { id: rule.id, reason: headlessReason(rule) };
@@ -785,11 +796,12 @@ export function preToolDecision(input, { inRepo = () => false, programs = progra
     const command = String(args.command || '');
     if (command.includes(ALLOW_MARK)) return null;
     for (const rule of BASH_RULES) {
+      if (atDesk && RECORD_RULES.has(rule.id)) continue;
       if (rule.test.test(command)) return { id: rule.id, reason: `${rule.reason} (Escape, when the raw command is really meant: put ${ALLOW_MARK} in it and say why.)` };
     }
     return null;
   }
-  if (tool === 'Write' || tool === 'Edit' || tool === 'MultiEdit') {
+  if (!atDesk && (tool === 'Write' || tool === 'Edit' || tool === 'MultiEdit')) {
     // A relative path lands where the session's own cwd says, so it is resolved there.
     if (protectedGoalFile(resolve(String(input?.cwd || ''), String(args.file_path || '')), { programs })) {
       return { id: 'goal-file', reason: GOAL_FILE_REASON };
