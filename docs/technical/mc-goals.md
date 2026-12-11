@@ -178,7 +178,10 @@ written, and a write that would make one is refused with the field named.
   drop falls in or before the minute the order was last set ready (the
   record's `ready_at`) no longer counts (`countedGoals`; *The cut of a ready
   order* in [mc-run.md](mc-run.md#the-cut-of-a-ready-order)). A path that
-  resolves to another file counts for nothing. The goal file has no other form
+  resolves to another file counts for nothing. On a machine whose state was
+  restored from a backup, an absolute path under the home the records came from
+  is read under this machine's home, and the file keeps the recorded path
+  ([mc-backup.md](mc-backup.md#recorded-paths-after-a-move)). The goal file has no other form
   for it.
 - `part` — version 2 only, and only on a goal that is a part of its
   programme's order: the part's number, a whole number from 1, written after

@@ -149,6 +149,7 @@ On main now:
 
 - [mc-admin.md](../mc-admin.md)
 - [mc-asc.md](../mc-asc.md)
+- [mc-backup.md](../mc-backup.md)
 - [mc-brief.md](../mc-brief.md)
 - [mc-codebase.md](../mc-codebase.md)
 - [mc-cut.md](../mc-cut.md)

@@ -88,6 +88,16 @@ account-bearing manifests, production-derived bytes. Rules, also in
 mc enforces only the archive step and counts `restricted` as its own home
 (`STATE_HOMES`); the rest is the creating session's duty. There is no hook.
 
+**The backup** — `mc backup` commits the text records of `~/mc` and
+`~/.memoro/mc` (programme evidence included, design and horizon pictures
+among them) every hour to the private repository `martinforsberg81/mc-state`,
+from its clone in `~/.memoro/mc/backup/`; `mc backup restore` writes them into
+mc on another machine. Binary evidence, files over 50 MB, session transcripts,
+`~/mc/restricted/` and `~/.memoro/secrets.json` go nowhere. What goes is one
+table, `src/mc/backup-scope.js`: a new top-level entry of `~/mc`,
+`~/mc/martin`, `~/mc/runner` or `~/.memoro/mc` needs its line there
+([mc-backup.md](mc-backup.md)).
+
 ## Compatibility and path helpers
 
 `layoutVersion` reads `~/mc/runner/layout.json` on each call. A file with
