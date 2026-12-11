@@ -194,6 +194,9 @@ export const COMMAND_USAGE = Object.freeze({
     "                                         launchd agent)\n",
     "        mc backup status                 the last push, what it held, entries no list\n",
     "                                         names, and the schedule\n",
+    "        mc backup restore [--from <git url or path>] [--replace]\n",
+    "                                         put the records from mc-state into mc on this\n",
+    "                                         machine; --replace moves existing state aside\n",
   ].join(''),
   layout: [
     "usage — mc layout [--json]               layout 1 or 2, and where the programme directories,\n",

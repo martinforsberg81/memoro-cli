@@ -13,6 +13,7 @@ import { writeFileAtomic } from '../atomic-write.js';
 import { answerVerb, areaStandards, askReaderCall } from '../ask-reader.js';
 import { deskBudget, deskBudgetReason } from '../desk-budget.js';
 import { proposeText } from '../desk-texts.js';
+import { originHomes } from '../origin-home.js';
 import { appendLedgerLine, askJev, askWithinLimit, buildState, documentPath, INSTRUCTIONS, judge, JEV_KEY, ledgerPath, readAnswers, reading, readMartinCall, redactText, redactValue, requestBody, returnInstruction, secretsOf, sha256, WORK_INSTRUCTIONS } from '../jev.js';
 import { readKeysDotenv } from '../keys-dotenv.js';
 import { mcHome, programsHome } from '../paths.js';
@@ -289,7 +290,7 @@ function noGoalContext(programme, extra, ctx) {
 
   function addExtra(path) {
     const base = programme ? join(ctx.home, programme) : ctx.cwd;
-    const resolved = documentPath(path, { goalDir: base, home: ctx.env.HOME || process.env.HOME });
+    const resolved = documentPath(path, { goalDir: base, home: ctx.env.HOME || process.env.HOME, origins: originHomes(ctx.env) });
     const top = programme ? null : (ctx.gitRoot?.(ctx.cwd) || gitRoot(ctx.cwd));
     const allowed = programme ? roots : (top ? [top] : []);
     const safePath = confined(resolved, allowed, ctx.realpath);

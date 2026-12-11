@@ -162,6 +162,7 @@ export const BACKUP_SCOPE = Object.freeze({
       backup: leave('the backup\'s own clone of mc-state'),
       'backup.lock': leave(`${RUNTIME}: the backup's lock`),
       'backup-status.json': leave(`${RUNTIME}: the backup's last run`),
+      'restored-from.json': leave('the restore\'s record: its homes go to the repository as ORIGIN-HOME'),
       shots: leave(REBUILDABLE),
       selection: leave(REBUILDABLE),
       'gate-evidence': leave(REBUILDABLE),

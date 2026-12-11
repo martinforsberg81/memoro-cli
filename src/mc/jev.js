@@ -16,6 +16,7 @@
 import { createHash } from 'node:crypto';
 import { appendFileSync, mkdirSync } from 'node:fs';
 import { dirname, isAbsolute, join } from 'node:path';
+import { livePath } from './origin-home.js';
 
 /** The pinned model and its endpoint; they change only with Martin (the goal's contract). */
 export const JEV_MODEL = 'jev-1.14.0';
@@ -409,10 +410,13 @@ export function sha256(text) {
   return createHash('sha256').update(text).digest('hex');
 }
 
-/** A path as it is written: absolute as given, `~/…` under HOME, else under the goal's directory (`<repo>/<path>`). */
-export function documentPath(path, { goalDir, home }) {
+/**
+ * A path as it is written: absolute as given, `~/…` under HOME, else under the goal's directory (`<repo>/<path>`).
+ * An absolute path under one of `origins`, the homes a restored backup came from, is read under HOME (origin-home.js).
+ */
+export function documentPath(path, { goalDir, home, origins = [] }) {
   if (path.startsWith('~/') && home) return join(home, path.slice(2));
-  return isAbsolute(path) ? path : join(goalDir, path);
+  return isAbsolute(path) ? (home ? livePath(path, { home, origins }) : path) : join(goalDir, path);
 }
 
 function oneLine(text) {

@@ -154,9 +154,11 @@ it('sends exactly the records and design pictures, names what no list holds, and
   assert.equal(first.code, 0, first.lines.join('\n'));
   const head = originMain(w);
   const bytes = Object.values(RECORDS).reduce((sum, source) => sum + statSync(join(w.home, source)).size, 0);
-  assert.deepEqual(first.lines, [`mc backup: pushed ${head.slice(0, 7)} — ${Object.keys(RECORDS).length} files changed, ${formatSize(bytes)} in the repository`]);
+  // The records, and ORIGIN-HOME naming the home they were written under (`mc backup restore` reads it).
+  assert.deepEqual(first.lines, [`mc backup: pushed ${head.slice(0, 7)} — ${Object.keys(RECORDS).length + 1} files changed, ${formatSize(bytes)} in the repository`]);
   assert.deepEqual(first.warnings, [`mc backup: ${UNCLASSIFIED}`]);
-  assert.deepEqual(originFiles(w), Object.keys(RECORDS).sort());
+  assert.deepEqual(originFiles(w), [...Object.keys(RECORDS), 'ORIGIN-HOME'].sort());
+  assert.equal(g(w.clone, 'show', 'HEAD:ORIGIN-HOME'), w.home);
   for (const [path, body] of Object.entries(NEVER)) {
     const marker = Buffer.isBuffer(body) ? 'EVIDENCE-PICTURE' : body.includes(ANTHROPIC_KEY) ? ANTHROPIC_KEY : body.includes(GITHUB_TOKEN) ? GITHUB_TOKEN : body.trim();
     assert.equal(originHolds(w, marker), false, `${path} reached mc-state`);
