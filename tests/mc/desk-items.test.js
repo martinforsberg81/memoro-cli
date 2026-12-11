@@ -7,10 +7,12 @@ import { after, test } from 'node:test';
 import { renameSync } from 'node:fs';
 import { deskItemId, deskItemQuestion, itemDirectory, syncDeskItems, listDeskItems, readDeskItem, readGoalDeskItem, updateDeskItem } from '../../src/mc/desk-items.js';
 import { writeJsonAtomic } from '../../src/mc/atomic-write.js';
-import { run as martin } from '../../src/mc/commands/martin.js';
+import { buildOpening } from '../../src/mc/desk-opening.js';
+import { renderOpening, run as martin } from '../../src/mc/commands/martin.js';
 import { goalJson } from './_helpers/goal-file.js';
 import { NO_PROGRESS_STOP, parseLog } from '../../src/mc/goals.js';
 import { writeDeskItem } from '../../src/mc/desk-items.js';
+import { decisionEligible } from '../../src/mc/desk-decision.js';
 import { repairSnapshot } from '../../src/mc/repair-manifest.js';
 
 const roots=[]; after(()=>roots.forEach(x=>rmSync(x,{recursive:true,force:true})));
@@ -44,9 +46,9 @@ test('a goal defect opens one desk item, labelled by its first line, and a secon
   assert.equal(deskItemQuestion(items[0],{env:f.env,home:f.home,read:fixtureRead}),DEFECT_LINE);
 });
 
-test('review repair stops open for decision and a stale brief does not label the current stop', () => {
+test('review repair stops go directly to Martin and a stale brief does not label the current stop', () => {
   const f = fixture();
-  const stop = 'no progress: review repair limit reached after 2 automatic repairs. Failed: bugs. See REVIEW.md.';
+  const stop = 'no progress: review repair limit reached on a failed review after automatic repair. Failed: bugs. See REVIEW.md.';
   const earlier = '2026-11-14T09:10:00Z';
   const previousId = deskItemId('goal', 'alpha/one', earlier);
   writeDeskItem({ id: previousId, kind: 'goal', reference: 'alpha/one', source_at: earlier, state: 'for-martin' }, { env: f.env });
@@ -55,10 +57,24 @@ test('review repair stops open for decision and a stale brief does not label the
   writeFileSync(join(f.dir, 'LOG.md'), rawLog);
   const goal = { programme: 'alpha', goal: 'one', stage: 'review', status: 'Martin', log: parseLog(rawLog) };
   assert.equal(readGoalDeskItem(goal, { env: f.env }), null, 'an older brief is not the current item');
-  syncDeskItems({ env: f.env, home: f.home, now: () => new Date(stamp), read: fixtureRead });
+  const dep = { env: f.env, home: f.home, now: () => new Date(stamp), read: fixtureRead };
+  syncDeskItems(dep);
   const item = readGoalDeskItem(goal, { env: f.env });
-  assert.equal(item.state, 'new');
-  assert.equal(deskItemQuestion(item, { env: f.env, home: f.home, read: fixtureRead }), stop);
+  assert.equal(item.state, 'for-martin');
+  assert.equal(item.sort, 'mechanical');
+  assert.equal(decisionEligible(item), false);
+  assert.equal(deskItemQuestion(item, dep), stop);
+
+  writeDeskItem({ ...item, state: 'prepared' }, { env: f.env });
+  const legacyStop = 'no progress: review repair limit reached after 2 automatic repairs. Failed: bugs. See REVIEW.md.';
+  writeFileSync(join(f.dir, 'LOG.md'), rawLog.replace(stop, legacyStop));
+  syncDeskItems(dep);
+  const migrated = readGoalDeskItem(goal, { env: f.env });
+  assert.deepEqual(migrated, item);
+  assert.equal(deskItemQuestion(migrated, dep), legacyStop);
+  const opening = buildOpening({ env: f.env, home: f.home, now: new Date(stamp) });
+  assert.deepEqual(opening.review_stops, [{ id: item.id, reference: item.reference, reason: legacyStop }]);
+  assert.ok(renderOpening(opening).includes(`- alpha/one (mc martin item ${item.id})`));
 });
 
 test('the label of an item is the Martin entry of its minute, even when another entry shares the minute',()=>{

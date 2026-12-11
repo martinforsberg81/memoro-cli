@@ -324,8 +324,8 @@ role tells the session to read LOG.md first.
 - A review uses `review-session:goal`, the open PR and its head. It judges,
   never builds: it writes REVIEW.md in its fixed form, then `mc goal stage merge`
   sends all registered PRs to merge, or `mc goal stage build` returns the goal to
-  build for up to two automatic repairs. A further failed verdict opens a
-  stop for the decision lane. A review after repair is narrow:
+  build once for automatic repair. The second failed review goes directly to
+  Martin for a decision. A review after repair is narrow:
   its prompt names the previous review's heads and failed items, and lists the
   untouched areas the diff tripped. A cut-short review runs again without
   counting. For endings that count, the first leaves the goal `review · ready`

@@ -25,9 +25,8 @@ aldrig gå bakåt i ordningen."*): its **stage**, where in the process it is,
 which only moves forward, and its **status**, whether that stage can run now.
 A goal passes each stage once but for one move: a review that finds it not OK
 moves it from review back to build. A repair build addresses the finding and
-returns the goal to review. Two automatic repairs are allowed for the current
-goal brief. A further failed verdict holds delivery for automatic desk
-decision. A defect in the goal itself is reported through `mc goal defect`.
+returns the goal to review. The second failed review of the current goal brief
+holds delivery for Martin's decision. A defect in the goal itself is reported through `mc goal defect`.
 Mend is reserved for merge failures; pre-merge acceptance obstacles stay with build/review, while legacy blocked records are reconciled to Martin without launching.
 
 ```
@@ -44,8 +43,8 @@ build    ── every candidate for this build declined (runner) ──▶ build
 build    ── mc goal defect (build session) ───────────────────▶ build · Martin
 review   ── mc goal defect (review session) ──────────────────▶ review · Martin
 review   ── review: OK, mc goal stage merge (queues its head) ▶ merge
-review   ── review: a NOT OK line, mc goal stage build ───────▶ build (up to two automatic repairs)
-review   ── further NOT OK, repair limit reached ─────────────▶ review · Martin (automatic decision)
+review   ── first NOT OK, mc goal stage build ────────────────▶ build (automatic repair)
+review   ── second NOT OK, mc goal stage build ───────────────▶ review · Martin (person)
 review   ── no open pull request (runner, first time) ─────────▶ build
 review   ── no open pull request (runner, second time) ────────▶ review · Martin
 build, review ── interactive Martin's done, nothing to land ──▶ done
@@ -1398,15 +1397,12 @@ case stages a verdict for the reviewer.
 and moves it to `review`. The next review is narrow: its prompt names the earlier
 review's heads and failed items, and it judges those and what changed since,
 copying every other line as `<id>: OK — carried from round <n>`, which counts as
-OK. An old REVIEW.md with no head line gives a whole review. After two
-review-to-build moves since the latest draft, a further NOT OK verdict stays in
-`review` with a `no progress: review repair limit reached` entry and the
-internal status `Martin`. It archives the verdict, removes the rejected
-evidence and opens a stop for automatic decision. A decision can recover and
-return the goal to delivery once. If that recovery reaches the limit again,
-the next decision builds the repair itself in the goal's worktree: the goal
-verbs refuse its move back to build, and its move on to review (`ready`,
-`stage review`) until every criterion is met (Martin, 2026-12-06). See
+OK. An old REVIEW.md with no head line gives a whole review. The second NOT OK
+verdict since the goal was created or last moved to draft stays in `review`
+with a `no progress: review repair limit reached` entry and status `Martin`.
+The command archives the verdict, removes the rejected evidence and sends the
+stop directly to Martin for a decision (Martin, 2026-12-11). An explicit desk
+handoff to independent review keeps the same repair count. See
 [mc-martin.md](mc-martin.md#unattended-decision-pass).
 
 The archive number starts at one plus the count of review-to-build moves

@@ -1578,71 +1578,45 @@ test('`OK — carried from round 1` counts as OK, a NOT OK among carried lines s
   assert.equal(free.store[`${DIR}/REVIEW-1.md`], verdictText({ ids: V2_IDS, tail }), 'the copy keeps the free text');
 });
 
-test('the first and second rejection move review to build, each leaving REVIEW.md and a copy of its round', async () => {
-  for (const [prior, round] of [[0, 1], [1, 2]]) {
-    const text = verdictText({ notOk: { 'criterion 1': `round ${round} failed` } });
-    const log = withLog(rejectedLog(prior))[`${DIR}/LOG.md`];
-    const f = await moveOut('build', reviewFiles(text, { log }));
-    assert.equal(f.code, 0, f.err());
-    assert.equal(stateOf(f), 'build · ready', `rejection ${round}`);
-    assert.equal(f.store[REVIEW_FILE], text);
-    assert.equal(f.store[`${DIR}/REVIEW-${round}.md`], text, `REVIEW-${round}.md`);
-    assert.equal(parseLog(f.store[`${DIR}/LOG.md`]).at(-1).stage, 'build');
-    assert.deepEqual(f.queued, []);
-  }
+test('the first rejection moves review to build and archives the verdict', async () => {
+  const text = verdictText({ notOk: { 'criterion 1': 'first review failed' } });
+  const f = await moveOut('build', reviewFiles(text));
+  assert.equal(f.code, 0, f.err());
+  assert.equal(stateOf(f), 'build · ready');
+  assert.equal(f.store[REVIEW_FILE], text);
+  assert.equal(f.store[`${DIR}/REVIEW-1.md`], text);
+  assert.equal(parseLog(f.store[`${DIR}/LOG.md`]).at(-1).stage, 'build');
+  assert.deepEqual(f.queued, []);
 });
 
-test('a failed review exhausts automatic repairs, preserves the verdict and waits for a decision', async () => {
+test('the second failed review archives its verdict and waits for Martin', async () => {
   const text = verdictText({ ids: V2_IDS, notOk: { 'criterion 1': 'still red', bugs: 'goal.js:12' } });
   const logPath = `${DIR}/LOG.md`;
-  const oldThird = `${DIR}/REVIEW-3.md`;
+  const priorArchive = `${DIR}/REVIEW-2.md`;
   const priorVerdict = verdictText({ ids: V2_IDS, notOk: { bugs: 'earlier failure' } });
-  const log = withLog(rejectedLog(2))[logPath];
-  const f = await moveOut('build', reviewFiles(text, { v2: true, log, extra: { [oldThird]: priorVerdict } }));
+  const log = withLog(rejectedLog(1))[logPath];
+  const f = await moveOut('build', reviewFiles(text, { v2: true, log, extra: { [priorArchive]: priorVerdict } }));
   assert.equal(f.code, 0, f.err());
   assert.equal(stateOf(f), 'review · Martin');
   assert.deepEqual(f.queued, []);
   const entries = parseLog(f.store[logPath]);
   const last = entries.at(-1);
   assert.deepEqual([last.stage, last.status, last.role], ['review', 'Martin', 'review']);
-  assert.match(last.comment, /^no progress: review repair limit reached.*Failed: criterion 1, bugs/u);
-  assert.equal(f.store[oldThird], priorVerdict);
-  assert.equal(f.store[`${DIR}/REVIEW-4.md`], text);
+  assert.match(last.comment, /^no progress: review repair limit reached on a failed review after automatic repair\. Failed: criterion 1, bugs/u);
+  assert.equal(f.store[priorArchive], priorVerdict);
+  assert.equal(f.store[`${DIR}/REVIEW-3.md`], text);
   assert.equal(f.store[REVIEW_FILE], text);
   const goal = parseGoal(f.store[`${DIR}/GOAL.json`]);
   assert.equal(goalSession({ ...goal, log: entries, verdict: text }), null);
-  const firstDecision = fixture({ files: f.store, env: { MC_ROLE: 'decision', MC_HEADLESS: '1' } });
-  assert.equal(await run(['stage', 'mc/plain', 'build'], firstDecision.deps), 0, firstDecision.err());
-  assert.equal(stateOf(firstDecision), 'build · ready');
-});
-
-test('after a second review repair stop the decision builds the repair itself and hands it to review only with every criterion met', async () => {
-  const stop = '## 2026-11-06T12:00Z · claude · review · Martin · by review\n\nComment: no progress: review repair limit reached after 2 automatic repairs. Failed: bugs. See REVIEW.md.\n';
-  const log = withLog(rejectedLog(2))[`${DIR}/LOG.md`] + '\n' + stop
-    + '\n## 2026-11-06T13:00Z · claude · build · ready · by decision\n\nDone: recovery handoff\n'
-    + '\n## 2026-11-06T14:00Z · claude · review · ready · by build\n\nDone: repaired\n'
-    + '\n' + stop.replace('T12:', 'T15:');
-  const verdict = verdictText({ notOk: { 'criterion 1': 'still red' } });
-  const unmetFiles = reviewFiles(verdict, { log, goal: { status: 'Martin', success_criteria: [{ criterion: 'it works', check: 'a test', met: false }] } });
-  const metFiles = reviewFiles(verdict, { log, goal: { status: 'Martin' } });
-  for (const [files, args, said] of [
-    [unmetFiles, ['stage', 'mc/plain', 'build'], /further automated repair is refused/u],
-    [metFiles, ['stage', 'mc/plain', 'build'], /further automated repair is refused/u],
-    [unmetFiles, ['ready', 'mc/plain'], /criterion 1 is not met/u],
-  ]) {
-    const f = fixture({ files, env: { MC_ROLE: 'decision', MC_HEADLESS: '1' } });
-    assert.equal(await run(args, f.deps), 2, f.err());
-    assert.match(f.err(), said);
-    assert.match(f.err(), /Build the repair yourself/u);
-    assert.equal(stateOf(f), 'review · Martin');
+  for (const args of [['stage', 'mc/plain', 'build'], ['ready', 'mc/plain']]) {
+    const decision = fixture({ files: f.store, env: { MC_ROLE: 'decision', MC_HEADLESS: '1' } });
+    assert.equal(await run(args, decision.deps), 2);
+    assert.match(decision.err(), /review repair limit waits on Martin/u);
+    assert.equal(stateOf(decision), 'review · Martin');
   }
-  const handed = fixture({ files: metFiles, env: { MC_ROLE: 'decision', MC_HEADLESS: '1' } });
-  assert.equal(await run(['ready', 'mc/plain'], handed.deps), 0, handed.err());
-  assert.equal(stateOf(handed), 'review · ready');
-  const files = unmetFiles;
-  const person = fixture({ files, env: { MC_ROLE: 'martin' } });
-  assert.equal(await run(['stage', 'mc/plain', 'build'], person.deps), 0, person.err());
-  assert.equal(stateOf(person), 'build · ready');
+  const person = fixture({ files: f.store, env: { MC_ROLE: 'martin' } });
+  assert.equal(await run(['ready', 'mc/plain'], person.deps), 0, person.err());
+  assert.equal(stateOf(person), 'review · ready');
 });
 
 test('a move to finish in the log from before, and rejections before the goal\'s latest move into draft, are not counted', async () => {

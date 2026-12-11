@@ -121,7 +121,7 @@ export const COMMAND_USAGE = Object.freeze({
     "  gate: `mc gate tests/mc/commands/goal.test.js` — green, $(date) as run\n",
     "  EOF\n",
     "  mc goal show <programme>/<goal>   reads the entry back: check it before the stage moves\n",
-    "A goal has a stage — draft → build → review → merge → done, or dropped — and a status, ready, blocked or Martin. Review sends failed items back for up to two automatic repairs. A further failed verdict goes to automated decision.\n",
+    "A goal has a stage — draft → build → review → merge → done, or dropped — and a status, ready, blocked or Martin. The first failed review sends the goal back for repair. The second keeps it in review for Martin to decide.\n",
     "draft was named plan until 2026-11-07: a GOAL.json or LOG.md heading saying plan reads as draft; mc goal convert rewrites the GOAL.json once.\n",
     "The stage only moves forward, but for a review's move from review to build; other backward moves by a session are refused; a person or interactive Martin may move it back, with attribution.\n",
     "A build session moves build to review or waits directly on Martin when a reserved act or a goal defect stops it; every other question goes through mc ask, which answers it and records the answer. Interactive Martin may act at any stage, including backward, with role attribution. A review writes REVIEW.md and moves review to merge (every line OK) or to build (a line NOT OK, for a repair build within the retry limit), or reports a stop;\n",

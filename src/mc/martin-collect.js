@@ -2,7 +2,7 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { GOAL_FILE, LOG_FILE, entryHeadings, parseGoal, parseLog, renderGoalText, waitsOnPerson } from './goals.js';
+import { GOAL_FILE, LOG_FILE, entryHeadings, parseGoal, parseLog, renderGoalText, REVIEW_REPAIR_STOP, waitsOnPerson } from './goals.js';
 import { deployMendPath, deployMendReading } from './deploy-repair.js';
 import { mainMendReading } from './main-repair.js';
 import { deskEntries } from './take-back-run.js';
@@ -148,6 +148,10 @@ export function currentQuestion(log, status) {
   const entry = reported || current[0];
   const comment = String(entry?.comment || '');
   return { at: entry?.at || null, reason: comment || entry?.done || 'The goal is Martin but the current log has no recorded reason.', limitation: 'No structured question/options/recommendation were recorded.' };
+}
+
+export function reviewRepairStop(stage, question) {
+  return stage === 'review' && Boolean(question?.reason?.startsWith(REVIEW_REPAIR_STOP));
 }
 
 export function renderMartinQueue(result, { json = false } = {}) {

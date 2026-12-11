@@ -11,12 +11,13 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { martinDir, mcHome, programsHome } from './paths.js';
-import { itemDirectory, itemStore, listDeskItems, REPAIR_STOP_KIND } from './desk-items.js';
+import { itemDirectory, itemStore, listDeskItems, readGoalDeskItem, REPAIR_STOP_KIND } from './desk-items.js';
 import { costSum, deskCeiling, deskRunsPath, readDeskText } from './desk-budget.js';
 import { ledgerPath, rowAnswer } from './jev.js';
 import { FINISHED, goalReferences, programmeOrder, programsGoals } from './goals.js';
 import { readRunRows } from './landed.js';
 import { horizonsOpening } from './desk-horizons.js';
+import { currentQuestion, reviewRepairStop } from './martin-collect.js';
 import { isTextSort } from './desk-texts.js';
 import { buildChanges, listLessons } from './desk-lessons.js';
 import { areaKeysOnDisk, areaKeysToName, areasHome, FALLBACK_AREAS } from './area-proposals.js';
@@ -240,10 +241,17 @@ export function buildOpening({ env = process.env, home = programsHome(env), now 
   const stuck = openingStuck(items);
   const horizonData = horizonsOpening({ env, since, now });
   const repairStops = items.filter(item => item.kind === REPAIR_STOP_KIND && item.state === 'for-martin');
+  const reviewStops = all.flatMap(goal => {
+    const question = currentQuestion(goal.log, goal.status);
+    if (!reviewRepairStop(goal.stage, question)) return [];
+    const item = readGoalDeskItem(goal, { env });
+    return item?.state === 'for-martin' ? [{ id: item.id, reference: item.reference, reason: oneLine(question.reason) }] : [];
+  });
   return {
     generated_at: now.toISOString(), last_opened: last, since,
     texts: openingTexts({ items, env, home, goals }), acts: openingActs({ items, env, home, goals }),
     ...(repairStops.length ? { repair_stops: repairStops } : {}),
+    ...(reviewStops.length ? { review_stops: reviewStops } : {}),
     decided: openingDecided({ items, since, now, ledger: ledgerRows({ env, read }) }),
     not_ready: openingNotReady({ items, stuck, now }),
     cost: costReading({ env, now, read }),
