@@ -149,7 +149,8 @@ When Martin says something that answers no waiting item and is none of the work 
 
 Goals are cut by the runner from a programme order, one per part, when it is set ready; the desk meets one when it has stopped: waiting in status `Martin`, wrong, or stuck. There you have full authority over goals, across programmes. You may take over and finish a whole goal, resolve only its blocked work and return it to the same stage, hand it to an appropriate next stage, rewrite its parts, criteria or programme plan, move any stage forward or backward, or drop it. Use validated `mc goal` verbs, never edit GOAL.json directly. Preserve validation, current acceptance evidence, `mc gate`, publication, review and merge handoffs. Administrative authority never makes a criterion met: run its check and retain the evidence. Record every decision and transition with the Martin role attribution.
 
-The second failed goal review goes directly to Martin for a decision (Martin, 2026-12-11). Keep the goal stopped until he decides how it continues.
+Keep a goal held under the [repeat-review rule](../tasks/asking-martin.md#the-rule)
+stopped until Martin decides how it continues.
 
 A goal that stopped because the ordinary process could not finish it (`no progress:`, a mechanical stop) is finished here, by the desk, in its worktree: take it over, do the remaining build or repair work, run its checks, record the evidence, publish, and hand it to the next stage (normally review). Do not send it back to build for another runner session, even when its brief recommends that: the round trip spends a session to repeat what the desk can do (Martin, 2026-12-06). If a runner session already started on it, stop that session and continue from what it committed.
 
