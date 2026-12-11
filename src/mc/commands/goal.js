@@ -57,7 +57,7 @@
  * it back (`refusedMove`). A build session moves `build` to `review` — not
  * while a criterion is not met (`unmetGoalWords`) — or sets `blocked`; a
  * review session moves `review` to `merge`, or back to `build` when its
- * verdict (REVIEW.md) has a NOT OK line. After two automatic repairs a
+ * verdict (REVIEW.md) has a NOT OK line. After one automatic repair a
  * failed verdict holds the goal for desk decision. A mend session
  * sets a status and requeues `merge`, and moves no stage.
  *
@@ -84,7 +84,8 @@ import { run as runGit } from '../git.js';
 import { convertGoals, phaseGoals } from '../goal-convert.js';
 import { convertProject } from '../project-convert.js';
 import { readGoalDeskItem } from '../desk-items.js';
-import { addPr, backward, criteriaWords, currentPhase, FINISHED, HOLD_FILE, readDecisionClaim, readHold, goalDirIn, GOAL_FILE, GOALS_DIR, appendEntry, appendLog, goalReferences, inStage, isGoalRef, LOG_FILE, listDirsOf, logStamp, noCriteria, parseGoal, parseLog, rejections, parsePrRef, partProgramme, phaseOpen, phaseStanding, programmeOrder, programsGoals, PROSE_FIELDS, prRef, prState, readTextOrNull, remakeUnbuiltBranches, renderEntry, renderGoal, renderGoalText, renumberPhases, MEND_ROLE, REVIEW_FILE, REVIEW_ROLE, sessions, setGoalState, STAGES, stageWords, STATUSES, unmetGoalWords, updateGoal, usedGoalNames, waitsOnPerson } from '../goals.js';
+import { currentQuestion, reviewRepairStop } from '../martin-collect.js';
+import { addPr, backward, criteriaWords, currentPhase, FINISHED, HOLD_FILE, readDecisionClaim, readHold, goalDirIn, GOAL_FILE, GOALS_DIR, appendEntry, appendLog, goalReferences, inStage, isGoalRef, LOG_FILE, listDirsOf, logStamp, noCriteria, parseGoal, parseLog, rejections, parsePrRef, partProgramme, phaseOpen, phaseStanding, programmeOrder, programsGoals, PROSE_FIELDS, prRef, prState, readTextOrNull, remakeUnbuiltBranches, renderEntry, renderGoal, renderGoalText, renumberPhases, MEND_ROLE, REVIEW_FILE, REVIEW_REPAIR_STOP, REVIEW_ROLE, sessions, setGoalState, STAGES, stageWords, STATUSES, unmetGoalWords, updateGoal, usedGoalNames, waitsOnPerson } from '../goals.js';
 import { addItem, cutFromOrder, ITEM_PARTS, ITEM_WORDS, moveGate, partsLacks, PROSE_PARTS, STANDS, V1_PROSE_WORDS, emptyIds, flagOf, itemWords, partOfId, removeItem, removeObligation, setItem, setObligation } from '../goal-parts.js';
 import { checkAgainstMain, conflictReason } from '../main-conflict.js';
 import { buildWaitsForMain } from '../main-repair.js';
@@ -475,14 +476,9 @@ function logEntry(args, fields, ctx) {
   if (env.MC_ROLE === 'decision' && goal.stage === 'review' && goal.status === 'Martin'
       && (fields.stage !== null || fields.status === 'ready')) {
     const log = parseLog(read(join(target.dir, LOG_FILE)) ?? '');
-    // After the recovery reached the limit again, no further automated repair: the decision builds the repair itself
-    // in the goal's worktree and hands it to independent review once every criterion is met (Martin, 2026-12-06).
-    if (reviewRecoveryExhausted(log)) {
-      const unmet = fields.stage === 'build' ? 'a further automated repair is refused' : unmetGoalWords(goal, target.name);
-      if (unmet) {
-        stderr.write(`mc: the decision recovery already returned to the review repair limit; ${unmet}. Build the repair yourself in the goal's worktree, meet every criterion, publish, then hand it to review.\n`);
-        return 2;
-      }
+    if (reviewRepairStop(goal.stage, currentQuestion(log, goal.status))) {
+      stderr.write('mc: the review repair limit waits on Martin; the decision pass cannot resume or move this goal\n');
+      return 2;
     }
   }
   // A review's move out of review follows its verdict (REVIEW.md): complete for the heads judged and the tripped areas, no NOT OK to merge, one to build.
@@ -505,7 +501,7 @@ function logEntry(args, fields, ctx) {
     if (conflicted) { stderr.write(`mc: ${target.name} is not moved to ${fields.stage} — ${conflicted}\n`); return 1; }
   }
   if (verdict.repairLimit) {
-    const reason = `${REVIEW_REPAIR_STOP} after ${MAX_REVIEW_REPAIRS} automatic repairs. Failed: ${verdict.failed.join(', ')}. See REVIEW.md.`;
+    const reason = `${REVIEW_REPAIR_STOP} on a failed review after automatic repair. Failed: ${verdict.failed.join(', ')}. See REVIEW.md.`;
     fields = { ...fields, stage: null, status: 'Martin', comment: [reason, fields.comment].filter(Boolean).join('\n') };
   }
   const moves = fields.stage !== null && fields.stage !== goal.stage;
@@ -861,19 +857,7 @@ function mainConflictRefusal(goal, target, ctx) {
   return paths.length ? conflictReason(paths) : null;
 }
 
-const MAX_REVIEW_REPAIRS = 2;
-const REVIEW_REPAIR_STOP = 'no progress: review repair limit reached';
-
-/** A human can restart a stopped goal. Between those interventions a decision gets one recovery handoff. */
-function reviewRecoveryExhausted(log) {
-  const limitStop = entry => entry?.role === 'review' && entry.stage === 'review'
-    && entry.status === 'Martin' && entry.comment?.startsWith(REVIEW_REPAIR_STOP);
-  const held = log.slice(log.findLastIndex(entry => entry.status !== 'Martin') + 1);
-  if (!held.some(limitStop)) return false;
-  const restarted = log.findLastIndex((entry, index) => entry.status === 'ready' && log[index - 1]?.status === 'Martin'
-    && (entry.role === 'martin' || entry.tool === 'person' && !entry.role));
-  return log.slice(restarted + 1).filter(limitStop).length >= 2;
-}
+const MAX_AUTOMATIC_REVIEW_REPAIRS = 1;
 
 /**
  * What a review session's move out of review asks of REVIEW.md (D4, D5, D8), as `{}` for any other move, `{ refusal }`,
@@ -903,7 +887,7 @@ function reviewMove(goal, target, to, ctx) {
   if (to === 'build' && !checked.failed.length) return { refusal: `${REVIEW_FILE} has no NOT OK line — every item is OK, so the goal is moved to merge: mc goal stage merge` };
   const repairs = rejections(parseLog(read(join(target.dir, LOG_FILE)) ?? ''));
   let round = repairs + 1;
-  // A decision hold can archive a verdict without adding a move to build.
+  // A stop at the review limit can archive a verdict without adding a move to build.
   const archived = new Set(ctx.listFiles(target.dir));
   while (archived.has(`REVIEW-${round}.md`)) round++;
   return {
@@ -911,7 +895,7 @@ function reviewMove(goal, target, to, ctx) {
     heads: found.heads,
     round,
     failed: to === 'build' ? checked.failed.map((one) => one.id) : [],
-    repairLimit: to === 'build' && repairs >= MAX_REVIEW_REPAIRS,
+    repairLimit: to === 'build' && repairs >= MAX_AUTOMATIC_REVIEW_REPAIRS,
   };
 }
 

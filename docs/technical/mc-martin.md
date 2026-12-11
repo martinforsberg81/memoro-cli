@@ -633,15 +633,15 @@ the goal in `Martin`.
 A goal defect (`goal defect: <part> — <found>`, reported by a build, review or
 finish session) is `technical`; a stop for no progress (`no progress: …`, the
 runner after three build sessions that committed nothing and met no criterion)
-is `mechanical`. A further failed review after two automatic repairs uses
-`no progress: review repair limit reached` and follows the same preparation
-and decision queue. Decision gets one recovery handoff. A repeat limit stop
-goes back to decision, which builds the repair itself and hands the goal to
-independent review once every criterion is met; it cannot send the goal back
-to build at that stop (Martin, 2026-12-06). The goal's internal
-status `Martin` holds delivery during automatic handling. The programme page
-and `mc goal list` show it as `decision` until its current item is
-`for-martin`.
+is `mechanical`. The second failed review uses
+`no progress: review repair limit reached`. Its stop opens directly as a
+`for-martin` mechanical item with the original verdict and goal log as evidence.
+The desk opening and brief list these review stops with their item commands.
+Existing open review-limit items in `new` or `prepared` move to `for-martin`
+on sync. Only the interactive desk can resume delivery from this stop
+(Martin, 2026-12-11). For stops handled by automatic decision, the goal's
+internal status `Martin` holds delivery, and the programme page and
+`mc goal list` show it as `decision` until its item is `for-martin`.
 
 A decision that cannot settle a mechanical stop writes `brief.md` with the
 cause, attempted recovery, remaining obstacle and what would unblock it, then

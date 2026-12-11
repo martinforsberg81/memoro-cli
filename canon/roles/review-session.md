@@ -179,10 +179,10 @@ lane as soon as every registered PR is queued; nothing follows that command.
      measuring the rest, then sets `done`. It does not re-check criteria or the
      reviewed head.
    - Not OK: write the complete verdict with each failure and where it was
-     found, then `mc goal stage build`. A repair build fixes it and returns it
-     to review. After two automatic repairs a further failed verdict holds the
-     goal for the decision pass. Use the same stage command and leave the
-     failed verdict and its evidence.
+     found, then `mc goal stage build`. After the first failed review, a repair
+     build fixes it and returns it to review. After the second failed review,
+     the same command archives the verdict and holds the goal for Martin's
+     decision.
 2. **One proposal, always** — whichever stage: one file in
    `~/mc/areas/<repo>/<area>/proposals/` of the area it concerns, in the
    proposals skill's form, with what you noticed beyond this goal:

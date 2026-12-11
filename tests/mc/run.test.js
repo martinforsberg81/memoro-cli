@@ -5340,6 +5340,23 @@ test('a plan pick that rereads as credits cannot launch a held API reserve', asy
   assert.deepEqual(goalEntries(f, 'resume'), []);
 });
 
+test('the runner skips a review limit stop even if its desk item still says new', async () => {
+  const at = '2026-08-29T09:00:00Z';
+  const log = `## ${at} · claude · review · Martin · by review
+
+Comment: no progress: review repair limit reached on a failed review after automatic repair. Failed: bugs. See REVIEW.md.
+`;
+  const f = goalFixture({ held: { stage: 'review', status: 'Martin', log } });
+  const id = deskItemId('goal', 'prog/held', at);
+  const item = { id, kind: 'goal', reference: 'prog/held', source_at: at, state: 'new' };
+  f.files[join(itemDirectory(item, f.deps.env), 'item.json')] = JSON.stringify(item);
+  wireDesk(f);
+  assert.deepEqual(await createRunner({ deps: f.deps }).decisionOne(id), {
+    ran: 0, reason: 'item is not eligible or is already held',
+  });
+  assert.equal(f.calls.sessions.length, 0);
+});
+
 test('decision reconsideration can use another enabled reserve, and an explicitly off reserve waits', async () => {
   const f = reserveFixture(goalFixture({ held: { status: 'Martin' } }), { decision: [CLAUDE_RESERVE, CODEX_RESERVE] });
   const at = '2026-08-29T09:00:00Z';

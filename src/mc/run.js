@@ -111,6 +111,7 @@ import { pickWork } from './lane-pick.js';
 import { deskBudget } from './desk-budget.js';
 import { itemDirectory, listDeskItems, readDeskItem, syncDeskItems } from './desk-items.js';
 import { decisionEligible, decisionFailure, decisionPrompt, decisionUnfinished } from './desk-decision.js';
+import { currentQuestion, reviewRepairStop } from './martin-collect.js';
 import { readHorizon } from './desk-horizons.js';
 import { MANAGER_CLAIM, areaPages, areaRepositories, curationDue, curationPrompt, curationState, curationWorktreesDir, headOf, proposalBacklog, readCurationState, curationStatePath, setUpCurationWorktrees, settleCurationWorktrees } from './manager-pulse.js';
 import { FAILURES_TO_ITEM, archiveDue, archiveName, archiveOnOk, finishDestination, openRestrictedItem, readArchiveState, recordArchiveFailure, statedProgrammes } from './archive-turn.js';
@@ -1871,7 +1872,7 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
     return (deps.deskItems?.list() || []).filter(item => decisionEligible(item)).flatMap(item => {
       const goal = item.kind === 'goal' ? all.find(g => `${g.programme}/${g.goal}` === item.reference && !g.problems.length) : null;
       if (item.kind === 'goal' && !goal) return [];
-      if (goal && heldBy(goal)) return [];
+      if (goal && (heldBy(goal) || reviewRepairStop(goal.stage, currentQuestion(goal.log, goal.status)))) return [];
       const repo = goal?.repos[0] || names[0];
       const name = item.id;
       const claimName = goal ? goalName(goal) : name;

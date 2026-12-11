@@ -515,6 +515,7 @@ function renderLaunchSnapshot(data) {
     `Martin's desk, opened ${data.generated_at}.`,
     `Waiting: ${plural(data.texts.length, 'proposed text change')}, ${plural(data.acts.length, 'reserved act')}.`,
     ...(data.repair_stops?.length ? ['', ...renderRepairStops(data.repair_stops)] : []),
+    ...(data.review_stops?.length ? ['', ...renderReviewStops(data.review_stops)] : []),
     ...(first ? [`First: ${oneLine(first.text ?? first.reference).slice(0, 160)} (mc martin item ${first.id}).`] : []),
     `Since ${data.since}: ${plural(decisions, 'decision')}, ${plural(data.horizons?.reached.length ?? 0, 'horizon')} reached, ${plural(data.changes.landed.length, 'lesson')} landed.`,
     `Details on request: mc martin brief --since ${data.since}. For the current queue use mc martin items --state for-martin, then mc martin item <id> for one brief.`,
@@ -531,6 +532,11 @@ function renderRepairStops(items) {
     if (item.link) out.push('', `${item.link.kind === 'text' ? 'Textändring' : 'Åtgärd'}: item ${item.link.id}`);
   }
   return out;
+}
+
+function renderReviewStops(items) {
+  return ['## Granskningar som väntar på ditt beslut', '', ...items.map(item =>
+    `- ${item.reference} (mc martin item ${item.id})`)];
 }
 
 /** The full opening printed by mc martin brief. */
@@ -553,6 +559,7 @@ export function renderOpening(data) {
     out.push('', item.brief ?? '(brief.md is missing)');
   });
   if (data.repair_stops?.length) out.push('', ...renderRepairStops(data.repair_stops));
+  if (data.review_stops?.length) out.push('', ...renderReviewStops(data.review_stops));
   out.push('', '## Decided without you');
   if (!data.decided.programmes.length) out.push('', 'Nothing was decided without you in this interval.');
   for (const group of data.decided.programmes) {

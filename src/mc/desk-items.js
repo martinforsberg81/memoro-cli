@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { writeJsonAtomic } from './atomic-write.js';
-import { collectMartinQueue, currentQuestion } from './martin-collect.js';
+import { collectMartinQueue, currentQuestion, reviewRepairStop } from './martin-collect.js';
 import { mainMendPath, readMainMends } from './main-repair.js';
 import { archiveDirIn, entryHeadings, listDirsOf, parseGoal, parseLog, GOAL_FILE, LOG_FILE, waitsOnPerson } from './goals.js';
 import { NAME_RE } from './plan-schema.js';
@@ -130,7 +130,7 @@ function syncHeld({ env, home = programsHome(env), root = workRoot(env), mc = mc
       sourceAt = entry?.answered?.at || entry?.created || entryId;
     }
     if (!reference || !sourceAt) continue;
-    opens.push({ kind, reference, source_at: sourceAt, question: firstLine(source.question?.question || source.question?.reason || source.reason || 'No source reason recorded.') });
+    opens.push({ kind, reference, source_at: sourceAt, reviewStop: kind === 'goal' && reviewRepairStop(source.stage, source.question) });
   }
   for (const row of ledgerRows(readLedger(ledgerPath(mc)))) {
     const chosen = row.answers?.answer?.choice;
@@ -145,11 +145,19 @@ function syncHeld({ env, home = programsHome(env), root = workRoot(env), mc = mc
   }
   for (const source of opens) {
     const id = deskItemId(source.kind, source.reference, source.source_at);
-    if (existing.has(id)) continue;
+    const prior = existing.get(id);
+    if (prior) {
+      if (source.reviewStop && ['new', 'prepared'].includes(prior.state)) {
+        const item = { ...prior, state: 'for-martin', sort: 'mechanical', reversible: false, due_at: null };
+        write(join(dir, id, 'item.json'), item); existing.set(id, item);
+      }
+      continue;
+    }
     // A goal's item is its current question: a note that is not one opens nothing beside an item at or after it.
     if (source.kind === 'goal' && [...existing.values()].some(item => item.kind === 'goal' && item.reference === source.reference && open(item) && Date.parse(item.source_at) >= Date.parse(source.source_at))) continue;
     const item = { schema: 'mc-desk-item', version: 1, id, kind: source.kind, reference: source.reference,
-      source_at: source.source_at, opened_at: now().toISOString(), state: 'new', sort: null, reversible: null, due_at: null, outcome: null };
+      source_at: source.source_at, opened_at: now().toISOString(), state: source.reviewStop ? 'for-martin' : 'new',
+      sort: source.reviewStop ? 'mechanical' : null, reversible: source.reviewStop ? false : null, due_at: null, outcome: null };
     write(join(dir, id, 'item.json'), item); existing.set(id, item);
   }
   for (const item of existing.values()) {

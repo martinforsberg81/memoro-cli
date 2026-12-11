@@ -33,6 +33,7 @@ export const GOAL_VERSIONS = Object.freeze([1, 2]);
 export const LOG_FILE = 'LOG.md';
 /** What a review writes in the goal's directory before it moves the goal: its verdict in the fixed form (`review-verdict.js`). */
 export const REVIEW_FILE = 'REVIEW.md';
+export const REVIEW_REPAIR_STOP = 'no progress: review repair limit reached';
 /** The directory under a programme that holds its goals. */
 export const GOALS_DIR = 'goals';
 /**
