@@ -127,6 +127,11 @@ The full opening printed by `mc martin brief` has these parts, in this order (Ho
    `_none_` when there are none.
    It is read from the disk at the opening and stores nothing.
 
+When no backup push has succeeded for six hours, the line `Backup: no push for
+<h> hours (<reason>) — mc backup status` stands after the first line of the
+full opening and after the waiting counts of the launch snapshot, and
+`brief --json` carries `backup: { hours, reason }` ([mc-backup.md](mc-backup.md#status-and-the-desk)).
+
 `brief --json` carries `texts`, `acts` and `not_ready.stuck` for these parts, and no
 `yours`; its last key, `placing`, is `{ date, file_name, programs_path,
 areas_path, areas: [<repo>/<area>], fallbacks: { mc, memoro }, programmes: [{ name, line }] }`.
