@@ -5,7 +5,9 @@
  * local clone (`~/.memoro/mc/backup/`), commits what changed, finds the
  * branches of the code repositories that are on no remote, scans every commit
  * the push would send for credentials, and pushes: the records to `main`, each
- * unpublished branch to `refs/unpublished/<repo>/<branch>`. A branch that has
+ * unpublished branch to `refs/unpublished/<repo>/<branch>`. `ORIGIN-HOME` at
+ * the top names the homes the records were written under, this machine's
+ * first, for `mc backup restore` (src/mc/backup-restore.js). A branch that has
  * reached its origin, or is gone, leaves mc-state.
  *
  * A match stops the push of the records, and the commit is not pushed later
@@ -32,6 +34,7 @@ import {
 } from './backup-scope.js';
 import { BACKUP_ALLOW } from './backup-allow.js';
 import { backupStatusPath, clockTime, readBackupStatus } from './backup-status.js';
+import { ORIGIN_HOME_FILE, originHomeText } from './origin-home.js';
 
 export const BACKUP_REMOTE = 'https://github.com/martinforsberg81/mc-state.git';
 const SCOPE_FILE = 'src/mc/backup-scope.js';
@@ -202,7 +205,12 @@ function copyRecords({ env, clone }) {
       consider(join(dir, name), `${REPOSITORY_DIRECTORY[key]}/${name}`, name, key === 'mc-home' ? 'mc-home' : 'mc', rootRel, line, null);
     }
   }
-  pruneClone(clone, kept);
+  // The homes the records were written under, this one first: a restore reads their paths under its own home.
+  const origin = originHomeText(env);
+  let held = null;
+  try { held = readFileSync(join(clone, ORIGIN_HOME_FILE), 'utf8'); } catch { /* not written yet */ }
+  if (held !== origin) writeFileSync(join(clone, ORIGIN_HOME_FILE), origin);
+  pruneClone(clone, new Set([...kept, ORIGIN_HOME_FILE]));
   return { files: kept.size, bytes, unclassified };
 }
 
@@ -316,7 +324,8 @@ function baseOf(clone, originMain) {
 
 // ---- unpublished branches ----
 
-function codeRepositories(env) {
+/** The code repositories under `~/mc/repos`, as `{ name, dir }`; `mc backup restore` fetches into them too. */
+export function codeRepositories(env) {
   let names = [];
   try { names = readdirSync(reposHome(env)).sort(); } catch { return []; }
   return names.filter((name) => existsSync(join(reposHome(env), name, 'HEAD')))

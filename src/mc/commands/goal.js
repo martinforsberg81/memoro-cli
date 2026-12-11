@@ -105,6 +105,7 @@ import { orderBrief, orderText, partLeftWords, partOfOrder } from '../programme-
 import { repoNameOf } from '../repos.js';
 import { MERGE_HANDOFF_FILE } from '../session-role.js';
 import { documentPath, LOG_ENTRIES, redactText, returnInstruction, secretsOf } from '../jev.js';
+import { liveDocuments, originHomes } from '../origin-home.js';
 import { readKeysDotenv } from '../keys-dotenv.js';
 import { knownRepositories } from '../work-area.js';
 import { only, scanArgs } from './flags.js';
@@ -725,8 +726,10 @@ export function jevContext(target, goal, extra, ctx) {
   const documents = [];
   const seen = new Set();
   const outside = (path) => ctx.stderr.write(`mc: ${path} is outside the goal's and programme's repositories — not sent to jev\n`);
+  // A document recorded under the home a restored backup came from is read under this one (origin-home.js).
+  const origins = originHomes(env);
   for (const { label, path, explicit } of [...goal.documents.map((item) => ({ ...item, explicit: false })), ...extra.map((path) => ({ label: null, path, explicit: true }))]) {
-    const at = documentPath(path, { goalDir: target.dir, home: env.HOME || process.env.HOME });
+    const at = documentPath(path, { goalDir: target.dir, home: env.HOME || process.env.HOME, origins });
     if (seen.has(at)) continue;
     seen.add(at);
     const add = (text) => documents.push({ path, ...(label ? { label } : {}), text });
@@ -1798,7 +1801,7 @@ function showGoal(args, ctx) {
     // A goal cut from an order holds no text: what is shown is what its sessions are given, as the document has it now.
     const given = orderBrief({ goal, programme: target.programme, home, text: orderText({ home, programme: target.programme, read }) });
     stdout.write(given ? `\n${given}` : goal.part !== undefined ? `\n${partLeftWords(goal.part)}\n` : '');
-  } else stdout.write(`\n${markStale(renderGoalText(goal), evidence.stale)}`);
+  } else stdout.write(`\n${markStale(renderGoalText(liveDocuments(goal, ctx.env)), evidence.stale)}`);
   if (evidence.lines.length) stdout.write(`\nEVIDENCE\n${evidence.lines.join('\n')}\n`);
 
   const log = parseLog(read(join(target.dir, LOG_FILE)) ?? '');

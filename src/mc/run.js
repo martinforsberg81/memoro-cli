@@ -72,6 +72,7 @@ import { freeMemoryPercent } from './dev-servers.js';
 import { sweepDocker, tidyDocker } from './docker.js';
 import { REVIEW_CLASS } from './plan-schema.js';
 import { addBranchWorktree, addGoalWorktree, appendEntry, FINISHED, GOAL_FILE, goalBranch, goalOfRecord, goalReferences, goalSession, MEND_ROLE, BUILD_SESSION, BUILD_SESSION_LIMIT, BUILD_SESSION_STOP, buildSessionCount, DECLINED_STOP, declinedComment, declinedModels, declineEntry, declinesWork, modelKey, NO_PROGRESS_LIMIT, NO_PROGRESS_SESSION, NO_PROGRESS_STOP, noProgressEntry, noProgressStreak, NOT_COUNTED, WAITS_FOR_MAIN, PROGRESS_AGAIN, mergeAnswered, mergeFailures, prsLanded, prState, goalName, renderGoalText, inStage, lastBuildEntry, LOG_FILE, logStamp, parseGoal, parseLog, programsGoals, phaseOpen, programmeOrder, readHold, remakeUnbuiltBranches, REVIEW_DIED_TEXT, REVIEW_FILE, REVIEW_ROLE, reviewDiedBefore, setGoalState, stageSince, stageWords } from './goals.js';
+import { liveDocuments } from './origin-home.js';
 import { phaseGoals } from './goal-convert.js';
 import { cutFromOrder } from './goal-parts.js';
 import { GOAL_WORKTREE_LOCK, realLock } from './runner-lock.js';
@@ -3627,7 +3628,7 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
       // repair programme, else README.md), read anew for every session.
       const given = cut ? orderBrief({ goal, programme: goal.programme, home: programsHome(deps.env), text: release?.snapshot ? release.snapshot.text : orderText({ home: programsHome(deps.env), programme: goal.programme, read: deps.read }) }) : null;
       if (cut && !given) return 'skipped:held';
-      const brief = given ?? (goal.title ? renderGoalText(goalOfRecord(goal)) : null);
+      const brief = given ?? (goal.title ? renderGoalText(liveDocuments(goalOfRecord(goal), deps.env)) : null);
       const told = { name: `${goal.programme}/${goal.goal}`, dir: goal.dir, worktree, branch, brief, part: cut ? goal.part ?? null : null, documentation: goal.documentation === true };
       const prompt = review
         ? goalReviewPrompt({ ...told, pr: pr.number, head: pr.head, verdict: goal.verdict, tripped: found.tripped ?? [], trippedError: found.error ?? null, seen: judged.seen ?? [], seenError: judged.error ?? null, writeBack })

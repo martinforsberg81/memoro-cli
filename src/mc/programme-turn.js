@@ -17,6 +17,7 @@ import { deskItemId } from './desk-items.js';
 import { cutFromOrder } from './goal-parts.js';
 import { appendLog, ARCHIVE_DIR, GOAL_FILE, GOALS_DIR, LOG_FILE, logStamp, parseGoal, parseLog, renderGoal, usedGoalNames } from './goals.js';
 import { NAME_RE } from './plan-schema.js';
+import { currentHome, livePath, originHomes } from './origin-home.js';
 import { readRecord } from './programme-record.js';
 import { repairReleaseState } from './repair-release.js';
 
@@ -225,6 +226,9 @@ export function partsNamed(label) {
  */
 export function goalParts({ home, programme, list, read }) {
   const readme = resolve(join(home, programme, 'README.md'));
+  // A README.md recorded under the home a restored backup came from is this one (origin-home.js).
+  const origins = originHomes(process.env, read);
+  const here = currentHome(process.env);
   const goals = join(home, programme, GOALS_DIR);
   const dirs = [...list(goals).filter((name) => !name.startsWith('.')).map((name) => [name, join(goals, name), false]),
     ...list(join(goals, ARCHIVE_DIR)).map((name) => [name, join(goals, ARCHIVE_DIR, name), true])];
@@ -237,7 +241,7 @@ export function goalParts({ home, programme, list, read }) {
     if (parsed.problems) continue;
     const named = new Set();
     for (const document of parsed.documents ?? []) {
-      const docPath = typeof document?.path === 'string' ? resolve(join(home, programme), document.path) : null;
+      const docPath = typeof document?.path === 'string' ? resolve(join(home, programme), livePath(document.path, { home: here, origins })) : null;
       if (docPath !== readme) continue;
       for (const part of partsNamed(document.label)) named.add(part);
     }

@@ -4,10 +4,12 @@
  *   mc backup           one run: copy, commit, scan, push (src/mc/backup.js)
  *   mc backup install   the hourly schedule (src/mc/backup-install.js)
  *   mc backup status    the last push, what it held, what no list names, the schedule
+ *   mc backup restore   the records into mc on this machine (src/mc/backup-restore.js)
  */
 import { scanArgs } from './flags.js';
 import { commandUsage } from '../command-help.js';
 import { formatSize, leftOutLine, runBackup, unclassifiedLine } from '../backup.js';
+import { runRestore } from '../backup-restore.js';
 import { backupSchedule, installBackupSchedule } from '../backup-install.js';
 import { backupLate, dayTime, readBackupStatus } from '../backup-status.js';
 
@@ -22,6 +24,7 @@ export const ROUTES = {
   '': { booleans: [], check: ({ positional }) => (positional.length ? `mc backup has no subcommand ${positional[0]}` : null) },
   install: { booleans: [], check: none(' install') },
   status: { booleans: [], check: none(' status') },
+  restore: { booleans: ['--replace'], strictValues: ['--from'], check: none(' restore') },
 };
 
 /** The lines of `mc backup status`. */
@@ -59,6 +62,17 @@ export async function run(argv, deps = {}) {
     const schedule = backupSchedule(deps.install ? { deps: deps.install } : {});
     for (const line of statusLines({ status: readBackupStatus({ env }), schedule, now: deps.now ? deps.now() : new Date() })) stdout.write(`${line}\n`);
     return 0;
+  }
+  if (sub === 'restore') {
+    return runRestore({
+      env,
+      from: scanned.flags.from ?? deps.remote ?? null,
+      replace: Boolean(scanned.flags.replace),
+      ...(deps.restoreTransport ? { transport: deps.restoreTransport } : {}),
+      ...(deps.now ? { now: deps.now } : {}),
+      print: (line) => stdout.write(`${line}\n`),
+      warn: (line) => stderr.write(`${line}\n`),
+    });
   }
   return runBackup({
     env,
