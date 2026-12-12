@@ -21,12 +21,13 @@ import { REPO_NAMES } from './repos.js';
 
 /** No file over this size is copied: GitHub refuses files over 100 MB, and nothing this large is a record. */
 export const SIZE_LIMIT_BYTES = 50 * 1024 * 1024;
+export const BINARY_PROBE_BYTES = 8000;
 
 /** The shared backup/tidy binary test; never follow a replaced path to a link or block on a FIFO. */
 export function isBackupBinary(path) {
   const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
-    const probe = Buffer.alloc(8000);
+    const probe = Buffer.alloc(BINARY_PROBE_BYTES);
     const read = readSync(fd, probe, 0, probe.length, 0);
     return probe.subarray(0, read).includes(0);
   } finally { closeSync(fd); }

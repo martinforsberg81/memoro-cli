@@ -29,7 +29,7 @@ import { dirname, join } from 'node:path';
 import { run } from './git.js';
 import { mcHome, reposHome, workRoot } from './paths.js';
 import {
-  BACKUP_SCOPE, PICTURE_EXTENSIONS, REPOSITORY_DIRECTORY, RUNTIME_FILE, SIZE_LIMIT_BYTES, SKIPPED_DIRECTORIES,
+  BACKUP_SCOPE, BINARY_PROBE_BYTES, PICTURE_EXTENSIONS, REPOSITORY_DIRECTORY, RUNTIME_FILE, SIZE_LIMIT_BYTES, SKIPPED_DIRECTORIES,
   dispositionOf, excludedFile, isBackupBinary, isGoalCodeCopy, picturesAllowed,
 } from './backup-scope.js';
 import { BACKUP_ALLOW } from './backup-allow.js';
@@ -273,9 +273,9 @@ function scanCommits({ cwd, commits, allow, repo = null }) {
     const before = modified.length ? readBlobs(cwd, modified.map((path) => `${parent}:${path}`)) : new Map();
     for (const path of [...added, ...modified].sort()) {
       const body = after.get(`${sha}:${path}`);
-      if (!body || body.subarray(0, BINARY_PROBE).includes(0)) continue;
+      if (!body || body.subarray(0, BINARY_PROBE_BYTES).includes(0)) continue;
       const old = before.get(`${parent}:${path}`);
-      const known = new Set(old && !old.subarray(0, BINARY_PROBE).includes(0) ? old.toString('utf8').split('\n') : []);
+      const known = new Set(old && !old.subarray(0, BINARY_PROBE_BYTES).includes(0) ? old.toString('utf8').split('\n') : []);
       const lines = body.toString('utf8').split('\n').filter((line) => !known.has(line));
       for (const { name, regex } of SECRET_PATTERNS) {
         if (!lines.some((line) => regex.test(line))) continue;
