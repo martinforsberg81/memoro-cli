@@ -147,7 +147,8 @@ Each run also backs up the branches of the code repositories under
 `refs/remotes/origin/<b>`), so unpublished goal work survives. Each goes to
 mc-state as `refs/unpublished/<repo>/<branch>`; Git sends only the objects
 mc-state lacks. A ref whose branch has reached origin or is gone is deleted
-from mc-state. A branch whose new commits match a pattern is not pushed and
+from mc-state. These pushes skip the code repository's hooks (`--no-verify`):
+a pre-push hook guards pushes to that repository's own origin, not to mc-state. A branch whose new commits match a pattern is not pushed and
 gives the left-out warning; `mc backup status` lists it.
 
 ## The schedule

@@ -93,7 +93,9 @@ export function gitTransport() {
     },
     push({ cwd, remote, refspecs }) {
       for (let at = 0; at < refspecs.length; at += PUSH_BATCH) {
-        const pushed = git(cwd, ['push', '-q', remote, ...refspecs.slice(at, at + PUSH_BATCH)], { allowFailure: true });
+        // --no-verify: a code repository's pre-push hook guards pushes to its own origin
+        // (it refuses merged branches, one GitHub lookup each); mc-state is not that origin.
+        const pushed = git(cwd, ['push', '-q', '--no-verify', remote, ...refspecs.slice(at, at + PUSH_BATCH)], { allowFailure: true });
         if (pushed.status !== 0) return { ok: false, reason: lastLine(pushed.stderr) };
       }
       return { ok: true };
