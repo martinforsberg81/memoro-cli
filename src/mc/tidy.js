@@ -97,6 +97,7 @@ import { basename, dirname, join } from 'node:path';
 
 import { AREAS_HOME } from './area-proposals.js';
 import { writeJsonAtomic } from './atomic-write.js';
+import { backupClonePath } from './backup.js';
 import { mergedPullAtTip } from './branch-landed.js';
 import { defaultRepos } from './brief-collect.js';
 import { run as runGit } from './git.js';
@@ -107,7 +108,7 @@ import { currentPhase, FINISHED, GOAL_FILE, GOALS_DIR, parseGoal, phaseOpen, pro
 import { log } from './logger.js';
 import {
   PLAN_HOME, PROGRAMS_HOME, RUNNER_DEPS, RUNNER_STEP, STEP_HOME, WORK_HOME, areaKindOf, areaOfPath, mcHome,
-  planAreaRoot, runnerDir, runnerScratchDir, stepAreaRoot, workGateCachePath, workGatePath, workRoot,
+  planAreaRoot, programsHome, runnerDir, runnerScratchDir, stepAreaRoot, workGateCachePath, workGatePath, workRoot,
 } from './paths.js';
 import { PREPARE_CACHE_MAX_AGE_MS } from './prepare-cache.js';
 import { rmTree } from './rm-tree.js';
@@ -117,6 +118,7 @@ import {
 } from './scratch.js';
 import { GOAL_WORKTREE_LOCK, realLock } from './runner-lock.js';
 import { CACHE_KIND_ROOT, cachePathAllowed, gatherCacheFacts, rebuildableCache } from './tidy-caches.js';
+import { gatherEnded, outsideEndedRoots, removeEnded } from './tidy-ended.js';
 import { cwdsOfUser, openFilesIn, processesStandingIn } from './standing.js';
 import { pidAlive } from './status-collect.js';
 import { serversFor } from './test-environment.js';
@@ -125,7 +127,7 @@ import {
 } from './work-area.js';
 
 export const DEFAULT_DAYS = 14;
-export const RULES_VERSION = 14;
+export const RULES_VERSION = 15;
 export const GENERATED_KEEP_MS = 72 * 60 * 60 * 1000;
 /** List files kept in `~/mc/runner/tidy/`; older ones go in the next apply. */
 export const LIST_KEEP = 30;
@@ -175,6 +177,11 @@ export function tidyRoots(env = process.env) {
     selection: join(mcHome(env), 'selection'),
     // A runner session's scratch directories (S): `~/mc/runner/scratch/<stem>/`.
     scratch: runnerScratchDir(env),
+    backup: backupClonePath(env),
+    ended_archive: join(root, 'archive'),
+    ended_programs: programsHome(env),
+    ended_horizons: join(root, 'martin', 'horizons'),
+    ended_log: join(runner, 'log'),
     wrangler_logs: join(env.HOME || homedir(), 'Library', 'Preferences', '.wrangler', 'logs'),
     shots: join(mcHome(env), 'shots'),
     codex_images: join(env.CODEX_HOME || join(homedir(), '.codex'), 'generated_images'),
@@ -266,10 +273,10 @@ export function areaOf(cwd, root) {
 
 /* ------------------------------------------------------------ gathering */
 
-function realGit(cwd, args) {
+function realGit(cwd, args, { encoding = 'utf8' } = {}) {
   try {
     const r = runGit(undefined, ['-C', cwd, ...args], {
-      stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024,
+      stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024, encoding,
     });
     return r.error || r.status !== 0 ? null : r.stdout;
   } catch { return null; }
@@ -285,6 +292,7 @@ export function gatherTidyFacts({
   env = process.env, now = Date.now(), gh = null, git = realGit, cwds = cwdsOfUser,
   inspect = inspectWorktree, pullAtTip = null, repos = defaultRepos(env), command = commandOf, readDir = readdirSync,
   servers = serversFor, openIn = openFilesIn, filesOpen = openFilesAmong, alive = pidAlive, commandLine = commandLineOf,
+  ended = false,
 } = {}) {
   const roots = tidyRoots(env);
   const root = roots.root;
@@ -547,6 +555,7 @@ export function gatherTidyFacts({
   gatherGeneratedFiles(facts, { roots, now, running, openIn, filesOpen, readDir });
   gatherCodexSessions(facts, { roots, now, filesOpen });
   gatherAgyGenerated(facts, { roots, now, filesOpen });
+  if (ended) facts.ended = gatherEnded(roots, { now, running, git, filesOpen, scratchSessions: facts.scratch_sessions, refs: facts.scratch_refs });
   return facts;
 }
 
@@ -1553,6 +1562,12 @@ export function tidyPlan(facts, { days = DEFAULT_DAYS, person = false, pressure 
   const root = facts.work_root;
   const keep = (path, rule, why) => kept.push({ path, rule: why.startsWith('error: ') ? 'error' : rule, why });
 
+  // (E) Before scratch removal, while its ownership records and legacy receipts are still present.
+  if (!pressure && facts.ended) {
+    targets.push(...facts.ended.targets);
+    kept.push(...facts.ended.kept);
+  }
+
   const claimed = new Set();
   const transcripts = facts.transcripts || [];
   // What an S or B item keeps for its own reason, by the scratch session directory it lies in: S-whole then keeps that directory too.
@@ -1828,6 +1843,7 @@ function listStamp(now) {
  * lie under the realpath of its kind's root, in the one shape that kind has.
  */
 export function outsideRoots(target, roots) {
+  if (target?.kind === 'ended') return outsideEndedRoots(target.path, roots);
   const key = KIND_ROOT[target?.kind];
   if (!key || typeof target.path !== 'string') return `not a kind tidy removes: ${target?.kind}`;
   if (!roots[key]) return `no ${key} root in this layout`;
@@ -1894,16 +1910,17 @@ export function outsideRoots(target, roots) {
  * from it. Returns `{ list, listPath, outcome }`; `outcome` is `applyTidy`'s.
  */
 export function runTidy({
-  apply = false, days = DEFAULT_DAYS, person = false, pressure = false, env = process.env, now = Date.now(), write = writeJsonAtomic, ...doors
+  apply = false, days = DEFAULT_DAYS, person = false, pressure = false, daily = false,
+  env = process.env, now = Date.now(), write = writeJsonAtomic, ...doors
 } = {}) {
   const roots = tidyRoots(env);
-  const plan = tidyPlan(gatherTidyFacts({ env, now, ...doors }), { days, person, pressure });
+  const plan = tidyPlan(gatherTidyFacts({ env, now, ...doors, ended: !pressure && (!apply || daily) }), { days, person, pressure });
   const list = { at: new Date(now).toISOString(), rules_version: RULES_VERSION, days, person, pressure, targets: plan.targets, kept: plan.kept };
   let listPath = join(roots.tidy, `${listStamp(now)}.json`);
   for (let n = 2; present(listPath); n += 1) listPath = join(roots.tidy, `${listStamp(now)}-${n}.json`);
   write(listPath, list);
   if (!apply) return { list, listPath, outcome: null };
-  const outcome = applyTidy({ listPath, env, now, write, pressure, ...doors });
+  const outcome = applyTidy({ listPath, env, now, write, pressure, daily, ...doors });
   return { list: outcome.list, listPath, outcome };
 }
 
@@ -1914,13 +1931,13 @@ export function runTidy({
  * happened is written back into the same file as `applied`.
  */
 export function applyTidy({
-  listPath, env = process.env, now = Date.now(), write = writeJsonAtomic, pressure = false,
+  listPath, env = process.env, now = Date.now(), write = writeJsonAtomic, pressure = false, daily = false,
   remove = realRemove, release = releaseWorktree, prune = pruneWorktrees, removeWorktree = realRemoveWorktree, ...doors
 } = {}) {
   const roots = tidyRoots(env);
   const list = JSON.parse(readFileSync(listPath, 'utf8'));
   const targets = Array.isArray(list.targets) ? list.targets : [];
-  const facts = gatherTidyFacts({ env, now, ...doors });
+  const facts = gatherTidyFacts({ env, now, ...doors, ended: daily && !pressure && list.pressure !== true });
   const pressurePass = pressure === true && list.pressure === true;
   const fresh = tidyPlan(facts, { days: Number.isInteger(list.days) && list.days >= 1 ? list.days : DEFAULT_DAYS, person: list.person === true, pressure: pressurePass });
   const holds = new Map(fresh.targets.map((item) => [item.path, item]));
@@ -1940,7 +1957,9 @@ export function applyTidy({
       if (refused) { applied.push({ path, ok: false, why: `refused: ${refused}` }); continue; }
       const again = holds.get(path);
       if (!again || again.rule !== target.rule || again.kind !== target.kind) {
-        applied.push({ path, ok: false, why: `re-check: ${keptNow.get(path)?.why || 'the rule no longer holds'}` });
+        const unit = target.kind === 'ended' && target.receipt?.path ? dirname(target.receipt.path) : null;
+        const why = keptNow.get(path)?.why || keptNow.get(unit)?.why || 'the rule no longer holds';
+        applied.push({ path, ok: false, why: `re-check: ${why}` });
         continue;
       }
       if (again.rule === 'S' && again.owner_id !== target.owner_id) {
@@ -1954,7 +1973,10 @@ export function applyTidy({
         applied.push({ path, ok: false, why: 're-check: its worktree identity, HEAD or runner receipts changed since the list' });
         continue;
       }
-      if (Object.hasOwn(CACHE_KIND_ROOT, target.kind)) {
+      if (target.kind === 'ended') {
+        const why = removeEnded(target, again, { root: roots.root, remove, removeWorktree });
+        if (why) { applied.push({ path, ok: false, why: `re-check: ${why}` }); continue; }
+      } else if (Object.hasOwn(CACHE_KIND_ROOT, target.kind)) {
         const cache = caches.get(path);
         if (!cache) { applied.push({ path, ok: false, why: 're-check: cache disappeared' }); continue; }
         // Other removals may take time: refresh this cache's process, owner and complete tree metadata at deletion.

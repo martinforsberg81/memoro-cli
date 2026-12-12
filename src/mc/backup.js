@@ -21,7 +21,7 @@
  * `transport` — fetch, push and ls-remote — which a test replaces.
  */
 import {
-  closeSync, copyFileSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync,
+  copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync,
   rmdirSync, rmSync, utimesSync, writeFileSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
@@ -30,7 +30,7 @@ import { run } from './git.js';
 import { mcHome, reposHome, workRoot } from './paths.js';
 import {
   BACKUP_SCOPE, PICTURE_EXTENSIONS, REPOSITORY_DIRECTORY, RUNTIME_FILE, SIZE_LIMIT_BYTES, SKIPPED_DIRECTORIES,
-  dispositionOf, excludedFile, isGoalCodeCopy, picturesAllowed,
+  dispositionOf, excludedFile, isBackupBinary, isGoalCodeCopy, picturesAllowed,
 } from './backup-scope.js';
 import { BACKUP_ALLOW } from './backup-allow.js';
 import { backupStatusPath, clockTime, readBackupStatus } from './backup-status.js';
@@ -41,7 +41,6 @@ const SCOPE_FILE = 'src/mc/backup-scope.js';
 const ALLOW_FILE = 'src/mc/backup-allow.js';
 const BATCH = 50;
 const PUSH_BATCH = 500;
-const BINARY_PROBE = 8000;
 
 export function backupClonePath(env = process.env) { return join(mcHome(env), 'backup'); }
 export function backupLockPath(env = process.env) { return join(mcHome(env), 'backup.lock'); }
@@ -139,15 +138,6 @@ const display = (env, path) => {
   return path.startsWith(`${home}/`) ? `~/${path.slice(home.length + 1)}` : path;
 };
 
-function isBinary(path) {
-  const fd = openSync(path, 'r');
-  try {
-    const probe = Buffer.alloc(BINARY_PROBE);
-    const read = readSync(fd, probe, 0, BINARY_PROBE, 0);
-    return probe.subarray(0, read).includes(0);
-  } finally { closeSync(fd); }
-}
-
 const isPicture = (name) => PICTURE_EXTENSIONS.includes(name.split('.').pop().toLowerCase());
 
 /**
@@ -193,7 +183,7 @@ function copyRecords({ env, clone }) {
     if (!stat.isFile()) return;
     if (RUNTIME_FILE.test(name) || excludedFile(rootKey, rootRel) || stat.size > SIZE_LIMIT_BYTES) return;
     const picture = isPicture(name) && picturesAllowed(line, inEntry ?? '');
-    if (!picture && isBinary(source)) return;
+    if (!picture && isBackupBinary(source)) return;
     keep(source, rel, stat);
   };
   for (const { key, dir } of roots) {
