@@ -66,6 +66,8 @@ const NEVER = {
   'mc/programs/p1/goals/g1/evidence/shot.png': Buffer.concat([PNG, Buffer.from('EVIDENCE-PICTURE')]),
   'mc/programs/p1/goals/g1/memoro-cli/.git': 'gitdir: /elsewhere\n',
   'mc/programs/p1/goals/g1/memoro-cli/src/a.js': 'WORKTREE-FILE\n',
+  'mc/archive/programs/p0/goals/.archive/g0/memoro/src/a.js': 'CODE-COPY-WITHOUT-GIT\n',
+  'mc/archive/programs/p0/goals/g2/memoro.incomplete-20261106/src/b.js': 'CODE-COPY-SUFFIXED\n',
   'mc/node_modules/x/index.js': 'NODE-MODULES-ROOT\n',
   'mc/programs/p1/node_modules/y.js': 'NODE-MODULES-NESTED\n',
   'mc/programs/p1/shots/s.txt': 'SHOTS-NESTED\n',

@@ -30,7 +30,7 @@ import { run } from './git.js';
 import { mcHome, reposHome, workRoot } from './paths.js';
 import {
   BACKUP_SCOPE, PICTURE_EXTENSIONS, REPOSITORY_DIRECTORY, RUNTIME_FILE, SIZE_LIMIT_BYTES, SKIPPED_DIRECTORIES,
-  dispositionOf, excludedFile, picturesAllowed,
+  dispositionOf, excludedFile, isGoalCodeCopy, picturesAllowed,
 } from './backup-scope.js';
 import { BACKUP_ALLOW } from './backup-allow.js';
 import { backupStatusPath, clockTime, readBackupStatus } from './backup-status.js';
@@ -184,7 +184,7 @@ function copyRecords({ env, clone }) {
       let names;
       try { names = readdirSync(source); } catch { return; }
       // A directory that holds .git is a worktree or a checkout: rebuildable, never a record.
-      if (names.includes('.git')) return;
+      if (names.includes('.git') || isGoalCodeCopy(rel)) return;
       for (const child of names.sort()) consider(join(source, child), `${rel}/${child}`, child, rootKey, `${rootRel}/${child}`, line, inEntry ? `${inEntry}/${child}` : child);
       return;
     }

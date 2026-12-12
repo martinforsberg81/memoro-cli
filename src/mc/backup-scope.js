@@ -16,8 +16,25 @@
  * `shots/` are rebuildable or captures and are skipped wherever they are.
  */
 
+import { REPO_NAMES } from './repos.js';
+
 /** No file over this size is copied: GitHub refuses files over 100 MB, and nothing this large is a record. */
 export const SIZE_LIMIT_BYTES = 50 * 1024 * 1024;
+
+/**
+ * A goal's code sits at `goals/<goal>/<repo>` (also under `goals/.archive/`).
+ * A directory there named after a code repository, or after one with a suffix
+ * (`memoro.incomplete-20261106`), is a copy of that code even when its `.git`
+ * is gone: archiving leaves such copies, and their test fixtures read as keys.
+ * The code is on GitHub and unpublished branches go as refs/unpublished/.
+ */
+export function isGoalCodeCopy(rel) {
+  const parts = rel.split('/');
+  const name = parts.at(-1);
+  if (!REPO_NAMES.some((repo) => name === repo || name.startsWith(`${repo}.`))) return false;
+  const goals = parts.at(-3) === 'goals' ? -3 : parts.at(-4) === 'goals' && parts.at(-3) === '.archive' ? -4 : 0;
+  return goals !== 0;
+}
 
 /** Directory names never entered inside a copied entry. */
 export const SKIPPED_DIRECTORIES = Object.freeze(['node_modules', '.wrangler', 'shots']);

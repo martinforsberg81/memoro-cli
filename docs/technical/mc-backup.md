@@ -47,7 +47,10 @@ Inside a copied entry only text files go, with these exceptions and limits:
 - No file over 50 MB goes anywhere (GitHub refuses files over 100 MB).
 - A directory holding `.git` (a worktree or checkout) is never entered, nor
   `node_modules`, `.wrangler` or `shots/` wherever they are; symbolic links are
-  not followed.
+  not followed. A directory at `goals/<goal>/<repo>` (also under
+  `goals/.archive/`) named after a code repository, with or without a suffix
+  such as `memoro.incomplete-<date>`, is a copy of code even when its `.git`
+  is gone, and is left out too (`isGoalCodeCopy` in `src/mc/backup-scope.js`).
 - Locks, leases and pid files (`*.lock`, `*.lease`, `*.pid`, `WAKE`, `LOCK`)
   are skipped wherever they are.
 - Three archived evidence files that hold live tokens are left out by name

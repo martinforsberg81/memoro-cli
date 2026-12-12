@@ -12,4 +12,9 @@
  * is no credential is no reason.
  */
 export const BACKUP_ALLOW = Object.freeze([
+  {
+    path: 'mc/archive/programs/mc-server/goals/.archive/codex-app-server-sessions/LOG.md',
+    pattern: 'credential-assignment',
+    reason: 'OPENAI_API_KEY=sk-fake-live-check is a fake sentinel the live check seeded to prove the key is scrubbed; no provider issued it',
+  },
 ]);
