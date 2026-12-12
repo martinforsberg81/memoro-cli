@@ -21,7 +21,7 @@
  * `transport` — fetch, push and ls-remote — which a test replaces.
  */
 import {
-  closeSync, copyFileSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, renameSync,
+  copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync,
   rmdirSync, rmSync, utimesSync, writeFileSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
@@ -29,8 +29,8 @@ import { dirname, join } from 'node:path';
 import { run } from './git.js';
 import { mcHome, reposHome, workRoot } from './paths.js';
 import {
-  BACKUP_SCOPE, PICTURE_EXTENSIONS, REPOSITORY_DIRECTORY, RUNTIME_FILE, SIZE_LIMIT_BYTES, SKIPPED_DIRECTORIES,
-  dispositionOf, excludedFile, isGoalCodeCopy, picturesAllowed,
+  BACKUP_SCOPE, BINARY_PROBE_BYTES, PICTURE_EXTENSIONS, REPOSITORY_DIRECTORY, RUNTIME_FILE, SIZE_LIMIT_BYTES, SKIPPED_DIRECTORIES,
+  dispositionOf, excludedFile, isBackupBinary, isGoalCodeCopy, picturesAllowed,
 } from './backup-scope.js';
 import { BACKUP_ALLOW } from './backup-allow.js';
 import { backupStatusPath, clockTime, readBackupStatus } from './backup-status.js';
@@ -41,7 +41,6 @@ const SCOPE_FILE = 'src/mc/backup-scope.js';
 const ALLOW_FILE = 'src/mc/backup-allow.js';
 const BATCH = 50;
 const PUSH_BATCH = 500;
-const BINARY_PROBE = 8000;
 
 export function backupClonePath(env = process.env) { return join(mcHome(env), 'backup'); }
 export function backupLockPath(env = process.env) { return join(mcHome(env), 'backup.lock'); }
@@ -139,15 +138,6 @@ const display = (env, path) => {
   return path.startsWith(`${home}/`) ? `~/${path.slice(home.length + 1)}` : path;
 };
 
-function isBinary(path) {
-  const fd = openSync(path, 'r');
-  try {
-    const probe = Buffer.alloc(BINARY_PROBE);
-    const read = readSync(fd, probe, 0, BINARY_PROBE, 0);
-    return probe.subarray(0, read).includes(0);
-  } finally { closeSync(fd); }
-}
-
 const isPicture = (name) => PICTURE_EXTENSIONS.includes(name.split('.').pop().toLowerCase());
 
 /**
@@ -193,7 +183,7 @@ function copyRecords({ env, clone }) {
     if (!stat.isFile()) return;
     if (RUNTIME_FILE.test(name) || excludedFile(rootKey, rootRel) || stat.size > SIZE_LIMIT_BYTES) return;
     const picture = isPicture(name) && picturesAllowed(line, inEntry ?? '');
-    if (!picture && isBinary(source)) return;
+    if (!picture && isBackupBinary(source)) return;
     keep(source, rel, stat);
   };
   for (const { key, dir } of roots) {
@@ -283,9 +273,9 @@ function scanCommits({ cwd, commits, allow, repo = null }) {
     const before = modified.length ? readBlobs(cwd, modified.map((path) => `${parent}:${path}`)) : new Map();
     for (const path of [...added, ...modified].sort()) {
       const body = after.get(`${sha}:${path}`);
-      if (!body || body.subarray(0, BINARY_PROBE).includes(0)) continue;
+      if (!body || body.subarray(0, BINARY_PROBE_BYTES).includes(0)) continue;
       const old = before.get(`${parent}:${path}`);
-      const known = new Set(old && !old.subarray(0, BINARY_PROBE).includes(0) ? old.toString('utf8').split('\n') : []);
+      const known = new Set(old && !old.subarray(0, BINARY_PROBE_BYTES).includes(0) ? old.toString('utf8').split('\n') : []);
       const lines = body.toString('utf8').split('\n').filter((line) => !known.has(line));
       for (const { name, regex } of SECRET_PATTERNS) {
         if (!lines.some((line) => regex.test(line))) continue;

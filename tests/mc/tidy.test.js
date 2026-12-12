@@ -9,12 +9,15 @@ import { cwdsOfUser } from '../../src/mc/standing.js';
  */
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import {
-  chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync,
+  chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync,
+  truncateSync, unlinkSync, utimesSync, writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { describe, it } from 'node:test';
+import { gzipSync } from 'node:zlib';
 
 import { parseArgs as parseTidyArgs, tidyCommand } from '../../src/mc/commands/tidy.js';
 import { setLogPath } from '../../src/mc/logger.js';
@@ -1262,7 +1265,7 @@ describe('the list file and the apply', () => {
       assert.equal(listPath, join(m.work, 'runner', 'tidy', '20261012T120000Z.json'));
       const written = JSON.parse(readFileSync(listPath, 'utf8'));
       assert.deepEqual(written, list);
-      assert.equal(written.rules_version, 14, 'rules version 14: T (agy generated files), on top of S-whole and C and the scratch-export kind under rule S');
+      assert.equal(written.rules_version, 15, 'rules version 15 adds E to the list');
       assert.equal(written.person, false, 'the list says whose run it was');
       assert.equal(written.pressure, false);
       for (const item of written.targets) assert.deepEqual(Object.keys(item).sort(), ['bytes', 'kind', 'path', 'rule', 'why']);
@@ -2732,5 +2735,386 @@ describe('(P) goal checkouts in a programme whose record states its phases', () 
       assert.deepEqual(ruled(list, 'P'), [], 'nothing is released on the ground of the phase');
       for (const name of ['one', 'two', 'three', 'five']) assert.ok(keptOf(list, trees[name].path), name);
     } finally { m.cleanup(); }
+  });
+});
+
+describe('(E) ended work with backed-up records', () => {
+  function endedMachine(t) {
+    const m = machine();
+    t.after(m.cleanup);
+    layout2(m);
+    const roots = tidyRoots(m.env);
+    const backup = roots.backup;
+    const run = (cwd, args, { encoding = 'utf8' } = {}) => spawnSync('git', [
+      '-C', cwd, '-c', 'core.hooksPath=/dev/null', '-c', 'commit.gpgSign=false', ...args,
+    ], {
+      encoding,
+      env: { ...m.env, GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 'test@example.invalid',
+        GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: 'test@example.invalid' },
+    });
+    const good = (cwd, ...args) => {
+      const result = run(cwd, args);
+      assert.equal(result.status, 0, String(result.stderr));
+      return String(result.stdout).trim();
+    };
+    mkdirSync(backup, { recursive: true });
+    good(backup, 'init', '-q', '--initial-branch=main');
+    const git = (cwd, args, options) => {
+      if (cwd !== backup) return m.git(cwd, args);
+      const result = run(cwd, args, options);
+      return result.status === 0 ? result.stdout : null;
+    };
+    const snapshot = () => {
+      good(backup, 'add', '-A');
+      good(backup, 'commit', '-qm', 'Fixture snapshot');
+      const head = good(backup, 'rev-parse', 'HEAD');
+      good(backup, 'update-ref', 'refs/remotes/origin/main', head);
+      return head;
+    };
+    const record = (path, text, pushed = text) => {
+      m.write(path, text);
+      if (pushed !== null) m.write(join(backup, 'mc', path.slice(m.work.length + 1)), pushed);
+    };
+    const runnerLog = roots.ended_log;
+    const pair = (stem, { at = NOW - 15 * DAY, session, ended = true, gzip = false } = {}) => {
+      const stream = join(runnerLog, stem + (gzip ? '.jsonl.gz' : '.jsonl'));
+      const stderr = join(runnerLog, stem + '.json.err');
+      m.write(stream, gzip ? gzipSync('runner output\n') : 'runner output\n', at);
+      m.write(stderr, 'runner errors\n', at);
+      if (session) m.write(join(roots.scratch, stem, '.mc-scratch.json'), JSON.stringify({
+        schema: 'mc-scratch', version: 1, owner: 'runner', session, stem,
+        started: new Date(at - HOUR).toISOString(), ended: ended ? new Date(at).toISOString() : null,
+      }), NOW);
+      return [stream, stderr];
+    };
+    return { ...m, roots, backup, good, git, record, snapshot, pair, options: (over) => m.doors({ git, ...over }) };
+  }
+
+  function residueFixture(m, dir, { goalUnit = false } = {}) {
+    const stale = join(dir, 'stale');
+    m.write(join(stale, '.git'), `gitdir: ${join(m.work, 'pruned-admin')}\n`);
+    m.write(join(stale, 'source.js'), 'code\n');
+    const copy = join(dir, goalUnit ? 'memoro.incomplete-example' : 'exported-app');
+    if (!goalUnit) m.write(join(copy, 'package.json'), '{}\n');
+    m.write(join(copy, 'src', 'index.js'), 'code\n');
+    const targets = new Map([
+      [stale, 'checkout'],
+      [copy, 'checkout'],
+      [join(dir, 'node_modules'), 'node_modules'],
+      [join(dir, '.wrangler'), '.wrangler'],
+      [join(dir, 'shots'), 'shots'],
+      [join(dir, 'evidence', 'corpus.data'), 'binary'],
+      [join(dir, 'evidence', 'huge.txt'), 'over 50 MB'],
+    ]);
+    m.write(join(dir, 'node_modules', 'dep', 'index.js'));
+    m.write(join(dir, '.wrangler', 'session.data'));
+    m.write(join(dir, 'shots', 'playback.png'));
+    m.write(join(dir, 'evidence', 'corpus.data'), Buffer.from([255, 0, 9]));
+    const huge = join(dir, 'evidence', 'huge.txt');
+    m.write(huge, 'not a small text record');
+    // Real text beyond the limit; the over-size check is not just the NUL test.
+    truncateSync(huge, 60 * 1024 * 1024);
+    writeFileSync(huge, Buffer.alloc(8000, 'a'), { flag: 'r+' });
+    m.write(join(dir, 'designs', 'concept.png'), Buffer.from([137, 80, 78, 71, 0, 9]));
+    m.write(join(dir, 'evidence', 'note.md'), 'evidence\n');
+    return targets;
+  }
+
+  function snapshotRecords(root, gone = new Set()) {
+    const kept = {};
+    const walk = (path) => {
+      if (gone.has(path)) return;
+      for (const entry of readdirSync(path, { withFileTypes: true })) {
+        const child = join(path, entry.name);
+        if (gone.has(child)) continue;
+        if (entry.isDirectory()) walk(child);
+        else if (entry.isSymbolicLink()) kept[child] = 'link';
+        else kept[child] = createHash('sha256').update(readFileSync(child)).digest('hex');
+      }
+    };
+    walk(root);
+    return kept;
+  }
+
+  it('previews and removes precisely the ended, backed-up residue and pairs', (t) => {
+    const m = endedMachine(t);
+    const archivedGoal = join(m.roots.ended_programs, 'example', 'goals', '.archive', 'finished');
+    const programme = join(m.roots.ended_archive, 'programs', 'network');
+    const liveGoal = join(m.roots.ended_programs, 'example', 'goals', 'live');
+    const refusedGoal = join(m.roots.ended_programs, 'example', 'goals', 'refused');
+    const legacy = join(m.roots.ended_archive, 'goals-plain-cleanup-20261102');
+    const project = join(m.roots.ended_archive, 'projects', 'old');
+    const innerGoal = join(programme, 'goals', '.archive', 'inner');
+    m.record(join(archivedGoal, 'LOG.md'), 'done\n');
+    m.record(join(programme, 'README.md'), 'archived\n');
+    m.record(join(programme, 'LOG.md'), 'programme log\n');
+    m.record(join(liveGoal, 'LOG.md'), 'in progress\n');
+    m.record(join(refusedGoal, 'LOG.md'), 'archive refused\n');
+    m.write(join(refusedGoal, 'GOAL.json'), goalJson({ stage: 'done' }));
+    m.write(join(refusedGoal, 'evidence.bin'), '\0');
+    m.record(join(legacy, 'README.md'), 'legacy archive\n');
+    m.record(join(project, 'README.md'), 'old project\n');
+    m.record(join(innerGoal, 'LOG.md'), 'inner new log\n', 'inner old log\n');
+    m.write(join(innerGoal, 'kept.bin'), '\0');
+    const expected = new Map([...residueFixture(m, archivedGoal, { goalUnit: true }), ...residueFixture(m, programme)]);
+    residueFixture(m, liveGoal, { goalUnit: true });
+    for (const unit of [legacy, project]) {
+      const binary = join(unit, 'old.bin');
+      m.write(binary, '\0');
+      expected.set(binary, 'binary');
+    }
+    for (const [slug, state, days, target] of [
+      ['reached-old', 'reached', 31, true], ['reached-young', 'reached', 29, false],
+      ['open', 'open', 31, false], ['dropped', 'dropped', 1, true],
+    ]) {
+      const dir = join(m.roots.ended_horizons, slug);
+      m.record(join(dir, 'horizon.json'), JSON.stringify({
+        schema: 'mc-desk-horizon', version: 1, slug, state, reached_at: new Date(NOW - days * DAY).toISOString(),
+      }));
+      m.write(join(dir, 'evidence', 'corpus.bin'), '\0frag');
+      m.write(join(dir, 'evidence', 'description.txt'), 'text evidence\n');
+      if (target) expected.set(join(dir, 'evidence', 'corpus.bin'), 'binary');
+    }
+    const excluded = join(programme, 'goals', '.archive', 'exploration-cost-budget', 'evidence', 'production-head-41d4fb9d60.json');
+    m.record(join(dirname(dirname(excluded)), 'LOG.md'), 'archived\n');
+    m.write(excluded, Buffer.from([0, 1, 0]));
+    const link = join(archivedGoal, 'shots-link');
+    symlinkSync(liveGoal, link);
+    const protectedTree = join(programme, 'nested', 'shots');
+    m.write(join(protectedTree, 'designs', 'kept.png'), '\0');
+    const checkoutUnit = join(m.roots.ended_archive, 'programs', 'checkout-unit');
+    m.record(join(checkoutUnit, 'README.md'), 'archive record\n');
+    m.write(join(checkoutUnit, '.git', 'HEAD'), 'ref: refs/heads/main\n');
+    m.write(join(checkoutUnit, 'tracked.bin'), '\0');
+    const archivePair = m.pair('goal-example-finished-20260920T120000Z', { session: 'goal:example/finished', gzip: true });
+    const programmeStem = 'programme-network-20260925T120000Z-00112233';
+    const programmePair = m.pair(programmeStem);
+    m.write(join(m.roots.ended_log, programmeStem + '.json'), JSON.stringify({ session_id: ID(1) }));
+    m.write(join(m.roots.ended_log, 'runs.tsv'), `ts\tname\tsession\n2026-09-25\tprogramme:network\t${ID(1)}\n`);
+    const oldPair = m.pair('archive-example-20260927T120000Z-00112233');
+    const youngPair = m.pair('archive-example-20260929T120000Z-00112233', { at: NOW - 13 * DAY });
+    const livePair = m.pair('goal-example-live-20260920T120000Z', { session: 'goal:example/live' });
+    const unknownPair = m.pair('goal-example-unknown-20260920T120000Z');
+    const openPair = m.pair('archive-open-20260920T120000Z-00112233');
+    const activePair = m.pair('goal-example-finished-20260921T120000Z', { session: 'goal:example/finished', ended: false });
+    const receiptStem = 'archive-s-20260920T120000Z-00112233';
+    const sPair = m.pair(receiptStem);
+    const replay = join(m.roots.scratch, receiptStem, 'replay');
+    m.write(join(replay, '.git'), 'gitdir: /fake', NOW);
+    for (const pair of [archivePair, programmePair, oldPair]) expected.set(pair[0], 'runner transcript');
+    const options = m.options({ openIn: () => [], filesOpen: (paths) => new Map(paths.map((path) => [path, path === openPair[1] ? [42] : []])) });
+    m.snapshot();
+    const dry = runTidy(options);
+    const list = JSON.parse(readFileSync(dry.listPath, 'utf8'));
+    const targets = list.targets.filter(({ rule }) => rule === 'E');
+    assert.deepEqual(new Map(targets.map(({ path, class: kind }) => [path, kind])), expected);
+    assert.ok(targets.every(({ kind }) => kind === 'ended'));
+    for (const [path, why] of [
+      [link, 'symbolic link'], [protectedTree, 'design picture'], [excluded, 'excluded by backup-scope'],
+      [checkoutUnit, 'unit is itself a checkout'],
+      [innerGoal, 'not yet in mc-state'], [youngPair[0], '14 days'], [livePair[0], 'live owner'],
+      [unknownPair[0], 'owner unknown'], [openPair[0], 'open'], [activePair[0], 'finalized'], [sPair[0], 'rule S'],
+    ]) assert.ok(keptOf(list, path)?.why.includes(why), `${path}: ${keptOf(list, path)?.why}`);
+    const companions = [archivePair, programmePair, oldPair].map((pair) => pair[1]);
+    const removed = new Set([...expected.keys(), ...companions]);
+    for (const path of removed) assert.equal(existsSync(path), true, `dry run kept ${path}`);
+    const evidenceDirs = [m.roots.ended_archive, m.roots.ended_programs, m.roots.ended_horizons, m.roots.ended_log];
+    const records = evidenceDirs.map((dir) => snapshotRecords(dir, removed));
+    const apply = runTidy({ ...options, apply: true, daily: true });
+    const applied = apply.outcome.applied.filter(({ path }) => expected.has(path));
+    assert.deepEqual(new Set(applied.filter(({ ok }) => ok).map(({ path }) => path)), new Set(expected.keys()), JSON.stringify(applied.filter(({ ok }) => !ok)));
+    for (const path of removed) assert.equal(existsSync(path), false, path);
+    assert.deepEqual(evidenceDirs.map((dir) => snapshotRecords(dir)), records);
+  });
+
+  it('rechecks pushed records and changed files at apply and does not run in pressure or manual apply', (t) => {
+    const m = endedMachine(t);
+    const archived = (slug) => join(m.roots.ended_programs, 'example', 'goals', '.archive', slug);
+    const stale = archived('stale');
+    const published = archived('published');
+    const recent = archived('recent');
+    const record = join(published, 'LOG.md');
+    m.record(join(stale, 'LOG.md'), 'new log\n', 'old log\n');
+    m.record(record, 'old log\n', 'old log\n');
+    m.record(join(recent, 'LOG.md'), 'unchanged log\n');
+    const oldHead = m.snapshot();
+    m.record(record, 'new log\n', 'new log\n');
+    const newHead = m.snapshot();
+    const binaries = [stale, published, recent].map((dir) => join(dir, 'binary'));
+    for (const path of binaries) m.write(path, '\0old');
+    const opts = m.options();
+    const dry = runTidy(opts);
+    assert.deepEqual(paths(ruled(dry.list, 'E')), binaries.slice(1));
+    assert.equal(keptOf(dry.list, stale)?.why, 'not yet in mc-state');
+    const noE = applyTidy({ ...opts, listPath: dry.listPath, daily: true, pressure: true });
+    assert.ok(noE.applied.every(({ ok }) => !ok));
+    assert.deepEqual(paths(ruled(runTidy({ ...opts, apply: true }).list, 'E')), []);
+    m.good(m.backup, 'update-ref', 'refs/remotes/origin/main', oldHead, newHead);
+    m.write(binaries[2], '\0new');
+    const answer = applyTidy({ ...opts, listPath: dry.listPath, daily: true });
+    assert.deepEqual(answer.applied.map(({ path, ok, why }) => [path, ok, why]), [
+      [binaries[1], false, 're-check: not yet in mc-state'],
+      [binaries[2], false, 're-check: its identity, owner or backup receipt changed since the list'],
+    ]);
+    assert.deepEqual(binaries.map((path) => readFileSync(path, 'utf8')), ['\0old', '\0old', '\0new']);
+  });
+
+  it('does not discard a recognized checkout with dirty or unpushed work', (t) => {
+    const m = endedMachine(t);
+    const dir = join(m.roots.ended_archive, 'programs', 'example');
+    m.record(join(dir, 'README.md'), 'ended\n');
+    m.snapshot();
+    const [admin, dirty, unpushed, landed, pushed] = ['admin', 'dirty', 'unpushed', 'landed', 'pushed'].map((name) => join(dir, name));
+    for (const checkout of [admin, dirty, landed, unpushed]) m.write(join(checkout, '.git', 'HEAD'), 'ref: refs/heads/main\n');
+    m.write(join(dirty, 'file.txt'), 'uncommitted');
+    m.write(join(unpushed, 'new.txt'), 'new');
+    const common = join(admin, '.git');
+    const gitdir = join(common, 'worktrees', 'pushed');
+    m.write(join(gitdir, 'HEAD'), 'ref: refs/heads/advertised\n');
+    m.write(join(pushed, '.git'), `gitdir: ${gitdir}\n`);
+    const head = 'a'.repeat(40);
+    const git = (cwd, args, options) => {
+      if (args[0] !== '--no-optional-locks') return m.git(cwd, args, options);
+      switch (args[4]) {
+        case 'rev-parse':
+          if (args.includes('--show-toplevel')) return cwd;
+          if (args.includes('--git-common-dir')) return cwd === pushed ? common : join(cwd, '.git');
+          return head;
+        case 'status': return cwd === dirty ? ' M file.txt\n' : '';
+        case 'worktree': return cwd === admin ? `worktree ${admin}\0\0worktree ${pushed}\0\0` : `worktree ${cwd}\0\0`;
+        case 'rev-list': return cwd === landed || cwd === dirty ? '0\n' : '1\n';
+        case 'for-each-ref': return `${head} advertised\n`;
+        case 'ls-remote': return [landed, pushed].includes(cwd) ? `${head}\trefs/heads/advertised\n` : '';
+        default: throw new Error(`unexpected Git read: ${args.join(' ')}`);
+      }
+    };
+    const options = m.options({ git, removeWorktree: (repo, path) => {
+      assert.equal(repo, common);
+      assert.equal(path, pushed);
+      rmSync(path, { recursive: true });
+      return true;
+    } });
+    const result = runTidy({ ...options, apply: true, daily: true });
+    assert.deepEqual(paths(ruled(result.list, 'E')), [landed, pushed]);
+    assert.equal(keptOf(result.list, dirty)?.why, 'uncommitted changes');
+    assert.equal(keptOf(result.list, unpushed)?.why, 'commits not established on main or a pushed branch');
+    assert.equal(keptOf(result.list, admin)?.why, 'Git directory may own other worktrees');
+    assert.deepEqual(result.outcome.applied.map(({ path, ok }) => [path, ok]), [[landed, true], [pushed, true]]);
+    assert.equal(readFileSync(join(dirty, 'file.txt'), 'utf8'), 'uncommitted');
+    assert.equal(readFileSync(join(unpushed, 'new.txt'), 'utf8'), 'new');
+    assert.equal(existsSync(pushed), false);
+    assert.equal(existsSync(landed), false);
+    assert.equal(existsSync(common), true);
+  });
+
+  it('proves all work in a standalone repository is pushed, including unchecked-out branches', (t) => {
+    const m = endedMachine(t);
+    const unit = join(m.roots.ended_archive, 'programs', 'example');
+    const checkout = join(unit, 'checkout');
+    m.record(join(unit, 'README.md'), 'ended\n');
+    m.snapshot();
+    const main = 'a'.repeat(40);
+    let work = 'b'.repeat(40);
+    let tracked = work;
+    let pushed = null;
+    const workRef = join(checkout, '.git', 'refs', 'heads', 'work');
+    m.write(join(checkout, '.git', 'HEAD'), 'ref: refs/heads/main\n');
+    m.write(workRef, work + '\n');
+    // A stale local tracking ref does not turn the unchecked-out work into a backup.
+    const opts = m.options({ git: (cwd, args, options) => {
+      if (cwd !== checkout) return m.git(cwd, args, options);
+      const verb = args.find((arg) => ['rev-parse', 'status', 'worktree', 'for-each-ref', 'ls-remote', 'rev-list'].includes(arg));
+      switch (verb) {
+        case 'rev-parse': return args.includes('--show-toplevel') ? cwd : args.includes('--git-common-dir') ? join(cwd, '.git') : main;
+        case 'status': return '';
+        case 'worktree': return `worktree ${cwd}\0\0`;
+        case 'for-each-ref': return `${main} main\n${tracked} work\n`;
+        case 'ls-remote': return `${main}\trefs/heads/main\n${pushed ? pushed + '\trefs/heads/work\n' : ''}`;
+        case 'rev-list': {
+          // HEAD/main is always covered. The separate branch has one further
+          // tip, which Git only includes when asked about the repository's refs.
+          const exclude = args.includes('--not') ? args.slice(args.indexOf('--not') + 1) : [];
+          return args.includes('--all') && !exclude.includes(work) ? '1\n' : '0\n';
+        }
+        default: throw new Error(`unexpected Git read: ${args.join(' ')}`);
+      }
+    } });
+    const refused = runTidy({ ...opts, apply: true, daily: true });
+    assert.deepEqual(paths(ruled(refused.list, 'E')), []);
+    assert.match(keptOf(refused.list, checkout)?.why, /commits not established/u);
+    assert.equal(readFileSync(workRef, 'utf8'), work + '\n');
+
+    pushed = work;
+    const dry = runTidy(opts);
+    assert.deepEqual(paths(ruled(dry.list, 'E')), [checkout]);
+
+    work = 'c'.repeat(40);
+    m.write(workRef, work + '\n');
+    const answer = applyTidy({ ...opts, listPath: dry.listPath, daily: true });
+    assert.deepEqual(answer.applied.map(({ path, ok, why }) => [path, ok, why]),
+      [[checkout, false, 're-check: commits not established on main or a pushed branch']]);
+    assert.equal(readFileSync(workRef, 'utf8'), work + '\n');
+    pushed = tracked = work;
+    const applied = runTidy({ ...opts, apply: true, daily: true });
+    assert.deepEqual(applied.outcome.applied.map(({ path, ok }) => [path, ok]), [[checkout, true]]);
+    assert.equal(existsSync(checkout), false);
+  });
+
+  it('keeps both files when a pair opens, its open evidence fails, or S needs it during apply', (t) => {
+    const m = endedMachine(t);
+    const unit = join(m.roots.ended_archive, 'programs', 'example');
+    const shots = join(unit, 'shots');
+    m.record(join(unit, 'README.md'), 'ended\n');
+    m.write(join(shots, 'picture.png'), '\0');
+    m.snapshot();
+    const stems = ['stream', 'stderr', 'unknown', 's-receipt', 'closed'].map((name) => `archive-${name}-20260920T120000Z`);
+    const pairs = stems.map((stem) => m.pair(stem));
+    const survivors = pairs.slice(0, -1).flat();
+    const content = survivors.map((path) => readFileSync(path));
+    let removing = false;
+    const opts = m.options({
+      filesOpen: (paths) => {
+        const open = new Map(paths.map((path) => [path, []]));
+        if (removing) {
+          open.set(pairs[0][0], [42]);
+          open.set(pairs[1][1], [43]);
+          open.delete(pairs[2][1]);
+        }
+        return open;
+      },
+      remove: (path) => {
+        rmSync(path, { recursive: true });
+        if (path === shots) {
+          removing = true;
+          m.write(join(m.roots.scratch, stems[3], 'replay', '.git'), 'gitdir: /fake', NOW);
+        }
+      },
+    });
+    const result = runTidy({ ...opts, apply: true, daily: true });
+    assert.deepEqual(paths(ruled(result.list, 'E')), [shots, ...pairs.map(([path]) => path).sort()]);
+    const why = new Map(result.outcome.applied.map((item) => [item.path, item.ok ? null : item.why]));
+    assert.deepEqual(pairs.map(([path]) => why.get(path)), [
+      're-check: transcript pair is open', 're-check: transcript pair is open',
+      're-check: could not establish open-file evidence', 're-check: rule S still needs its runner receipt', null,
+    ]);
+    assert.deepEqual(survivors.map((path) => readFileSync(path)), content);
+    assert.ok(pairs[4].every((path) => !existsSync(path)));
+  });
+
+  it('keeps legacy pairs when S cannot list its scratch root', (t) => {
+    const m = endedMachine(t);
+    const stem = 'archive-s-20260920T120000Z';
+    const pair = m.pair(stem);
+    assert.deepEqual(paths(ruled(runTidy(m.options()).list, 'E')), [pair[0]], 'absent scratch root is not an error');
+    m.write(join(m.roots.scratch, stem, 'replay', '.git'), 'gitdir: /fake', NOW);
+    assert.equal(keptOf(runTidy(m.options()).list, pair[0])?.why, 'rule S still needs its runner receipt');
+    const unreadable = m.options({ readDir: (path, options) => {
+      if (path === m.roots.scratch) throw Object.assign(new Error('EACCES: scratch root'), { code: 'EACCES' });
+      return readdirSync(path, options);
+    } });
+    const result = runTidy({ ...unreadable, apply: true, daily: true });
+    assert.deepEqual(paths(ruled(result.list, 'E')), []);
+    assert.equal(keptOf(result.list, pair[0])?.why, 'rule S receipt inventory unavailable: EACCES: scratch root');
+    assert.ok(pair.every(existsSync));
   });
 });
