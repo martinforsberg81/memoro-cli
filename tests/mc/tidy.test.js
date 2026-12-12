@@ -2982,7 +2982,7 @@ describe('(E) ended work with backed-up records', () => {
           return head;
         case 'status': return cwd === dirty ? ' M file.txt\n' : '';
         case 'worktree': return cwd === admin ? `worktree ${admin}\0\0worktree ${pushed}\0\0` : `worktree ${cwd}\0\0`;
-        case 'rev-list': return cwd === landed ? '0\n' : '1\n';
+        case 'rev-list': return cwd === landed || cwd === dirty ? '0\n' : '1\n';
         case 'for-each-ref': return `${head} advertised\n`;
         case 'ls-remote': return cwd === pushed ? `${head}\trefs/heads/advertised\n` : '';
         default: throw new Error(`unexpected Git read: ${args.join(' ')}`);
@@ -2995,10 +2995,10 @@ describe('(E) ended work with backed-up records', () => {
       return true;
     } });
     const result = runTidy({ ...options, apply: true, daily: true });
+    assert.deepEqual(paths(ruled(result.list, 'E')), [landed, pushed]);
     assert.equal(keptOf(result.list, dirty)?.why, 'uncommitted changes');
     assert.equal(keptOf(result.list, unpushed)?.why, 'commits not established on main or a pushed branch');
     assert.equal(keptOf(result.list, admin)?.why, 'Git directory may own other worktrees');
-    assert.deepEqual(paths(ruled(result.list, 'E')), [landed, pushed]);
     assert.deepEqual(result.outcome.applied.map(({ path, ok }) => [path, ok]), [[landed, true], [pushed, true]]);
     assert.equal(readFileSync(join(dirty, 'file.txt'), 'utf8'), 'uncommitted');
     assert.equal(readFileSync(join(unpushed, 'new.txt'), 'utf8'), 'new');
