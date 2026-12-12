@@ -15,6 +15,7 @@ const SNAPSHOT_REF = 'refs/remotes/origin/main';
 const LEGACY = 'goals-plain-cleanup-20261102';
 const RUNNER_STEM = /^(?:archive|manager|desk|decision|learning)-.+-\d{8}T\d{6}Z(?:-[a-f0-9]{8})?$/u;
 const STREAM = /^(.+)\.jsonl(?:\.gz)?$/u;
+export const ENDED_PAIR_BATCH = 50;
 const ABSENT = (error) => error?.code === 'ENOENT';
 const under = (root, path) => path.startsWith(root + sep);
 const present = (path) => { try { lstatSync(path); return true; } catch (error) { if (ABSENT(error)) return false; throw error; } };
@@ -108,6 +109,16 @@ function treeIdentity(root, path) {
   return { stamp: hash.digest('hex'), bytes };
 }
 
+function advertisedTips(ask, common, remotes, tracked) {
+  if (!tracked?.trim()) return [];
+  if (!remotes.has(common)) remotes.set(common, ask('ls-remote', '--heads', 'origin'));
+  const advertised = new Set((remotes.get(common) ?? '').trim().split('\n'));
+  return tracked.trim().split('\n').flatMap((line) => {
+    const [sha, branch] = line.split(' ');
+    return /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u.test(sha) && advertised.has(`${sha}\trefs/heads/${branch}`) ? [sha] : [];
+  });
+}
+
 function checkoutRemoval(path, names, git, remotes) {
   if (!names.includes('.git')) return { method: 'tree' };
   const marker = join(path, '.git');
@@ -123,7 +134,7 @@ function checkoutRemoval(path, names, git, remotes) {
     throw new Error(markerStat.isSymbolicLink() ? 'symbolic link at .git' : 'Git marker is not a regular file or directory');
   }
 
-  const ask = (...args) => git(path, ['--no-optional-locks', '-c', 'core.fsmonitor=false', ...args],
+  const ask = (...args) => git(path, ['--no-optional-locks', '--no-replace-objects', '-c', 'core.fsmonitor=false', ...args],
     args[0] === 'ls-remote' ? { timeoutMs: 10_000 } : undefined);
   const top = ask('rev-parse', '--show-toplevel')?.trim();
   if (!top || top !== realpathSync(path)) throw new Error('Git checkout could not be established');
@@ -133,21 +144,23 @@ function checkoutRemoval(path, names, git, remotes) {
   const head = ask('rev-parse', '--verify', 'HEAD')?.trim();
   const common = ask('rev-parse', '--path-format=absolute', '--git-common-dir')?.trim();
   if (!head || !common) throw new Error('could not read Git HEAD or common directory');
+  const unpushed = 'commits not established on main or a pushed branch';
+  const originTips = (...args) => advertisedTips(ask, common, remotes,
+    ask('for-each-ref', ...args, '--format=%(objectname) %(refname:lstrip=3)', 'refs/remotes/origin/'));
   if (markerStat.isDirectory()) {
     const worktrees = ask('worktree', 'list', '--porcelain', '-z')?.split('\0').filter((line) => line.startsWith('worktree '));
     if (worktrees?.length !== 1 || worktrees[0] !== `worktree ${top}`) throw new Error('Git directory may own other worktrees');
-  }
-  const ahead = ask('rev-list', '--count', 'refs/remotes/origin/main..HEAD')?.trim();
-  if (ahead !== '0') {
-    // Match advertised tips, not possibly stale tracking refs.
-    const tracked = ask('for-each-ref', '--contains=HEAD', '--format=%(objectname) %(refname:lstrip=3)', 'refs/remotes/origin/');
-    if (tracked?.trim() && !remotes.has(common)) remotes.set(common, ask('ls-remote', '--heads', 'origin'));
-    const advertised = new Set((remotes.get(common) ?? '').trim().split('\n'));
-    const pushed = tracked?.trim().split('\n').some((line) => {
-      const [sha, branch] = line.split(' ');
-      return advertised.has(`${sha}\trefs/heads/${branch}`);
-    });
-    if (!pushed) throw new Error('commits not established on main or a pushed branch');
+    // Recursive removal discards the repository as well as the checkout. The
+    // current HEAD alone cannot account for another branch, tag, stash or reflog.
+    if (present(join(common, 'info', 'grafts'))) throw new Error('Git history has grafts');
+    const pushed = [...new Set(originTips())];
+    if (!pushed.length || ask('rev-list', '--count', '--max-count=1', '--all', '--reflog', head, '--not', ...pushed)?.trim() !== '0') {
+      throw new Error(unpushed);
+    }
+  } else {
+    // Removing a linked worktree preserves the common repository and its refs.
+    const ahead = ask('rev-list', '--count', 'refs/remotes/origin/main..HEAD')?.trim();
+    if (ahead !== '0' && !originTips('--contains=HEAD').length) throw new Error(unpushed);
   }
   // The registration's backlink is required for a moved checkout as well:
   // ask git to remove it without --force, and leave the branch itself alone.
@@ -306,12 +319,16 @@ function runnerOwners(runnerLog) {
   } catch { return new Map(); }
 }
 
+export function runnerScratchFinalized(marker, stem) {
+  return marker?.schema === SCRATCH_SCHEMA && marker.owner === 'runner' && marker.stem === stem &&
+    Number.isFinite(Date.parse(marker.started)) && Number.isFinite(Date.parse(marker.ended)) &&
+    Date.parse(marker.ended) >= Date.parse(marker.started);
+}
+
 function logOwner(stem, logRoot, scratch, owners) {
   if (scratch?.marker || scratch?.marker_error) {
     const marker = scratch.marker;
-    if (marker?.schema !== SCRATCH_SCHEMA || marker.owner !== 'runner' || marker.stem !== stem ||
-        !Number.isFinite(Date.parse(marker.started)) || !Number.isFinite(Date.parse(marker.ended)) ||
-        Date.parse(marker.ended) < Date.parse(marker.started)) return { keep: 'session not known to be finalized' };
+    if (!runnerScratchFinalized(marker, stem)) return { keep: 'session not known to be finalized' };
     if (ownerPattern.test(marker.session)) {
       return { owner: marker.session, evidence: join(scratch.path, SCRATCH_MARKER) };
     }
@@ -332,7 +349,7 @@ function logOwner(stem, logRoot, scratch, owners) {
   return RUNNER_STEM.test(stem) ? {} : { keep: 'owner unknown' };
 }
 
-function scanTranscripts(roots, { now, filesOpen, scratchSessions, refs }, units, emit) {
+function scanTranscripts(roots, { now, filesOpen, scratchSessions, scratchInventoryError, refs }, units, emit) {
   const logRoot = roots.ended_log;
   let files;
   try {
@@ -370,7 +387,8 @@ function scanTranscripts(roots, { now, filesOpen, scratchSessions, refs }, units
       } else if (Math.max(streamStat.mtimeMs, errStat.mtimeMs) >= now - 14 * DAY) {
         throw new Error('runner transcript retained for 14 days');
       }
-      if (scratchItem && (!scratchItem.marker || scratchItem.marker_error) && (scratchItem.worktrees.length || scratchItem.error)) {
+      if (scratchInventoryError) throw new Error(`rule S receipt inventory unavailable: ${scratchInventoryError}`);
+      if (scratchItem && !scratchItem.marker && (scratchItem.worktrees.length || scratchItem.error)) {
         throw new Error('rule S still needs its runner receipt');
       }
       if (refs?.unreadable || refs?.texts.some(({ text }) => text.includes(stem))) {
@@ -382,18 +400,27 @@ function scanTranscripts(roots, { now, filesOpen, scratchSessions, refs }, units
     } catch (error) { emit(path, { keep: error.message }); }
   }
   // A failed batch need not hide independent batches of closed pairs.
-  for (let offset = 0; offset < candidates.length; offset += 50) {
-    const batch = candidates.slice(offset, offset + 50);
-    let open;
-    try { open = filesOpen(batch.flatMap(({ path, err }) => [path, err])); } catch { /* keep unknown */ }
+  for (let offset = 0; offset < candidates.length; offset += ENDED_PAIR_BATCH) {
+    const batch = candidates.slice(offset, offset + ENDED_PAIR_BATCH);
+    const open = readPairOpenness(batch.flatMap(({ path, err }) => [path, err]), filesOpen);
     for (const { path, err, ...item } of batch) {
-      const stream = open?.get(path);
-      const stderr = open?.get(err);
-      if (!Array.isArray(stream) || !Array.isArray(stderr)) emit(path, { keep: 'could not establish open-file evidence' });
-      else if (stream.length || stderr.length) emit(path, { keep: 'transcript pair is open' });
+      const keep = pairOpenHold(path, err, open);
+      if (keep) emit(path, { keep });
       else emit(path, { ...item, companion: err });
     }
   }
+}
+
+export function readPairOpenness(paths, filesOpen) {
+  if (!paths.length) return null;
+  try { return filesOpen(paths); } catch { return null; }
+}
+
+function pairOpenHold(path, companion, open) {
+  const stream = open?.get?.(path);
+  const stderr = open?.get?.(companion);
+  if (!Array.isArray(stream) || !Array.isArray(stderr)) return 'could not establish open-file evidence';
+  return stream.length || stderr.length ? 'transcript pair is open' : null;
 }
 
 export function gatherEnded(roots, context) {
@@ -421,7 +448,7 @@ export function outsideEndedRoots(path, roots) {
 }
 
 /** The fresh plan proves the rule again; at removal nothing may have replaced its recorded files. */
-export function removeEnded(target, again, { root, git, remove, removeWorktree }) {
+export function removeEnded(target, again, { root, git, remove, removeWorktree, pairOpen, scratchReceiptHold }) {
   const same = (left, right) => JSON.stringify(left) === JSON.stringify(right);
   if (!same(target, again)) return 'its identity, owner or backup receipt changed since the list';
   const check = (path, expect) => same(identity(checkedPath(root, path)), expect);
@@ -430,6 +457,8 @@ export function removeEnded(target, again, { root, git, remove, removeWorktree }
   const path = target.path;
   const stat = checkedPath(root, path);
   if (target.method === 'pair') {
+    const why = pairOpenHold(path, target.companion, pairOpen) || scratchReceiptHold(STREAM.exec(basename(path))[1]);
+    if (why) return why;
     if (!check(path, target.stamp[0]) || !check(target.companion, target.stamp[1])) return 'transcript pair changed';
     unlinkSync(path);
     unlinkSync(target.companion);

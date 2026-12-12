@@ -2975,7 +2975,7 @@ describe('(E) ended work with backed-up records', () => {
     const head = 'a'.repeat(40);
     const git = (cwd, args, options) => {
       if (args[0] !== '--no-optional-locks') return m.git(cwd, args, options);
-      switch (args[3]) {
+      switch (args[4]) {
         case 'rev-parse':
           if (args.includes('--show-toplevel')) return cwd;
           if (args.includes('--git-common-dir')) return cwd === pushed ? common : join(cwd, '.git');
@@ -2984,7 +2984,7 @@ describe('(E) ended work with backed-up records', () => {
         case 'worktree': return cwd === admin ? `worktree ${admin}\0\0worktree ${pushed}\0\0` : `worktree ${cwd}\0\0`;
         case 'rev-list': return cwd === landed || cwd === dirty ? '0\n' : '1\n';
         case 'for-each-ref': return `${head} advertised\n`;
-        case 'ls-remote': return cwd === pushed ? `${head}\trefs/heads/advertised\n` : '';
+        case 'ls-remote': return [landed, pushed].includes(cwd) ? `${head}\trefs/heads/advertised\n` : '';
         default: throw new Error(`unexpected Git read: ${args.join(' ')}`);
       }
     };
@@ -3005,5 +3005,116 @@ describe('(E) ended work with backed-up records', () => {
     assert.equal(existsSync(pushed), false);
     assert.equal(existsSync(landed), false);
     assert.equal(existsSync(common), true);
+  });
+
+  it('proves all work in a standalone repository is pushed, including unchecked-out branches', (t) => {
+    const m = endedMachine(t);
+    const unit = join(m.roots.ended_archive, 'programs', 'example');
+    const checkout = join(unit, 'checkout');
+    m.record(join(unit, 'README.md'), 'ended\n');
+    m.snapshot();
+    const main = 'a'.repeat(40);
+    let work = 'b'.repeat(40);
+    let tracked = work;
+    let pushed = null;
+    const workRef = join(checkout, '.git', 'refs', 'heads', 'work');
+    m.write(join(checkout, '.git', 'HEAD'), 'ref: refs/heads/main\n');
+    m.write(workRef, work + '\n');
+    // A stale local tracking ref does not turn the unchecked-out work into a backup.
+    const opts = m.options({ git: (cwd, args, options) => {
+      if (cwd !== checkout) return m.git(cwd, args, options);
+      const verb = args.find((arg) => ['rev-parse', 'status', 'worktree', 'for-each-ref', 'ls-remote', 'rev-list'].includes(arg));
+      switch (verb) {
+        case 'rev-parse': return args.includes('--show-toplevel') ? cwd : args.includes('--git-common-dir') ? join(cwd, '.git') : main;
+        case 'status': return '';
+        case 'worktree': return `worktree ${cwd}\0\0`;
+        case 'for-each-ref': return `${main} main\n${tracked} work\n`;
+        case 'ls-remote': return `${main}\trefs/heads/main\n${pushed ? pushed + '\trefs/heads/work\n' : ''}`;
+        case 'rev-list': {
+          // HEAD/main is always covered. The separate branch has one further
+          // tip, which Git only includes when asked about the repository's refs.
+          const exclude = args.includes('--not') ? args.slice(args.indexOf('--not') + 1) : [];
+          return args.includes('--all') && !exclude.includes(work) ? '1\n' : '0\n';
+        }
+        default: throw new Error(`unexpected Git read: ${args.join(' ')}`);
+      }
+    } });
+    const refused = runTidy({ ...opts, apply: true, daily: true });
+    assert.deepEqual(paths(ruled(refused.list, 'E')), []);
+    assert.match(keptOf(refused.list, checkout)?.why, /commits not established/u);
+    assert.equal(readFileSync(workRef, 'utf8'), work + '\n');
+
+    pushed = work;
+    const dry = runTidy(opts);
+    assert.deepEqual(paths(ruled(dry.list, 'E')), [checkout]);
+
+    work = 'c'.repeat(40);
+    m.write(workRef, work + '\n');
+    const answer = applyTidy({ ...opts, listPath: dry.listPath, daily: true });
+    assert.deepEqual(answer.applied.map(({ path, ok, why }) => [path, ok, why]),
+      [[checkout, false, 're-check: commits not established on main or a pushed branch']]);
+    assert.equal(readFileSync(workRef, 'utf8'), work + '\n');
+    pushed = tracked = work;
+    const applied = runTidy({ ...opts, apply: true, daily: true });
+    assert.deepEqual(applied.outcome.applied.map(({ path, ok }) => [path, ok]), [[checkout, true]]);
+    assert.equal(existsSync(checkout), false);
+  });
+
+  it('keeps both files when a pair opens, its open evidence fails, or S needs it during apply', (t) => {
+    const m = endedMachine(t);
+    const unit = join(m.roots.ended_archive, 'programs', 'example');
+    const shots = join(unit, 'shots');
+    m.record(join(unit, 'README.md'), 'ended\n');
+    m.write(join(shots, 'picture.png'), '\0');
+    m.snapshot();
+    const stems = ['stream', 'stderr', 'unknown', 's-receipt', 'closed'].map((name) => `archive-${name}-20260920T120000Z`);
+    const pairs = stems.map((stem) => m.pair(stem));
+    const survivors = pairs.slice(0, -1).flat();
+    const content = survivors.map((path) => readFileSync(path));
+    let removing = false;
+    const opts = m.options({
+      filesOpen: (paths) => {
+        const open = new Map(paths.map((path) => [path, []]));
+        if (removing) {
+          open.set(pairs[0][0], [42]);
+          open.set(pairs[1][1], [43]);
+          open.delete(pairs[2][1]);
+        }
+        return open;
+      },
+      remove: (path) => {
+        rmSync(path, { recursive: true });
+        if (path === shots) {
+          removing = true;
+          m.write(join(m.roots.scratch, stems[3], 'replay', '.git'), 'gitdir: /fake', NOW);
+        }
+      },
+    });
+    const result = runTidy({ ...opts, apply: true, daily: true });
+    assert.deepEqual(paths(ruled(result.list, 'E')), [shots, ...pairs.map(([path]) => path).sort()]);
+    const why = new Map(result.outcome.applied.map((item) => [item.path, item.ok ? null : item.why]));
+    assert.deepEqual(pairs.map(([path]) => why.get(path)), [
+      're-check: transcript pair is open', 're-check: transcript pair is open',
+      're-check: could not establish open-file evidence', 're-check: rule S still needs its runner receipt', null,
+    ]);
+    assert.deepEqual(survivors.map((path) => readFileSync(path)), content);
+    assert.ok(pairs[4].every((path) => !existsSync(path)));
+  });
+
+  it('keeps legacy pairs when S cannot list its scratch root', (t) => {
+    const m = endedMachine(t);
+    const stem = 'archive-s-20260920T120000Z';
+    const pair = m.pair(stem);
+    assert.deepEqual(paths(ruled(runTidy(m.options()).list, 'E')), [pair[0]], 'absent scratch root is not an error');
+    m.write(join(m.roots.scratch, stem, 'replay', '.git'), 'gitdir: /fake', NOW);
+    assert.equal(keptOf(runTidy(m.options()).list, pair[0])?.why, 'rule S still needs its runner receipt');
+    const unreadable = m.options({ readDir: (path, options) => {
+      if (path === m.roots.scratch) throw Object.assign(new Error('EACCES: scratch root'), { code: 'EACCES' });
+      return readdirSync(path, options);
+    } });
+    const result = runTidy({ ...unreadable, apply: true, daily: true });
+    assert.deepEqual(paths(ruled(result.list, 'E')), []);
+    assert.equal(keptOf(result.list, pair[0])?.why, 'rule S receipt inventory unavailable: EACCES: scratch root');
+    assert.ok(pair.every(existsSync));
   });
 });

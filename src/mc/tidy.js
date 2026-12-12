@@ -118,7 +118,7 @@ import {
 } from './scratch.js';
 import { GOAL_WORKTREE_LOCK, realLock } from './runner-lock.js';
 import { CACHE_KIND_ROOT, cachePathAllowed, gatherCacheFacts, rebuildableCache } from './tidy-caches.js';
-import { gatherEnded, outsideEndedRoots, removeEnded } from './tidy-ended.js';
+import { ENDED_PAIR_BATCH, gatherEnded, outsideEndedRoots, readPairOpenness, removeEnded, runnerScratchFinalized } from './tidy-ended.js';
 import { cwdsOfUser, openFilesIn, processesStandingIn } from './standing.js';
 import { pidAlive } from './status-collect.js';
 import { serversFor } from './test-environment.js';
@@ -422,8 +422,16 @@ export function gatherTidyFacts({
     }
   }
 
+  // Both S passes use the same inventory; E must distinguish a failed read
+  // from a confirmed absence before discarding any of S's legacy receipts.
+  let scratchStems = [];
+  let scratchInventoryError = null;
+  try {
+    if (scratchDirectory(roots.scratch)) scratchStems = readDir(roots.scratch).filter((name) => !name.startsWith('.')).sort();
+  } catch (error) { scratchInventoryError = message(error); }
+
   // (S) A runner session's scratch directory: its record read once, its worktrees and DerivedData judged.
-  for (const stem of listNames(roots.scratch)) {
+  for (const stem of scratchStems) {
     const dir = join(roots.scratch, stem);
     const { marker, error: markerError, absent: markerAbsent } = scratchRecord(dir);
     let entries = [];
@@ -482,7 +490,7 @@ export function gatherTidyFacts({
 
   // (S-whole) every runner session's scratch directory, read whole, and the references that name it (read once here).
   facts.scratch_refs = gatherScratchReferences(roots);
-  gatherScratchSessions(facts, { roots, running, now, alive, commandLine, openIn });
+  gatherScratchSessions(facts, { roots, running, now, alive, commandLine, openIn, scratchStems });
 
   // (S) registered source exports (scratch.js): each session's receipts read and its trees verified here; tidyPlan decides.
   // Only `<scratch>/<stem>/exports/<id>` with its receipt in `.mc-exports/` is a candidate, never an arbitrary exports directory.
@@ -555,7 +563,9 @@ export function gatherTidyFacts({
   gatherGeneratedFiles(facts, { roots, now, running, openIn, filesOpen, readDir });
   gatherCodexSessions(facts, { roots, now, filesOpen });
   gatherAgyGenerated(facts, { roots, now, filesOpen });
-  if (ended) facts.ended = gatherEnded(roots, { now, running, git, filesOpen, scratchSessions: facts.scratch_sessions, refs: facts.scratch_refs });
+  if (ended) facts.ended = gatherEnded(roots, {
+    now, running, git, filesOpen, scratchSessions: facts.scratch_sessions, scratchInventoryError, refs: facts.scratch_refs,
+  });
   return facts;
 }
 
@@ -911,19 +921,43 @@ function untouchedMs(dir) {
   return newest;
 }
 
+/** Absence is evidence only when the filesystem positively reports it. */
+function scratchEntry(path) {
+  try { return lstatSync(path); } catch (error) { if (error?.code === 'ENOENT') return null; throw error; }
+}
+
+function scratchDirectory(path) {
+  const stat = scratchEntry(path);
+  if (stat && !stat.isDirectory()) throw new Error(`not a real scratch directory: ${path}`);
+  return stat;
+}
+
 /** The directories a `.git` entry sits in at depth 0 to 2 under a scratch session: the git worktrees it still holds. */
 function worktreesWithin(dir) {
   const held = [];
-  if (present(join(dir, '.git'))) held.push(dir);
+  if (scratchEntry(join(dir, '.git'))) held.push(dir);
   for (const child of readdirSync(dir, { withFileTypes: true })) {
     if (!child.isDirectory()) continue;
     const path = join(dir, child.name);
-    if (present(join(path, '.git'))) held.push(path);
+    if (scratchEntry(join(path, '.git'))) held.push(path);
     for (const grand of readdirSync(path, { withFileTypes: true })) {
-      if (grand.isDirectory() && present(join(path, grand.name, '.git'))) held.push(join(path, grand.name));
+      if (grand.isDirectory() && scratchEntry(join(path, grand.name, '.git'))) held.push(join(path, grand.name));
     }
   }
   return held;
+}
+
+/** Recheck the exact session without repeating the full S inventory for every pair. */
+function scratchReceiptHold(root, stem) {
+  try {
+    if (!scratchDirectory(root)) return null;
+    const dir = join(root, stem);
+    if (!scratchDirectory(dir)) return null;
+    const { marker, error } = scratchRecord(dir);
+    if (error || (marker && !runnerScratchFinalized(marker, stem))) return 'session not known to be finalized';
+    if (!marker && worktreesWithin(dir).length) return 'rule S still needs its runner receipt';
+    return null;
+  } catch (error) { return `rule S receipt inventory unavailable: ${message(error)}`; }
 }
 
 /** The entries of `exports/` that no receipt in `.mc-exports/` names: an interrupted creation, kept. */
@@ -940,9 +974,9 @@ function unregisteredExports(dir) {
  * name it. Only when those leave it a candidate are the processes standing in it and the files open in it
  * read (one lsof each, and never for a directory a reference, a recent write or a live runner keeps).
  */
-function gatherScratchSessions(facts, { roots, running, now, alive, commandLine, openIn }) {
+function gatherScratchSessions(facts, { roots, running, now, alive, commandLine, openIn, scratchStems }) {
   const refs = facts.scratch_refs;
-  for (const stem of listNames(roots.scratch)) {
+  for (const stem of scratchStems) {
     const dir = join(roots.scratch, stem);
     const item = {
       path: dir, stem, marker: null, marker_error: null, marker_absent: false, runner_gone: null, newest_ms: null,
@@ -950,11 +984,12 @@ function gatherScratchSessions(facts, { roots, running, now, alive, commandLine,
     };
     facts.scratch_sessions.push(item);
     try {
+      const stat = scratchDirectory(dir);
+      if (!stat) continue;
       const record = scratchRecord(dir);
       item.marker = record.marker;
       item.marker_error = record.error;
       item.marker_absent = record.absent;
-      const stat = lstatSync(dir);
       item.identity = { dev: stat.dev, ino: stat.ino, birthtimeMs: stat.birthtimeMs };
       item.newest_ms = untouchedMs(dir);
       item.worktrees = worktreesWithin(dir);
@@ -1950,7 +1985,9 @@ export function applyTidy({
 
   const applied = [];
   let freed = 0;
-  for (const target of targets) {
+  let pairOpenThrough = 0;
+  let pairOpen = null;
+  for (const [index, target] of targets.entries()) {
     const path = target?.path;
     try {
       const refused = outsideRoots(target, roots);
@@ -1974,7 +2011,24 @@ export function applyTidy({
         continue;
       }
       if (target.kind === 'ended') {
-        const why = removeEnded(target, again, { root: roots.root, git: doors.git || realGit, remove, removeWorktree });
+        if (again.method === 'pair' && index >= pairOpenThrough) {
+          // Check a bounded run of consecutive pairs immediately before unlinking;
+          // no unrelated removal may run on this open-file evidence.
+          const files = [];
+          pairOpenThrough = index;
+          while (pairOpenThrough < targets.length && pairOpenThrough < index + ENDED_PAIR_BATCH) {
+            const listed = targets[pairOpenThrough];
+            const pair = listed?.kind === 'ended' && holds.get(listed.path);
+            if (pair?.method !== 'pair') break;
+            files.push(pair.path, pair.companion);
+            pairOpenThrough += 1;
+          }
+          pairOpen = readPairOpenness(files, doors.filesOpen || openFilesAmong);
+        }
+        const why = removeEnded(target, again, {
+          root: roots.root, git: doors.git || realGit, remove, removeWorktree, pairOpen,
+          scratchReceiptHold: (stem) => scratchReceiptHold(roots.scratch, stem),
+        });
         if (why) { applied.push({ path, ok: false, why: `re-check: ${why}` }); continue; }
       } else if (Object.hasOwn(CACHE_KIND_ROOT, target.kind)) {
         const cache = caches.get(path);
