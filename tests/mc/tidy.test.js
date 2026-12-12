@@ -2882,6 +2882,10 @@ describe('(E) ended work with backed-up records', () => {
     symlinkSync(liveGoal, link);
     const protectedTree = join(programme, 'nested', 'shots');
     m.write(join(protectedTree, 'designs', 'kept.png'), '\0');
+    const checkoutUnit = join(m.roots.ended_archive, 'programs', 'checkout-unit');
+    m.record(join(checkoutUnit, 'README.md'), 'archive record\n');
+    m.write(join(checkoutUnit, '.git', 'HEAD'), 'ref: refs/heads/main\n');
+    m.write(join(checkoutUnit, 'tracked.bin'), '\0');
     const archivePair = m.pair('goal-example-finished-20260920T120000Z', { session: 'goal:example/finished', gzip: true });
     const programmeStem = 'programme-network-20260925T120000Z-00112233';
     const programmePair = m.pair(programmeStem);
@@ -2907,6 +2911,7 @@ describe('(E) ended work with backed-up records', () => {
     assert.ok(targets.every(({ kind }) => kind === 'ended'));
     for (const [path, why] of [
       [link, 'symbolic link'], [protectedTree, 'design picture'], [excluded, 'excluded by backup-scope'],
+      [checkoutUnit, 'unit is itself a checkout'],
       [innerGoal, 'not yet in mc-state'], [youngPair[0], '14 days'], [livePair[0], 'live owner'],
       [unknownPair[0], 'owner unknown'], [openPair[0], 'open'], [activePair[0], 'finalized'], [sPair[0], 'rule S'],
     ]) assert.ok(keptOf(list, path)?.why.includes(why), `${path}: ${keptOf(list, path)?.why}`);

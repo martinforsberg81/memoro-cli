@@ -123,7 +123,8 @@ function checkoutRemoval(path, names, git, remotes) {
     throw new Error(markerStat.isSymbolicLink() ? 'symbolic link at .git' : 'Git marker is not a regular file or directory');
   }
 
-  const ask = (...args) => git(path, ['--no-optional-locks', '-c', 'core.fsmonitor=false', ...args]);
+  const ask = (...args) => git(path, ['--no-optional-locks', '-c', 'core.fsmonitor=false', ...args],
+    args[0] === 'ls-remote' ? { timeoutMs: 10_000 } : undefined);
   const top = ask('rev-parse', '--show-toplevel')?.trim();
   if (!top || top !== realpathSync(path)) throw new Error('Git checkout could not be established');
   const status = ask('status', '--porcelain', '--untracked-files=all');
@@ -206,6 +207,12 @@ function scanUnits(context, roots, emit) {
   };
   const visit = (path, unit = null, { archive = false, goalGroup = false, programme = null } = {}) => read(path, () => {
     const names = readdirSync(path).sort();
+    // An archive unit is never itself removed. If it is also a checkout,
+    // do not operate inside it as if its tracked files were loose evidence.
+    if (names.includes('.git')) {
+      if (unit?.receipt) emit(path, { keep: 'unit is itself a checkout' });
+      return;
+    }
     for (const name of names) {
       const child = join(path, name);
       read(child, () => {
@@ -231,7 +238,6 @@ function scanUnits(context, roots, emit) {
         // goals may have theirs. Do not look for goals inside residue trees.
         if (!archive && !unit?.receipt) return;
         if (SKIPPED_DIRECTORIES.includes(name) && !unit?.receipt) return;
-        if (name === '.git') { if (unit?.receipt) emit(child, { keep: 'Git metadata of the unit' }); return; }
         const entries = readdirSync(child);
         const residue = directoryClass(root, child, entries);
         if (residue) {
@@ -415,7 +421,7 @@ export function outsideEndedRoots(path, roots) {
 }
 
 /** The fresh plan proves the rule again; at removal nothing may have replaced its recorded files. */
-export function removeEnded(target, again, { root, remove, removeWorktree }) {
+export function removeEnded(target, again, { root, git, remove, removeWorktree }) {
   const same = (left, right) => JSON.stringify(left) === JSON.stringify(right);
   if (!same(target, again)) return 'its identity, owner or backup receipt changed since the list';
   const check = (path, expect) => same(identity(checkedPath(root, path)), expect);
@@ -428,7 +434,12 @@ export function removeEnded(target, again, { root, remove, removeWorktree }) {
     unlinkSync(path);
     unlinkSync(target.companion);
   } else if (stat.isDirectory()) {
+    if (target.class === 'checkout') {
+      const current = checkoutRemoval(path, readdirSync(path), git, new Map());
+      if (current.method !== target.method || current.head !== target.head || current.common !== target.common) return 'its Git evidence changed';
+    }
     if (treeIdentity(root, path).stamp !== target.stamp) return 'its tree changed';
+    if (!check(target.receipt.path, target.receipt.identity)) return 'its unit record changed';
     if (target.method === 'worktree') {
       if (!removeWorktree(target.common, path)) return 'git worktree remove refused';
     } else remove(path);

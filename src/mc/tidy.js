@@ -273,10 +273,10 @@ export function areaOf(cwd, root) {
 
 /* ------------------------------------------------------------ gathering */
 
-function realGit(cwd, args, { encoding = 'utf8' } = {}) {
+function realGit(cwd, args, { encoding = 'utf8', timeoutMs } = {}) {
   try {
     const r = runGit(undefined, ['-C', cwd, ...args], {
-      stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024, encoding,
+      stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024, encoding, timeoutMs,
     });
     return r.error || r.status !== 0 ? null : r.stdout;
   } catch { return null; }
@@ -1974,7 +1974,7 @@ export function applyTidy({
         continue;
       }
       if (target.kind === 'ended') {
-        const why = removeEnded(target, again, { root: roots.root, remove, removeWorktree });
+        const why = removeEnded(target, again, { root: roots.root, git: doors.git || realGit, remove, removeWorktree });
         if (why) { applied.push({ path, ok: false, why: `re-check: ${why}` }); continue; }
       } else if (Object.hasOwn(CACHE_KIND_ROOT, target.kind)) {
         const cache = caches.get(path);
