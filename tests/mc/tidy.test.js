@@ -3216,11 +3216,18 @@ describe('Y — landed and ended local branches', () => {
     const local = model.repoByPath(bare);
     const remote = model.repoByPath(state);
     const setDate = (branch, days) => { local.commits.get(shas[branch]).at = (NOW - days * DAY) / 1000; };
+    const reflog = (branch, record, tail = '') => {
+      const path = join(bare, 'logs', ref(branch));
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, (record.empty ? '' :
+        `${main} ${record.tip} Tidy Fixture <fixture@example.invalid> ${record.at / 1000} +0000\tupdate\n`) + tail);
+      reflogs.set(ref(branch), record);
+    };
     setDate('recent', 13);
     setDate('retired', 15);
     setDate('after-merge', 30);
-    reflogs.set(ref('after-merge'), { at: NOW - 13 * DAY, tip: shas['after-merge'] });
-    reflogs.set(ref('retired'), { empty: true });
+    reflog('after-merge', { at: NOW - 13 * DAY, tip: shas['after-merge'] });
+    reflog('retired', { empty: true });
     const goal = join(env.MC_WORK_ROOT, 'programs', 'p', 'goals', 'live', 'GOAL.json');
     mkdirSync(dirname(goal), { recursive: true });
     writeFileSync(goal, goalJson({ stage: 'build', status: 'ready', repos: ['memoro'] }));
@@ -3248,7 +3255,7 @@ describe('Y — landed and ended local branches', () => {
     const apply = (over = {}) => runTidy({ ...options, ...over, daily: true, apply: true });
     const remaining = () => [...local.refs.keys()].filter((name) => name.startsWith('refs/heads/')).sort();
     t.diagnostic(`Y fixture setup: ${Date.now() - started} ms`);
-    return { env, options, transport, state, remote, local, shas, bare, model, gc, pulls, ref, path, list, apply, remaining };
+    return { env, options, transport, state, remote, local, shas, bare, model, gc, pulls, ref, path, list, apply, remaining, setDate, reflog };
   }
 
   it('only removes landed heads and old unowned heads with a verified archive', (t) => {
@@ -3340,18 +3347,48 @@ describe('Y — landed and ended local branches', () => {
     assert.deepEqual(m.gc, []);
   });
 
-  it('scans only the ended tips mc-state does not already hold', (t) => {
+  for (const archiveUnavailable of [false, true]) {
+    it(`deletes landed heads ${archiveUnavailable ? 'when the archive read fails' : 'without any ended candidate'}`, (t) => {
+      const m = fixture(t);
+      if (archiveUnavailable) m.transport.lsRemote = () => ({ ok: false, reason: 'mc-state unavailable' });
+      else for (const branch of ['retired', 'leaky']) m.setDate(branch, 13);
+      const { list, outcome } = m.apply();
+      assert.deepEqual(outcome.applied.map(({ path, ok }) => [path, ok]), [
+        [m.path('ancestor'), true], [m.path('squashed'), true],
+      ]);
+      for (const branch of ['ancestor', 'squashed']) assert.equal(m.local.refs.has(m.ref(branch)), false);
+      assert.equal(m.local.refs.get(m.ref('retired')), m.shas.retired);
+      assert.equal(keptOf(list, m.path('retired'))?.why,
+        archiveUnavailable ? 'read failed: mc-state unavailable' : 'changed within 14 days');
+      assert.deepEqual(m.transport.pushed, []);
+      assert.deepEqual(m.gc, [{ cwd: m.bare, args: ['gc'] }]);
+    });
+  }
+
+  it('keeps old branches whose reflogs are malformed, even if Git shows an earlier valid entry', (t) => {
     const m = fixture(t);
-    // The backup stored this tip under an earlier allow list; the scan would name it again.
-    m.remote.refs.set('refs/unpublished/memoro/leaky', m.shas.leaky);
-    const dry = m.list();
-    assert.equal(ruled(dry.list, 'Y').find(({ path }) => path === m.path('leaky'))?.why,
-      'ended: keep in mc-state as refs/archived/memoro/leaky before deletion');
-    // A same-named tip outside refs/unpublished/memoro/ is not what the backup stored.
-    const other = fixture(t);
-    other.remote.refs.set('refs/unpublished/memoro-cli/leaky', other.shas.leaky);
-    assert.equal(keptOf(other.list().list, other.path('leaky'))?.why, 'matches private-key');
+    const broken = 'malformed reflog entry\n';
+    m.reflog('retired', { empty: true }, broken);
+    m.reflog('after-merge', { tip: m.shas['after-merge'], at: OLD }, broken);
+    const { list } = m.apply();
+    for (const branch of ['retired', 'after-merge']) {
+      assert.match(keptOf(list, m.path(branch))?.why ?? '', /^read failed: ambiguous reflog/u);
+      assert.equal(m.local.refs.get(m.ref(branch)), m.shas[branch]);
+    }
+    assert.deepEqual(m.transport.pushed, []);
   });
+
+  for (const stored of ['refs/unpublished/memoro/leaky', 'refs/archived/memoro/leaky', 'refs/unpublished/memoro-cli/leaky']) {
+    it(`keeps and does not push a branch rejected by today's scan even if ${stored} holds its tip`, (t) => {
+      const m = fixture(t);
+      m.remote.refs.set(stored, m.shas.leaky);
+      const { list } = m.apply();
+      assert.equal(keptOf(list, m.path('leaky'))?.why, 'matches private-key');
+      assert.equal(m.local.refs.get(m.ref('leaky')), m.shas.leaky);
+      assert.deepEqual(m.transport.pushed, ['refs/archived/memoro/retired']);
+      assert.deepEqual([...m.remote.refs], [[stored, m.shas.leaky], ['refs/archived/memoro/retired', m.shas.retired]]);
+    });
+  }
 
   it('archives a reused branch name under its tip and does not delete a tip that moves during verification', (t) => {
     const m = fixture(t);

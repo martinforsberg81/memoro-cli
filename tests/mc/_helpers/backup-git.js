@@ -85,4 +85,3 @@ export function codeRepository(w, branches, { withOrigin = false } = {}) {
   }
   return { bare, shas, work };
 }
-

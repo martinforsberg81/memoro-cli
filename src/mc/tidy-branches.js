@@ -246,17 +246,31 @@ function localHolds(dir, name, env, goals, pulls) {
 }
 
 function lastChange(dir, { ref, tip, committed }) {
-  const hasLog = git(dir, ['reflog', 'exists', ref], [0, 1]).status === 0;
-  // An empty reflog file (common in bare repositories) records no change either.
-  const answer = hasLog ? output(dir, ['reflog', 'show', '-1', '--date=unix', '--format=%H%x09%gD', ref]).trimEnd() : '';
-  if (!answer) {
+  // Git can silently skip a corrupt last record and show an older entry or
+  // nothing. Read the actual tail of the bare repository's file-backed log.
+  const path = join(dir, 'logs', ref);
+  let log;
+  try {
+    if (!lstatSync(path).isFile()) throw new Error('not a regular reflog');
+    log = readFileSync(path, 'utf8');
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    if (git(dir, ['reflog', 'exists', ref], [0, 1]).status === 0) throw new Error('reflog exists but its contents are unavailable');
+    log = '';
+  }
+  // Only an absent or genuinely empty log has no activity to read.
+  if (!log) {
     if (!Number.isFinite(committed)) throw new Error('missing commit date');
     return committed;
   }
-  const [sha, selector] = answer.split('\t');
-  const stamp = selector?.startsWith(`${ref}@{`) && /@\{(\d+)\}$/u.exec(selector);
-  if (sha !== tip || !stamp || !Number.isSafeInteger(Number(stamp[1]))) throw new Error('ambiguous reflog tip or date');
-  return Number(stamp[1]) * 1000;
+  const last = log.slice(log.lastIndexOf('\n', log.length - 2) + 1, -1);
+  const record = /^([0-9a-f]+) ([0-9a-f]+) [^<>\t\r\0]* <[^<>\t\r\0]*> (\d+) [+-]\d{4}(?:\t[^\r\0]*)?$/u.exec(last);
+  const [, previous, current, seconds] = record ?? [];
+  const at = Number(seconds) * 1000;
+  if (!log.endsWith('\n') || previous?.length !== tip.length || current !== tip || !Number.isSafeInteger(at)) {
+    throw new Error('ambiguous reflog tip or date');
+  }
+  return at;
 }
 
 function holdReason(ref, local) {
@@ -336,15 +350,8 @@ export function gatherBranches({ env, now, branchPulls = githubPulls, branchTran
       }
       if (!ended.length) continue;
       try {
-        const remote = configuredBackupRemote(env) ?? BACKUP_REMOTE;
-        const archived = archiveRefs(branchTransport, dir, remote, `refs/archived/${name}/*`);
-        // A tip mc-state already holds passed the backup's scan before its push;
-        // archiving it again exposes nothing new, so only the rest is scanned.
-        const unpublished = `refs/unpublished/${name}/`;
-        const stored = new Set([...archived.values(), ...[...archiveRefs(branchTransport, dir, remote, `${unpublished}*`)]
-          .filter(([ref]) => ref.startsWith(unpublished)).map(([, tip]) => tip)]);
-        const unstored = ended.filter(({ tip }) => !stored.has(tip)).map(({ tip }) => tip);
-        const matches = unstored.length ? scanBranchCommits({ cwd: dir, tips: unstored, repo: name }) : [];
+        // A stored ref is evidence of storage, not clearance under today's allow list.
+        const matches = scanBranchCommits({ cwd: dir, tips: ended.map(({ tip }) => tip), repo: name });
         // One read per matched commit, not one per branch and match.
         const hits = new Map();
         for (const { sha, pattern } of matches) {
@@ -358,6 +365,8 @@ export function gatherBranches({ env, now, branchPulls = githubPulls, branchTran
           return false;
         });
         if (!safe.length) continue;
+        const remote = configuredBackupRemote(env) ?? BACKUP_REMOTE;
+        const archived = archiveRefs(branchTransport, dir, remote, `refs/archived/${name}/*`);
         repositories.get(dir).archive = { remote, archived };
         for (const branch of safe) {
           try {
@@ -380,9 +389,10 @@ export function gatherBranches({ env, now, branchPulls = githubPulls, branchTran
  * read mc-state once: even a successful push is not proof of storage, and a
  * failed batch may still have stored some. Each branch's outcome by its path.
  */
-export function archiveBranches(branches, { name, archive: { remote, archived } }, transport) {
+export function archiveBranches(branches, repo, transport) {
   const outcome = new Map();
   if (!branches.length) return outcome;
+  const { name, archive: { remote, archived } } = repo;
   const cwd = branches[0].repo;
   const missing = new Set(branches.filter(({ tip, archive }) => archived.get(archive) !== tip).map(({ path }) => path));
   let pushFailure = null;
