@@ -7,7 +7,9 @@
  * rebuildable or runtime file, no transcript, no restricted data, no secret
  * file, no token file the table excludes); an entry no list names is named
  * and not copied; a run with nothing new makes no commit; a credential in any
- * commit stops the push, again on the next run, until it is allowed or gone; a
+ * commit stops the push, again on the next run, until it is allowed or gone,
+ * and so does a remote D1 query result, while a document that only names such
+ * a result's keys goes; a
  * branch on no remote reaches mc-state as refs/unpublished/ and leaves it once
  * its origin has it, unless it holds a credential; a refused push keeps its
  * commit for the next run; two runs at once make one commit; and `mc backup
@@ -46,6 +48,19 @@ const PRIVATE_KEY = `${'-----BEGIN '}RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA${'q'
 const ANTHROPIC_KEY = `${'sk-'}${'ant-'}api03-${'Ab1'.repeat(16)}`;
 const JWT = `${'eyJ'}hbGciOiJIUzI1NiJ9.${'eyJ'}zdWIiOiIxMjM0NTY3ODkwIn0.${'s1gnature'.repeat(3)}`;
 const GITHUB_TOKEN = `${'gh'}p_${'A1b2'.repeat(10)}`;
+// A remote D1 result as `wrangler d1 execute --remote --json` prints it, and its two marks alone. Built here too:
+// this file is scanned when its branch is on no remote.
+const SERVED_BY = `"served_${'by'}": "v3-prod"`;
+const SERVED_BY_REGION = `"served_by_${'region'}": "WEUR"`;
+const D1_RESULT = `[\n  {\n    "results": [\n      {\n        "id": 7,\n        "email": "someone@example.com"\n      }\n    ],\n    "success": true,\n    "meta": {\n      ${SERVED_BY},\n      ${SERVED_BY_REGION},\n      "served_by_colo": "ARN",\n      "served_by_primary": true,\n      "duration": 0.2,\n      "rows_read": 1\n    }\n  }\n]\n`;
+// What the evidence that ordered this scan says of the marks, in prose: it names them and is no result.
+const D1_NAMED = [
+  'Files whose content holds a remote D1 JSON result key (`"served_by_region":`): 5 in `~/.claude/projects`.',
+  'Add personal-data markers (`served_by_region`, `"served_by":"v3-prod"`) as stops in the pre-push scan.',
+  'The `meta` object has `"served_by_region": "<REGION>"` and `"served_by": "v3-prod"` beside `"results": [`.',
+  '| key | value |\n| `served_by` | `v3-prod` |\n| `served_by_region` | `WEUR` |',
+  '',
+].join('\n');
 const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 0, 1]);
 
 /** Repository path → source path (relative to HOME) of every record the fixture holds. */
@@ -175,7 +190,7 @@ it('sends exactly the records and design pictures, names what no list holds, and
   assert.equal(originMain(w), head);
 });
 
-for (const [pattern, body] of [['private-key', PRIVATE_KEY], ['anthropic-key', `ANTHROPIC=${ANTHROPIC_KEY}\n`], ['jwt', `session: ${JWT}\n`]]) {
+for (const [pattern, body] of [['private-key', PRIVATE_KEY], ['anthropic-key', `ANTHROPIC=${ANTHROPIC_KEY}\n`], ['jwt', `session: ${JWT}\n`], ['d1-remote-result', D1_RESULT]]) {
   it(`stops the push on a ${pattern}, again on the next run, and lets it through once allowed`, (t) => {
     const w = world(t);
     assert.equal(backup(w).code, 0);
@@ -199,6 +214,28 @@ for (const [pattern, body] of [['private-key', PRIVATE_KEY], ['anthropic-key', `
     assert.ok(originFiles(w).includes('mc/programs/p1/notes.md'));
   });
 }
+
+it('sends a document that only names a D1 result\'s keys, and stops on either key with its value, indented, on one line or escaped', (t) => {
+  const w = world(t);
+  write(join(w.home, 'mc/programs/p1/holes.md'), D1_NAMED);
+  const sent = backup(w);
+  assert.equal(sent.code, 0, sent.lines.join('\n'));
+  assert.ok(originFiles(w).includes('mc/programs/p1/holes.md'));
+  const pushed = originMain(w);
+
+  const results = {
+    'by.json': `{\n  "meta": {\n    ${SERVED_BY}\n  }\n}\n`,
+    'escaped.jsonl': `${JSON.stringify({ tool_result: `{\n  "meta": {\n    ${SERVED_BY_REGION},\n    "rows_read": 1\n  }\n}` })}\n`,
+    'one-line.json': `{"results":[{"id":7}],"success":true,"meta":{${SERVED_BY.replace(': ', ':')},"rows_read":1}}\n`,
+    'region.json': `{\n  "meta": {\n    ${SERVED_BY_REGION},\n    "rows_read": 1\n  }\n}\n`,
+  };
+  for (const [name, body] of Object.entries(results)) write(join(w.home, 'mc/programs/p1', name), body);
+  const stopped = backup(w);
+  assert.equal(stopped.code, 1);
+  const sha = g(w.clone, 'rev-parse', 'HEAD').slice(0, 7);
+  assert.deepEqual(stopped.lines, Object.keys(results).map((name) => `mc backup: stopped before pushing — mc/programs/p1/${name} in ${sha} matches d1-remote-result; allow it in src/mc/backup-allow.js with a reason, or remove it`));
+  assert.equal(originMain(w), pushed, 'a D1 result reached mc-state');
+});
 
 it('rebuilds the stopped commits from the working copy once the credential is gone', (t) => {
   const w = world(t);
