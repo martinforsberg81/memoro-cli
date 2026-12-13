@@ -75,9 +75,13 @@ it('measures the named release, ahead of waiting main, and records the verdict b
   let measuredRef;
   const ran = await fullRun(repo, {
     root, env, ref: `origin/${branch}`, sha,
-    claims: { pid: 111, alive: () => true, sleep: () => {
-      releaseClaim(active, { root });
+    // Pids 111 and 222 live only in this test's world: every claim read here,
+    // the release included, uses the same `alive`, not the host's process table.
+    // The sleep yields a macrotask so a wait that never ends meets the test timeout.
+    claims: { pid: 111, alive: () => true, sleep: async () => {
+      releaseClaim(active, { root, alive: () => true });
       queued = claimFullRun({ root, repo: repo.name, sha: main, pid: 222, alive: () => true });
+      await new Promise((resolve) => setImmediate(resolve));
     } },
     repair: () => assert.fail('a named run cannot queue main-red work'),
     round: (options) => scheduledRound({ ...options, gate: async (options) => {
@@ -134,13 +138,15 @@ it('a deploy full run pins its requested main commit even when origin/main moves
   const seen = [];
   const ran = await fullRun(repo, {
     root, env, sha: pinned, deploy: true,
-    claims: { pid: 111, alive: () => true, sleep: () => {
+    // As above: pid 111 lives in this test's world, and the sleep yields a macrotask.
+    claims: { pid: 111, alive: () => true, sleep: async () => {
       writeFileSync(join(fx.dir, 'marker.txt'), 'moved main\n');
       git(fx.dir, 'add marker.txt');
       git(fx.dir, 'commit -qm "Main moved while waiting"');
       git(fx.dir, 'push -q origin main');
       movedTip = git(fx.dir, 'rev-parse HEAD');
-      releaseClaim(active, { root });
+      releaseClaim(active, { root, alive: () => true });
+      await new Promise((resolve) => setImmediate(resolve));
     } },
     repair: () => assert.fail('a green run queues nothing'),
     round: (options) => scheduledRound({ ...options, gate: (options) => runGate({
