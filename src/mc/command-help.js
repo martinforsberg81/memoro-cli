@@ -189,7 +189,8 @@ export const COMMAND_USAGE = Object.freeze({
   ].join(''),
   backup: [
     "usage — mc backup                        copy mc's records to the private repository\n",
-    "                                         mc-state, scan what goes for credentials, push\n",
+    "                                         mc-state, scan what goes for credentials and\n",
+    "                                         production query results, push\n",
     "        mc backup install                run mc backup every hour (systemd timer or\n",
     "                                         launchd agent)\n",
     "        mc backup status                 the last push, what it held, entries no list\n",
