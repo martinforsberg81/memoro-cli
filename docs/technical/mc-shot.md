@@ -766,9 +766,11 @@ login: a fresh `mkdtemp` directory (`mc-shot-profile-*` in the system's
 temporary directory, mode 0700), removed when the script returns — with a
 session, with a refusal, without a result, or at the 390 s timeout. mc holds
 `SIGINT`, `SIGTERM` and `SIGHUP` while the script runs, so Ctrl-C ends the
-script, the profile is removed, and the signal then ends mc as it would have.
-No browser profile is kept between logins; what is kept is the session, in the
-keychain. If Google refuses the automated browser, the
+script, the profile is removed, and the signal then ends mc as it would have,
+with nothing stored. A signal sent to mc alone waits the same way for the
+script to return, at most the timeout. No browser profile is kept between
+logins; what is kept is the session, in the keychain. If Google refuses the
+automated browser, the
 standalone `--paste` option reads the cookie value on stdin (from
 meetmemoro.app in Chrome DevTools → Application → Cookies), trims it and
 strips a leading `memoro_session=`. Both options store the cookie as

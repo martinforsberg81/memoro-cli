@@ -669,7 +669,8 @@ const LOGIN_INTERRUPTS = ['SIGINT', 'SIGTERM', 'SIGHUP'];
  * mc inside it with the profile left behind. So the signals are held while it
  * runs: the script, in the same terminal, gets Ctrl-C itself and returns; the
  * profile goes; one turn of the loop delivers what was held, and it then ends
- * mc as it would have.
+ * mc as it would have, before anything is stored. A signal sent to mc alone
+ * waits for the script the same way, at most the capture's timeout.
  */
 async function withLoginProfile(deps, capture) {
   const profileDir = mkdtempSync(join(deps.tmpdir || tmpdir(), 'mc-shot-profile-'));
