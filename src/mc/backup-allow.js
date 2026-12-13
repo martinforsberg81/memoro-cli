@@ -33,4 +33,9 @@ export const BACKUP_ALLOW = Object.freeze([
     pattern: 'd1-remote-result',
     reason: 'a saved copy of Cloudflare\'s public API reference, "Raw D1 Database query"; the matches are its example response bodies with placeholder values, no result of a query of ours',
   },
+  {
+    path: 'mc/programs/postgres-migration/evidence/2026-12-06-alternatives/raw/d1/bench/seal-and-head.json',
+    pattern: 'd1-remote-result',
+    reason: 'results of the 2026-12-06 bench against the throwaway databases bench-0001 and bench-0002, which held generated rows only; every result is empty or a single count, no production data',
+  },
 ]);
