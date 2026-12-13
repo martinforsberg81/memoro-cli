@@ -29,8 +29,10 @@ import { backupStatusPath, clockTime, dayTime, readBackupStatus } from '../../sr
 import { run as backupCommand, statusLines } from '../../src/mc/commands/backup.js';
 import { buildOpening } from '../../src/mc/desk-opening.js';
 import { renderOpening } from '../../src/mc/commands/martin.js';
+import { fakeGitModel } from '../_fake-git-default.mjs';
 import { codeRepository, gitOk as g, stateTransport } from './_helpers/backup-git.js';
 
+const model = fakeGitModel();
 const HOUR = 60 * 60 * 1000;
 
 // Credentials are built here, never written whole in the source.
