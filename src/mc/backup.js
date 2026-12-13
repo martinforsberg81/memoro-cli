@@ -365,13 +365,16 @@ function unpublishedBranches({ env, clone, remote, transport, allow }) {
   for (const { name, dir } of codeRepositories(env)) {
     const heads = refMap(dir, 'refs/heads/');
     const origin = refMap(dir, 'refs/remotes/origin/');
-    const listed = transport.lsRemote({ cwd: clone, remote: 'origin', pattern: `refs/unpublished/${name}/*` });
+    const prefix = `refs/unpublished/${name}/`;
+    const listed = transport.lsRemote({ cwd: clone, remote: 'origin', pattern: `${prefix}*` });
     if (!listed.ok) throw Object.assign(new Error(listed.reason), { pushFailure: true });
-    const held = listed.refs;
+    // ls-remote globs also match after a slash. An archived branch can have
+    // "refs/unpublished/<repo>/" inside its name; it is not ours to prune.
+    const held = new Map([...listed.refs].filter(([ref]) => ref.startsWith(prefix)));
     const unpublished = new Map([...heads].filter(([ref]) => !origin.has(`refs/remotes/origin/${ref.slice('refs/heads/'.length)}`))
       .map(([ref, sha]) => [ref.slice('refs/heads/'.length), sha]));
-    for (const ref of held.keys()) if (!unpublished.has(ref.slice(`refs/unpublished/${name}/`.length))) deletions.push(`:${ref}`);
-    const changed = [...unpublished].filter(([branch, sha]) => held.get(`refs/unpublished/${name}/${branch}`) !== sha);
+    for (const ref of held.keys()) if (!unpublished.has(ref.slice(prefix.length))) deletions.push(`:${ref}`);
+    const changed = [...unpublished].filter(([branch, sha]) => held.get(prefix + branch) !== sha);
     if (!changed.length) continue;
     const matches = scanBranchCommits({ cwd: dir, tips: changed.map(([, sha]) => sha), origin: origin.values(), allow, repo: name });
     const refused = [];
@@ -379,7 +382,7 @@ function unpublishedBranches({ env, clone, remote, transport, allow }) {
       const hit = matches.find((match) => match.sha === sha || git(dir, ['merge-base', '--is-ancestor', match.sha, sha], { allowFailure: true }).status === 0);
       if (hit) { refused.push(branch); leftOut.push({ repo: name, branch, pattern: hit.pattern }); }
     }
-    const refspecs = changed.filter(([branch]) => !refused.includes(branch)).map(([branch, sha]) => `+${sha}:refs/unpublished/${name}/${branch}`);
+    const refspecs = changed.filter(([branch]) => !refused.includes(branch)).map(([branch, sha]) => `+${sha}:${prefix}${branch}`);
     if (refspecs.length) pushes.push({ repo: name, cwd: dir, refspecs });
   }
   return { pushes, deletions, leftOut, remote };

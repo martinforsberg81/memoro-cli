@@ -46,8 +46,10 @@ export function stateTransport(origin, model = fakeGitModel()) {
       return { ok: true };
     },
     lsRemote({ pattern }) {
-      const prefix = pattern.replace(/\*$/u, '');
-      return { ok: true, refs: new Map([...remote().refs].filter(([ref]) => ref.startsWith(prefix))) };
+      const star = pattern.endsWith('*');
+      const tail = star ? pattern.slice(0, -1) : pattern;
+      const matches = (ref) => star ? ref.startsWith(tail) || ref.includes(`/${tail}`) : ref === tail || ref.endsWith(`/${tail}`);
+      return { ok: true, refs: new Map([...remote().refs].filter(([ref]) => matches(ref))) };
     },
   };
   return transport;

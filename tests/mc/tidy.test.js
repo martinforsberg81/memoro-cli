@@ -3282,10 +3282,14 @@ describe('Y — landed and ended local branches', () => {
     assert.equal(m.remote.refs.get(arch), m.shas.retired);
     assert.deepEqual(m.gc, [{ cwd: m.bare, args: ['gc'] }], 'one gc, using Git’s default prune grace');
     assert.deepEqual(done.list.gc, [{ repo: 'memoro', bytes: 0 }]);
-    // Put the old unpublished ref in mc-state to exercise backup's pruning against both namespaces.
+    // ls-remote also matches a pattern after a slash; even an archive that
+    // matches the unpublished glob is outside the backup's prune namespace.
+    const suffixMatch = 'refs/archived/memoro/nested/refs/unpublished/memoro/retired';
+    m.remote.refs.set(suffixMatch, m.shas.retired);
     m.remote.refs.set('refs/unpublished/memoro/retired', m.shas.retired);
     assert.equal(runBackup({ env: m.env, remote: m.state, transport: m.transport, print: () => {}, warn: () => {} }), 0);
     assert.equal(m.remote.refs.get(arch), m.shas.retired);
+    assert.equal(m.remote.refs.get(suffixMatch), m.shas.retired);
     assert.equal(m.remote.refs.has('refs/unpublished/memoro/retired'), false);
   });
 
