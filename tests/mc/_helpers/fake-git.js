@@ -734,12 +734,22 @@ export class FakeGit {
   }
 
   cmd_for_each_ref({ dir, gitDir, argv }) {
-    const flags = parse(argv, { format: 1 }, []);
+    const flags = parse(argv, { format: 1, merged: 1 }, []);
     const { repo } = this.repoAt(dir, gitDir);
     const prefix = flags.rest[0] ?? 'refs/';
     const format = flags.format ?? '%(refname)';
+    const base = flags.merged && this.resolveRev(repo, null, flags.merged);
+    if (flags.merged && !base) this.die('fatal: Not a valid commit name');
+    const merged = base && this.ancestors(repo, base);
     return [...repo.refs.keys()].filter((ref) => ref === prefix || ref.startsWith(`${prefix.replace(/\/$/u, '')}/`)).sort()
-      .map((ref) => `${format.replace('%(refname:short)', ref.replace(/^refs\/(heads|tags|remotes)\//u, '')).replace('%(refname)', ref).replace('%(objectname)', repo.refs.get(ref)).replace('%(upstream)', ref.startsWith('refs/heads/') && repo.refs.has(`refs/remotes/origin/${ref.slice(11)}`) ? `refs/remotes/origin/${ref.slice(11)}` : '')}\n`).join('');
+      .filter((ref) => !merged || merged.has(repo.refs.get(ref)))
+      .map((ref) => {
+        const sha = repo.refs.get(ref);
+        return `${format.replace('%(refname:short)', ref.replace(/^refs\/(heads|tags|remotes)\//u, '')).replace('%(refname)', ref)
+          .replace('%(objectname)', sha).replace('%(upstream)', ref.startsWith('refs/heads/') && repo.refs.has(`refs/remotes/origin/${ref.slice(11)}`) ? `refs/remotes/origin/${ref.slice(11)}` : '')
+          .replace('%(committerdate:unix)', repo.commits.get(sha)?.at ?? '').replace('%(symref)', repo.symbolicRefs.get(ref) || '')
+          .replaceAll('%09', '\t')}\n`;
+      }).join('');
   }
 
   cmd_check_ref_format({ argv }) {
@@ -751,11 +761,15 @@ export class FakeGit {
   }
 
   cmd_update_ref({ dir, gitDir, argv }) {
-    const flags = parse(argv, [], ['d']);
+    const flags = parse(argv, [], ['d', 'no-deref']);
     const { repo, worktree } = this.repoAt(dir, gitDir);
     const state = worktree ? repo.worktrees.get(worktree) : null;
     const [ref, value, expected] = flags.rest;
-    if (flags.d) { repo.refs.delete(ref); return ''; }
+    if (flags.d) {
+      if (value !== undefined && repo.refs.get(ref) !== value) this.die(`fatal: cannot lock ref '${ref}': tip changed`);
+      repo.refs.delete(ref);
+      return '';
+    }
     const sha = this.resolveRev(repo, state, value);
     if (!sha) this.die(`fatal: ${value}: not a valid SHA1`);
     if (expected !== undefined) {
@@ -1079,7 +1093,7 @@ export class FakeGit {
     const flags = parse(argv, { 'force-with-lease': 0 }, ['q', 'quiet', 'u', 'set-upstream', 'delete', 'd', 'force', 'f', 'no-thin', 'tags', 'force-with-lease']);
     let { repo, worktree } = this.repoAt(dir, gitDir);
     const state = worktree ? repo.worktrees.get(worktree) : null;
-    const [remoteName = 'origin', ...specs] = flags.rest;
+    const [remoteName = 'origin', ...specs] = flags.rest.filter((arg) => arg !== '--');
     let remote = this.remoteRepo(repo, remoteName);
     if (!specs.length) {
       const branch = state ? this.branchName(state) : null;
@@ -1128,7 +1142,7 @@ export class FakeGit {
   }
 
   cmd_ls_remote({ dir, gitDir, argv }) {
-    const flags = parse(argv, [], ['heads', 'h', 'tags', 'q', 'quiet', 'exit-code', 'refs']);
+    const flags = parse(argv, [], ['heads', 'h', 'tags', 'q', 'quiet', 'exit-code', 'refs', 'symref']);
     const { repo } = this.repoAt(dir, gitDir);
     const [remoteName = 'origin', ...patterns] = flags.rest;
     const remote = this.remoteRepo(repo, remoteName);
@@ -1139,8 +1153,12 @@ export class FakeGit {
       lines.push(`${sha}\t${ref}`);
     }
     if (!patterns.length || patterns.includes('HEAD')) {
-      const head = remote.refs.get('refs/heads/main');
-      if (head && !flags.heads && !flags.h) lines.unshift(`${head}\tHEAD`);
+      const target = remote.symbolicRefs.get('HEAD');
+      const head = remote.refs.get(target);
+      if (head && !flags.heads && !flags.h) {
+        lines.unshift(`${head}\tHEAD`);
+        if (flags.symref) lines.unshift(`ref: ${target}\tHEAD`);
+      }
     }
     if (flags['exit-code'] && !lines.length) this.die('', 2);
     return lines.length ? `${lines.join('\n')}\n` : '';

@@ -32,6 +32,7 @@ import { diskSummary } from '../disk-pressure.js';
 import { tidyDocker } from '../docker.js';
 import { runnerDir, runnerScratchDir } from '../paths.js';
 import { DEFAULT_DAYS, ROUTINE, runTidy, shortPath } from '../tidy.js';
+import { branchGcLine } from '../tidy-branches.js';
 import { scanArgs } from './flags.js';
 import { commandUsage } from '../command-help.js';
 
@@ -117,7 +118,10 @@ export async function tidyCommand(opts, { stdout, tidy = runTidy, docker = tidyD
     sum.bytes += item.bytes || 0;
   }
   if (!byRule.size) stdout.write('\nnothing to remove\n');
-  for (const [rule, sum] of byRule) stdout.write(`  ${rule.padEnd(9)} ${String(sum.count).padStart(5)}  ${describeSize(sum.bytes)}\n`);
+  for (const [rule, sum] of byRule) {
+    const gc = rule === 'Y' ? branchGcLine(outcome?.gc) : '';
+    stdout.write(`  ${rule.padEnd(9)} ${String(sum.count).padStart(5)}  ${gc || (rule === 'Y' ? 'branches' : describeSize(sum.bytes))}\n`);
+  }
   if (list.targets.length) {
     stdout.write(`\ntargets${list.targets.length > SHOWN ? ` — the first ${SHOWN} of ${list.targets.length}` : ''}\n`);
     for (const item of list.targets.slice(0, SHOWN)) {

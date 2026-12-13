@@ -108,7 +108,7 @@ import { currentPhase, FINISHED, GOAL_FILE, GOALS_DIR, parseGoal, phaseOpen, pro
 import { log } from './logger.js';
 import {
   PLAN_HOME, PROGRAMS_HOME, RUNNER_DEPS, RUNNER_STEP, STEP_HOME, WORK_HOME, areaKindOf, areaOfPath, mcHome,
-  planAreaRoot, programsHome, runnerDir, runnerScratchDir, stepAreaRoot, workGateCachePath, workGatePath, workRoot,
+  planAreaRoot, programsHome, reposHome, runnerDir, runnerScratchDir, stepAreaRoot, workGateCachePath, workGatePath, workRoot,
 } from './paths.js';
 import { PREPARE_CACHE_MAX_AGE_MS } from './prepare-cache.js';
 import { rmTree } from './rm-tree.js';
@@ -119,6 +119,7 @@ import {
 import { GOAL_WORKTREE_LOCK, realLock } from './runner-lock.js';
 import { CACHE_KIND_ROOT, cachePathAllowed, gatherCacheFacts, rebuildableCache } from './tidy-caches.js';
 import { ENDED_PAIR_BATCH, gatherEnded, outsideEndedRoots, readPairOpenness, removeEnded, runnerScratchFinalized } from './tidy-ended.js';
+import { applyBranches, gatherBranches, outsideBranchRoots } from './tidy-branches.js';
 import { cwdsOfUser, openFilesIn, processesStandingIn } from './standing.js';
 import { pidAlive } from './status-collect.js';
 import { serversFor } from './test-environment.js';
@@ -127,7 +128,7 @@ import {
 } from './work-area.js';
 
 export const DEFAULT_DAYS = 14;
-export const RULES_VERSION = 15;
+export const RULES_VERSION = 16;
 export const GENERATED_KEEP_MS = 72 * 60 * 60 * 1000;
 /** List files kept in `~/mc/runner/tidy/`; older ones go in the next apply. */
 export const LIST_KEEP = 30;
@@ -182,6 +183,7 @@ export function tidyRoots(env = process.env) {
     ended_programs: programsHome(env),
     ended_horizons: join(root, 'martin', 'horizons'),
     ended_log: join(runner, 'log'),
+    repos: reposHome(env),
     wrangler_logs: join(env.HOME || homedir(), 'Library', 'Preferences', '.wrangler', 'logs'),
     shots: join(mcHome(env), 'shots'),
     codex_images: join(env.CODEX_HOME || join(homedir(), '.codex'), 'generated_images'),
@@ -292,7 +294,7 @@ export function gatherTidyFacts({
   env = process.env, now = Date.now(), gh = null, git = realGit, cwds = cwdsOfUser,
   inspect = inspectWorktree, pullAtTip = null, repos = defaultRepos(env), command = commandOf, readDir = readdirSync,
   servers = serversFor, openIn = openFilesIn, filesOpen = openFilesAmong, alive = pidAlive, commandLine = commandLineOf,
-  ended = false,
+  ended = false, branches = false, branchPulls, branchTransport,
 } = {}) {
   const roots = tidyRoots(env);
   const root = roots.root;
@@ -566,6 +568,7 @@ export function gatherTidyFacts({
   if (ended) facts.ended = gatherEnded(roots, {
     now, running, git, filesOpen, scratchSessions: facts.scratch_sessions, scratchInventoryError, refs: facts.scratch_refs,
   });
+  if (branches) facts.branches = gatherBranches({ env, now, branchPulls, branchTransport });
   return facts;
 }
 
@@ -1597,6 +1600,11 @@ export function tidyPlan(facts, { days = DEFAULT_DAYS, person = false, pressure 
   const root = facts.work_root;
   const keep = (path, rule, why) => kept.push({ path, rule: why.startsWith('error: ') ? 'error' : rule, why });
 
+  if (!pressure && facts.branches) {
+    targets.push(...facts.branches.targets);
+    kept.push(...facts.branches.kept);
+  }
+
   // (E) Before scratch removal, while its ownership records and legacy receipts are still present.
   if (!pressure && facts.ended) {
     targets.push(...facts.ended.targets);
@@ -1879,6 +1887,7 @@ function listStamp(now) {
  */
 export function outsideRoots(target, roots) {
   if (target?.kind === 'ended') return outsideEndedRoots(target.path, roots);
+  if (target?.kind === 'branch') return outsideBranchRoots(target.path, roots.repos);
   const key = KIND_ROOT[target?.kind];
   if (!key || typeof target.path !== 'string') return `not a kind tidy removes: ${target?.kind}`;
   if (!roots[key]) return `no ${key} root in this layout`;
@@ -1949,7 +1958,8 @@ export function runTidy({
   env = process.env, now = Date.now(), write = writeJsonAtomic, ...doors
 } = {}) {
   const roots = tidyRoots(env);
-  const plan = tidyPlan(gatherTidyFacts({ env, now, ...doors, ended: !pressure && (!apply || daily) }), { days, person, pressure });
+  const routine = !pressure && (!apply || daily);
+  const plan = tidyPlan(gatherTidyFacts({ env, now, ...doors, ended: routine, branches: routine }), { days, person, pressure });
   const list = { at: new Date(now).toISOString(), rules_version: RULES_VERSION, days, person, pressure, targets: plan.targets, kept: plan.kept };
   let listPath = join(roots.tidy, `${listStamp(now)}.json`);
   for (let n = 2; present(listPath); n += 1) listPath = join(roots.tidy, `${listStamp(now)}-${n}.json`);
@@ -1972,7 +1982,8 @@ export function applyTidy({
   const roots = tidyRoots(env);
   const list = JSON.parse(readFileSync(listPath, 'utf8'));
   const targets = Array.isArray(list.targets) ? list.targets : [];
-  const facts = gatherTidyFacts({ env, now, ...doors, ended: daily && !pressure && list.pressure !== true });
+  const routine = daily && !pressure && list.pressure !== true;
+  const facts = gatherTidyFacts({ env, now, ...doors, ended: routine, branches: routine });
   const pressurePass = pressure === true && list.pressure === true;
   const fresh = tidyPlan(facts, { days: Number.isInteger(list.days) && list.days >= 1 ? list.days : DEFAULT_DAYS, person: list.person === true, pressure: pressurePass });
   const holds = new Map(fresh.targets.map((item) => [item.path, item]));
@@ -1983,11 +1994,13 @@ export function applyTidy({
   const exportsByPath = new Map((facts.scratch_exports || []).map((item) => [item.path, item]));
   const caches = new Map((facts.cache_items || []).map((item) => [item.path, item]));
 
-  const applied = [];
+  const branchOutcome = applyBranches(targets.filter((item) => item?.kind === 'branch'), facts.branches, { env, now, ...doors });
+  const applied = [...branchOutcome.applied];
   let freed = 0;
   let pairOpenThrough = 0;
   let pairOpen = null;
   for (const [index, target] of targets.entries()) {
+    if (target?.kind === 'branch') continue; // Ref-only, never removed through the filesystem.
     const path = target?.path;
     try {
       const refused = outsideRoots(target, roots);
@@ -2149,12 +2162,12 @@ export function applyTidy({
   try { prune((doors.repos || defaultRepos(env)).map((repo) => repo.path)); } catch { /* git keeps its registrations */ }
   pruneLists(roots, { keep: listPath, remove });
 
-  const done = { ...list, applied };
+  const done = { ...list, applied, ...(branchOutcome.gc.length ? { gc: branchOutcome.gc } : {}) };
   write(listPath, done);
   const removed = applied.filter((item) => item.ok).length;
   const kept = applied.length - removed;
-  log('tidy', { removed, kept, bytes: freed });
-  return { list: done, applied, freed, removed, kept };
+  log('tidy', { removed, kept, bytes: freed, ...(branchOutcome.gc.length ? { gc: branchOutcome.gc } : {}) });
+  return { list: done, applied, freed, removed, kept, gc: branchOutcome.gc };
 }
 
 /** The newest `LIST_KEEP` list files stay, `keep` among them; older ones go. */

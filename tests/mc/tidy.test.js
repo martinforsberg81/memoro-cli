@@ -20,6 +20,8 @@ import { describe, it } from 'node:test';
 import { gzipSync } from 'node:zlib';
 
 import { parseArgs as parseTidyArgs, tidyCommand } from '../../src/mc/commands/tidy.js';
+import { runBackup } from '../../src/mc/backup.js';
+import { useGitRunner } from '../../src/mc/git.js';
 import { setLogPath } from '../../src/mc/logger.js';
 import { diskSummary } from '../../src/mc/disk-pressure.js';
 import { goalJson } from './_helpers/goal-file.js';
@@ -28,6 +30,8 @@ import { repoFileSlug } from '../../src/mc/repo-snapshot.js';
 import { defaultRepos } from '../../src/mc/repos.js';
 import { createExport } from '../../src/mc/scratch.js';
 import { blobId as gitBlobId, gitModel } from './_helpers/git-model.js';
+import { codeRepository, gitOk as g, stateTransport } from './_helpers/backup-git.js';
+import { fakeGitModel } from '../_fake-git-default.mjs';
 import {
   LIST_KEEP, PROGRAMME_TRANSCRIPT_KEEP_MS, applyTidy, areaOf, gatherTidyFacts, openFilesAmong, orphanSlug, outsideRoots, runTidy,
   staleGateCacheEntry, tidyPlan, tidyRoots,
@@ -3153,5 +3157,204 @@ describe('(E) ended work with backed-up records', () => {
     assert.deepEqual(paths(ruled(result.list, 'E')), []);
     assert.equal(keptOf(result.list, pair[0])?.why, 'rule S receipt inventory unavailable: EACCES: scratch root');
     assert.ok(pair.every(existsSync));
+  });
+});
+
+describe('Y — landed and ended local branches', () => {
+  function fixture(t) {
+    const started = Date.now();
+    const root = mkdtempSync(join(tmpdir(), 'mc-tidy-branches-'));
+    const home = join(root, 'home');
+    const env = {
+      HOME: home, MC_HOME: join(home, '.memoro', 'mc'), MC_WORK_ROOT: join(home, 'mc'), CODEX_HOME: join(home, '.codex'),
+    };
+    const state = join(root, 'mc-state.git');
+    const model = fakeGitModel();
+    const reflogs = new Map();
+    const gc = [];
+    const restore = useGitRunner((cwd, args, opts) => {
+      if (args[0] === 'reflog') {
+        const ref = args.at(-1);
+        const record = reflogs.get(ref);
+        if (args[1] === 'exists') return { status: record ? 0 : 1, stdout: '' };
+        return { status: 0, stdout: `${record.tip}\t${ref}@{${record.at / 1000}}\n` };
+      }
+      if (args[0] === 'gc') { gc.push({ cwd, args }); return { status: 0, stdout: '' }; }
+      return model.runner(cwd, args, opts);
+    });
+    t.after(() => { restore(); rmSync(root, { recursive: true, force: true }); });
+    g(root, 'init', '-q', '--bare', state);
+    const transport = stateTransport(state, model);
+    const { bare, shas, work } = codeRepository({ root, env }, [
+      ['squashed', 'merged.txt', 'merged by squash\n'],
+      ['recent', 'recent.txt', 'newer than two weeks\n'],
+      ['retired', 'ended.txt', 'keep this work\n'],
+      ['on-disk', 'checkout.txt', 'open worktree\n'],
+      ['goal/live', 'goal.txt', 'live goal\n'],
+      ['old-project-branch', 'project.txt', 'converted project branch\n'],
+      ['open-pr', 'pr.txt', 'still under review\n'],
+      ['release/abcdef0', 'release.txt', 'open release\n'],
+      ['leaky', 'key.txt', `${'-----BEGIN '}PRIVATE KEY-----\n`],
+    ], { withOrigin: true });
+    const main = g(bare, 'rev-parse', 'main');
+    g(bare, 'update-ref', 'refs/heads/ancestor', main);
+    g(bare, 'update-ref', 'refs/heads/default', main);
+    const upstream = join(root, 'upstream.git');
+    g(upstream, 'update-ref', 'refs/heads/default', main);
+    g(upstream, 'symbolic-ref', 'HEAD', 'refs/heads/default');
+    g(bare, 'update-ref', 'refs/mc/keep', main);
+    g(work, 'checkout', '-q', '-b', 'after-merge', 'squashed');
+    writeFileSync(join(work, 'later.txt'), 'new work since merging\n');
+    g(work, 'add', '-A');
+    g(work, 'commit', '-qm', 'More work');
+    g(work, 'push', '-q', 'origin', 'after-merge');
+    shas['after-merge'] = g(work, 'rev-parse', 'HEAD');
+    g(bare, 'worktree', 'add', '-q', join(root, 'held'), 'on-disk');
+    const ref = (branch) => `refs/heads/${branch}`;
+    const path = (branch) => join(bare, ref(branch));
+    const local = model.repoByPath(bare);
+    const remote = model.repoByPath(state);
+    const setDate = (branch, days) => { local.commits.get(shas[branch]).at = (NOW - days * DAY) / 1000; };
+    setDate('recent', 13);
+    setDate('retired', 15);
+    setDate('after-merge', 30);
+    reflogs.set(ref('after-merge'), { at: NOW - 13 * DAY, tip: shas['after-merge'] });
+    const goal = join(env.MC_WORK_ROOT, 'programs', 'p', 'goals', 'live', 'GOAL.json');
+    mkdirSync(dirname(goal), { recursive: true });
+    writeFileSync(goal, goalJson({ stage: 'build', status: 'ready', repos: ['memoro'] }));
+    const converted = join(dirname(goal), '..', 'old-project-1');
+    mkdirSync(converted);
+    writeFileSync(join(converted, 'GOAL.json'), goalJson({ stage: 'build', status: 'ready', repos: ['memoro'] }));
+    writeFileSync(join(converted, 'LOG.md'), '## 2026-10-11T12:00Z · runner · build · ready\n\nDone: converted from project p/old-project, step 1, phase 1\n');
+    const project = join(converted, '..', '..', 'old-project');
+    mkdirSync(project);
+    writeFileSync(join(project, 'PLAN.json'), JSON.stringify({ steps: [{}] }));
+    writeFileSync(join(project, 'STATE.json'), JSON.stringify({ steps: [{ branch: 'old-project-branch' }] }));
+    const release = join(env.MC_WORK_ROOT, 'runner', 'deploy-release.json');
+    mkdirSync(dirname(release), { recursive: true });
+    writeFileSync(release, JSON.stringify({ schema: 'mc-deploy-release', branch: 'release/abcdef0', cut: { sha: 'abcdef0' + '1'.repeat(33) } }));
+    const pulls = [
+      { number: 7, state: 'MERGED', headRefName: 'squashed', headRefOid: shas.squashed, baseRefName: 'main' },
+      { number: 6, state: 'MERGED', headRefName: 'after-merge', headRefOid: shas.squashed, baseRefName: 'main' },
+      { number: 8, state: 'OPEN', headRefName: 'open-pr', headRefOid: shas['open-pr'], baseRefName: 'main' },
+    ];
+    const options = {
+      env, now: NOW, branchPulls: () => pulls, branchTransport: transport,
+      repos: [], cwds: () => [], filesOpen: () => [], prune: () => {}, goalWorktreeLock: (fn) => fn(),
+    };
+    const list = () => runTidy(options);
+    const apply = (over = {}) => runTidy({ ...options, ...over, daily: true, apply: true });
+    const remaining = () => [...local.refs.keys()].filter((name) => name.startsWith('refs/heads/')).sort();
+    t.diagnostic(`Y fixture setup: ${Date.now() - started} ms`);
+    return { env, options, transport, state, remote, local, shas, bare, model, gc, pulls, ref, path, list, apply, remaining };
+  }
+
+  it('only removes landed heads and old unowned heads with a verified archive', (t) => {
+    const m = fixture(t);
+    const arch = 'refs/archived/memoro/retired';
+    const dry = m.list();
+    assert.deepEqual(ruled(dry.list, 'Y').map(({ path, kind, why }) => [path, kind, why]), [
+      [m.path('ancestor'), 'branch', 'landed: ancestor of main'],
+      [m.path('squashed'), 'branch', 'landed: merged as #7'],
+      [m.path('retired'), 'branch', `ended: keep in mc-state as ${arch} before deletion`],
+    ]);
+    const survives = {
+      'after-merge': 'changed within 14 days', default: 'default branch', 'goal/live': 'live goal', leaky: 'matches private-key',
+      main: 'repository HEAD', 'old-project-branch': 'live goal', 'on-disk': 'worktree', 'open-pr': 'open pull request', recent: 'changed within 14 days',
+      'release/abcdef0': 'open release',
+    };
+    for (const [branch, why] of Object.entries(survives)) assert.equal(keptOf(dry.list, m.path(branch))?.why, why);
+    assert.deepEqual([...m.remote.refs], [], 'dry run does not store branches');
+    assert.deepEqual(m.gc, []);
+    const lsRemote = m.transport.lsRemote;
+    m.transport.lsRemote = (args) => {
+      if (args.pattern === arch) {
+        assert.equal(m.local.refs.get(m.ref('retired')), m.shas.retired, 'the branch exists at exact-tip verification');
+        assert.equal(m.remote.refs.get(arch), m.shas.retired);
+      }
+      return lsRemote(args);
+    };
+    const done = m.apply();
+    assert.deepEqual(paths(done.outcome.applied.filter(({ ok }) => ok)), paths(ruled(dry.list, 'Y')));
+    assert.equal(done.outcome.applied.find(({ path }) => path === m.path('retired')).why, `ended: kept in mc-state as ${arch}`);
+    assert.deepEqual(m.remaining(), Object.keys(survives).map(m.ref).sort());
+    assert.ok(m.local.refs.has('refs/mc/keep'));
+    assert.equal(m.remote.refs.get(arch), m.shas.retired);
+    assert.deepEqual(m.gc, [{ cwd: m.bare, args: ['gc'] }], 'one gc, using Git’s default prune grace');
+    assert.deepEqual(done.list.gc, [{ repo: 'memoro', bytes: 0 }]);
+    // Put the old unpublished ref in mc-state to exercise backup's pruning against both namespaces.
+    m.remote.refs.set('refs/unpublished/memoro/retired', m.shas.retired);
+    assert.equal(runBackup({ env: m.env, remote: m.state, transport: m.transport, print: () => {}, warn: () => {} }), 0);
+    assert.equal(m.remote.refs.get(arch), m.shas.retired);
+    assert.equal(m.remote.refs.has('refs/unpublished/memoro/retired'), false);
+  });
+
+  for (const failure of ['push refusal', 'mismatched verification']) {
+    it(`keeps an ended branch after ${failure}, then finishes on retry`, (t) => {
+      const m = fixture(t);
+      const arch = 'refs/archived/memoro/retired';
+      if (failure === 'push refusal') m.transport.refuse = 'receiver refused the update';
+      else {
+        const lsRemote = m.transport.lsRemote;
+        m.transport.lsRemote = (args) => {
+          if (args.pattern !== arch) return lsRemote(args);
+          m.transport.lsRemote = lsRemote;
+          return { ok: true, refs: new Map([[arch, m.shas.recent]]) };
+        };
+      }
+      const keep = m.apply().outcome.applied.find(({ path }) => path === m.path('retired'));
+      assert.equal(keep.ok, false);
+      assert.match(keep.why, failure === 'push refusal' ? /archive push failed: receiver refused/u : /archive verification failed/u);
+      assert.equal(m.local.refs.get(m.ref('retired')), m.shas.retired);
+      assert.ok(m.apply().outcome.applied.some(({ path, ok }) => path === m.path('retired') && ok));
+      assert.equal(m.local.refs.has(m.ref('retired')), false);
+      assert.equal(m.remote.refs.get(arch), m.shas.retired);
+      assert.deepEqual(m.transport.pushed, [arch], 'retry does not rewrite a stored tip');
+    });
+  }
+
+  it('keeps every branch when GitHub is unreadable, and does not ask GitHub under pressure', (t) => {
+    const m = fixture(t);
+    const before = m.remaining();
+    let asked = 0;
+    const branchPulls = () => { asked += 1; throw new Error('GitHub unavailable'); };
+    const kept = m.apply({ branchPulls }).list;
+    assert.deepEqual(ruled(kept, 'Y'), []);
+    assert.deepEqual(kept.kept.filter(({ rule }) => rule === 'Y').map(({ path, why }) => [path, why]),
+      before.map((ref) => [join(m.bare, ref), 'read failed: GitHub unavailable']));
+    assert.deepEqual(m.remaining(), before);
+    assert.deepEqual([...m.remote.refs], []);
+    const pressure = runTidy({ ...m.options, branchPulls, apply: true, daily: true, pressure: true });
+    assert.equal(asked, 2, 'daily listed and rechecked; pressure did neither');
+    assert.deepEqual(ruled(pressure.list, 'Y'), []);
+    assert.deepEqual(m.remaining(), before);
+    assert.deepEqual(m.gc, []);
+  });
+
+  it('archives a reused branch name under its tip and does not delete a tip that moves during verification', (t) => {
+    const m = fixture(t);
+    const base = 'refs/archived/memoro/retired';
+    assert.ok(m.apply().outcome.applied.some(({ path, ok }) => path === m.path('retired') && ok));
+    const newTip = m.shas['open-pr'];
+    const suffix = `${base}@${newTip.slice(0, 7)}`;
+    g(m.bare, 'update-ref', m.ref('retired'), newTip);
+    const lsRemote = m.transport.lsRemote;
+    m.transport.lsRemote = (args) => {
+      if (args.pattern === suffix) {
+        m.transport.lsRemote = lsRemote;
+        g(m.bare, 'update-ref', m.ref('retired'), m.shas.recent, newTip);
+      }
+      return lsRemote(args);
+    };
+    const kept = m.apply().outcome.applied.find(({ path }) => path === m.path('retired'));
+    assert.equal(kept.ok, false);
+    assert.match(kept.why, /branch deletion refused: .*tip changed/u);
+    assert.equal(m.local.refs.get(m.ref('retired')), m.shas.recent);
+    assert.equal(m.remote.refs.get(base), m.shas.retired);
+    assert.equal(m.remote.refs.get(suffix), newTip);
+    // Retry at the archived tip: no second push, then deletion.
+    g(m.bare, 'update-ref', m.ref('retired'), newTip);
+    assert.ok(m.apply().outcome.applied.some(({ path, ok }) => path === m.path('retired') && ok));
+    assert.deepEqual(m.transport.pushed, [base, suffix]);
   });
 });
