@@ -97,6 +97,12 @@ On main now:
 - Goal checkouts are made and [removed under their own
   lock](../mc-tidy.md), `runner/goal-worktrees.lock`; a `git worktree` add or
   remove is not held under the shared runner lock.
+- [`mc backup`](../mc-backup.md) commits mc's records every hour, once
+  `mc backup install` has scheduled it, to the private repository mc-state,
+  together with code branches that are on no remote; `mc backup restore`
+  writes them into mc on another machine. When no push has succeeded for six
+  hours the desk's opening says so at its top
+  ([status and the desk](../mc-backup.md#status-and-the-desk)).
 
 ## Decisions
 
@@ -144,6 +150,10 @@ On main now:
 - The [tailnet file server](../mc-server.md#files-on-the-tailnet) exposes the desk's designs,
   design work, horizons, items and lessons beside programme files, not the
   desk worktrees.
+- The private repository mc-state, with its local clone in
+  `~/.memoro/mc/backup/` and its status in `~/.memoro/mc/backup-status.json`:
+  the [backup of mc's records](../mc-backup.md#what-goes-to-the-repository) and
+  of unpublished branches.
 
 ## Standards
 
