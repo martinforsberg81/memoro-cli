@@ -1446,9 +1446,9 @@ describe('mc shot login | logout prod', () => {
     const { request, profile_mode: profileMode } = sideOf(fx);
     assert.equal(request.mode, 'login');
     assert.equal(request.base_url, 'https://meetmemoro.app');
-    // The script found the directory, private to this user, and left a browser's files in it.
-    assert.equal(profileMode, 0o700);
+    // The script left a browser's files in the directory it was handed; it was private to this user.
     assert.equal(existsSync(request.profile_dir), false, 'the browser profile outlived the login');
+    assert.equal(profileMode, 0o700);
     assert.equal(request.sign_in, undefined);
     assert.deepEqual(stored, { MEMORO_SHOT_SESSION: COOKIE });
     assert.equal(result.stdout, 'mc: your session is stored — mc shot prod <target> --me\n');
