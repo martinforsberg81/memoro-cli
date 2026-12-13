@@ -3269,14 +3269,17 @@ describe('Y — landed and ended local branches', () => {
     assert.deepEqual([...m.remote.refs], [], 'dry run does not store branches');
     assert.deepEqual(m.gc, []);
     const lsRemote = m.transport.lsRemote;
+    let verified = 0;
     m.transport.lsRemote = (args) => {
-      if (args.pattern === arch) {
+      if (args.pattern === 'refs/archived/memoro/*' && m.remote.refs.has(arch)) {
+        verified += 1;
         assert.equal(m.local.refs.get(m.ref('retired')), m.shas.retired, 'the branch exists at exact-tip verification');
         assert.equal(m.remote.refs.get(arch), m.shas.retired);
       }
       return lsRemote(args);
     };
     const done = m.apply();
+    assert.equal(verified, 1, 'one verification read after the push');
     assert.deepEqual(paths(done.outcome.applied.filter(({ ok }) => ok)), paths(ruled(dry.list, 'Y')));
     assert.equal(done.outcome.applied.find(({ path }) => path === m.path('retired')).why, `ended: kept in mc-state as ${arch}`);
     assert.deepEqual(m.remaining(), Object.keys(survives).map(m.ref).sort());
@@ -3303,7 +3306,7 @@ describe('Y — landed and ended local branches', () => {
       else {
         const lsRemote = m.transport.lsRemote;
         m.transport.lsRemote = (args) => {
-          if (args.pattern !== arch) return lsRemote(args);
+          if (args.pattern !== 'refs/archived/memoro/*' || !m.remote.refs.has(arch)) return lsRemote(args);
           m.transport.lsRemote = lsRemote;
           return { ok: true, refs: new Map([[arch, m.shas.recent]]) };
         };
@@ -3359,7 +3362,7 @@ describe('Y — landed and ended local branches', () => {
     g(m.bare, 'update-ref', m.ref('retired'), newTip);
     const lsRemote = m.transport.lsRemote;
     m.transport.lsRemote = (args) => {
-      if (args.pattern === suffix) {
+      if (args.pattern === 'refs/archived/memoro/*' && m.remote.refs.has(suffix)) {
         m.transport.lsRemote = lsRemote;
         g(m.bare, 'update-ref', m.ref('retired'), m.shas.recent, newTip);
       }

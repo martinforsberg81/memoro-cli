@@ -375,18 +375,32 @@ export function gatherBranches({ env, now, branchPulls = githubPulls, branchTran
   return { targets, kept, repositories };
 }
 
-/** Transfer the pinned tip, create-only; even a successful push is not proof of storage. */
-export function archiveBranch(branch, { remote, archived }, transport) {
-  const { repo: cwd, tip, archive: ref } = branch;
-  if (archived.get(ref) !== tip) {
-    const push = transport.push({ cwd, remote, refspecs: [`${tip}:${ref}`], createOnly: true });
-    if (!push?.ok) throw new Error(`archive push failed: ${push?.reason || 'no reason given'}`);
+/**
+ * Transfer the pinned tips of one repository, create-only, in one push, then
+ * read mc-state once: even a successful push is not proof of storage, and a
+ * failed batch may still have stored some. Each branch's outcome by its path.
+ */
+export function archiveBranches(branches, { name, archive: { remote, archived } }, transport) {
+  const outcome = new Map();
+  if (!branches.length) return outcome;
+  const cwd = branches[0].repo;
+  const missing = new Set(branches.filter(({ tip, archive }) => archived.get(archive) !== tip).map(({ path }) => path));
+  let pushFailure = null;
+  if (missing.size) {
+    const push = transport.push({ cwd, remote, createOnly: true,
+      refspecs: branches.filter(({ path }) => missing.has(path)).map(({ tip, archive }) => `${tip}:${archive}`) });
+    if (!push?.ok) pushFailure = `archive push failed: ${push?.reason || 'no reason given'}`;
   }
-  try {
-    const verified = archiveRefs(transport, cwd, remote, ref);
-    if (verified.get(ref) !== tip) throw new Error(`${ref} does not hold the exact tip`);
-  } catch (error) { throw new Error(`archive verification failed: ${reason(error)}`); }
-  return `ended: kept in mc-state as ${ref}`;
+  let verified = null;
+  let unreadable = null;
+  try { verified = archiveRefs(transport, cwd, remote, `refs/archived/${name}/*`); }
+  catch (error) { unreadable = reason(error); }
+  for (const { path, tip, archive } of branches) {
+    if (verified?.get(archive) === tip) outcome.set(path, { ok: true, why: `ended: kept in mc-state as ${archive}` });
+    else if (pushFailure && missing.has(path)) outcome.set(path, { ok: false, why: pushFailure });
+    else outcome.set(path, { ok: false, why: `archive verification failed: ${unreadable || `${archive} does not hold the exact tip`}` });
+  }
+  return outcome;
 }
 
 /** Apply only the fresh Y targets that still match the written list. */
@@ -423,11 +437,11 @@ export function applyBranches(listed, fresh, {
     const ready = [];
     try {
       if (repositoryRoot(dir) !== repo.identity) throw new Error('repository changed since the list');
+      const archives = archiveBranches(branches.filter(({ archive }) => archive), repo, branchTransport);
       for (const branch of branches) {
-        try {
-          const why = branch.archive ? archiveBranch(branch, repo.archive, branchTransport) : branch.why;
-          ready.push({ ...branch, why });
-        } catch (error) { refuse(branch.path, reason(error)); }
+        const stored = branch.archive ? archives.get(branch.path) : { ok: true, why: branch.why };
+        if (stored.ok) ready.push({ ...branch, why: stored.why });
+        else refuse(branch.path, stored.why);
       }
       if (!ready.length) continue;
       // The archive transfers can take time. Read the mutable forge holds again
