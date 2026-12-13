@@ -3177,7 +3177,8 @@ describe('Y — landed and ended local branches', () => {
         const ref = args.at(-1);
         const record = reflogs.get(ref);
         if (args[1] === 'exists') return { status: record ? 0 : 1, stdout: '' };
-        return { status: 0, stdout: `${record.tip}\t${ref}@{${record.at / 1000}}\n` };
+        // An empty reflog file exists but shows no entry, as in mc-server's bare repositories.
+        return { status: 0, stdout: record.empty ? '' : `${record.tip}\t${ref}@{${record.at / 1000}}\n` };
       }
       if (args[0] === 'gc') { gc.push({ cwd, args }); return { status: 0, stdout: '' }; }
       return model.runner(cwd, args, opts);
@@ -3219,6 +3220,7 @@ describe('Y — landed and ended local branches', () => {
     setDate('retired', 15);
     setDate('after-merge', 30);
     reflogs.set(ref('after-merge'), { at: NOW - 13 * DAY, tip: shas['after-merge'] });
+    reflogs.set(ref('retired'), { empty: true });
     const goal = join(env.MC_WORK_ROOT, 'programs', 'p', 'goals', 'live', 'GOAL.json');
     mkdirSync(dirname(goal), { recursive: true });
     writeFileSync(goal, goalJson({ stage: 'build', status: 'ready', repos: ['memoro'] }));

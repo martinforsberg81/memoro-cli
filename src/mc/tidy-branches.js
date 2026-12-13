@@ -247,11 +247,12 @@ function localHolds(dir, name, env, goals, pulls) {
 
 function lastChange(dir, { ref, tip, committed }) {
   const hasLog = git(dir, ['reflog', 'exists', ref], [0, 1]).status === 0;
-  if (!hasLog) {
+  // An empty reflog file (common in bare repositories) records no change either.
+  const answer = hasLog ? output(dir, ['reflog', 'show', '-1', '--date=unix', '--format=%H%x09%gD', ref]).trimEnd() : '';
+  if (!answer) {
     if (!Number.isFinite(committed)) throw new Error('missing commit date');
     return committed;
   }
-  const answer = output(dir, ['reflog', 'show', '-1', '--date=unix', '--format=%H%x09%gD', ref]).trimEnd();
   const [sha, selector] = answer.split('\t');
   const stamp = selector?.startsWith(`${ref}@{`) && /@\{(\d+)\}$/u.exec(selector);
   if (sha !== tip || !stamp || !Number.isSafeInteger(Number(stamp[1]))) throw new Error('ambiguous reflog tip or date');
