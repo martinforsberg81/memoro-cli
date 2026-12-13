@@ -115,27 +115,47 @@ Lines and exit codes:
 ## The secret scan
 
 Before any push the scan reads the patches of every commit the push would
-send: for the records `<origin main>..HEAD` (from the clone's first commit
-before the first push), for the branches each changed branch's commits beyond
-every `refs/remotes/origin/*` of its repository. Each line a commit adds is
-tried against the patterns in `SECRET_PATTERNS` of `src/mc/backup.js`:
+send, for credentials and for query results from production: for the records
+`<origin main>..HEAD` (from the clone's first commit before the first push),
+for the branches each changed branch's commits beyond every
+`refs/remotes/origin/*` of its repository. Each line a commit adds is tried
+against the patterns in `SECRET_PATTERNS` of `src/mc/backup.js`:
 `private-key`, `anthropic-key`, `openai-key`, `github-token`, `aws-key`,
-`google-key`, `slack-token`, `jwt`, and `credential-assignment` — a name ending
+`google-key`, `slack-token`, `jwt`, `credential-assignment` — a name ending
 in `TOKEN`, `SECRET`, `PASSWORD`, `API_KEY`, `ACCESS_KEY`, `CREDENTIALS` and
 the like, assigned a value of 16 characters or more as `NAME=value` or JSON
-`"NAME": "value"`. A Cloudflare token has no shape of its own and is caught
-there. Binary files are not scanned. A line names file, commit and pattern,
-never the value.
+`"NAME": "value"` — and `d1-remote-result` (below). A Cloudflare token has no
+shape of its own and is caught as an assignment. Binary files are not scanned.
+A line names file, commit and pattern, never the value.
 
-A match in the records stops the whole run's push, branches included. The
-commit holding it is not pushed by a later run: when the records as they now
-stand are clean (the file was removed or its value taken out), the run rebuilds
-its unpushed commits into one from the working copy, so the match never
-leaves the machine; otherwise it stops again.
+`d1-remote-result` is not a credential: it is a query result from production,
+which holds users' rows. A remote D1 result — `wrangler d1 execute --remote
+--json`, the D1 API, a Worker's `.all()` — carries a `meta` object beside its
+`results` that says who served it, and the pattern is either of two of its
+members with its value: `served_by` with a value of the form `v<n>-prod`, or
+`served_by_region` with a region code in capitals. The member must stand where
+JSON has one: after `{`, `,` or the start of the line (or an escaped line break
+inside a JSON string), and before `,`, `}` or the end of the line, with its
+quotes plain or escaped. So an indented result, a result on one line and a
+result quoted inside a transcript's JSON all match, and a document that names
+the key in prose, in backticks or in a table does not. A local result (`--local`,
+served by `miniflare.db`) has neither member and passes. A result saved without
+`--json`, as a table or as CSV, has no `meta` and is not caught: the scan is a
+net for the common form, not a classifier of personal data. A vendor's
+documentation that prints a whole example result does match, and is allowed by
+path like any other example.
 
-A match that is no credential — an example in a document, a test fixture — is
-allowed in `src/mc/backup-allow.js` (`BACKUP_ALLOW`) by path as the repository
-has it (`mc/programs/…`; for an unpublished branch the path in its repository
+A match in the records stops the whole run's push, branches included, whichever
+pattern it is. The commit holding it is not pushed by a later run: when the
+records as they now stand are clean (the file was removed or its value taken
+out), the run rebuilds its unpushed commits into one from the working copy, so
+the match never leaves the machine; otherwise it stops again. The scan reads
+only what a push would send: a file mc-state already holds is not read again
+until its lines change.
+
+A match that is neither a credential nor production data — an example in a
+document, a test fixture — is allowed in `src/mc/backup-allow.js`
+(`BACKUP_ALLOW`) by path as the repository has it (`mc/programs/…`; for an unpublished branch the path in its repository
 with `repo` set), pattern name and reason. `*` in a path matches any run of
 characters. The list lands through review like other code; the run does not
 check that a reason is given.

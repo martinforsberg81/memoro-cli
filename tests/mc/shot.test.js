@@ -27,11 +27,19 @@ const SHOT_TOKEN = 'mem_shot-fixture-secret';
 const SHOT_ROUTE_MISSING = 'mc: production does not have shot sessions yet — use mc shot login prod --browser until memoro is deployed\n';
 
 const FAKE_SCRIPT = `
-import { readFileSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 const file = process.env.MEMORO_SHOT_REQUEST;
 const request = JSON.parse(readFileSync(file, 'utf8'));
 const mode = statSync(file).mode & 0o777;
-writeFileSync(process.env.SHOT_SIDE, JSON.stringify({ request, file, mode, argv: process.argv, env: process.env }));
+// A login's browser fills the profile it is handed, as Chrome does, before it answers anything.
+let profile_mode = null;
+if (request.profile_dir) {
+  profile_mode = statSync(request.profile_dir).mode & 0o777;
+  mkdirSync(join(request.profile_dir, 'Default'), { recursive: true });
+  writeFileSync(join(request.profile_dir, 'Default', 'Cookies'), 'a signed-in browser');
+}
+writeFileSync(process.env.SHOT_SIDE, JSON.stringify({ request, file, mode, profile_mode, argv: process.argv, env: process.env }));
 const how = process.env.SHOT_BEHAVIOUR || 'ok';
 process.stderr.write('fake: capturing\\n');
 if (how === 'old-script' && (request.actions ?? []).some((action) => action.kind === 'wait-for')) {
@@ -1430,19 +1438,49 @@ describe('mc shot login | logout prod', () => {
     assert.deepEqual(stored, {});
   });
 
-  it('--browser runs the script in login mode and stores the session without printing it', async () => {
+  it('--browser runs the script in login mode on a profile of its own, removes it, and stores the session without printing it', async () => {
     const fx = fixture();
     const stored = {};
     const result = await shot(['login', 'prod', '--browser'], fx, { setSecret: async (k, v) => { stored[k] = v; } });
     assert.equal(result.code, 0, result.stderr);
-    const { request } = sideOf(fx);
+    const { request, profile_mode: profileMode } = sideOf(fx);
     assert.equal(request.mode, 'login');
     assert.equal(request.base_url, 'https://meetmemoro.app');
-    assert.match(request.profile_dir, /shots\/\.chrome-profile-prod$/u);
+    // The script found the directory, private to this user, and left a browser's files in it.
+    assert.equal(profileMode, 0o700);
+    assert.equal(existsSync(request.profile_dir), false, 'the browser profile outlived the login');
     assert.equal(request.sign_in, undefined);
     assert.deepEqual(stored, { MEMORO_SHOT_SESSION: COOKIE });
     assert.equal(result.stdout, 'mc: your session is stored — mc shot prod <target> --me\n');
     assert.ok(!result.stderr.includes(COOKIE));
+  });
+
+  it('--browser removes the browser profile when the login fails too, and stores nothing', async () => {
+    // How a capture ends without a session; each time a browser had filled the profile first.
+    const endings = {
+      refused: { status: 1, stdout: `${JSON.stringify({ ok: false, code: 'not-signed-in', error: 'the session is not signed in' })}\n` },
+      'no result': { status: 4, stdout: '' },
+      'timed out': { status: null, stdout: '', error: Object.assign(new Error('spawnSync node ETIMEDOUT'), { code: 'ETIMEDOUT' }) },
+      'could not run': { status: null, stdout: '', error: Object.assign(new Error('spawnSync node ENOENT'), { code: 'ENOENT' }) },
+      'ok without a session': { status: 0, stdout: `${JSON.stringify({ ok: true })}\n` },
+    };
+    const fx = fixture();
+    for (const [ending, ran] of Object.entries(endings)) {
+      const stored = {};
+      let profile = null;
+      const result = await shot(['login', 'prod', '--browser'], fx, {
+        setSecret: async (k, v) => { stored[k] = v; },
+        spawnSync: (command, args, options) => {
+          profile = JSON.parse(readFileSync(options.env.MEMORO_SHOT_REQUEST, 'utf8')).profile_dir;
+          mkdirSync(join(profile, 'Default'), { recursive: true });
+          writeFileSync(join(profile, 'Default', 'Cookies'), 'a signed-in browser');
+          return ran;
+        },
+      });
+      assert.equal(result.code, 1, ending);
+      assert.deepEqual(stored, {}, ending);
+      assert.equal(existsSync(profile), false, `${ending}: the browser profile outlived the failed login`);
+    }
   });
 
   it('--paste reads stdin, strips the cookie name, and refuses nothing', async () => {

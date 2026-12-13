@@ -4,8 +4,9 @@
  * One run copies what src/mc/backup-scope.js sends to the repository into a
  * local clone (`~/.memoro/mc/backup/`), commits what changed, finds the
  * branches of the code repositories that are on no remote, scans every commit
- * the push would send for credentials, and pushes: the records to `main`, each
- * unpublished branch to `refs/unpublished/<repo>/<branch>`. `ORIGIN-HOME` at
+ * the push would send for credentials and production query results, and
+ * pushes: the records to `main`, each unpublished branch to
+ * `refs/unpublished/<repo>/<branch>`. `ORIGIN-HOME` at
  * the top names the homes the records were written under, this machine's
  * first, for `mc backup restore` (src/mc/backup-restore.js). A branch that has
  * reached its origin, or is gone, leaves mc-state.
@@ -46,8 +47,9 @@ export function backupClonePath(env = process.env) { return join(mcHome(env), 'b
 export function backupLockPath(env = process.env) { return join(mcHome(env), 'backup.lock'); }
 
 /**
- * What looks like a credential. Each pattern is tried on every line a commit
- * adds; a match names the pattern, never the text.
+ * What looks like a credential, or like a query result from production. Each
+ * pattern is tried on every line a commit adds; a match names the pattern,
+ * never the text.
  */
 export const SECRET_PATTERNS = Object.freeze([
   { name: 'private-key', regex: /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----/u },
@@ -60,6 +62,11 @@ export const SECRET_PATTERNS = Object.freeze([
   { name: 'jwt', regex: /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/u },
   // A Cloudflare token has no shape of its own: it is caught where it is assigned, as every `NAME=value` credential.
   { name: 'credential-assignment', regex: /\b[A-Z][A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|API_KEY|APIKEY|ACCESS_KEY|CREDENTIALS?)(?:=|"\s*:\s*")["']?[A-Za-z0-9_\-./+=]{16,}/u },
+  // A remote D1 result (`wrangler d1 execute --remote --json`, the D1 API, a Worker's `.all()`) holds users' rows
+  // beside a `meta` that says who served them: `"served_by": "v3-prod"`, `"served_by_region": "WEUR"`. The match is
+  // such a member with its value where JSON has one — after `{`, `,` or the line's start, before `,`, `}` or its end,
+  // its quotes escaped or not — so a document that names the key in prose is none.
+  { name: 'd1-remote-result', regex: /(?:^|[{,]|\\+n)\s*\\*"served_by(?:_region\\*"\s*:\s*\\*"[A-Z]{2,8}|\\*"\s*:\s*\\*"v\d+-prod)\\*"\s*(?:$|[,}]|\\+n)/u },
 ]);
 
 // ---- git ----

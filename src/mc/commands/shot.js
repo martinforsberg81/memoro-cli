@@ -31,8 +31,8 @@
  * session is never printed, never in `--json`, never in argv.
  */
 import { spawn } from 'node:child_process';
-import { mkdirSync, rmSync } from 'node:fs';
-import { platform } from 'node:os';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { platform, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 
 import { memoroFetchAnon } from '../../lib/api.js';
@@ -656,6 +656,40 @@ async function logout({ stdout, stderr, deps }) {
   return 0;
 }
 
+/** The signals that end a login a person sits at: Ctrl-C, a kill, a closed terminal. */
+const LOGIN_INTERRUPTS = ['SIGINT', 'SIGTERM', 'SIGHUP'];
+
+/**
+ * The browser login's profile: a directory of its own for this one sign-in,
+ * 0700, removed whatever the capture did — a session, a refusal, a timeout, a
+ * script that could not run. While the browser is open it holds a production
+ * sign-in; what mc keeps of it is the session it reads back, in the keychain.
+ *
+ * The capture blocks mc (`spawnSync`), and a signal's default action would end
+ * mc inside it with the profile left behind. So the signals are held while it
+ * runs: the script, in the same terminal, gets Ctrl-C itself and returns; the
+ * profile goes; one turn of the loop delivers what was held, and it then ends
+ * mc as it would have.
+ */
+async function withLoginProfile(deps, capture) {
+  const profileDir = mkdtempSync(join(deps.tmpdir || tmpdir(), 'mc-shot-profile-'));
+  let held = null;
+  const hold = (signal) => { held = signal; };
+  for (const signal of LOGIN_INTERRUPTS) process.on(signal, hold);
+  try {
+    return capture(profileDir);
+  } finally {
+    try {
+      // A browser that is still going down may write once more: retry rather than leave the profile.
+      rmSync(profileDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+      await new Promise((resolve) => { setImmediate(resolve); });
+    } finally {
+      for (const signal of LOGIN_INTERRUPTS) process.off(signal, hold);
+    }
+    if (held) process.kill(process.pid, held);
+  }
+}
+
 /** `mc shot login prod [--browser | --paste]` and `mc shot logout prod`. */
 async function account(verb, argv, { stdout, stderr, deps }) {
   const scanned = scanArgs(argv, ROUTES[verb]);
@@ -683,11 +717,9 @@ async function account(verb, argv, { stdout, stderr, deps }) {
     if (!read.ok) { stderr.write(`mc: ${read.error}\n`); return 1; }
     const baseUrl = prodBase(read.declaration);
     if (!baseUrl) { stderr.write(`mc: ${worktree} declares no production base_url\n`); return 1; }
-    const profileDir = join(mcHome(), 'shots', '.chrome-profile-prod');
-    mkdirSync(profileDir, { recursive: true });
-    const ran = runCapture({
+    const ran = await withLoginProfile(deps, (profileDir) => runCapture({
       worktree, declaration: shot.declaration, request: buildLoginRequest({ baseUrl, profileDir }), env, deps,
-    });
+    }));
     if (!ran.ok) { stderr.write(`mc: ${ran.error}\n`); return 1; }
     if (!ran.result.ok) { stderr.write(`mc: ${ran.result.error || ran.result.code || 'the login failed'}\n`); return 1; }
     session = String(ran.result.session || '').trim();

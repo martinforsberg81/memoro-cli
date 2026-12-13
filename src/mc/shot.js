@@ -485,7 +485,7 @@ export function buildRequest({
   };
 }
 
-/** The login request: no sign-in, no target, a browser profile mc keeps. */
+/** The login request: no sign-in, no target, a browser profile directory mc makes for it and removes after. */
 export function buildLoginRequest({ baseUrl, profileDir }) {
   return { mode: 'login', base_url: baseUrl, account: 'me', profile_dir: profileDir };
 }
