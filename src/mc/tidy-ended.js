@@ -158,9 +158,10 @@ function checkoutRemoval(path, names, git, remotes) {
       throw new Error(unpushed);
     }
   } else {
-    // Removing a linked worktree preserves the common repository and its refs.
-    const ahead = ask('rev-list', '--count', 'refs/remotes/origin/main..HEAD')?.trim();
-    if (ahead !== '0' && !originTips('--contains=HEAD').length) throw new Error(unpushed);
+    // Removing a linked worktree preserves the common repository and its refs,
+    // but a local tracking ref may be stale: only a tip origin still advertises
+    // (main or a pushed branch) that contains HEAD proves the work is published.
+    if (!originTips('--contains=HEAD').length) throw new Error(unpushed);
   }
   // The registration's backlink is required for a moved checkout as well:
   // ask git to remove it without --force, and leave the branch itself alone.

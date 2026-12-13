@@ -3007,6 +3007,43 @@ describe('(E) ended work with backed-up records', () => {
     assert.equal(existsSync(common), true);
   });
 
+  it('keeps a linked checkout whose HEAD only a stale local origin/main contains', (t) => {
+    const m = endedMachine(t);
+    const dir = join(m.roots.ended_archive, 'programs', 'example');
+    m.record(join(dir, 'README.md'), 'ended\n');
+    m.snapshot();
+    const common = join(m.work, 'repo.git');
+    const gitdir = join(common, 'worktrees', 'detached');
+    const linked = join(dir, 'detached');
+    m.write(join(gitdir, 'HEAD'), 'b'.repeat(40) + '\n');
+    m.write(join(linked, '.git'), `gitdir: ${gitdir}\n`);
+    const head = 'b'.repeat(40);
+    let advertisedMain = 'a'.repeat(40);
+    const git = (cwd, args, options) => {
+      if (cwd !== linked) return m.git(cwd, args, options);
+      const verb = args.find((arg) => ['rev-parse', 'status', 'for-each-ref', 'ls-remote', 'rev-list'].includes(arg));
+      switch (verb) {
+        case 'rev-parse': return args.includes('--show-toplevel') ? cwd : args.includes('--git-common-dir') ? common : head;
+        case 'status': return '';
+        // The local tracking ref was moved to HEAD; origin itself is one commit behind.
+        case 'rev-list': return '0\n';
+        case 'for-each-ref': return `${head} main\n`;
+        case 'ls-remote': return `${advertisedMain}\trefs/heads/main\n`;
+        default: throw new Error(`unexpected Git read: ${args.join(' ')}`);
+      }
+    };
+    const opts = m.options({ git, removeWorktree: (repo, path) => { rmSync(path, { recursive: true }); return true; } });
+    const kept = runTidy({ ...opts, apply: true, daily: true });
+    assert.deepEqual(paths(ruled(kept.list, 'E')), []);
+    assert.equal(keptOf(kept.list, linked)?.why, 'commits not established on main or a pushed branch');
+    assert.equal(existsSync(linked), true);
+
+    advertisedMain = head;
+    const removed = runTidy({ ...opts, apply: true, daily: true });
+    assert.deepEqual(removed.outcome.applied.map(({ path, ok }) => [path, ok]), [[linked, true]]);
+    assert.equal(existsSync(linked), false);
+  });
+
   it('proves all work in a standalone repository is pushed, including unchecked-out branches', (t) => {
     const m = endedMachine(t);
     const unit = join(m.roots.ended_archive, 'programs', 'example');
