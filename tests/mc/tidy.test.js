@@ -3337,6 +3337,19 @@ describe('Y — landed and ended local branches', () => {
     assert.deepEqual(m.gc, []);
   });
 
+  it('scans only the ended tips mc-state does not already hold', (t) => {
+    const m = fixture(t);
+    // The backup stored this tip under an earlier allow list; the scan would name it again.
+    m.remote.refs.set('refs/unpublished/memoro/leaky', m.shas.leaky);
+    const dry = m.list();
+    assert.equal(ruled(dry.list, 'Y').find(({ path }) => path === m.path('leaky'))?.why,
+      'ended: keep in mc-state as refs/archived/memoro/leaky before deletion');
+    // A same-named tip outside refs/unpublished/memoro/ is not what the backup stored.
+    const other = fixture(t);
+    other.remote.refs.set('refs/unpublished/memoro-cli/leaky', other.shas.leaky);
+    assert.equal(keptOf(other.list().list, other.path('leaky'))?.why, 'matches private-key');
+  });
+
   it('archives a reused branch name under its tip and does not delete a tip that moves during verification', (t) => {
     const m = fixture(t);
     const base = 'refs/archived/memoro/retired';

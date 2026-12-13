@@ -336,7 +336,15 @@ export function gatherBranches({ env, now, branchPulls = githubPulls, branchTran
       }
       if (!ended.length) continue;
       try {
-        const matches = scanBranchCommits({ cwd: dir, tips: ended.map(({ tip }) => tip), repo: name });
+        const remote = configuredBackupRemote(env) ?? BACKUP_REMOTE;
+        const archived = archiveRefs(branchTransport, dir, remote, `refs/archived/${name}/*`);
+        // A tip mc-state already holds passed the backup's scan before its push;
+        // archiving it again exposes nothing new, so only the rest is scanned.
+        const unpublished = `refs/unpublished/${name}/`;
+        const stored = new Set([...archived.values(), ...[...archiveRefs(branchTransport, dir, remote, `${unpublished}*`)]
+          .filter(([ref]) => ref.startsWith(unpublished)).map(([, tip]) => tip)]);
+        const unstored = ended.filter(({ tip }) => !stored.has(tip)).map(({ tip }) => tip);
+        const matches = unstored.length ? scanBranchCommits({ cwd: dir, tips: unstored, repo: name }) : [];
         const safe = ended.filter((branch) => {
           try {
             const hit = matches.find(({ sha }) => sha === branch.tip || ancestor(dir, sha, branch.tip));
@@ -346,8 +354,6 @@ export function gatherBranches({ env, now, branchPulls = githubPulls, branchTran
           return false;
         });
         if (!safe.length) continue;
-        const remote = configuredBackupRemote(env) ?? BACKUP_REMOTE;
-        const archived = archiveRefs(branchTransport, dir, remote, `refs/archived/${name}/*`);
         repositories.get(dir).archive = { remote, archived };
         for (const branch of safe) {
           try {
