@@ -734,15 +734,18 @@ export class FakeGit {
   }
 
   cmd_for_each_ref({ dir, gitDir, argv }) {
-    const flags = parse(argv, { format: 1, merged: 1 }, []);
+    const flags = parse(argv, { format: 1, merged: 1, contains: 1 }, []);
     const { repo } = this.repoAt(dir, gitDir);
     const prefix = flags.rest[0] ?? 'refs/';
     const format = flags.format ?? '%(refname)';
     const base = flags.merged && this.resolveRev(repo, null, flags.merged);
     if (flags.merged && !base) this.die('fatal: Not a valid commit name');
     const merged = base && this.ancestors(repo, base);
+    const contained = flags.contains && this.resolveRev(repo, null, flags.contains);
+    if (flags.contains && !contained) this.die('fatal: Not a valid commit name');
     return [...repo.refs.keys()].filter((ref) => ref === prefix || ref.startsWith(`${prefix.replace(/\/$/u, '')}/`)).sort()
       .filter((ref) => !merged || merged.has(repo.refs.get(ref)))
+      .filter((ref) => !contained || this.ancestors(repo, repo.refs.get(ref)).has(contained))
       .map((ref) => {
         const sha = repo.refs.get(ref);
         return `${format.replace('%(refname:short)', ref.replace(/^refs\/(heads|tags|remotes)\//u, '')).replace('%(refname)', ref)

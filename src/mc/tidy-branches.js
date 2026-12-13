@@ -345,12 +345,16 @@ export function gatherBranches({ env, now, branchPulls = githubPulls, branchTran
           .filter(([ref]) => ref.startsWith(unpublished)).map(([, tip]) => tip)]);
         const unstored = ended.filter(({ tip }) => !stored.has(tip)).map(({ tip }) => tip);
         const matches = unstored.length ? scanBranchCommits({ cwd: dir, tips: unstored, repo: name }) : [];
+        // One read per matched commit, not one per branch and match.
+        const hits = new Map();
+        for (const { sha, pattern } of matches) {
+          for (const ref of lines(output(dir, ['for-each-ref', `--contains=${sha}`, '--format=%(refname)', HEADS]))) {
+            if (!hits.has(ref)) hits.set(ref, pattern);
+          }
+        }
         const safe = ended.filter((branch) => {
-          try {
-            const hit = matches.find(({ sha }) => sha === branch.tip || ancestor(dir, sha, branch.tip));
-            if (!hit) return true;
-            keepBranch(join(dir, branch.ref), `matches ${hit.pattern}`);
-          } catch (error) { keepBranch(join(dir, branch.ref), readFailed(error)); }
+          if (!hits.has(branch.ref)) return true;
+          keepBranch(join(dir, branch.ref), `matches ${hits.get(branch.ref)}`);
           return false;
         });
         if (!safe.length) continue;
