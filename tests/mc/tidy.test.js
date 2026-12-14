@@ -3305,12 +3305,21 @@ describe('Y — landed and ended local branches', () => {
     assert.equal(m.remote.refs.has('refs/unpublished/memoro/retired'), false);
   });
 
-  for (const failure of ['push refusal', 'mismatched verification']) {
+  for (const failure of ['push refusal', 'lost acknowledgement', 'mismatched verification']) {
     it(`keeps an ended branch after ${failure}, then finishes on retry`, (t) => {
       const m = fixture(t);
       const arch = 'refs/archived/memoro/retired';
       if (failure === 'push refusal') m.transport.refuse = 'receiver refused the update';
-      else {
+      else if (failure === 'lost acknowledgement') {
+        // The receiver stores the tip, but the push reports failure: Y has no
+        // success for it and keeps the branch; the retry confirms and deletes.
+        const push = m.transport.push;
+        m.transport.push = (args) => {
+          m.transport.push = push;
+          push(args);
+          return { ok: false, reason: 'connection closed before acknowledgement' };
+        };
+      } else {
         const lsRemote = m.transport.lsRemote;
         m.transport.lsRemote = (args) => {
           if (args.pattern !== 'refs/archived/memoro/*' || !m.remote.refs.has(arch)) return lsRemote(args);
@@ -3320,7 +3329,8 @@ describe('Y — landed and ended local branches', () => {
       }
       const keep = m.apply().outcome.applied.find(({ path }) => path === m.path('retired'));
       assert.equal(keep.ok, false);
-      assert.match(keep.why, failure === 'push refusal' ? /archive push failed: receiver refused/u : /archive verification failed/u);
+      assert.match(keep.why, { 'push refusal': /archive push failed: receiver refused/u,
+        'lost acknowledgement': /archive push failed: connection closed/u }[failure] ?? /archive verification failed/u);
       assert.equal(m.local.refs.get(m.ref('retired')), m.shas.retired);
       assert.ok(m.apply().outcome.applied.some(({ path, ok }) => path === m.path('retired') && ok));
       assert.equal(m.local.refs.has(m.ref('retired')), false);

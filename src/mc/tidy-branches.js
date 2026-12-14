@@ -406,8 +406,10 @@ export function archiveBranches(branches, repo, transport) {
   try { verified = archiveRefs(transport, cwd, remote, `refs/archived/${name}/*`); }
   catch (error) { unreadable = reason(error); }
   for (const { path, tip, archive } of branches) {
-    if (verified?.get(archive) === tip) outcome.set(path, { ok: true, why: `ended: kept in mc-state as ${archive}` });
-    else if (pushFailure && missing.has(path)) outcome.set(path, { ok: false, why: pushFailure });
+    // A push that did not report success keeps every branch it carried, even
+    // when the ref reads back: the next run finds the tip stored and deletes.
+    if (pushFailure && missing.has(path)) outcome.set(path, { ok: false, why: pushFailure });
+    else if (verified?.get(archive) === tip) outcome.set(path, { ok: true, why: `ended: kept in mc-state as ${archive}` });
     else outcome.set(path, { ok: false, why: `archive verification failed: ${unreadable || `${archive} does not hold the exact tip`}` });
   }
   return outcome;
