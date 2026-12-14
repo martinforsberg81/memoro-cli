@@ -11,7 +11,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
-  chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync,
+  chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync,
   truncateSync, unlinkSync, utimesSync, writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -3471,6 +3471,12 @@ describe('D — finished desk and runner checkouts', () => {
     const recentLanding = desk('recent-landing');
     const dirty = desk('dirty');
     write(join(dirty, 'a.txt'), 'local changes');
+    const masked = new Map([
+      [desk('assume-unchanged'), 'h a.txt\0'],
+      [desk('skip-worktree'), 'S a.txt\0'],
+      [desk('unreadable-index'), null],
+    ]);
+    for (const path of masked.keys()) write(join(path, 'a.txt'), 'masked local edit\n');
     const ignored = desk('ignored');
     write(join(ignored, 'local.db'), 'ignored but irreplaceable');
     const checkedOut = desk('closed');
@@ -3478,6 +3484,7 @@ describe('D — finished desk and runner checkouts', () => {
     const review = desk('open-pr');
     const busy = desk('busy');
     const moved = desk('changed-after-list');
+    const indexChanged = desk('index-changed-after-list');
     const partial = desk('branch-refused');
     const curation = add(join(roots.desk_curation, 'turn', 'memoro'), 'curation');
     g(checkedOut, 'checkout', '-q', 'closed');
@@ -3507,6 +3514,12 @@ describe('D — finished desk and runner checkouts', () => {
     };
     const recentDesign = design('young', 29);
     const oldDesign = design('old', 31);
+    const externalBinary = join(root, 'outside-design.bin');
+    const hardLinkedDesign = join(oldDesign, 'hard.bin');
+    write(externalBinary, binary);
+    chmodSync(externalBinary, 0o400);
+    linkSync(externalBinary, hardLinkedDesign);
+    old(oldDesign, 31);
 
     const job = (name, state, days) => {
       const dir = join(roots.desk_jobs, name);
@@ -3525,7 +3538,9 @@ describe('D — finished desk and runner checkouts', () => {
     const recent = job('recent-done', 'done', 6);
     const running = job('running', 'running', 8);
     const unknown = job('unknown', null, 8);
-    for (const path of [older, recentLanding, dirty, ignored, checkedOut, empty, review, busy, moved, partial, curation, detached]) old(path, 4);
+    for (const path of [
+      older, recentLanding, dirty, ...masked.keys(), ignored, checkedOut, empty, review, busy, moved, indexChanged, partial, curation, detached,
+    ]) old(path, 4);
     old(younger, 2);
 
     const pulls = [
@@ -3541,7 +3556,11 @@ describe('D — finished desk and runner checkouts', () => {
       env, now: NOW, repos: [], branchPulls: () => pulls, branchTransport: transport,
       cwds: () => [{ cwd: home }, { cwd: join(busy, 'child') }],
       git: (cwd, args) => {
-        if (cwd === ignored && args[0] === 'status') return '!! local.db\n';
+        if (args.includes('status')) {
+          if (masked.has(cwd)) return ''; // Git's porcelain can miss edits under these index flags.
+          if (cwd === ignored) return '!! local.db\n';
+        }
+        if (args.includes('ls-files') && masked.has(cwd)) return masked.get(cwd);
         const result = model.runner(cwd, args, {});
         return result.status === 0 ? result.stdout : null;
       },
@@ -3562,18 +3581,20 @@ describe('D — finished desk and runner checkouts', () => {
     const dry = runTidy(options);
     const designTargets = ['large.txt', 'node_modules', 'sample.bin'].map((name) => join(oldDesign, name));
     const releasable = [older, checkedOut, empty, curation, done.checkout, failed.checkout];
-    const expected = [...releasable, moved, partial, ...designTargets, done.tmp, failed.tmp].sort();
+    const expected = [...releasable, moved, indexChanged, partial, ...designTargets, done.tmp, failed.tmp].sort();
     const d = ruled(dry.list, 'D');
     assert.deepEqual(paths(d).sort(), expected);
     assert.deepEqual([...new Set(d.map(({ kind }) => kind))], ['desk']);
     assert.equal(d.find(({ path }) => path === older).why, 'landed: merged as #7');
     assert.match(d.find(({ path }) => path === checkedOut).why, /keep in mc-state/u);
     assert.equal(remote.refs.has(archive), false, 'a dry run does not write an archive');
+    for (const path of masked.keys()) assert.match(keptOf(dry.list, path)?.why || '', /index/u, path);
     for (const [path, why] of [
       [younger, /changed within 3 days/u], [recentLanding, /landed within 3 days/u], [dirty, /tracked or untracked/u], [ignored, /ignored files/u],
       [review, /open pull request/u], [busy, /process stands/u], [detached, /detached/u],
       [recentDesign, /within 30 days/u], [recent.dir, /within 7 days/u],
       [running.dir, /not finished/u], [unknown.dir, /unreadable state.json/u],
+      [hardLinkedDesign, /hard link/u],
     ]) assert.match(keptOf(dry.list, path)?.why || '', why, path);
 
     const pressure = applyTidy({ ...options, listPath: dry.listPath, daily: true, pressure: true });
@@ -3583,11 +3604,13 @@ describe('D — finished desk and runner checkouts', () => {
     old(moved, 4); // Backdated and clean again below: metadata alone still invalidates the list.
     write(join(moved, 'a.txt'), 'one\n');
     old(moved, 4);
+    masked.set(indexChanged, 'h a.txt\0'); // Only the Git index changed, outside the checkout.
     const applied = applyTidy({ ...options, listPath: dry.listPath, daily: true });
     const outcome = new Map(applied.applied.map((item) => [item.path, item]));
-    assert.deepEqual(paths(applied.applied.filter(({ ok }) => ok)).sort(), expected.filter((path) => path !== moved));
+    assert.deepEqual(paths(applied.applied.filter(({ ok }) => ok)).sort(), expected.filter((path) => path !== moved && path !== indexChanged));
     assert.deepEqual(releases.sort(), [...releasable.map((path) => [path, true, true]), [partial, true, false]].sort());
     assert.match(outcome.get(moved)?.why, /changed since the list/u);
+    assert.match(outcome.get(indexChanged)?.why, /re-check: index entries/u);
     assert.equal(outcome.get(partial)?.why, 'checkout removed, branch kept: fixture branch refusal');
     assert.equal(outcome.get(partial)?.checkout_removed, true);
     assert.equal(outcome.get(partial)?.branch_removed, false);
@@ -3600,11 +3623,18 @@ describe('D — finished desk and runner checkouts', () => {
     for (const path of [younger, recentLanding, dirty, ignored, review, busy, moved, detached, recent.checkout, running.checkout, unknown.checkout]) {
       assert.equal(existsSync(path), true, path);
     }
+    for (const path of masked.keys()) {
+      assert.equal(readFileSync(join(path, 'a.txt'), 'utf8'), path === indexChanged ? 'one\n' : 'masked local edit\n');
+      assert.equal(local.refs.get(`refs/heads/${path.split('/').at(-2)}`), main);
+    }
     for (const path of [recentDesign, oldDesign]) {
       assert.equal(readFileSync(join(path, 'notes.txt'), 'utf8'), 'design text\n');
       assert.deepEqual(readFileSync(join(path, 'designs', 'sample.png')), binary);
     }
     assert.deepEqual(readFileSync(join(recentDesign, 'sample.bin')), binary);
+    assert.deepEqual(readFileSync(hardLinkedDesign), binary);
+    assert.deepEqual(readFileSync(externalBinary), binary);
+    assert.equal(lstatSync(externalBinary).mode & 0o777, 0o400);
     for (const j of [done, failed, recent, running, unknown]) {
       assert.equal(readFileSync(join(j.dir, 'timeline.jsonl'), 'utf8'), j.timeline);
       assert.deepEqual(readFileSync(join(j.dir, 'elsewhere.bin')), binary);

@@ -1,6 +1,6 @@
 /** (D) Release finished desk and runner checkouts and remove named residue. */
 import { createHash } from 'node:crypto';
-import { lstatSync, readFileSync, readdirSync } from 'node:fs';
+import { lstatSync, readFileSync, readdirSync, unlinkSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 
 import { SKIPPED_DIRECTORIES } from './backup-scope.js';
@@ -30,6 +30,12 @@ function safePath(roots, path) {
 function idle(path, running) {
   if (!running?.length || running.complete === false) throw new Error('could not establish process evidence');
   if (running.some(({ cwd }) => typeof cwd === 'string' && standsIn(cwd, [path]))) throw new Error('a process stands in it');
+}
+
+function designFileIdentity(stat) {
+  if (!stat.isFile()) throw new Error('not a regular file');
+  if (stat.nlink !== 1) throw new Error('hard link');
+  return identity(stat);
 }
 
 /** Include descendants (and symlink metadata, not their referents) in both age and identity. */
@@ -75,7 +81,21 @@ function checkoutFacts(roots, path, branch, { now, running, git, ignoredBeyondRe
   const head = read(['rev-parse', '--verify', 'HEAD'])?.trim();
   const ref = read(['symbolic-ref', '-q', 'HEAD'])?.trim();
   if (common !== branch.repo || head !== branch.tip || ref !== branch.ref) throw new Error('owning Git directory, branch or tip changed');
-  const status = read(['status', '--porcelain', '--ignored=matching', '--untracked-files=all']);
+
+  // Neither porcelain nor unforced worktree removal proves cleanliness if
+  // the index says to skip checking a file. Keep such checkouts without
+  // clearing their flags or writing their index.
+  const index = read(['-c', 'core.fsmonitor=false', 'ls-files', '-v', '-z']);
+  if (typeof index !== 'string' || (index && !index.endsWith('\0'))) throw new Error('Git could not read the index');
+  if (index.split('\0').slice(0, -1).some((entry) => !entry.startsWith('H ') || entry.length < 3)) {
+    throw new Error('index entries may hide changes (assume-unchanged, skip-worktree or other nonordinary state)');
+  }
+  const status = read([
+    '-c', 'core.fsmonitor=false', '-c', 'core.untrackedCache=false',
+    '-c', 'core.ignoreStat=false', '-c', 'core.trustctime=true', '-c', 'core.checkStat=default',
+    '-c', 'core.filemode=true', '-c', 'core.symlinks=true',
+    'status', '--porcelain', '--ignored=matching', '--untracked-files=all', '--ignore-submodules=none',
+  ]);
   if (status === null) throw new Error('Git could not establish cleanliness');
   const changes = ignoredBeyondRebuildable(path, status);
   if (changes.some((line) => !line.startsWith('!! '))) throw new Error('checkout has tracked or untracked changes');
@@ -155,7 +175,7 @@ export function gatherDesk(roots, branches, context) {
           }
         } else if (stat.isFile()) {
           const file = endedFileClass(roots.root, path, stat);
-          if (file.residue) emit(path, { method: 'design-file', why, unit, receipt, bytes: stat.size, stamp: identity(stat) });
+          if (file.residue) emit(path, { method: 'design-file', why, unit, receipt, bytes: stat.size, stamp: designFileIdentity(stat) });
           else if (file.keep !== 'text record') keep(path, file.keep);
         } else keep(path, 'not a regular file');
       });
@@ -219,9 +239,12 @@ export function applyDesk(listed, fresh, branches, { roots, remove, release, con
         const stat = safePath(roots, path);
         if (job && !same(jobState(roots, unit).stamp, receipt.state)) throw new Error('job state changed');
         const base = job ? dirname(roots.desk_jobs) : roots.root;
-        const actual = method === 'design-file' ? identity(stat) : treeIdentity(base, path).stamp;
+        const actual = method === 'design-file' ? designFileIdentity(stat) : treeIdentity(base, path).stamp;
         if (!same(stamp, actual)) throw new Error('target changed since the list');
-        remove(path);
+        // A standalone file needs no chmod. In particular, never change the
+        // mode of another name for its inode, even if a link just appeared.
+        if (method === 'design-file') unlinkSync(path);
+        else remove(path);
         try { lstatSync(path); throw new Error('still there'); }
         catch (error) { if (!absent(error)) throw error; }
         applied.set(path, { path, ok: true, why });

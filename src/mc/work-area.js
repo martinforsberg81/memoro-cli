@@ -488,8 +488,8 @@ export function releaseVerdict(worktree, { inUse = null, pullAtTip = () => null 
 
 /**
  * Hand one inspected worktree back to its repository and delete its branch:
- * `git worktree remove` without `--force`, so git itself refuses a worktree
- * that changed since it was inspected. Legacy callers get a boolean.
+ * `git worktree remove` without `--force` is a backstop, not a proof of
+ * cleanliness: Git's index flags can hide edits. Legacy callers get a boolean.
  * With a pinned tip, report both removals and never delete a moved head.
  */
 export function releaseWorktree(worktree, { expectedTip, branchHold = () => null } = {}) {
