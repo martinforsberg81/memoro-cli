@@ -31,6 +31,10 @@ left for the next pass without a log entry. The disk-pressure pass runs the
 same archive (§ Disk pressure). A refusal is recorded once in LOG.md, not every
 chore pass, and the page shows it under NEEDS ATTENTION.
 
+Archive moves the records; it does not sweep the residue. Rule E does that
+later, once the pushed mc-state snapshot confirms the archive records at
+their new paths.
+
 Projects went on 2026-11-03; their migration is described in
 [mc-goals.md § From a project](mc-goals.md#from-a-project). Old execution
 areas are no longer automatically closed. The tidy rules below inspect what
@@ -49,6 +53,13 @@ stays.
 | Root | What lives there | What tidy may remove |
 |---|---|---|
 | `~/mc/programs/<programme>/` | a planning area: `memoro/`, `memoro-cli/`, extra worktrees | an extra worktree whose content is on main (X); a programme's own checkouts once no planning session of it runs and they are untouched for 72 hours (I); clean inactive goal checkouts that cannot start a session now (P) |
+| `~/mc/archive/`, `~/mc/programs/<programme>/goals/.archive/` | archived goals and programmes | named residue inside units whose records match mc-state (E) |
+| `~/mc/martin/horizons/` | horizons and their evidence | named residue in a backed-up dropped horizon, or one reached more than 30 days ago (E) |
+| `~/mc/runner/log/` | runner session transcripts and ledgers | eligible transcript and stderr pairs, not the ledgers or summaries (E) |
+| `~/mc/repos/<repo>.git` | bare code repositories | eligible landed or ended local heads; Git GC after Y deletes heads |
+| `~/mc/martin/work/`, `~/mc/runner/work/manager-curation/` | desk and curation worktrees | clean, idle, eligible registered worktrees and their branches (D) |
+| `~/mc/martin/design-work/` | the desk's design work | named residue in idle entries untouched for 30 days (D) |
+| `${CLAUDE_CONFIG_DIR:-~/.claude}/jobs/<id>/` | Claude jobs | safe `tmp/` trees and eligible registered worktrees in idle jobs done or failed and untouched for 7 days (D) |
 | `~/mc/runner/step/<name>/` | an old execution area | the whole area, as W judges one, only in a person's `--apply` (U) |
 | `~/mc/work/<name>/` | what is left of a retired workarea | the whole area, when every checkout in it is clean and landed, it holds nothing else and no process stands in it — and only in a person's `--apply` (W) |
 | `~/.claude/projects/` | transcripts, `<uuid>/`, `memory/` | transcripts and leftovers (G, L) |
@@ -61,7 +72,10 @@ stays.
 | Exact native-phone outputs, worker bundles in registered worktrees, and named per-user caches | rebuildable outputs and caches | the allowlisted paths under B, with finished-goal ownership or 72-hour retention and fresh inactivity/identity checks |
 | `~/mc/gate-cache/`, `~/mc/gate/`, `~/.memoro/mc/selection/` | a directory per repository slug (`repoFileSlug` of its path) | a slug directory no repository mc knows hashes to, untouched for a day, with no process in it (K); under a slug a repository mc knows has, an entry no round has used for 14 days, or staging older than a day (A) |
 
-In layout 2 the planning areas are `~/mc/programs/<programme>/`, of which tidy removes only git worktrees (X), a programme's own checkouts once they are idle (I), and eligible goal checkouts (P) ([mc-layout.md](mc-layout.md)).
+In layout 2 the planning areas are `~/mc/programs/<programme>/`. Outside
+their archived goal units (E), tidy removes only git worktrees (X), a
+programme's own checkouts once they are idle (I), and eligible goal checkouts
+(P) ([mc-layout.md](mc-layout.md)).
 
 The old project rule P was removed with projects. Rules version 11 reuses P
 for plan goal checkouts; it reads no execution register and retains S, F and
@@ -69,11 +83,10 @@ the rebuildable-cache rule B approved by Martin on 2026-11-06. Rules version 12
 adds the `scratch-export` kind to S, the registered source exports below. Rules
 version 13 adds S-whole, the whole-directory rule for an ended session's scratch,
 and C, the Codex session transcripts, both below (Martin, 2026-11-09). Rules
-version 14 adds T, agy's generated files below. Scratch
-cleanup follows S and S-whole below and
+version 14 adds T, agy's generated files below. Versions 15–17 add E, Y and D
+respectively. Scratch cleanup follows S and S-whole below and
 [Registered source exports](#registered-source-exports); transcripts and logs
-outside F's exact root and shape, and outside C's `sessions/` shape, remain
-governed by their existing rules.
+outside the rules' exact roots and shapes are not swept.
 
 **F — generated files (72 hours, independent of `--days`).** The approved
 Wrangler root is `~/Library/Preferences/.wrangler/logs/`; only direct regular
@@ -343,6 +356,127 @@ that sweep is gone.
 
 **C — Codex session transcripts.** A Codex session transcript under `~/.codex/sessions/` goes once older than 7 days and not held open; Codex's databases are never touched. The rule takes a regular `sessions/YYYY/MM/DD/*.jsonl` file (never a symbolic link), judged by its mtime and by one `lsof` batch over the candidates old enough to go, and a date directory whose entries are all such transcripts goes with them, through `rmdir` only when it is empty. An empty date directory untouched for 7 days goes too. `CODEX_HOME` is honoured. Nothing else under the Codex home is read or removed: the `thread_history_*.sqlite` and `logs_*.sqlite` databases, `generated_images/` (F), and every entry outside `sessions/`. A compressed `sessions/*.jsonl.gz` is not a `*.jsonl` file, so C keeps it, as "not a session transcript"; whether C should cover it is a question for planning.
 
+### E — residue of ended work
+
+The units are archived programme directories under `archive/programs/`
+and `archive/projects/`, the legacy `archive/goals-plain-cleanup-20261102/`
+directory, goals under `archive/**/goals/` and
+`programs/<programme>/goals/.archive/`, and dropped horizons or horizons
+reached more than 30 days ago. An open or reopened horizon and a refused
+archive still in its live location are not units. The unit stays; only
+eligible contents go.
+
+At listing and again at apply, its record must match byte for byte at the
+same relative path in the backup clone's `refs/remotes/origin/main`. For a
+goal that means `LOG.md` (or `README.md` if absent); for a programme the
+reverse; for a horizon `horizon.json`. A nested goal needs its own match
+even inside a backed-up programme. Missing or differing records keep the
+unit's contents with `not yet in mc-state`.
+
+E names only these classes:
+
+- Checkouts: directories with `.git`, [goal code copies](mc-backup.md#what-goes-to-the-repository),
+  `design-worktree/`, `baseline/`, or a directory with `package.json` beside
+  `src/`. A markerless copy or one with a stale Git pointer may go as a
+  tree. For a recognized checkout, E requires empty
+  `git status --porcelain --untracked-files=all` output and proof of
+  publication against local tracking tips that origin still advertises, at
+  listing and again at apply. For a standalone checkout, every commit
+  reachable from refs, reflogs or HEAD must be covered, and the repository
+  may not own another worktree. A linked checkout's HEAD must be covered;
+  Git removes the checkout without force and leaves its common repository
+  and branch alone.
+
+  Unlike D, E does not check the index for assume-unchanged or skip-worktree
+  entries. Its status check also omits ignored files. Empty status does not
+  prove there are no local edits: a standalone checkout that passes the
+  other checks is removed as a tree, including edits that status missed.
+- `node_modules/`, `.wrangler/` and `shots/`.
+- Binary files (a NUL in the first 8,000 bytes), and files over 50 MiB.
+
+Unit records and ordinary text outside named trees stay. Design pictures
+under `designs/`, files excluded by name from backup, symlinks and unreadable
+entries stay; a named tree with a protected descendant is kept whole.
+Occupied trees, nested Git checkouts inside a named tree, cross-filesystem
+entries and hard links inside a named tree also prevent recursive removal.
+Changed identities or missing safety evidence keep the target.
+
+Runner transcript pairs are a separate class: `<stem>.jsonl` or
+`<stem>.jsonl.gz` with `<stem>.json.err`. A finalized runner scratch marker
+or a unique match between the session summary and runner ledger can establish
+an archived goal or programme owner. The owner must have a backed-up unit and
+must no longer be live. Runner-generated archive, manager, desk, decision and
+learning stems without such an owner are eligible when both members are more
+than 14 days old. Other unknown owners, incomplete or ambiguous pairs, open
+files, live scratch references and receipts still needed by S are kept.
+Immediately before unlinking, tidy rechecks both members for openness and
+checks again that S does not need the pair. Missing evidence is a keep.
+The list uses kind `ended` and names the class or owner and the keep reasons.
+
+### Y — landed and ended local branches
+
+Y considers only `refs/heads/` in bare repositories under `~/mc/repos/`.
+It keeps heads held by worktrees (including rebase or bisect), live goals
+(canonical, converted and carried-PR branches), open pull requests, or the
+[open release](mc-merge.md#release-branches). It also keeps `main`, the
+origin default branch, the bare repository's HEAD branch, and symbolic refs
+and their targets. Failed or ambiguous reads keep the branches that need them.
+
+A branch is **landed** when its tip is an ancestor of an `origin/main`
+confirmed by origin, or exactly the head of a PR merged into `main`.
+A commit after a merged PR head does not inherit that verdict. A branch
+not landed or held is **ended** after at least 14 days without change. The
+last reflog entry must name the current tip; only an absent or empty reflog
+allows the use of the tip's commit date instead.
+
+Before removing an ended branch, tidy runs the current
+[backup scan](mc-backup.md#the-secret-scan), including its allow list, even
+when mc-state already holds the tip. It creates a
+[branch archive ref](mc-backup.md#archived-branches) if needed and verifies
+the exact tip with `ls-remote`. A failed push keeps every branch that push
+carried, even if a ref reads back correctly; a later run can verify an
+already stored tip without pushing it again. A scan match or failed archive
+read, push or verification does not block unrelated landed deletions.
+
+Apply checks the repository, verdict, holds and tip again. It deletes only
+the exact listed local tip, and a refusal is recorded for the next run to
+retry. After Y removes one or more heads in a repository it runs `git gc`
+with Git's default prune grace. The list uses kind `branch` and names the
+landing or archive reason; GC bytes and failures are reported separately
+from the branch count. Y does not delete GitHub branches or prune other ref
+namespaces.
+
+### D — finished desk and runner checkouts
+
+- **Desk and curation.** A registered linked worktree below `martin/work/`
+  or `runner/work/manager-curation/` is eligible only when its newest
+  filesystem change is more than 3 days old, no process stands in it, and
+  its branch passes Y disregarding only this checkout's own registration.
+  A known exact PR landing must be more than 3 days old too. A detached,
+  locked, missing or ambiguous checkout stays. Git must prove the index is
+  ordinary (no assume-unchanged or skip-worktree entries) and the checkout
+  clean, including untracked files and ignored files outside rebuildable
+  directories. Apply rechecks the registration, tree, branch and cleanliness.
+  An ended tip must be archived and verified before release. Git removes the
+  checkout without force, then tidy rechecks branch holds and deletes only
+  the inspected tip.
+- **Design work.** An idle entry in `martin/design-work/` untouched for
+  30 days can lose `node_modules/`, `.wrangler/`, `shots/`, binary
+  files and files over 50 MiB, with E's file and tree protections. Checkouts
+  are not swept. Hard-linked design files stay; eligible standalone files
+  are unlinked without changing their mode.
+- **Claude jobs.** A readable `state.json` must say `done` or `failed`,
+  the job must be idle and its tree untouched for 7 days. Only `tmp/`
+  (if it contains no checkout or protected entry) and linked worktrees
+  registered in the code repositories and passing the checkout test above
+  may go. `state.json`, `timeline.jsonl` and other job material outside
+  those targets stay.
+
+The list uses kind `desk` with reasons for targets and keeps. Apply rechecks
+the target and its containing design or job entry. Checkout and branch
+removal are reported separately: `checkout removed, branch kept: <reason>`
+means the directory went but the branch did not.
+
 ### Registered source exports
 
 The approved shared standard (Martin, 2026-11-09). It applies to every programme:
@@ -506,7 +640,8 @@ steps, each measured after it, stop at 40 GB:
 1. (runner only) finished goals archived through `archiveGoal`, as at every
    chore pass, with every refusal kept and logged as before; no goal is set
    done to free space;
-2. tidy's file rules (`runTidy --apply`): the same rules, rule S among them;
+2. tidy's pressure-eligible rules (`runTidy --apply`): rule S among them,
+   but never E, Y or D;
 3. Docker's images unused for three days, on a runtime that is already up
    (`tidyDocker` without `start`). A failed prune fails the pass. A runtime
    that is down is left down. `ensure`'s own pass has no Docker step, so a start
@@ -568,30 +703,36 @@ Every run, the dry run too, writes `~/mc/runner/tidy/<yyyymmddThhmmssZ>.json`
 with `writeJsonAtomic` before anything is removed:
 `{ at, rules_version, days, person, pressure, targets: [{ path, kind, rule, why, bytes, identity? }], kept: [{ path, rule, why }] }`.
 `person` says whose run it was (W); the apply reads it back from the file.
-`pressure` is true only for a disk-pressure recovery pass; it permits younger P
-worktrees and changes no other retention rule. A P target also records goal
-stage/status and exact metadata, branch, HEAD, owner, Git common directory,
+`pressure` is true only for a disk-pressure recovery pass; it excludes E,
+Y and D, permits younger P worktrees and uses the shorter S-whole window.
+A P target also records goal stage/status and exact metadata, branch,
+HEAD, owner, Git common directory,
 worktree identity, and activity time.
 `--apply` reads that file back and acts on its `targets` only. Each one is
 asked again: its realpath must lie under the root its kind allows, in the
 shape that kind has, and its rule must still say so on facts read now. For F,
 the target must also still be the same regular file (device, inode, size and
-mtime) as the written list. A
-target that fails either, or whose check throws, is kept with the reason.
+mtime) as the written list. A target that fails a check, or whose check
+throws, is kept with the reason.
 What happened is appended to the same file as `applied: [{ path, ok, why }]`,
-and logged as `tidy` with counts. The newest 30 list files are kept.
+with `checkout_removed` and `branch_removed` for D releases and a separate
+`gc` list when Y ran GC. The outcome is logged as `tidy` with counts. The
+newest 30 list files are kept.
 
 ### When it runs
 
 `mc tidy` by hand prints the disk (§ Disk pressure), the counts and bytes per
 rule, the first ten targets, every keep worth reading, and the list file;
 `--json` prints the list with `disk`. The bytes are the list's estimate. The
-runner runs `mc tidy --apply` once a day by its own `runs.tsv` row (kind
-`tidy`, note `freed=<bytes>,items=<n>,kept=<k>`), and its file rules in every
-pressure pass. S-whole and C run in both: a pressure pass takes an ended scratch
-directory after 72 hours instead of 7 days, and C's seven days hold in both. In
-the chore pass
-`runner.log` moves to `runner.log.1` once it passes 32 MiB
+runner applies tidy once a day by its own `runs.tsv` row (kind `tidy`,
+note `freed=<bytes>,items=<n>,kept=<k>`, with Y's GC result when present).
+E, Y and D appear in an ordinary dry run, but only that daily runner apply
+can remove their targets. Neither a manual `mc tidy --apply` nor a
+disk-pressure pass enables them; `--days` does not change their windows.
+S-whole and C run both daily and under pressure: a pressure pass takes an
+ended scratch directory after 72 hours instead of 7 days, and C's seven
+days hold in both. In the chore pass `runner.log` moves to `runner.log.1`
+once it passes 32 MiB
 (`RUNNER_LOG_MAX_BYTES`).
 
 ### Docker
@@ -632,14 +773,23 @@ the runtime was down.
 ### Never touched
 
 A retired workarea outside a person's `--apply`, and one with anything in it
-but landed checkouts; a worktree with
-uncommitted changes or commits main lacks that are not on its pushed branch; any `memory/` under
-`~/.claude/projects`; `runs.tsv`; `~/.memoro/mc/gate-rounds.jsonl`;
-`project_log.md`; Codex's databases (`thread_history_*.sqlite`, `logs_*.sqlite`)
-and everything under the Codex home that is not a `sessions/` transcript (C);
-anything outside the roots above. No `git worktree move`
-and no `--force`. Deletion goes through node `fs`, with no shell, no `find`
-and no globbing.
+but landed checkouts; any `memory/` under `~/.claude/projects`; `runs.tsv`;
+`~/.memoro/mc/gate-rounds.jsonl`; `project_log.md`; Codex's databases
+(`thread_history_*.sqlite`, `logs_*.sqlite`) and everything under the Codex
+home outside C's transcripts and F's named image groups; production data;
+anything outside the roots above. E and D leave protected records and design
+pictures as described in their rules; Y and D do not remove heads held by live
+goals or open pull requests. No `git worktree move` and no forced worktree
+removal. Worktree and ref removals go through Git; ordinary files go through
+Node's filesystem API, with no shell, no `find` and no globbing.
+
+Checkouts stay if they fail their rule's Git checks for local changes or
+for landing, publication or verified archival. These checks do not all
+prove the same thing: [D](#d--finished-desk-and-runner-checkouts) keeps a
+checkout with an unreadable or nonordinary index, while
+[E](#e--residue-of-ended-work) relies on porcelain status for local changes
+in recognized archived checkouts. E does not guarantee that uncommitted
+edits hidden from status will stay.
 
 ## How it is tested
 
