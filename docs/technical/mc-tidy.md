@@ -378,12 +378,19 @@ E names only these classes:
 - Checkouts: directories with `.git`, [goal code copies](mc-backup.md#what-goes-to-the-repository),
   `design-worktree/`, `baseline/`, or a directory with `package.json` beside
   `src/`. A markerless copy or one with a stale Git pointer may go as a
-  tree. A recognized checkout needs clean Git status and proof of publication
-  against local tracking tips that origin still advertises. For a standalone
-  checkout, every commit reachable from refs, reflogs or HEAD must be covered,
-  and the repository may not own another worktree. A linked checkout's HEAD
-  must be covered; Git removes the checkout without force and leaves its
-  common repository and branch alone.
+  tree. For a recognized checkout, E requires empty
+  `git status --porcelain --untracked-files=all` output and proof of
+  publication against local tracking tips that origin still advertises, at
+  listing and again at apply. For a standalone checkout, every commit
+  reachable from refs, reflogs or HEAD must be covered, and the repository
+  may not own another worktree. A linked checkout's HEAD must be covered;
+  Git removes the checkout without force and leaves its common repository
+  and branch alone.
+
+  Unlike D, E does not check the index for assume-unchanged or skip-worktree
+  entries. Its status check also omits ignored files. Empty status does not
+  prove there are no local edits: a standalone checkout that passes the
+  other checks is removed as a tree, including edits that status missed.
 - `node_modules/`, `.wrangler/` and `shots/`.
 - Binary files (a NUL in the first 8,000 bytes), and files over 50 MiB.
 
@@ -766,9 +773,7 @@ the runtime was down.
 ### Never touched
 
 A retired workarea outside a person's `--apply`, and one with anything in it
-but landed checkouts; a worktree with uncommitted changes, or with commits
-not accounted for by its rule's landing, publication or verified archive
-proof; any `memory/` under `~/.claude/projects`; `runs.tsv`;
+but landed checkouts; any `memory/` under `~/.claude/projects`; `runs.tsv`;
 `~/.memoro/mc/gate-rounds.jsonl`; `project_log.md`; Codex's databases
 (`thread_history_*.sqlite`, `logs_*.sqlite`) and everything under the Codex
 home outside C's transcripts and F's named image groups; production data;
@@ -777,6 +782,14 @@ pictures as described in their rules; Y and D do not remove heads held by live
 goals or open pull requests. No `git worktree move` and no forced worktree
 removal. Worktree and ref removals go through Git; ordinary files go through
 Node's filesystem API, with no shell, no `find` and no globbing.
+
+Checkouts stay if they fail their rule's Git checks for local changes or
+for landing, publication or verified archival. These checks do not all
+prove the same thing: [D](#d--finished-desk-and-runner-checkouts) keeps a
+checkout with an unreadable or nonordinary index, while
+[E](#e--residue-of-ended-work) relies on porcelain status for local changes
+in recognized archived checkouts. E does not guarantee that uncommitted
+edits hidden from status will stay.
 
 ## How it is tested
 
