@@ -120,6 +120,7 @@ import { GOAL_WORKTREE_LOCK, realLock } from './runner-lock.js';
 import { CACHE_KIND_ROOT, cachePathAllowed, gatherCacheFacts, rebuildableCache } from './tidy-caches.js';
 import { ENDED_PAIR_BATCH, gatherEnded, outsideEndedRoots, readPairOpenness, removeEnded, runnerScratchFinalized } from './tidy-ended.js';
 import { applyBranches, gatherBranches, outsideBranchRoots } from './tidy-branches.js';
+import { applyDesk, deskCheckoutScope, gatherDesk } from './tidy-desk.js';
 import { cwdsOfUser, openFilesIn, processesStandingIn } from './standing.js';
 import { pidAlive } from './status-collect.js';
 import { serversFor } from './test-environment.js';
@@ -128,7 +129,7 @@ import {
 } from './work-area.js';
 
 export const DEFAULT_DAYS = 14;
-export const RULES_VERSION = 16;
+export const RULES_VERSION = 17;
 export const GENERATED_KEEP_MS = 72 * 60 * 60 * 1000;
 /** List files kept in `~/mc/runner/tidy/`; older ones go in the next apply. */
 export const LIST_KEEP = 30;
@@ -183,6 +184,10 @@ export function tidyRoots(env = process.env) {
     ended_programs: programsHome(env),
     ended_horizons: join(root, 'martin', 'horizons'),
     ended_log: join(runner, 'log'),
+    desk_work: join(root, 'martin', 'work'),
+    desk_curation: join(runner, 'work', 'manager-curation'),
+    desk_design: join(root, 'martin', 'design-work'),
+    desk_jobs: join(env.CLAUDE_CONFIG_DIR || join(env.HOME || homedir(), '.claude'), 'jobs'),
     repos: reposHome(env),
     wrangler_logs: join(env.HOME || homedir(), 'Library', 'Preferences', '.wrangler', 'logs'),
     shots: join(mcHome(env), 'shots'),
@@ -275,12 +280,13 @@ export function areaOf(cwd, root) {
 
 /* ------------------------------------------------------------ gathering */
 
-function realGit(cwd, args, { encoding = 'utf8', timeoutMs } = {}) {
+function realGit(cwd, args, { encoding = 'utf8', timeoutMs, readOnly = false } = {}) {
   try {
     const r = runGit(undefined, ['-C', cwd, ...args], {
-      stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64 * 1024 * 1024, encoding, timeoutMs,
+      stdio: ['ignore', 'pipe', readOnly ? 'pipe' : 'ignore'], maxBuffer: 64 * 1024 * 1024, encoding, timeoutMs,
+      env: readOnly ? { ...process.env, GIT_OPTIONAL_LOCKS: '0' } : undefined,
     });
-    return r.error || r.status !== 0 ? null : r.stdout;
+    return r.error || r.status !== 0 || (readOnly && r.stderr?.trim()) ? null : r.stdout;
   } catch { return null; }
 }
 
@@ -568,7 +574,12 @@ export function gatherTidyFacts({
   if (ended) facts.ended = gatherEnded(roots, {
     now, running, git, filesOpen, scratchSessions: facts.scratch_sessions, scratchInventoryError, refs: facts.scratch_refs,
   });
-  if (branches) facts.branches = gatherBranches({ env, now, branchPulls, branchTransport });
+  if (branches) {
+    facts.branches = gatherBranches({ env, now, branchPulls, branchTransport, deskScope: (path) => deskCheckoutScope(roots, path) });
+    facts.desk = gatherDesk(roots, facts.branches, { now, running, git, ignoredBeyondRebuildable });
+    const deskPaths = new Set([...facts.branches.desk.targets.map(({ checkout }) => checkout), ...facts.branches.desk.kept.map(({ path }) => path)]);
+    facts.foreign = facts.foreign.filter(({ path }) => !deskPaths.has(path));
+  }
   return facts;
 }
 
@@ -1604,6 +1615,10 @@ export function tidyPlan(facts, { days = DEFAULT_DAYS, person = false, pressure 
     targets.push(...facts.branches.targets);
     kept.push(...facts.branches.kept);
   }
+  if (!pressure && facts.desk) {
+    targets.push(...facts.desk.targets);
+    kept.push(...facts.desk.kept);
+  }
 
   // (E) Before scratch removal, while its ownership records and legacy receipts are still present.
   if (!pressure && facts.ended) {
@@ -1994,13 +2009,18 @@ export function applyTidy({
   const exportsByPath = new Map((facts.scratch_exports || []).map((item) => [item.path, item]));
   const caches = new Map((facts.cache_items || []).map((item) => [item.path, item]));
 
+  const deskTargets = targets.filter((item) => item?.kind === 'desk');
+  const deskOutcome = applyDesk(deskTargets, facts.desk, facts.branches, {
+    roots, remove, release, context: { now, git: doors.git || realGit, ignoredBeyondRebuildable }, cwds: doors.cwds || cwdsOfUser,
+    env, ...doors,
+  });
   const branchOutcome = applyBranches(targets.filter((item) => item?.kind === 'branch'), facts.branches, { env, now, ...doors });
-  const applied = [...branchOutcome.applied];
-  let freed = 0;
+  const applied = [...deskOutcome.values(), ...branchOutcome.applied];
+  let freed = deskTargets.reduce((bytes, { path }) => bytes + (deskOutcome.get(path)?.ok ? holds.get(path).bytes : 0), 0);
   let pairOpenThrough = 0;
   let pairOpen = null;
   for (const [index, target] of targets.entries()) {
-    if (target?.kind === 'branch') continue; // Ref-only, never removed through the filesystem.
+    if (target?.kind === 'branch' || target?.kind === 'desk') continue; // Handled above.
     const path = target?.path;
     try {
       const refused = outsideRoots(target, roots);

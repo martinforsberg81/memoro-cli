@@ -135,6 +135,9 @@ export async function tidyCommand(opts, { stdout, tidy = runTidy, docker = tidyD
   }
   stdout.write(`\nlist: ${shortPath(listPath)}\n`);
   if (outcome) {
+    for (const item of outcome.applied.filter((entry) => entry.checkout_removed && !entry.branch_removed)) {
+      stdout.write(`  ${shortPath(item.path)} — ${item.why}\n`);
+    }
     for (const item of outcome.applied.filter((entry) => !entry.ok)) {
       stdout.write(`  not removed  ${shortPath(String(item.path))} — ${item.why}\n`);
     }

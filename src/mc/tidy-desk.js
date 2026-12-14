@@ -1,0 +1,232 @@
+/** (D) Release finished desk and runner checkouts and remove named residue. */
+import { createHash } from 'node:crypto';
+import { lstatSync, readFileSync, readdirSync } from 'node:fs';
+import { basename, dirname, join, relative, resolve, sep } from 'node:path';
+
+import { SKIPPED_DIRECTORIES } from './backup-scope.js';
+import { standsIn } from './standing.js';
+import { applyDeskWorktrees } from './tidy-branches.js';
+import { checkedPath, endedFileClass, identity, treeIdentity } from './tidy-ended.js';
+
+const DAY = 24 * 60 * 60 * 1000;
+const under = (root, path) => path.startsWith(root + sep);
+const absent = (error) => error?.code === 'ENOENT';
+const same = (left, right) => JSON.stringify(left) === JSON.stringify(right);
+
+export function deskCheckoutScope(roots, path) {
+  return typeof path === 'string' && path === resolve(path) &&
+    ([roots.desk_work, roots.desk_curation].some((root) => under(root, path)) ||
+      (under(roots.desk_jobs, path) && relative(roots.desk_jobs, path).includes(sep)));
+}
+
+function jobOf(roots, path) {
+  return under(roots.desk_jobs, path) ? join(roots.desk_jobs, relative(roots.desk_jobs, path).split(sep)[0]) : null;
+}
+
+function safePath(roots, path) {
+  return checkedPath(under(roots.desk_jobs, path) || path === roots.desk_jobs ? dirname(roots.desk_jobs) : roots.root, path);
+}
+
+function idle(path, running) {
+  if (!running?.length || running.complete === false) throw new Error('could not establish process evidence');
+  if (running.some(({ cwd }) => typeof cwd === 'string' && standsIn(cwd, [path]))) throw new Error('a process stands in it');
+}
+
+/** Include descendants (and symlink metadata, not their referents) in both age and identity. */
+function oldTree(path, stat, cutoff, days, { checkout = false } = {}) {
+  const hash = createHash('sha256');
+  let bytes = 0;
+  const visit = (child, entry) => {
+    if (entry.dev !== stat.dev) throw new Error('another filesystem within target');
+    if (entry.mtimeMs > cutoff || (checkout && entry.mtimeMs === cutoff)) throw new Error(`changed within ${days} days`);
+    hash.update(JSON.stringify([relative(path, child), ...identity(entry)]));
+    if (entry.isDirectory()) {
+      // Unlinking a registered outer worktree must not take an inner one.
+      const names = readdirSync(child).sort();
+      if (checkout && child !== path && names.includes('.git')) throw new Error('nested checkout');
+      for (const name of names) visit(join(child, name), lstatSync(join(child, name)));
+    } else if (entry.isFile() || entry.isSymbolicLink()) bytes += entry.size;
+    else throw new Error('not a regular file, directory or symbolic link');
+  };
+  visit(path, stat);
+  return { stamp: hash.digest('hex'), bytes };
+}
+
+function jobState(roots, path) {
+  const statePath = join(path, 'state.json');
+  try {
+    const stat = safePath(roots, statePath);
+    if (!stat.isFile()) throw new Error('not a regular file');
+    const raw = readFileSync(statePath, 'utf8');
+    let parsed;
+    try { parsed = JSON.parse(raw); } catch { throw new Error('invalid JSON'); }
+    const state = parsed?.state;
+    return { state, stamp: [identity(stat), createHash('sha256').update(raw).digest('hex')], mtime: stat.mtimeMs };
+  } catch (error) { throw new Error(`unreadable state.json: ${error.message}`); }
+}
+
+function checkoutFacts(roots, path, branch, { now, running, git, ignoredBeyondRebuildable }) {
+  const stat = safePath(roots, path);
+  if (!stat.isDirectory() || !lstatSync(join(path, '.git')).isFile()) throw new Error('not a linked worktree directory');
+  idle(path, running);
+  const tree = oldTree(path, stat, now - 3 * DAY, 3, { checkout: true });
+  const read = (args) => git(path, args, { readOnly: true });
+  const common = read(['rev-parse', '--path-format=absolute', '--git-common-dir'])?.trim();
+  const head = read(['rev-parse', '--verify', 'HEAD'])?.trim();
+  const ref = read(['symbolic-ref', '-q', 'HEAD'])?.trim();
+  if (common !== branch.repo || head !== branch.tip || ref !== branch.ref) throw new Error('owning Git directory, branch or tip changed');
+  const status = read(['status', '--porcelain', '--ignored=matching', '--untracked-files=all']);
+  if (status === null) throw new Error('Git could not establish cleanliness');
+  const changes = ignoredBeyondRebuildable(path, status);
+  if (changes.some((line) => !line.startsWith('!! '))) throw new Error('checkout has tracked or untracked changes');
+  if (changes.length) throw new Error('checkout contains ignored files outside rebuildable directories');
+  return tree;
+}
+
+export function gatherDesk(roots, branches, context) {
+  const { now, running } = context;
+  const targets = [];
+  const kept = [];
+  const keep = (path, why) => kept.push({ path, rule: 'D', why });
+  const read = (path, fn, missingOk = false) => {
+    try { return fn(); }
+    catch (error) { if (!missingOk || !absent(error)) keep(path, error.message); return null; }
+  };
+  const emit = (path, more) => targets.push({ path, kind: 'desk', rule: 'D', ...more });
+  const units = (path) => read(path, () => {
+    safePath(roots, path);
+    return readdirSync(path, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+  }, true) || [];
+
+  const jobs = new Map();
+  const registered = [...branches.desk.targets.map(({ checkout }) => checkout), ...branches.desk.kept.map(({ path }) => path)];
+  for (const entry of units(roots.desk_jobs)) {
+    const path = join(roots.desk_jobs, entry.name);
+    if (!entry.isDirectory()) { if (entry.isSymbolicLink()) keep(path, 'symbolic link'); continue; }
+    read(path, () => {
+      const job = jobState(roots, path);
+      if (!['done', 'failed'].includes(job.state)) throw new Error('job not finished');
+      idle(path, running);
+      const { stamp } = oldTree(path, safePath(roots, path), now - 7 * DAY, 7);
+      const receipt = { stamp, state: job.stamp };
+      const why = `job ${job.state} ${new Date(job.mtime).toISOString().slice(0, 10)}`;
+      jobs.set(path, { receipt, why });
+      const tmp = join(path, 'tmp');
+      read(tmp, () => {
+        if (!safePath(roots, tmp).isDirectory()) throw new Error('not a tmp directory');
+        if (readdirSync(tmp).includes('.git') || registered.some((tree) => tree === tmp || under(tmp, tree))) {
+          throw new Error('tmp holds a checkout');
+        }
+        emit(tmp, { method: 'job-tmp', why, unit: path, receipt, ...treeIdentity(dirname(roots.desk_jobs), tmp) });
+      }, true);
+    });
+  }
+
+  for (const item of branches.desk.kept) kept.push(item);
+  for (const branch of branches.desk.targets) {
+    const path = branch.checkout;
+    const job = jobOf(roots, path);
+    if (job && !jobs.has(job)) { keep(path, 'its Claude job is not eligible'); continue; }
+    read(path, () => {
+      const snapshot = checkoutFacts(roots, path, branch, context);
+      const owner = jobs.get(job);
+      const jobWhy = owner?.why;
+      const why = jobWhy ? `${jobWhy}; ${branch.why}` : branch.why;
+      emit(path, { method: 'checkout', branch, why, jobWhy, unit: job, receipt: owner?.receipt, ...snapshot });
+    });
+  }
+
+  const why = 'design work untouched 30 days';
+  for (const entry of units(roots.desk_design)) {
+    const unit = join(roots.desk_design, entry.name);
+    if (!entry.isDirectory() && !entry.isFile()) { keep(unit, 'not a regular design-work entry'); continue; }
+    read(unit, () => {
+      idle(unit, running);
+      const { stamp: receipt } = oldTree(unit, safePath(roots, unit), now - 30 * DAY, 30);
+      const visit = (path) => read(path, () => {
+        const stat = lstatSync(path);
+        if (stat.isDirectory()) {
+          const names = readdirSync(path).sort();
+          if (names.includes('.git')) { keep(path, 'checkout'); return; }
+          if (path !== unit && SKIPPED_DIRECTORIES.includes(basename(path))) {
+            emit(path, { method: 'design-tree', why, unit, receipt, ...treeIdentity(roots.root, path) });
+          } else {
+            for (const name of names) visit(join(path, name));
+          }
+        } else if (stat.isFile()) {
+          const file = endedFileClass(roots.root, path, stat);
+          if (file.residue) emit(path, { method: 'design-file', why, unit, receipt, bytes: stat.size, stamp: identity(stat) });
+          else if (file.keep !== 'text record') keep(path, file.keep);
+        } else keep(path, 'not a regular file');
+      });
+      visit(unit);
+    });
+  }
+  return { targets, kept };
+}
+
+/** The fresh list re-proves whole-unit age, then recheck the selected path immediately before removal. */
+export function applyDesk(listed, fresh, branches, { roots, remove, release, context, cwds, ...doors }) {
+  const current = new Map(fresh?.targets.map((item) => [item.path, item]));
+  const keeps = new Map(fresh?.kept.map((item) => [item.path, item.why]));
+  const applied = new Map();
+  const ready = [];
+  const checkedUnits = new Set();
+  const refuse = (path, why) => applied.set(path, { path, ok: false, why: `re-check: ${why}` });
+  for (const target of listed) {
+    const { path } = target;
+    const again = current.get(path);
+    if (target.rule !== 'D' || !again) { refuse(path, keeps.get(path) || 'rule D no longer holds'); continue; }
+    if (!same(again, target)) { refuse(path, 'target, branch or unit changed since the list'); continue; }
+    ready.push(again);
+  }
+  const checkUnit = (unit, running, stamp, days) => {
+    idle(unit, running);
+    if (!checkedUnits.has(unit)) {
+      const current = oldTree(unit, safePath(roots, unit), context.now - days * DAY, days);
+      if (current.stamp !== stamp) throw new Error('unit changed since the list');
+      checkedUnits.add(unit);
+    }
+  };
+
+  const results = applyDeskWorktrees(ready.filter(({ method }) => method === 'checkout'), branches?.repositories, (item, why, branchHold) => {
+    const { path, unit, branch, receipt, stamp, jobWhy } = item;
+    const running = cwds();
+    if (unit) {
+      checkUnit(unit, running, receipt.stamp, 7);
+      if (!same(jobState(roots, unit).stamp, receipt.state)) throw new Error('job state changed');
+    }
+    const now = checkoutFacts(roots, path, branch, { ...context, running });
+    if (now.stamp !== stamp) throw new Error('checkout changed since the list');
+    const released = release({ path, git_common_dir: branch.repo, branch: branch.ref.slice('refs/heads/'.length) },
+      { expectedTip: branch.tip, branchHold });
+    return { path, ok: released.checkout, checkout_removed: released.checkout, branch_removed: released.branch,
+      why: released.checkout && !released.branch ? `checkout removed, branch kept: ${released.why}` :
+        released.checkout ? (jobWhy ? `${jobWhy}; ${why}` : why) : released.why };
+  }, doors);
+  for (const [path, result] of results) applied.set(path, result);
+
+  // The list and the fresh plan checked whole-unit age. A removal here can
+  // itself change the unit's mtime, so compare the target (and job state), not the unit again.
+  const residue = ready.filter(({ method }) => method !== 'checkout');
+  if (residue.length) {
+    let running = null;
+    try { running = cwds(); } catch { /* fail closed */ }
+    for (const { path, unit, method, why, stamp, receipt } of residue) {
+      try {
+        const job = method === 'job-tmp';
+        checkUnit(unit, running, job ? receipt.stamp : receipt, job ? 7 : 30);
+        const stat = safePath(roots, path);
+        if (job && !same(jobState(roots, unit).stamp, receipt.state)) throw new Error('job state changed');
+        const base = job ? dirname(roots.desk_jobs) : roots.root;
+        const actual = method === 'design-file' ? identity(stat) : treeIdentity(base, path).stamp;
+        if (!same(stamp, actual)) throw new Error('target changed since the list');
+        remove(path);
+        try { lstatSync(path); throw new Error('still there'); }
+        catch (error) { if (!absent(error)) throw error; }
+        applied.set(path, { path, ok: true, why });
+      } catch (error) { refuse(path, error.message); }
+    }
+  }
+  return applied;
+}
