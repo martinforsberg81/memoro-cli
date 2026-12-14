@@ -45,6 +45,16 @@ const PUSH_BATCH = 500;
 
 export function backupClonePath(env = process.env) { return join(mcHome(env), 'backup'); }
 export function backupLockPath(env = process.env) { return join(mcHome(env), 'backup.lock'); }
+export function configuredBackupRemote(env) {
+  const clone = backupClonePath(env);
+  if (!existsSync(join(clone, '.git'))) return null;
+  const result = git(clone, ['config', '--get', 'remote.origin.url'], { allowFailure: true });
+  if (result.status === 1 && !result.error) return null; // No setting.
+  if (result.status !== 0 || result.error) throw new Error('could not read the backup origin');
+  const remote = String(result.stdout).trim();
+  if (!remote || remote.includes('\n')) throw new Error('ambiguous backup origin');
+  return remote;
+}
 
 /**
  * What looks like a credential, or like a query result from production. Each
@@ -97,11 +107,13 @@ export function gitTransport() {
       const fetched = git(cwd, ['fetch', '-q', 'origin', '+refs/heads/main:refs/remotes/origin/main'], { allowFailure: true });
       return fetched.status === 0 ? { ok: true } : { ok: false, reason: lastLine(fetched.stderr) };
     },
-    push({ cwd, remote, refspecs }) {
+    push({ cwd, remote, refspecs, createOnly = false }) {
       for (let at = 0; at < refspecs.length; at += PUSH_BATCH) {
         // --no-verify: a code repository's pre-push hook guards pushes to its own origin
         // (it refuses merged branches, one GitHub lookup each); mc-state is not that origin.
-        const pushed = git(cwd, ['push', '-q', '--no-verify', remote, ...refspecs.slice(at, at + PUSH_BATCH)], { allowFailure: true });
+        const batch = refspecs.slice(at, at + PUSH_BATCH);
+        const leases = createOnly ? batch.map((spec) => `--force-with-lease=${spec.split(':')[1]}:`) : [];
+        const pushed = git(cwd, ['push', '-q', '--no-verify', ...leases, '--', remote, ...batch], { allowFailure: true });
         if (pushed.status !== 0) return { ok: false, reason: lastLine(pushed.stderr) };
       }
       return { ok: true };
@@ -109,7 +121,15 @@ export function gitTransport() {
     lsRemote({ cwd, remote, pattern }) {
       const listed = git(cwd, ['ls-remote', remote, pattern], { allowFailure: true });
       if (listed.status !== 0) return { ok: false, reason: lastLine(listed.stderr), refs: new Map() };
-      return { ok: true, refs: new Map(String(listed.stdout).split('\n').filter(Boolean).map((line) => { const [sha, ref] = line.split('\t'); return [ref, sha]; })) };
+      const refs = new Map();
+      for (const line of String(listed.stdout).split('\n').filter(Boolean)) {
+        const [sha, ref, extra] = line.split('\t');
+        if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(sha) || !ref?.startsWith('refs/') || extra !== undefined || refs.has(ref)) {
+          return { ok: false, reason: 'ambiguous ls-remote output', refs: new Map() };
+        }
+        refs.set(ref, sha);
+      }
+      return { ok: true, refs };
     },
   };
 }
@@ -334,6 +354,13 @@ export function codeRepositories(env) {
 const refMap = (cwd, prefix) => new Map(out(cwd, ['for-each-ref', '--format=%(objectname) %(refname)', prefix]).split('\n').filter(Boolean)
   .map((line) => { const at = line.indexOf(' '); return [line.slice(at + 1), line.slice(0, at)]; }));
 
+/** The backup's credential scan, also used before tidy archives a branch. */
+export function scanBranchCommits({ cwd, tips, repo, origin = refMap(cwd, 'refs/remotes/origin/').values(), allow = BACKUP_ALLOW }) {
+  const input = [...new Set(tips), ...[...new Set(origin)].map((sha) => `^${sha}`)].join('\n');
+  const commits = parentsOf(out(cwd, ['rev-list', '--parents', '--stdin'], { input: `${input}\n` }));
+  return scanCommits({ cwd, commits, allow, repo });
+}
+
 /**
  * Each code repository's branches on no remote, against what mc-state holds:
  * the pushes to make, the refs to delete, and the branches left out.
@@ -345,23 +372,24 @@ function unpublishedBranches({ env, clone, remote, transport, allow }) {
   for (const { name, dir } of codeRepositories(env)) {
     const heads = refMap(dir, 'refs/heads/');
     const origin = refMap(dir, 'refs/remotes/origin/');
-    const listed = transport.lsRemote({ cwd: clone, remote: 'origin', pattern: `refs/unpublished/${name}/*` });
+    const prefix = `refs/unpublished/${name}/`;
+    const listed = transport.lsRemote({ cwd: clone, remote: 'origin', pattern: `${prefix}*` });
     if (!listed.ok) throw Object.assign(new Error(listed.reason), { pushFailure: true });
-    const held = listed.refs;
+    // ls-remote globs also match after a slash. An archived branch can have
+    // "refs/unpublished/<repo>/" inside its name; it is not ours to prune.
+    const held = new Map([...listed.refs].filter(([ref]) => ref.startsWith(prefix)));
     const unpublished = new Map([...heads].filter(([ref]) => !origin.has(`refs/remotes/origin/${ref.slice('refs/heads/'.length)}`))
       .map(([ref, sha]) => [ref.slice('refs/heads/'.length), sha]));
-    for (const ref of held.keys()) if (!unpublished.has(ref.slice(`refs/unpublished/${name}/`.length))) deletions.push(`:${ref}`);
-    const changed = [...unpublished].filter(([branch, sha]) => held.get(`refs/unpublished/${name}/${branch}`) !== sha);
+    for (const ref of held.keys()) if (!unpublished.has(ref.slice(prefix.length))) deletions.push(`:${ref}`);
+    const changed = [...unpublished].filter(([branch, sha]) => held.get(prefix + branch) !== sha);
     if (!changed.length) continue;
-    const input = [...changed.map(([, sha]) => sha), ...[...new Set(origin.values())].map((sha) => `^${sha}`)].join('\n');
-    const commits = parentsOf(out(dir, ['rev-list', '--parents', '--stdin'], { input: `${input}\n` }));
-    const matches = scanCommits({ cwd: dir, commits, allow, repo: name });
+    const matches = scanBranchCommits({ cwd: dir, tips: changed.map(([, sha]) => sha), origin: origin.values(), allow, repo: name });
     const refused = [];
     for (const [branch, sha] of changed) {
       const hit = matches.find((match) => match.sha === sha || git(dir, ['merge-base', '--is-ancestor', match.sha, sha], { allowFailure: true }).status === 0);
       if (hit) { refused.push(branch); leftOut.push({ repo: name, branch, pattern: hit.pattern }); }
     }
-    const refspecs = changed.filter(([branch]) => !refused.includes(branch)).map(([branch, sha]) => `+${sha}:refs/unpublished/${name}/${branch}`);
+    const refspecs = changed.filter(([branch]) => !refused.includes(branch)).map(([branch, sha]) => `+${sha}:${prefix}${branch}`);
     if (refspecs.length) pushes.push({ repo: name, cwd: dir, refspecs });
   }
   return { pushes, deletions, leftOut, remote };

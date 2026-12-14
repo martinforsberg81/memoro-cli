@@ -85,6 +85,7 @@ import { canRepairRelease, openRelease, releaseHolder, releaseRef } from './depl
 import { changeRelease } from './release-return.js';
 import { rotateIfLarge } from './logger.js';
 import { runTidy } from './tidy.js';
+import { branchGcLine } from './tidy-branches.js';
 import { readDeps } from './deps.js';
 import { readRecord } from './programme-record.js';
 import { PART_CHANGED, reconcileRepair, repairGoalAdmission } from './repair-reconcile.js';
@@ -1297,15 +1298,16 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
     const freed = outcome?.freed || 0;
     const items = outcome?.removed || 0;
     const kept = outcome?.kept || 0;
+    const gc = branchGcLine(outcome?.gc);
     logRun({
       ts: stamp(), name: TIDY_KIND, kind: TIDY_KIND, exit: failure ? 1 : 0, seconds: took(), pr: '-',
       ...dashes,
-      note: `freed=${freed},items=${items},kept=${kept}`,
+      note: `freed=${freed},items=${items},kept=${kept}${gc ? `,${gc}` : ''}`,
     });
     const why = 'daily';
     say(failure
       ? `tidy (${why}): failed — ${failure}`
-      : `tidy (${why}): freed ${(freed / 1e9).toFixed(2)} GB in ${items} items, kept ${kept} on re-check${dockerNote(docker)}`);
+      : `tidy (${why}): freed ${(freed / 1e9).toFixed(2)} GB in ${items} items, kept ${kept} on re-check${gc ? ` · Y ${gc}` : ''}${dockerNote(docker)}`);
     return failure ? 'failed' : 'ran';
   }
 

@@ -26,22 +26,16 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { it } from 'node:test';
 
-import { run as git } from '../../src/mc/git.js';
 import { backupClonePath, formatSize, runBackup } from '../../src/mc/backup.js';
 import { backupStatusPath, clockTime, dayTime, readBackupStatus } from '../../src/mc/backup-status.js';
 import { run as backupCommand, statusLines } from '../../src/mc/commands/backup.js';
 import { buildOpening } from '../../src/mc/desk-opening.js';
 import { renderOpening } from '../../src/mc/commands/martin.js';
 import { fakeGitModel } from '../_fake-git-default.mjs';
+import { codeRepository, gitOk as g, stateTransport } from './_helpers/backup-git.js';
 
 const model = fakeGitModel();
 const HOUR = 60 * 60 * 1000;
-
-const g = (cwd, ...args) => {
-  const result = git(cwd, args);
-  if (result.status !== 0) throw new Error(`git ${args.join(' ')}: ${result.stderr}`);
-  return String(result.stdout).trim();
-};
 
 // Credentials are built here, never written whole in the source.
 const PRIVATE_KEY = `${'-----BEGIN '}RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA${'q'.repeat(40)}\n${'-----END '}RSA PRIVATE KEY-----\n`;
@@ -111,45 +105,7 @@ function world(t) {
   truncateSync(huge, 60 * 1024 * 1024);
   const origin = join(root, 'mc-state.git');
   g(root, 'init', '-q', '--bare', origin);
-  return { root, home, env, origin, clone: backupClonePath(env), transport: seam(origin) };
-}
-
-/** fetch, push and ls-remote against the model's bare origin. `refuse` makes the next push fail with that reason. */
-function seam(origin) {
-  const remote = () => model.repoByPath(origin);
-  const at = (cwd) => { const { repo, worktree } = model.repoAt(cwd); return { repo, state: worktree ? repo.worktrees.get(worktree) : null }; };
-  const transport = {
-    refuse: null,
-    onFetch: null,
-    pushed: [],
-    fetch({ cwd }) {
-      transport.onFetch?.();
-      const { repo } = at(cwd);
-      const sha = remote().refs.get('refs/heads/main');
-      if (!sha) { repo.refs.delete('refs/remotes/origin/main'); return { ok: true }; }
-      model.copyObjects(remote(), repo, [sha]);
-      repo.refs.set('refs/remotes/origin/main', sha);
-      return { ok: true };
-    },
-    push({ cwd, refspecs }) {
-      if (transport.refuse) { const reason = transport.refuse; transport.refuse = null; return { ok: false, reason }; }
-      const { repo, state } = at(cwd);
-      for (const spec of refspecs) {
-        const [source, target] = spec.replace(/^\+/u, '').split(':');
-        transport.pushed.push(target);
-        if (!source) { remote().refs.delete(target); continue; }
-        const sha = model.resolveRev(repo, state, source);
-        model.copyObjects(repo, remote(), [sha]);
-        remote().refs.set(target, sha);
-      }
-      return { ok: true };
-    },
-    lsRemote({ pattern }) {
-      const prefix = pattern.replace(/\*$/u, '');
-      return { ok: true, refs: new Map([...remote().refs].filter(([ref]) => ref.startsWith(prefix))) };
-    },
-  };
-  return transport;
+  return { root, home, env, origin, clone: backupClonePath(env), transport: stateTransport(origin) };
 }
 
 function backup(w, options = {}) {
@@ -251,30 +207,6 @@ it('rebuilds the stopped commits from the working copy once the credential is go
 });
 
 /** A bare code repository under ~/mc/repos with `main` on its origin and the branches given. */
-function codeRepository(w, branches) {
-  const bare = join(w.env.MC_WORK_ROOT, 'repos', 'memoro.git');
-  g(w.root, 'init', '-q', '--bare', bare);
-  const work = join(w.root, 'memoro-work');
-  g(w.root, 'init', '-q', '-b', 'main', work);
-  g(work, 'remote', 'add', 'origin', bare);
-  write(join(work, 'a.txt'), 'one\n');
-  g(work, 'add', '-A');
-  g(work, 'commit', '-q', '-m', 'first');
-  g(work, 'push', '-q', 'origin', 'main');
-  g(bare, 'update-ref', 'refs/remotes/origin/main', g(work, 'rev-parse', 'HEAD'));
-  const shas = {};
-  for (const [branch, file, body] of branches) {
-    g(work, 'checkout', '-q', '-b', branch);
-    write(join(work, file), body);
-    g(work, 'add', '-A');
-    g(work, 'commit', '-q', '-m', `work on ${branch}`);
-    g(work, 'push', '-q', 'origin', branch);
-    shas[branch] = g(work, 'rev-parse', 'HEAD');
-    g(work, 'checkout', '-q', 'main');
-  }
-  return { bare, shas };
-}
-
 it('sends a branch on no remote to refs/unpublished/, drops it once its origin has it, and leaves out one holding a key', (t) => {
   const w = world(t);
   const code = codeRepository(w, [['feature', 'b.txt', 'two\n'], ['leaky', 'env.txt', `ANTHROPIC=${ANTHROPIC_KEY}\n`]]);
