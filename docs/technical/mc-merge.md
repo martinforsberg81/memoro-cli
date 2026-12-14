@@ -36,6 +36,16 @@ touches:
 mc merge* and exits 2, and it is in neither `mc repo`'s usage nor `mc --help`
 ([`src/mc/commands/repo.js:53`](../../src/mc/commands/repo.js)).
 
+## Merged head branches
+
+GitHub's [Automatically delete head branches](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-the-automatic-deletion-of-branches)
+setting (`delete_branch_on_merge`) is on for memoro-cli and memoro.
+GitHub handles remote head deletion on every merge route, subject to its
+branch protection and open pull request rules. The merger does not pass
+`--delete-branch`. Local branches and worktrees are separate:
+[daily tidy](mc-tidy.md#y--landed-and-ended-local-branches) applies its own
+holds and release checks.
+
 ## Why the second form exists
 
 A docs-only pull request needs the tests that read documents, not every code

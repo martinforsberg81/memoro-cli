@@ -7,8 +7,9 @@ on one machine, in the work root (`~/mc`) and the mc home (`~/.memoro/mc`)
 the private Git repository `martinforsberg81/mc-state`, and `mc backup restore`
 writes them into mc on another machine, a Mac or a Linux machine, when the
 first is unavailable. The repository is a backup, not a mirror: the state is
-used on one machine at a time. It holds data, not code, and is no repository
-mc builds or merges.
+used on one machine at a time. Its main branch holds records. Separate refs
+hold copies of unpublished or archived code branches; mc never builds or
+merges in mc-state.
 
 ```
 mc backup                                          one run: copy, commit, scan, push
@@ -155,8 +156,9 @@ until its lines change.
 
 A match that is neither a credential nor production data — an example in a
 document, a test fixture — is allowed in `src/mc/backup-allow.js`
-(`BACKUP_ALLOW`) by path as the repository has it (`mc/programs/…`; for an unpublished branch the path in its repository
-with `repo` set), pattern name and reason. `*` in a path matches any run of
+(`BACKUP_ALLOW`) by path as the repository has it (`mc/programs/…`; for a
+code branch the path in its repository with `repo` set), pattern name and reason.
+`*` in a path matches any run of
 characters. The list lands through review like other code; the run does not
 check that a reason is given.
 
@@ -170,6 +172,28 @@ mc-state lacks. A ref whose branch has reached origin or is gone is deleted
 from mc-state. These pushes skip the code repository's hooks (`--no-verify`):
 a pre-push hook guards pushes to that repository's own origin, not to mc-state. A branch whose new commits match a pattern is not pushed and
 gives the left-out warning; `mc backup status` lists it.
+
+## Archived branches
+
+The [daily tidy](mc-tidy.md#y--landed-and-ended-local-branches) keeps an
+eligible ended branch in mc-state before deleting it locally. It uses
+`refs/archived/<repo>/<branch>`, or adds `@<sha7>` when that name already
+holds a different tip. Archive refs are create-only: a matching tip is reused,
+not overwritten; a name that cannot safely be created keeps the local branch.
+Tidy uses the same scan for new commits beyond the code repository's origin
+tracking refs and verifies the exact saved tip before deletion.
+
+Of the branch refs in mc-state, `mc backup` prunes only its own
+`refs/unpublished/` refs.
+`mc backup restore` does not fetch `refs/archived/`. To recover one branch,
+use the exact ref from the tidy list and fetch it in the code repository
+(use an unused local branch name if the old name is taken):
+
+```sh
+git fetch <mc-state-url> refs/archived/<repo>/<branch>:refs/heads/<local-branch>
+```
+
+Include the `@<sha7>` suffix on the source ref if tidy recorded one.
 
 ## The schedule
 
@@ -267,9 +291,10 @@ after it, so a second move still finds the first machine's paths.
 
 ## What it does not do
 
-The backup does not mirror the state to a second machine, back up binary
-evidence, the code repositories (GitHub holds them), production data,
-worktrees or dependencies, restore runtime state, or fail over by itself.
+The backup does not mirror the state to a second machine or mirror whole
+code repositories (GitHub holds them). It does not back up binary evidence,
+production data, worktrees or dependencies, restore runtime state, or fail
+over by itself.
 Nothing protects mc-state against a force-push (GitHub Free cannot on a private
 repository); the clone on the machine and each restored copy keep Git's own
 history.
