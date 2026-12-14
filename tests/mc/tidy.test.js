@@ -11,7 +11,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
-  chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync,
+  chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync,
   truncateSync, unlinkSync, utimesSync, writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -32,6 +32,7 @@ import { createExport } from '../../src/mc/scratch.js';
 import { blobId as gitBlobId, gitModel } from './_helpers/git-model.js';
 import { codeRepository, gitOk as g, stateTransport } from './_helpers/backup-git.js';
 import { fakeGitModel } from '../_fake-git-default.mjs';
+import { releaseWorktree } from '../../src/mc/work-area.js';
 import {
   LIST_KEEP, PROGRAMME_TRANSCRIPT_KEEP_MS, applyTidy, areaOf, gatherTidyFacts, openFilesAmong, orphanSlug, outsideRoots, runTidy,
   staleGateCacheEntry, tidyPlan, tidyRoots,
@@ -1269,7 +1270,7 @@ describe('the list file and the apply', () => {
       assert.equal(listPath, join(m.work, 'runner', 'tidy', '20261012T120000Z.json'));
       const written = JSON.parse(readFileSync(listPath, 'utf8'));
       assert.deepEqual(written, list);
-      assert.equal(written.rules_version, 16, 'rules version 16 adds branch targets to the list');
+      assert.equal(written.rules_version, 17, 'rules version 17 adds desk targets to the list');
       assert.equal(written.person, false, 'the list says whose run it was');
       assert.equal(written.pressure, false);
       for (const item of written.targets) assert.deepEqual(Object.keys(item).sort(), ['bytes', 'kind', 'path', 'rule', 'why']);
@@ -3425,5 +3426,228 @@ describe('Y — landed and ended local branches', () => {
     g(m.bare, 'update-ref', m.ref('retired'), newTip);
     assert.ok(m.apply().outcome.applied.some(({ path, ok }) => path === m.path('retired') && ok));
     assert.deepEqual(m.transport.pushed, [base, suffix]);
+  });
+});
+
+describe('D — finished desk and runner checkouts', () => {
+  it('releases only the eligible checkouts, archives unlanded tips first, and preserves design and job records', async (t) => {
+    const started = Date.now();
+    const root = mkdtempSync(join(tmpdir(), 'mc-tidy-desk-'));
+    const home = join(root, 'home');
+    const env = {
+      HOME: home, MC_HOME: join(home, '.memoro', 'mc'), MC_WORK_ROOT: join(home, 'mc'),
+      CODEX_HOME: join(home, '.codex'), CLAUDE_CONFIG_DIR: join(home, '.claude'),
+    };
+    const roots = tidyRoots(env);
+    const model = fakeGitModel();
+    const restore = useGitRunner((cwd, args, opts) => args[0] === 'reflog' && args[1] === 'exists'
+      ? { status: 1, stdout: '' } : model.runner(cwd, args, opts));
+    t.after(() => { restore(); rmSync(root, { recursive: true, force: true }); });
+    const state = join(root, 'mc-state.git');
+    g(root, 'init', '-q', '--bare', state);
+    const transport = stateTransport(state, model);
+    const remote = model.repoByPath(state);
+    const { bare, shas } = codeRepository({ root, env }, [
+      ['older', 'squashed.txt', 'squash merged\n'],
+      ['recent-landing', 'recent.txt', 'recently squash merged\n'],
+      ['closed', 'closed.txt', 'closed before landing\n'],
+    ], { withOrigin: true });
+    const local = model.repoByPath(bare);
+    const main = g(bare, 'rev-parse', 'main');
+    const archive = 'refs/archived/memoro/closed';
+    const old = (path, days) => {
+      if (lstatSync(path).isDirectory()) for (const name of readdirSync(path)) old(join(path, name), days);
+      utimesSync(path, (NOW - days * DAY) / 1000, (NOW - days * DAY) / 1000);
+    };
+    const write = (path, body) => { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, body); };
+    const add = (path, branch) => {
+      if (!local.refs.has(`refs/heads/${branch}`)) g(bare, 'update-ref', `refs/heads/${branch}`, main);
+      g(bare, 'worktree', 'add', '-q', path, branch);
+      return path;
+    };
+    const desk = (name) => add(join(roots.desk_work, name, 'memoro'), name);
+    const older = desk('older');
+    const younger = desk('younger');
+    const recentLanding = desk('recent-landing');
+    const dirty = desk('dirty');
+    write(join(dirty, 'a.txt'), 'local changes');
+    const masked = new Map([
+      [desk('assume-unchanged'), 'h a.txt\0'],
+      [desk('skip-worktree'), 'S a.txt\0'],
+      [desk('unreadable-index'), null],
+    ]);
+    for (const path of masked.keys()) write(join(path, 'a.txt'), 'masked local edit\n');
+    const ignored = desk('ignored');
+    write(join(ignored, 'local.db'), 'ignored but irreplaceable');
+    const checkedOut = desk('closed');
+    const empty = desk('empty');
+    const review = desk('open-pr');
+    const busy = desk('busy');
+    const moved = desk('changed-after-list');
+    const indexChanged = desk('index-changed-after-list');
+    const partial = desk('branch-refused');
+    const curation = add(join(roots.desk_curation, 'turn', 'memoro'), 'curation');
+    g(checkedOut, 'checkout', '-q', 'closed');
+    write(join(checkedOut, 'later.txt'), 'an unpushed tip');
+    g(checkedOut, 'add', '-A');
+    g(checkedOut, 'commit', '-qm', 'Unpushed work');
+    const closedTip = g(checkedOut, 'rev-parse', 'HEAD');
+    assert.notEqual(closedTip, shas.closed);
+    local.commits.get(closedTip).at = (NOW - 15 * DAY) / 1000;
+    const detached = join(roots.desk_work, 'detached', 'memoro');
+    g(bare, 'worktree', 'add', '-q', '--detach', detached, shas.closed);
+    write(join(detached, 'detached.txt'), 'only in this checkout');
+    g(detached, 'add', '-A');
+    g(detached, 'commit', '-qm', 'Detached work');
+
+    const binary = Buffer.from([0, 10, 255]);
+    const design = (name, days) => {
+      const path = join(roots.desk_design, name);
+      write(join(path, 'notes.txt'), 'design text\n');
+      write(join(path, 'sample.bin'), binary);
+      write(join(path, 'designs', 'sample.png'), binary);
+      write(join(path, 'node_modules', 'pkg.js'), 'dependency');
+      write(join(path, 'large.txt'), Buffer.alloc(8192, 65)); // Not in the binary class; only size qualifies it.
+      truncateSync(join(path, 'large.txt'), 60_000_000);
+      old(path, days);
+      return path;
+    };
+    const recentDesign = design('young', 29);
+    const oldDesign = design('old', 31);
+    const externalBinary = join(root, 'outside-design.bin');
+    const hardLinkedDesign = join(oldDesign, 'hard.bin');
+    write(externalBinary, binary);
+    chmodSync(externalBinary, 0o400);
+    linkSync(externalBinary, hardLinkedDesign);
+    old(oldDesign, 31);
+
+    const job = (name, state, days) => {
+      const dir = join(roots.desk_jobs, name);
+      const checkout = add(join(dir, 'work', 'memoro'), name);
+      const raw = state && `{ "state": "${state}" }\n`;
+      const timeline = '{"event":"fixture"}\n';
+      if (state) write(join(dir, 'state.json'), raw);
+      write(join(dir, 'timeline.jsonl'), timeline);
+      write(join(dir, 'tmp', 'temp'), binary);
+      write(join(dir, 'elsewhere.bin'), binary);
+      old(dir, days);
+      return { dir, checkout, raw, timeline, tmp: join(dir, 'tmp') };
+    };
+    const done = job('old-done', 'done', 8);
+    const failed = job('old-failed', 'failed', 8);
+    const recent = job('recent-done', 'done', 6);
+    const running = job('running', 'running', 8);
+    const unknown = job('unknown', null, 8);
+    for (const path of [
+      older, recentLanding, dirty, ...masked.keys(), ignored, checkedOut, empty, review, busy, moved, indexChanged, partial, curation, detached,
+    ]) old(path, 4);
+    old(younger, 2);
+
+    const pulls = [
+      { number: 7, state: 'MERGED', headRefName: 'older', headRefOid: shas.older, baseRefName: 'main',
+        mergedAt: new Date(NOW - 4 * DAY).toISOString() },
+      { number: 8, state: 'OPEN', headRefName: 'open-pr' },
+      { number: 9, state: 'CLOSED', headRefName: 'closed', headRefOid: shas.closed },
+      { number: 10, state: 'MERGED', headRefName: 'recent-landing', headRefOid: shas['recent-landing'], baseRefName: 'main',
+        mergedAt: new Date(NOW - 2 * DAY).toISOString() },
+    ];
+    const releases = [];
+    const options = {
+      env, now: NOW, repos: [], branchPulls: () => pulls, branchTransport: transport,
+      cwds: () => [{ cwd: home }, { cwd: join(busy, 'child') }],
+      git: (cwd, args) => {
+        if (args.includes('status')) {
+          if (masked.has(cwd)) return ''; // Git's porcelain can miss edits under these index flags.
+          if (cwd === ignored) return '!! local.db\n';
+        }
+        if (args.includes('ls-files') && masked.has(cwd)) return masked.get(cwd);
+        const result = model.runner(cwd, args, {});
+        return result.status === 0 ? result.stdout : null;
+      },
+      filesOpen: () => [], prune: () => {}, goalWorktreeLock: (fn) => fn(),
+      release(wt, { expectedTip, branchHold }) {
+        const { path, branch } = wt;
+        assert.equal(local.refs.get(`refs/heads/${branch}`), expectedTip);
+        if (branch === 'closed') assert.equal(remote.refs.get(archive), closedTip, 'archive must verify before release');
+        const result = releaseWorktree(wt, {
+          expectedTip, branchHold: branch === 'branch-refused' ? () => 'fixture branch refusal' : branchHold,
+        });
+        releases.push([path, result.checkout, result.branch]);
+        return result;
+      },
+    };
+    t.diagnostic(`D fixture setup: ${Date.now() - started} ms`);
+
+    const dry = runTidy(options);
+    const designTargets = ['large.txt', 'node_modules', 'sample.bin'].map((name) => join(oldDesign, name));
+    const releasable = [older, checkedOut, empty, curation, done.checkout, failed.checkout];
+    const expected = [...releasable, moved, indexChanged, partial, ...designTargets, done.tmp, failed.tmp].sort();
+    const d = ruled(dry.list, 'D');
+    assert.deepEqual(paths(d).sort(), expected);
+    assert.deepEqual([...new Set(d.map(({ kind }) => kind))], ['desk']);
+    assert.equal(d.find(({ path }) => path === older).why, 'landed: merged as #7');
+    assert.match(d.find(({ path }) => path === checkedOut).why, /keep in mc-state/u);
+    assert.equal(remote.refs.has(archive), false, 'a dry run does not write an archive');
+    for (const path of masked.keys()) assert.match(keptOf(dry.list, path)?.why || '', /index/u, path);
+    for (const [path, why] of [
+      [younger, /changed within 3 days/u], [recentLanding, /landed within 3 days/u], [dirty, /tracked or untracked/u], [ignored, /ignored files/u],
+      [review, /open pull request/u], [busy, /process stands/u], [detached, /detached/u],
+      [recentDesign, /within 30 days/u], [recent.dir, /within 7 days/u],
+      [running.dir, /not finished/u], [unknown.dir, /unreadable state.json/u],
+      [hardLinkedDesign, /hard link/u],
+    ]) assert.match(keptOf(dry.list, path)?.why || '', why, path);
+
+    const pressure = applyTidy({ ...options, listPath: dry.listPath, daily: true, pressure: true });
+    assert.equal(pressure.applied.some(({ ok }) => ok), false);
+    assert.equal(releases.length, 0);
+    write(join(moved, 'a.txt'), 'another checkout version');
+    old(moved, 4); // Backdated and clean again below: metadata alone still invalidates the list.
+    write(join(moved, 'a.txt'), 'one\n');
+    old(moved, 4);
+    masked.set(indexChanged, 'h a.txt\0'); // Only the Git index changed, outside the checkout.
+    const applied = applyTidy({ ...options, listPath: dry.listPath, daily: true });
+    const outcome = new Map(applied.applied.map((item) => [item.path, item]));
+    assert.deepEqual(paths(applied.applied.filter(({ ok }) => ok)).sort(), expected.filter((path) => path !== moved && path !== indexChanged));
+    assert.deepEqual(releases.sort(), [...releasable.map((path) => [path, true, true]), [partial, true, false]].sort());
+    assert.match(outcome.get(moved)?.why, /changed since the list/u);
+    assert.match(outcome.get(indexChanged)?.why, /re-check: index entries/u);
+    assert.equal(outcome.get(partial)?.why, 'checkout removed, branch kept: fixture branch refusal');
+    assert.equal(outcome.get(partial)?.checkout_removed, true);
+    assert.equal(outcome.get(partial)?.branch_removed, false);
+    assert.equal(local.refs.get('refs/heads/branch-refused'), main);
+    assert.equal(remote.refs.get(archive), closedTip);
+    for (const path of [...releasable, partial, ...designTargets, done.tmp, failed.tmp]) assert.equal(existsSync(path), false, path);
+    for (const [name, path] of Object.entries({ older, closed: checkedOut, empty, curation, 'old-done': done.checkout, 'old-failed': failed.checkout })) {
+      assert.equal(local.refs.has(`refs/heads/${name}`), false, path);
+    }
+    for (const path of [younger, recentLanding, dirty, ignored, review, busy, moved, detached, recent.checkout, running.checkout, unknown.checkout]) {
+      assert.equal(existsSync(path), true, path);
+    }
+    for (const path of masked.keys()) {
+      assert.equal(readFileSync(join(path, 'a.txt'), 'utf8'), path === indexChanged ? 'one\n' : 'masked local edit\n');
+      assert.equal(local.refs.get(`refs/heads/${path.split('/').at(-2)}`), main);
+    }
+    for (const path of [recentDesign, oldDesign]) {
+      assert.equal(readFileSync(join(path, 'notes.txt'), 'utf8'), 'design text\n');
+      assert.deepEqual(readFileSync(join(path, 'designs', 'sample.png')), binary);
+    }
+    assert.deepEqual(readFileSync(join(recentDesign, 'sample.bin')), binary);
+    assert.deepEqual(readFileSync(hardLinkedDesign), binary);
+    assert.deepEqual(readFileSync(externalBinary), binary);
+    assert.equal(lstatSync(externalBinary).mode & 0o777, 0o400);
+    for (const j of [done, failed, recent, running, unknown]) {
+      assert.equal(readFileSync(join(j.dir, 'timeline.jsonl'), 'utf8'), j.timeline);
+      assert.deepEqual(readFileSync(join(j.dir, 'elsewhere.bin')), binary);
+      if (j.raw) assert.equal(readFileSync(join(j.dir, 'state.json'), 'utf8'), j.raw);
+      else assert.equal(existsSync(join(j.dir, 'state.json')), false);
+    }
+    for (const j of [recent, running, unknown]) assert.deepEqual(readFileSync(join(j.tmp, 'temp')), binary);
+
+    let printed = '';
+    await tidyCommand({ apply: true }, {
+      stdout: { write: (text) => { printed += text; } }, docker: () => null,
+      tidy: () => ({ list: applied.list, listPath: dry.listPath, outcome: applied }),
+    });
+    assert.match(printed, /checkout removed, branch kept: fixture branch refusal/u);
   });
 });

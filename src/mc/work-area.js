@@ -488,12 +488,27 @@ export function releaseVerdict(worktree, { inUse = null, pullAtTip = () => null 
 
 /**
  * Hand one inspected worktree back to its repository and delete its branch:
- * `git worktree remove` without `--force`, so git itself refuses a worktree
- * that changed since it was inspected. False when the remove failed.
+ * `git worktree remove` without `--force` is a backstop, not a proof of
+ * cleanliness: Git's index flags can hide edits. Legacy callers get a boolean.
+ * With a pinned tip, report both removals and never delete a moved head.
  */
-export function releaseWorktree(worktree) {
+export function releaseWorktree(worktree, { expectedTip, branchHold = () => null } = {}) {
   const common = worktree.git_common_dir;
   const removed = run(['--git-dir', common, 'worktree', 'remove', '--', worktree.path]);
+  if (expectedTip) {
+    if (!removed) return { checkout: false, branch: false, why: 'git worktree remove refused' };
+    try {
+      const held = branchHold();
+      if (held) return { checkout: true, branch: false, why: held };
+      const ref = `refs/heads/${worktree.branch}`;
+      const symbolic = runGit(common, ['symbolic-ref', '-q', ref], { stdio: 'ignore' });
+      if (symbolic.error || symbolic.status !== 1 ||
+          !run(['--git-dir', common, 'update-ref', '--no-deref', '-d', ref, expectedTip])) {
+        return { checkout: true, branch: false, why: 'branch changed or Git refused deletion' };
+      }
+      return { checkout: true, branch: true };
+    } catch (error) { return { checkout: true, branch: false, why: error.message }; }
+  }
   // -D, not -d: a squash-merged branch is never ancestor-merged, so git's
   // own safety check would refuse the exact branches this exists to
   // clean. The content check above is the safety.

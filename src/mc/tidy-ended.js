@@ -23,7 +23,7 @@ const missingAsEmpty = (read, empty) => {
   try { return read(); } catch (error) { if (ABSENT(error)) return empty; throw error; }
 };
 
-function identity(stat) {
+export function identity(stat) {
   return [stat.dev, stat.ino, stat.mode, stat.size, stat.mtimeMs, stat.ctimeMs];
 }
 
@@ -34,7 +34,7 @@ function regular(path) {
 }
 
 /** Never walk through a link below the work root, including on the way to a unit or pair. */
-function checkedPath(root, path) {
+export function checkedPath(root, path) {
   if (resolve(path) !== path || (path !== root && !under(root, path))) throw new Error('outside the work root');
   const parts = path === root ? [] : relative(root, path).split(sep);
   let current = root;
@@ -82,7 +82,7 @@ export function endedFileClass(root, path, stat) {
 }
 
 /** A named whole tree cannot swallow a protected descendant, or a nested checkout whose Git was not checked. */
-function treeIdentity(root, path) {
+export function treeIdentity(root, path) {
   const hash = createHash('sha256');
   let bytes = 0;
   const visit = (child, startDevice) => {

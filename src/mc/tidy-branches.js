@@ -15,6 +15,7 @@ import { GOAL_WORKTREE_LOCK, realLock } from './runner-lock.js';
 const HEADS = 'refs/heads/';
 const MAIN = 'refs/remotes/origin/main';
 const AGE = 14 * 24 * 60 * 60 * 1000;
+const DESK_LANDING_AGE = 3 * 24 * 60 * 60 * 1000;
 const OID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
 const REPO = /^[a-zA-Z0-9][a-zA-Z0-9._-]*\.git$/u;
 const keep = (why) => ({ why });
@@ -83,8 +84,9 @@ function heads(dir, merged) {
   });
 }
 
-function checkedOut(dir) {
-  const held = new Set();
+function worktreeInventory(dir) {
+  const entries = [];
+  const operations = new Set();
   const stanzas = output(dir, ['worktree', 'list', '--porcelain', '-z']).split('\0\0').filter(Boolean);
   if (!stanzas.length) throw new Error('missing worktree inventory');
   for (const stanza of stanzas) {
@@ -92,7 +94,10 @@ function checkedOut(dir) {
     const branches = fields.filter((field) => field.startsWith('branch '));
     if (!path.startsWith('worktree ') || branches.length > 1 || (branches.length && !headRef(branches[0].slice(7))) ||
         (!branches.length && !fields.includes('bare') && !fields.includes('detached'))) throw new Error('ambiguous worktree inventory');
-    if (branches.length) held.add(branches[0].slice(7));
+    if (!fields.includes('bare')) entries.push({
+      checkout: path.slice(9), ref: branches[0]?.slice(7), head: fields.find((field) => field.startsWith('HEAD '))?.slice(5),
+      unavailable: fields.some((field) => /^(?:locked|prunable)(?: |$)/u.test(field)),
+    });
   }
   // A rebase or bisect can hold a branch while porcelain shows detached HEAD.
   const admin = join(dir, 'worktrees');
@@ -102,12 +107,12 @@ function checkedOut(dir) {
       const ref = optionalText(join(path, mode, 'head-name'))?.trimEnd();
       if (ref === undefined || ref === 'detached HEAD') continue;
       if (!headRef(ref)) throw new Error('ambiguous worktree rebase branch');
-      held.add(ref);
+      operations.add(ref);
     }
     const bisect = optionalText(join(path, 'BISECT_START'))?.trimEnd();
     if (bisect && !OID.test(bisect)) {
       if (!validBranch(bisect)) throw new Error('ambiguous worktree bisect branch');
-      held.add(HEADS + bisect);
+      operations.add(HEADS + bisect);
     }
     const updates = optionalText(join(path, 'rebase-merge', 'update-refs'));
     if (updates) {
@@ -115,11 +120,11 @@ function checkedOut(dir) {
       if (records.length % 3) throw new Error('ambiguous pending rebase ref updates');
       for (let i = 0; i < records.length; i += 3) {
         if (!headRef(records[i]) || !OID.test(records[i + 1]) || !OID.test(records[i + 2])) throw new Error('ambiguous pending rebase ref update');
-        held.add(records[i]);
+      operations.add(records[i]);
       }
     }
   }
-  return held;
+  return { entries, operations };
 }
 
 function localHead(dir) {
@@ -149,7 +154,7 @@ const query = (openOnly) => `query($owner: String!, $name: String!, $endCursor: 
   repository(owner: $owner, name: $name) {
     pullRequests(first: 100, after: $endCursor, orderBy: {field: CREATED_AT, direction: ASC}${openOnly ? ', states: [OPEN]' : ''}) {
       totalCount
-      nodes { number state headRefName headRefOid baseRefName }
+      nodes { number state headRefName headRefOid baseRefName mergedAt }
       pageInfo { hasNextPage endCursor }
     }
   }
@@ -191,7 +196,9 @@ function pullIndex(rows) {
     const ref = HEADS + pr.headRefName;
     byNumber.set(pr.number, ref);
     if (pr.state === 'OPEN') open.add(ref);
-    if (pr.state === 'MERGED' && pr.baseRefName === 'main' && (merged.get(pr.headRefOid) || 0) < pr.number) merged.set(pr.headRefOid, pr.number);
+    if (pr.state === 'MERGED' && pr.baseRefName === 'main' && (merged.get(pr.headRefOid)?.number || 0) < pr.number) {
+      merged.set(pr.headRefOid, { number: pr.number, at: Date.parse(pr.mergedAt) });
+    }
   }
   return { open, merged, byNumber };
 }
@@ -239,9 +246,9 @@ function goalRefs(goals, name, pulls) {
   return refs;
 }
 
-function localHolds(dir, name, env, goals, pulls) {
+function localHolds(dir, name, env, goals, pulls, inventory = worktreeInventory(dir)) {
   const release = name === 'memoro' ? readRelease(workRoot(env)) : null;
-  return { worktrees: checkedOut(dir), head: localHead(dir), goals: goalRefs(goals, name, pulls),
+  return { ...inventory, head: localHead(dir), goals: goalRefs(goals, name, pulls),
     release: release && !release.closed ? HEADS + release.branch : null };
 }
 
@@ -273,8 +280,8 @@ function lastChange(dir, { ref, tip, committed }) {
   return at;
 }
 
-function holdReason(ref, local) {
-  if (local.worktrees.has(ref)) return 'worktree';
+function holdReason(ref, local, checkout) {
+  if (local.operations.has(ref) || local.entries.some((item) => item.ref === ref && item.checkout !== checkout)) return 'worktree';
   if (local.head === ref) return 'repository HEAD';
   if (local.goals.has(ref)) return 'live goal';
   if (local.release === ref) return 'open release';
@@ -284,14 +291,18 @@ function holdReason(ref, local) {
 /** A branch's deletion verdict, before looking up or writing its archive. */
 function branchVerdict(branch, { dir, local, pulls, mainAncestors, defaultRef, symrefs, now }) {
   const { ref, tip } = branch;
-  const held = holdReason(ref, local);
+  const held = holdReason(ref, local, branch.checkout);
   if (held) return keep(held);
   if (ref === defaultRef || ref === `${HEADS}main`) return keep('default branch');
   if (pulls.open.has(ref)) return keep('open pull request');
   if (branch.symref || symrefs.has(ref)) return keep('symbolic ref');
-  if (mainAncestors.get(ref) === tip) return landed('landed: ancestor of main');
   const pr = pulls.merged.get(tip);
-  if (pr) return landed(`landed: merged as #${pr}`);
+  if (branch.checkout && pr) {
+    if (!Number.isFinite(pr.at)) return keep('cannot establish pull request landing date');
+    if (pr.at >= now - DESK_LANDING_AGE) return keep('landed within 3 days');
+  }
+  if (mainAncestors.get(ref) === tip) return landed('landed: ancestor of main');
+  if (pr) return landed(`landed: merged as #${pr.number}`);
   const activity = lastChange(dir, branch);
   return activity > now - AGE ? keep('changed within 14 days') : { activity };
 }
@@ -310,43 +321,59 @@ function archiveRef(name, branch, archived) {
   return ref;
 }
 
-export function gatherBranches({ env, now, branchPulls = githubPulls, branchTransport = gitTransport() }) {
+export function gatherBranches({ env, now, branchPulls = githubPulls, branchTransport = gitTransport(), deskScope = () => false }) {
   const targets = [];
   const kept = [];
   const repositories = new Map();
+  const desk = { targets: [], kept: [] };
   const base = reposHome(env);
   let entries;
   try { entries = directories(base); }
-  catch (error) { return { targets, kept: [{ path: base, rule: 'Y', why: readFailed(error) }], repositories }; }
+  catch (error) { return { targets, kept: [{ path: base, rule: 'Y', why: readFailed(error) }], repositories, desk }; }
   for (const entry of entries.filter((entry) => REPO.test(entry))) {
     const dir = join(base, entry);
     const name = basename(entry, '.git');
     const keepBranch = (path, why) => kept.push({ path, rule: 'Y', why });
+    const keepDesk = (path, why) => desk.kept.push({ path, rule: 'D', why });
     let branches = [];
+    let checkouts = [];
     try {
       repositoryRoot(base);
       const identity = repositoryRoot(dir);
       if (output(dir, ['rev-parse', '--is-bare-repository']).trim() !== 'true') throw new Error('not a bare repository');
+      const inventory = worktreeInventory(dir);
+      checkouts = inventory.entries.filter(({ checkout }) => deskScope(checkout));
       branches = heads(dir);
-      if (!branches.length) continue;
+      if (!branches.length && !checkouts.length) continue;
       const origin = originDefault(dir);
       const main = output(dir, ['rev-parse', '--verify', `${MAIN}^{commit}`]).trim();
       if (!OID.test(main) || (origin.main !== main && !ancestor(dir, main, origin.main))) throw new Error('origin/main is not confirmed by origin');
       const mainAncestors = new Map(heads(dir, main).map(({ ref, tip }) => [ref, tip]));
       const pulls = pullIndex(branchPulls(dir));
-      const local = localHolds(dir, name, env, liveGoals(env), pulls);
+      const local = localHolds(dir, name, env, liveGoals(env), pulls, inventory);
       repositories.set(dir, { name, identity, pulls, main });
       const symrefs = new Set(branches.map(({ symref }) => symref).filter(Boolean));
       const ended = [];
-      const target = (branch, more) => targets.push({ path: join(dir, branch.ref), kind: 'branch', rule: 'Y',
-        bytes: 0, ...branch, ...more, identity, repo: dir });
-      for (const branch of branches) {
+      const target = (branch, more) => (branch.checkout ? desk.targets : targets).push({
+        path: join(dir, branch.ref), kind: 'branch', rule: 'Y', bytes: 0, ...branch, ...more, identity, repo: dir,
+      });
+      const keepCandidate = (branch, why) => branch.checkout ? keepDesk(branch.checkout, why) : keepBranch(join(dir, branch.ref), why);
+      const byRef = new Map(branches.map((branch) => [branch.ref, branch]));
+      const deskBranches = checkouts.flatMap(({ checkout, ref, head, unavailable }) => {
+        const branch = byRef.get(ref);
+        if (!ref || unavailable || !branch || head !== branch.tip) {
+          keepDesk(checkout, !ref ? 'detached checkout' : 'locked, missing or ambiguous worktree registration');
+          return [];
+        }
+        return [{ ...branch, checkout }];
+      });
+      for (const branch of [...branches, ...deskBranches]) {
         try {
           const verdict = branchVerdict(branch, { dir, local, pulls, mainAncestors, defaultRef: origin.ref, symrefs, now });
           if (verdict.landed) target(branch, { why: verdict.why });
-          else if (verdict.why) keepBranch(join(dir, branch.ref), verdict.why);
+          else if (verdict.why) keepCandidate(branch, verdict.why);
           else ended.push({ ...branch, activity: verdict.activity });
-        } catch (error) { keepBranch(join(dir, branch.ref), readFailed(error)); }
+        } catch (error) { keepCandidate(branch, readFailed(error)); }
       }
       if (!ended.length) continue;
       try {
@@ -361,7 +388,7 @@ export function gatherBranches({ env, now, branchPulls = githubPulls, branchTran
         }
         const safe = ended.filter((branch) => {
           if (!hits.has(branch.ref)) return true;
-          keepBranch(join(dir, branch.ref), `matches ${hits.get(branch.ref)}`);
+          keepCandidate(branch, `matches ${hits.get(branch.ref)}`);
           return false;
         });
         if (!safe.length) continue;
@@ -372,16 +399,21 @@ export function gatherBranches({ env, now, branchPulls = githubPulls, branchTran
           try {
             const ref = archiveRef(name, branch, archived);
             target(branch, { archive: ref, why: `ended: keep in mc-state as ${ref} before deletion` });
-          } catch (error) { keepBranch(join(dir, branch.ref), readFailed(error)); }
+          } catch (error) { keepCandidate(branch, readFailed(error)); }
         }
       } catch (error) {
-        for (const branch of ended) if (!kept.some((item) => item.path === join(dir, branch.ref))) keepBranch(join(dir, branch.ref), readFailed(error));
+        for (const branch of ended) {
+          const alreadyKept = branch.checkout ? desk.kept.some((item) => item.path === branch.checkout) :
+            kept.some((item) => item.path === join(dir, branch.ref));
+          if (!alreadyKept) keepCandidate(branch, readFailed(error));
+        }
       }
     } catch (error) {
       for (const path of branches.length ? branches.map(({ ref }) => join(dir, ref)) : [dir]) keepBranch(path, readFailed(error));
+      for (const { checkout } of checkouts) keepDesk(checkout, readFailed(error));
     }
   }
-  return { targets, kept, repositories };
+  return { targets, kept, repositories, desk };
 }
 
 /**
@@ -413,6 +445,66 @@ export function archiveBranches(branches, repo, transport) {
     else outcome.set(path, { ok: false, why: `archive verification failed: ${unreadable || `${archive} does not hold the exact tip`}` });
   }
   return outcome;
+}
+
+function freshForge(dir, repo, branchPulls) {
+  const origin = originDefault(dir);
+  if (origin.main !== repo.main && !ancestor(dir, repo.main, origin.main)) throw new Error('origin/main changed before deletion');
+  const open = pullIndex(branchPulls(dir, { openOnly: true }));
+  return { origin, open, pulls: { ...repo.pulls, byNumber: new Map([...repo.pulls.byNumber, ...open.byNumber]) } };
+}
+
+/** D disregards only its own registration, and only while releasing that checkout. */
+export function applyDeskWorktrees(ready, repositories, release, {
+  env, branchPulls = githubPulls, branchTransport = gitTransport(),
+  goalWorktreeLock = (fn) => realLock(workRoot(env), fn, { strict: true, name: 'tidy-desk', file: GOAL_WORKTREE_LOCK }),
+}) {
+  const pending = new Map();
+  for (const item of ready) {
+    const dir = item.branch.repo;
+    if (!pending.has(dir)) pending.set(dir, []);
+    pending.get(dir).push(item);
+  }
+  const applied = new Map();
+  const refuse = (item, why) => applied.set(item.path, { path: item.path, ok: false, why });
+  for (const [dir, items] of pending) {
+    try {
+      const repo = repositories.get(dir);
+      if (repositoryRoot(dir) !== repo.identity) throw new Error('repository changed since the list');
+      const archives = archiveBranches(items.map(({ branch }) => branch).filter(({ archive }) => archive), repo, branchTransport);
+      const { origin, open, pulls } = freshForge(dir, repo, branchPulls);
+      goalWorktreeLock(() => {
+        const goals = liveGoals(env);
+        for (const item of items) {
+          const { branch } = item;
+          const stored = branch.archive ? archives.get(branch.path) : { ok: true, why: branch.why };
+          if (!stored.ok) { refuse(item, stored.why); continue; }
+          try {
+            const readLocal = () => {
+              if (repositoryRoot(dir) !== repo.identity) throw new Error('repository changed since the list');
+              return localHolds(dir, repo.name, env, goals, pulls);
+            };
+            const hold = (local, checkout) => holdReason(branch.ref, local, checkout)
+              || (branch.ref === origin.ref ? 'default branch' : null)
+              || (open.open.has(branch.ref) ? 'open pull request' : null);
+            const local = readLocal();
+            const registrations = local.entries.filter(({ checkout }) => checkout === item.path);
+            if (registrations.length !== 1 || registrations[0].ref !== branch.ref ||
+                registrations[0].head !== branch.tip || registrations[0].unavailable) {
+              throw new Error('worktree registration or tip changed');
+            }
+            const held = hold(local, item.path);
+            if (held) throw new Error(held);
+            if (branch.archive && lastChange(dir, branch) !== branch.activity) throw new Error('branch activity changed');
+            applied.set(item.path, release(item, stored.why, () => hold(readLocal())));
+          } catch (error) { refuse(item, `re-check: ${reason(error)}`); }
+        }
+      });
+    } catch (error) {
+      for (const item of items) if (!applied.has(item.path)) refuse(item, readFailed(error));
+    }
+  }
+  return applied;
 }
 
 /** Apply only the fresh Y targets that still match the written list. */
@@ -458,10 +550,7 @@ export function applyBranches(listed, fresh, {
       if (!ready.length) continue;
       // The archive transfers can take time. Read the mutable forge holds again
       // before taking the local lease and deleting anything.
-      const origin = originDefault(dir);
-      if (origin.main !== repo.main && !ancestor(dir, repo.main, origin.main)) throw new Error('origin/main changed before deletion');
-      const open = pullIndex(branchPulls(dir, { openOnly: true }));
-      const pulls = { ...repo.pulls, byNumber: new Map([...repo.pulls.byNumber, ...open.byNumber]) };
+      const { origin, open, pulls } = freshForge(dir, repo, branchPulls);
       let removed = 0;
       goalWorktreeLock(() => {
         if (repositoryRoot(dir) !== repo.identity) throw new Error('repository changed since the list');
