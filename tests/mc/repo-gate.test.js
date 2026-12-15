@@ -3747,6 +3747,30 @@ describe('derived artifacts are regenerated after the base is merged in', () => 
     } finally { fx.cleanup(); }
   });
 
+  it('takes derived from the candidate\'s own declaration when the repository has none (the merger\'s bare repository)', async () => {
+    const fx = fixture();
+    try {
+      // Nothing in the repository directory or the operator table declares
+      // `derived`; only the tree the base merge leaves in the candidate does.
+      const status = withStatus(fx, ' M docs/sql/snapshot.json\n');
+      const git = (args, opts = {}) => {
+        if (args[0] === 'merge') {
+          mkdirSync(join(opts.cwd, '.mc'), { recursive: true });
+          writeJson(join(opts.cwd, '.mc', 'test.json'), {
+            prepare: null, prepare_why: 'a test', derived: [{ command: 'true', paths: ['docs/sql/'] }],
+          });
+        }
+        return status(args, opts);
+      };
+      const result = await fx.run({ git });
+      assert.equal(result.stopped_at, null, JSON.stringify(result));
+      assert.deepEqual(result.derived?.commands, ['true'], 'the round record shows the derived step');
+      assert.deepEqual(result.derived.regenerated, ['docs/sql/snapshot.json']);
+      assert.equal(result.derived.commit, 'cand2222');
+      assert.deepEqual(result.declaration.derived.map((item) => item.command), ['true'], 'the recorded declaration is the candidate\'s');
+    } finally { fx.cleanup(); }
+  });
+
   it('a repository that declares none runs none', async () => {
     const fx = fixture();
     try {
