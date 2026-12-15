@@ -296,6 +296,18 @@ describe('mc programs state ready refuses an order with a Documentation part', (
     });
   }
 
+  it('refuses a heading under ## Parts the cut cannot read, names it, and writes nothing', async () => {
+    // Fault protected: "### 1. The new notice" set ready cuts no goal, and the order waits with nothing to say why.
+    const a = area(DRAFT);
+    try {
+      writeFileSync(join(a.home, 'prog', 'README.md'), '# prog\n\n## Parts\n\n### 1. The new notice\n\nCloses: a.\n\n```\n### not a heading\n```\n\n## Order\n\nIn turn.\n');
+      const before = snapshot(a.root);
+      const result = await call(['state', 'prog', 'ready'], desk(a));
+      assert.deepEqual([result.code, result.out, result.err], [1, '', 'mc: prog: "### 1. The new notice" under ## Parts is not "### Part <n> — <name>" — the cut makes no goal for it; write the heading in that form\n']);
+      assert.deepEqual(snapshot(a.root), before, 'the refusal writes nothing');
+    } finally { a.done(); }
+  });
+
   it('sets ready a part named Documentation search (a product feature) and an order with no such part', async () => {
     for (const names of [['A', 'B', 'C', 'Documentation search'], ['A', 'B']]) {
       const a = area(DRAFT);

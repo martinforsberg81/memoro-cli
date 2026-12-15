@@ -183,10 +183,14 @@ write of the file (`programme-file`, [mc-hooks.md](mc-hooks.md)).
 `mc programs state <programme> draft|ready` is available only to interactive Martin:
 exactly `MC_ROLE=martin` and `MC_HEADLESS` not `1`. Every other caller exits 2
 before effects. For ordinary desk orders it sets `draft` or `ready` without
-condition on the directory or any reading, and on the document but for one:
+condition on the directory or any reading, and on the document but for two:
 `ready` refuses an order with a part named Documentation (exit 1, record
 unchanged), since the cut adds the documentation goal itself (*No
-Documentation part* in [mc-run.md](mc-run.md#the-cut-of-a-ready-order)).
+Documentation part* in [mc-run.md](mc-run.md#the-cut-of-a-ready-order)), and
+an order with a `### ` heading under `## Parts` that is not `### Part <n> —
+<name>`, naming the heading, since the cut reads only that form and would make
+no goal for it (2026-12-15: an order written `### 1. …` stood ready a day with
+no goal).
 `ready` on a record that already reads `ready` keeps its `ready_at`, writes the
 dependencies again and releases the holds below, and adds the line `already
 ready since <ready_at> — …`: a goal dropped since stays dropped, and `draft`
@@ -205,7 +209,8 @@ For desk orders the reading is advice: Martin's interactive session calls it whe
 beside the programme as `PROGRAMME-REVIEW.md`, and no code reads the report: it gates
 nothing in mc, is bound to no version of the text and never goes stale.
 It records no verdict or currency. Before a desk order's reading it refuses,
-with `ready`'s line and exit 1, an order with a part named Documentation, and
+with `ready`'s lines and exit 1, an order with a part named Documentation or a
+part heading the cut cannot read, and
 launches nothing. [Repair-owned drafts](#repair-drafts) use
 the same command with a fixed snapshot and a receipt required for release.
 The desk keeps the order in draft while

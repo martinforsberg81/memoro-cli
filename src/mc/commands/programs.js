@@ -50,7 +50,7 @@ import { beginRepairReview, repairReviewCall } from '../repair-review.js';
 import { isDesk, releaseRepair, repairReleaseState } from '../repair-release.js';
 import { setDeskRepairState } from '../repair-reconcile.js';
 import { disposeRepair, REPAIR_DISPOSITIONS, stopRepair } from '../repair-stop.js';
-import { countedGoals, goalParts, isDocumentationPart, partName, partSections, partsOrder } from '../programme-turn.js';
+import { countedGoals, goalParts, isDocumentationPart, partName, partSections, partsOrder, unreadablePartHeadings } from '../programme-turn.js';
 import { cutFromOrder } from '../goal-parts.js';
 
 export function usage() {
@@ -615,9 +615,11 @@ function dispositionVerb({ positional: [name, action], flags }, { env, stdout, s
 
 // The cut adds the documentation goal itself (`cutParts`): a part named Documentation would be a second one.
 function refusesDocumentationParts(name, order, stderr) {
+  const unreadable = unreadablePartHeadings(order);
+  for (const line of unreadable) stderr.write(`mc: ${name}: "${line}" under ## Parts is not "### Part <n> — <name>" — the cut makes no goal for it; write the heading in that form\n`);
   const parts = partSections(order).filter(([, section]) => isDocumentationPart(partName(section)));
   for (const [number] of parts) stderr.write(`mc: ${name}: Part ${number} is named Documentation — the cut adds the documentation goal itself; name its pages under Order and remove the part\n`);
-  return parts.length > 0;
+  return parts.length > 0 || unreadable.length > 0;
 }
 
 async function reviewVerb({ positional: [name] }, deps) {
