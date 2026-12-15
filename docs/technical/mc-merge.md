@@ -261,6 +261,16 @@ the repository's went stale: measured 2026-11-10 at memoro 3af1dc93b0, the
 operator copy kept four commands, the shipped list had five and the
 repository needed six (goal mc/derived-list-one-layer).
 
+Every round therefore reads the declaration it acts on from the candidate,
+after the base merge and before preparation, derived regeneration or any
+test: `declarationFor(repo, { contentDir: <candidate> })`. The read before
+the lane is a guard only; on the merger the repository is bare, has no
+`.mc/test.json`, and answers with the shipped table alone. A round whose
+declaration lists derived commands records them under `derived` and a
+`derived` timing. Until 2026-12-15 pull request rounds kept the bare read,
+never regenerated memoro's asset inventory, and main went red after every
+landing that added an asset (Martin, desk, 2026-12-15).
+
 After measurement the checkout stays detached at the measured commit with
 its merged tree, for `git diff` and `git log` inspection. Nothing is restored;
 `worktree-restore` is no longer a stop. A failed or killed round's unfinished

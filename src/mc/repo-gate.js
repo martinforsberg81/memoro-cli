@@ -733,27 +733,6 @@ export async function runGate({
     }
     say(beside ? `using the full run's own measurement checkout ${headDir}` : `using the merger's measurement checkout ${headDir}`);
 
-    // The checked-out ref declares its own preparation, commands and suites.
-    if (fullRef) {
-      declared = declarationFor(repoPath, { root, env, contentDir: headDir });
-      if (!declared.ok) return finish('declaration', declared.reason);
-      report.declaration = { source: declared.source, ...declared.declaration };
-      const namedCeiling = declared.declaration.round_timeout_ms || suiteTimeoutMs(env);
-      if (namedCeiling !== roundTimeoutMs) {
-        cancelCeiling();
-        roundTimeoutMs = namedCeiling;
-        cancelCeiling = armCeiling(sayCeiling, roundTimeoutMs);
-      }
-      planForSuite = suitePlan(headDir);
-      if (!planForSuite.commandLine.ok && !planForSuite.selects) return finish('suite', planForSuite.commandLine.reason);
-    }
-    const { selectCommand, selects, commandLine } = planForSuite;
-    report.command = selects ? selectCommand : commandLine.command;
-    // Distinct from selection.full_suite, which reports a selector that
-    // could not narrow a change rather than the command we chose to run.
-    if (wholeSuite && selects) report.full_suite = { command: selectCommand, source: 'declared-plan' };
-    else if (!selects) report.full_suite = { command: commandLine.run, source: commandLine.source };
-
     if (!facts.pr) {
       say(pinSha
         ? `measuring ${baseRef} at ${report.base.commit.slice(0, 7)} — the whole suite, one tree`
@@ -789,6 +768,32 @@ export async function runGate({
         say(`merged #${item.number} (${item.head}) into the candidate`);
       }
     }
+
+    // The tree being measured declares its own preparation, derived outputs,
+    // commands and suites: read from the candidate, after the base merge and
+    // before anything runs. The read before the lane is a guard only. On the
+    // merger it reads a bare repository, which has no `.mc/test.json` and so
+    // answers with the shipped table alone — an empty `derived`. Until
+    // 2026-12-15 a pull request round kept that read, never regenerated what
+    // the repository declared (memoro's asset inventory), and main went red
+    // after every landing that added an asset.
+    declared = declarationFor(repoPath, { root, env, contentDir: headDir });
+    if (!declared.ok) return finish('declaration', declared.reason);
+    report.declaration = { source: declared.source, ...declared.declaration };
+    const namedCeiling = declared.declaration.round_timeout_ms || suiteTimeoutMs(env);
+    if (namedCeiling !== roundTimeoutMs) {
+      cancelCeiling();
+      roundTimeoutMs = namedCeiling;
+      cancelCeiling = armCeiling(sayCeiling, roundTimeoutMs);
+    }
+    planForSuite = suitePlan(headDir);
+    if (!planForSuite.commandLine.ok && !planForSuite.selects) return finish('suite', planForSuite.commandLine.reason);
+    const { selectCommand, selects, commandLine } = planForSuite;
+    report.command = selects ? selectCommand : commandLine.command;
+    // Distinct from selection.full_suite, which reports a selector that
+    // could not narrow a change rather than the command we chose to run.
+    if (wholeSuite && selects) report.full_suite = { command: selectCommand, source: 'declared-plan' };
+    else if (!selects) report.full_suite = { command: commandLine.run, source: commandLine.source };
 
     // A project log that carries a row twice. `merge=union` on it keeps both
     // sides of a conflict, so a branch that merged main in can carry a copy
