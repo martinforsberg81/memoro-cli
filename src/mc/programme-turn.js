@@ -108,6 +108,20 @@ export function splitProgrammeParts(text) {
 
 const FENCES = /^(`{3,}|~{3,})[^\n]*\n[\s\S]*?^\1[^\n]*(?:\n|$)/gmu;
 
+/**
+ * The `### ` headings under `## Parts` (outside fences) that are not `### Part n — name`. The cut reads only that
+ * form, so such a heading is a part no goal is ever cut for (2026-12-15: `notices-redesigned` was ready a day with
+ * `### 1. The new notice` … and no goal).
+ */
+export function unreadablePartHeadings(text) {
+  const headings = String(text ?? '').replace(FENCES, (fence) => fence.replace(/[^\n]/gu, ' ')).split(/\r?\n/u);
+  const start = headings.indexOf('## Parts');
+  if (start < 0) return [];
+  let end = headings.findIndex((line, at) => at > start && /^## /u.test(line));
+  if (end < 0) end = headings.length;
+  return headings.slice(start + 1, end).filter((line) => /^### /u.test(line) && !/^### Part [1-9]\d*\s+—\s+\S/u.test(line));
+}
+
 /** The name of a part: the text after `### Part n — ` in the heading its section begins with. */
 export function partName(section) {
   return /^### Part [1-9]\d*\s+—\s+(\S.*)$/u.exec(String(section ?? '').split(/\r?\n/u)[0])?.[1].trim() ?? '';
