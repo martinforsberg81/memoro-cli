@@ -413,9 +413,15 @@ function stateVerb({ positional }, { env, stdout, stderr, lock, now = new Date()
     const order = readsParts ? readTextOrNull(join(dir, 'README.md')) ?? '' : '';
     if (readsParts && refusesDocumentationParts(name, order, stderr)) return 1;
     const given = readsParts ? partsOrder(order) : null;
+    const unknown = given?.outside ? unknownOutside(name, given.outside, home) : [];
+    if (unknown.length) {
+      for (const problem of unknown) stderr.write(`mc: ${problem}\n`);
+      stderr.write(`mc: ${name} is not set ready — correct its Waits for line in README.md\n`);
+      return 1;
+    }
     const outcome = found?.repair?.desk
       ? setDeskRepairState(dir, targetState, env, { lock })
-      : setRecordState(dir, targetState, { root: workRoot(env), lock, now: at, ...(given ? { after: given.after } : {}) });
+      : setRecordState(dir, targetState, { root: workRoot(env), lock, now: at, ...(given ? { after: given.after, outside: given.outside } : {}) });
     if (!outcome.ok) {
       for (const problem of outcome.problems.length ? outcome.problems : [`${name} has no valid record — mc programs show ${name}`]) stderr.write(`mc: ${problem}\n`);
       return 1;
@@ -433,6 +439,27 @@ function stateVerb({ positional }, { env, stdout, stderr, lock, now = new Date()
     stderr.write(`mc: could not set ${name} state: ${error.message}\n`);
     return 1;
   }
+}
+
+/**
+ * What an order's parts name outside it that is not there, one sentence each: its own programme, a programme with no
+ * directory under `home`, and a part its order's README.md does not have. What `state ready` refuses, so a misspelt
+ * name never stands as a wait that no goal can meet.
+ */
+function unknownOutside(name, outside, home) {
+  const problems = [];
+  for (const [phase, refs] of Object.entries(outside)) {
+    for (const ref of refs) {
+      const [programme, part] = ref.split('#');
+      const at = `Part ${phase} waits for ${programme}${part ? ` part ${part}` : ''}`;
+      if (programme === name) { problems.push(`${at}: its own programme — a wait inside the order is its order of parts`); continue; }
+      if (!existsSync(join(home, programme))) { problems.push(`${at}: there is no programme ${programme}`); continue; }
+      if (part && !partSections(readTextOrNull(join(home, programme, 'README.md')) ?? '').some(([number]) => number === Number(part))) {
+        problems.push(`${at}: ${programme}'s README.md has no Part ${part}`);
+      }
+    }
+  }
+  return problems;
 }
 
 /**
@@ -479,6 +506,7 @@ function showVerb({ positional, flags }, { env, stdout, stderr }) {
   if (phases) {
     stdout.write('  phases: stated\n');
     for (const [phase, waits] of Object.entries(phases.after ?? {})) stdout.write(`  phase ${phase} after ${phaseWords(waits)}\n`);
+    for (const [phase, refs] of Object.entries(phases.outside ?? {})) stdout.write(`  phase ${phase} after ${refs.map((ref) => ref.replace('#', ' part ')).join(', ')}\n`);
   }
   return 0;
 }

@@ -240,6 +240,31 @@ describe('an order gives what its parts wait for', () => {
     } finally { a.done(); }
   });
 
+  // Fault it guards: ready writes no outside wait (the runner admits the part at once), or keeps a misspelt one that no
+  // goal ever meets.
+  it('mc programs state ready writes what a part waits for in another programme, refuses one that is not there, and clears it when the line goes', async () => {
+    const a = area(DRAFT);
+    try {
+      putRecord(a.home, 'other', STATED);
+      writeFileSync(join(a.home, 'other', 'README.md'), order('Closes: x.', 'Closes: y.'));
+      writeFileSync(page(a), order('Closes: a.', 'Waits for `other` part 3.'));
+      const refused = await call(['state', 'prog', 'ready'], desk(a));
+      assert.equal(refused.code, 1);
+      assert.match(refused.err, /Part 2 waits for other part 3: other's README\.md has no Part 3/u);
+      assert.equal(recordOf(a.home).state, 'draft', 'nothing is written');
+      writeFileSync(page(a), order('Closes: a.', 'Waits for `nowhere`.'));
+      assert.match((await call(['state', 'prog', 'ready'], desk(a))).err, /there is no programme nowhere/u);
+      writeFileSync(page(a), order('Closes: a.', 'Waits for `other` parts 1 and 2.\nWaits for `other`.'));
+      assert.equal((await call(['state', 'prog', 'ready'], desk(a))).code, 0);
+      assert.deepEqual(recordOf(a.home).phases, { order: 'stated', after: { 2: [1], 3: [2] }, outside: { 2: ['other', 'other#1', 'other#2'] } });
+      const shown = await call(['show', 'prog'], a.env);
+      assert.match(shown.out, /phase 2 after other, other part 1, other part 2/u);
+      writeFileSync(page(a), order('Closes: a.', 'Closes: b.'));
+      assert.equal((await call(['state', 'prog', 'ready'], desk(a))).code, 0);
+      assert.deepEqual(recordOf(a.home).phases, { order: 'stated', after: { 2: [1], 3: [2] } }, 'ready again with the line gone clears it');
+    } finally { a.done(); }
+  });
+
   it('a programme whose goals were written in the old form keeps the dependencies stated for it when it is set ready again', async () => {
     // Fault protected: the phases of such goals are not part numbers, so writing the parts' order would start them in the wrong order.
     const a = area({ ...DRAFT, phases: { order: 'stated', after: { 3: [1] } } });

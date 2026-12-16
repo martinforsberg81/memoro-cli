@@ -31,7 +31,8 @@ export function reconcileRepair({ dir, current, root, toBuild, list = listDirsOf
     if (record.state !== 'ready' || record.repair?.release?.revision !== current.release.revision) return refused(`${programme} is not ready at the release that was cut`);
     const reconciled = reconciledRecord({ record, current, dir, reason: CUT_REASON, list, read, toBuild });
     if (reconciled.problems || !readRepairCut(dir, { list, read }).rows.some(({ goal }) => cutFromOrder(goal))) return reconciled;
-    return normalized({ ...reconciled, phases: { order: PHASES_ORDER, after: partsOrder(current.snapshot.text).after } });
+    const given = partsOrder(current.snapshot.text);
+    return normalized({ ...reconciled, phases: { order: PHASES_ORDER, after: given.after, ...(given.outside ? { outside: given.outside } : {}) } });
   }, { root, lock: (_root, fn) => fn(), read, ...(write ? { write } : {}) }, 'repair-reconcile');
 }
 

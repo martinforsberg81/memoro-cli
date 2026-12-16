@@ -870,12 +870,29 @@ programme:
   `finished`; an open one with an unfinished goal is `current`; one that waits
   is `waiting`. `current` (the page's `current_phase`) is still the lowest phase
   with an unfinished goal.
+- **Waiting for another programme** (`outsideFinished`, desk, 2026-12-16, on
+  Martin's word to end hand-released holds). A phase the record's
+  `phases.outside` names is open only when each entry is finished as well:
+  `<programme>#<part>` when every live goal cut from that part (its `part`) is
+  done or dropped, or, with none live, one is archived; `<programme>` when its
+  record reads `done`, or it is not a draft, has a goal live or archived, and
+  every live goal that parses is done or dropped. A programme whose directory
+  is gone was archived and is finished; a part or programme with no goal yet is
+  not, since its work is still to be cut. Entries are resolved when the order
+  is read, so the runner opens the phase at its first pick after the producer
+  finishes, with no hold and no desk step. The key is written only by `mc
+  programs state <p> ready` from the order's parts (`mc-run.md`, *What a part
+  waits for*); `mc programs after` leaves it as it is. `phaseStanding` gives a
+  waiting phase `outside`, the entries not yet finished.
 - **The record's key** (`programme-record.js`). `phases` is optional and last,
   after `created_by`; `version` stays 1: `"phases": {"order": "stated", "after":
   {"3": [1, 2]}}`. `order` takes one value, `stated`. `after` is absent or an
   object whose keys are phase numbers as strings and whose values are the
   phases that phase waits for: whole numbers from 1, ascending, none twice, never
-  the phase itself, and no cycle through the other keys. Any other shape and a
+  the phase itself, and no cycle through the other keys. `outside` is absent or
+  an object keyed the same way whose values are what the phase waits for in
+  other programmes, `<programme>` or `<programme>#<part>`, sorted, none twice,
+  at least one. Any other shape and a
   cycle are problems of the record, so the file is an invalid record. `mc
   programs create` writes `{"order": "stated"}`; `mc programs record` writes no
   `phases`, so a programme under way that is given a record stays sequential,
@@ -929,7 +946,9 @@ programme:
   the ground of the phase; the desk's opening counts nothing as blocked. A
   missing record is no record and is the sequential rule.
 - **Seen, stated.** `mc goal list` ends a phase line `· after phase <m>[,
-  <m>…]` in every state, and its state reads `done`, `in progress` (open) or
+  <m>…]` in every state, then `· after <programme>[ part <n>][, …]` for what it
+  still waits for outside (the page heads it the same way, and `--json` carries
+  `outside` on such a phase), and its state reads `done`, `in progress` (open) or
   `waiting`. The page heads a waiting phase `Phase <n> · after phase <m>[,
   <m>…]`; each phase in `--json` carries `after` (`[]` when none) and `state`;
   `held` is true when the goal is unfinished and its phase is not open. Tidy's
@@ -937,7 +956,8 @@ programme:
   desk says `blocks <n> goals of <programme> whose phases wait for it` for the
   goals of the phases that wait for the item's phase, directly or through
   others. `mc programs show` prints `phases: stated` and a line `phase <n> after
-  phase <m>[, <m>…]` per waiting phase; `--json` carries `phases` inside
+  phase <m>[, <m>…]` per waiting phase, and `phase <n> after <programme>[ part
+  <n>][, …]` per phase with an outside wait; `--json` carries `phases` inside
   `record`.
 - **Sessions that touch the same files** are not kept apart: two phases that
   both open at once and edit the same files meet in the merger's one round per

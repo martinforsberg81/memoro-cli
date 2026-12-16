@@ -151,17 +151,44 @@ export function partsOrder(text) {
   const parts = [...partSections(text)].sort(([a], [b]) => a - b);
   if (!parts.length) return null;
   const after = {};
+  const outside = {};
   let group = [];
   let waits = [];
   for (const [number, section] of parts) {
     if (group.includes(number)) continue;
-    const parallel = group.length > 0 && String(section).replace(FENCES, '').split(/\r?\n/u).some((line) => PARALLEL_LINE.test(line));
+    const lines = String(section).replace(FENCES, '').split(/\r?\n/u);
+    const parallel = group.length > 0 && lines.some((line) => PARALLEL_LINE.test(line));
     if (!parallel) { waits = group; group = []; }
     group.push(number);
     if (waits.length) after[number] = [...waits];
+    const named = outsideWaits(lines);
+    if (named.length) outside[number] = named;
   }
   after[parts.at(-1)[0] + 1] = group;
-  return { after };
+  return { after, ...(Object.keys(outside).length ? { outside } : {}) };
+}
+
+/**
+ * The line that makes a part wait for another programme: `Waits for \`<programme>\`.` (every goal of that
+ * programme), or `Waits for \`<programme>\` part <n>.` / `parts <n>, <m> and <k>.` (the goals cut from those parts
+ * of its order). Read leniently on surrounding whitespace, letter case of the words and the final full stop.
+ */
+const WAITS_LINE = /^\s*waits for `([a-z0-9][a-z0-9-]{0,63})`(?:\s+parts?\s+(\d+(?:\s*(?:,|and)\s*\d+)*))?\s*\.?\s*$/iu;
+
+/**
+ * What a part's lines say it waits for outside its programme, as the record's `phases.outside` lists it: `<programme>`
+ * for a whole programme and `<programme>#<part>` for one part of its order, sorted, none twice.
+ */
+export function outsideWaits(lines) {
+  const named = new Set();
+  for (const line of lines) {
+    const found = WAITS_LINE.exec(line);
+    if (!found) continue;
+    const programme = found[1];
+    if (!found[2]) { named.add(programme); continue; }
+    for (const part of found[2].split(/\s*(?:,|and)\s*/iu)) named.add(`${programme}#${Number(part)}`);
+  }
+  return [...named].sort();
 }
 
 /**
@@ -374,7 +401,9 @@ export function programmeDue({ programme, home, list, read, items = [], horizon 
       return { due: false, reason: `its goal${unnamed.length === 1 ? '' : 's'} ${named} name${unnamed.length === 1 ? 's' : ''} no part of README.md`, notice: null };
     }
     const recorded = record.record.phases?.order === 'stated' ? record.record.phases.after ?? {} : null;
-    if (recorded === null || !sameAfter(partsOrder(readme).after, recorded)) {
+    const given = partsOrder(readme);
+    if (recorded === null || !sameAfter(given.after, recorded)
+      || JSON.stringify(given.outside ?? {}) !== JSON.stringify(sortedOutside(record.record.phases.outside ?? {}))) {
       return { due: false, reason: 'its record does not state the order its parts give', notice: `${programme}: its record does not state the order its parts give — the desk sets it ready again` };
     }
   }
@@ -392,6 +421,11 @@ export function programmeDue({ programme, home, list, read, items = [], horizon 
     }
   }
   return { due: true, record: record.record, ...(repair ? { release: repair } : {}) };
+}
+
+/** An `outside` map with its keys in ascending phase order and each list sorted, as `partsOrder` gives it. */
+function sortedOutside(outside) {
+  return Object.fromEntries(Object.keys(outside).map(Number).sort((x, y) => x - y).map((key) => [key, [...outside[key]].sort()]));
 }
 
 /** Whether two `after` maps state the same dependencies, whatever the order of their keys. */

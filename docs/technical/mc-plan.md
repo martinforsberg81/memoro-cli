@@ -48,7 +48,7 @@ and `legacy` remain readable on old records but are not written:
 | `ready_at` | optional: an ISO instant in UTC to the second, when the order was last set ready from another state; `mc programs state <p> ready` writes it on a record that is not `ready`, and a record already `ready`, `draft` and `done` keep it. A goal dropped in or before its minute no longer counts toward the cut ([mc-run.md](mc-run.md#the-cut-of-a-ready-order)) |
 | `created` | an ISO instant in UTC to the second |
 | `created_by` | `person`, `martin`, `repair` or the historical `manager` |
-| `phases` | optional: `{"order": "stated"}` with, when a phase waits, `"after": {"3": [1, 2]}`; `mc programs state <p> ready` writes it from the order's parts, keyed by part number |
+| `phases` | optional: `{"order": "stated"}` with, when a phase waits, `"after": {"3": [1, 2]}`, and when a phase waits for another programme, `"outside": {"2": ["other#4", "producer"]}`; `mc programs state <p> ready` writes both from the order's parts, keyed by part number |
 | `repair` | required for `created_by: "repair"`; absent for ordinary orders. Provenance for a functionality repair, with null horizon and no area-text order |
 
 `draft` means not finished; planning and build take nothing from it (`mc goal new`

@@ -1199,9 +1199,16 @@ group waits for, any other part starts a new group and waits for every part of
 the group before it, and the first part waits for nothing. The documentation
 goal is in the phase after the highest part and waits for the last group.
 Parts 1, 2, 3 (parallel) and 4 give `{"2": [1], "3": [1], "4": [2, 3], "5":
-[4]}`. There is no other dependency and nothing is refused. `mc programs state <programme> ready`
-writes this as the record's `phases.after`, keyed by part number, in the write
-that sets the state. Where the record does not state what the document now
+[4]}`. A part also waits for another programme when it holds the line
+``Waits for `<programme>`.`` (every goal of that programme) or ``Waits for
+`<programme>` part <n>.`` / ``parts <n>, <m> and <k>.`` (the goals cut from
+those parts of its order), read as leniently; `partsOrder` gives these as
+`outside`, `{"2": ["curated-photos#4", "photos-surface"]}`, each list sorted.
+`mc programs state <programme> ready` writes this as the record's
+`phases.after` and `phases.outside`, keyed by part number, in the write that
+sets the state, and refuses (exit 1, nothing written) a line naming its own
+programme, a programme with no directory, or a part its order's README.md does
+not have. Nothing else is refused. Where the record does not state what the document now
 gives (an order set ready before, or a part or line changed since), the runner
 cuts nothing and says `<programme>: its record does not state the order its
 parts give — the desk sets it ready again`; setting a ready order ready again

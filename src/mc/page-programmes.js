@@ -95,7 +95,12 @@ function goalLines(lines, c, wide, goal, sessions, note, { paused, saidHolds }) 
 function phaseWaits(phase, group) {
   if (phase.state !== 'waiting') return '';
   if (phase.after === undefined) return ` · after phase ${group.current_phase}`;
-  return phase.after.length ? ` · after phase ${phase.after.join(', ')}` : '';
+  return `${phase.after.length ? ` · after phase ${phase.after.join(', ')}` : ''}${phase.outside?.length ? ` · after ${outsideWords(phase.outside)}` : ''}`;
+}
+
+/** What a phase waits for in other programmes, as a line reads it: `photos-surface, curated-photos part 4`. */
+export function outsideWords(refs) {
+  return refs.map((ref) => ref.replace('#', ' part ')).join(', ');
 }
 
 /**
