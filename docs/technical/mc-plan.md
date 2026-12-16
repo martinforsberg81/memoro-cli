@@ -123,6 +123,7 @@ archives a programme of either kind, as in
 ```
 mc programs create <programme> --end "…" [--horizon <slug> | --area <repo>/<id>] [--purpose "…"] [--from-proposal <path>]
 mc programs record <programme> --end "…" [--horizon <slug>]
+mc programs record <programme> --horizon <slug>|none
 mc programs show <programme> [--json]
 mc programs state <programme> draft|ready
 mc programs review <programme>
@@ -135,7 +136,8 @@ It writes only `phases`, through the record's module, refuses a cycle and a
 programme that is not stated or whose record is invalid (exit 1), and a
 malformed call or a caller not allowed (exit 2); the person, the interactive
 Martin role and the manager may call it, the last also
-unattended. Its form and refusals are in [mc-goals.md](mc-goals.md#stated-order).
+unattended. Only the manager is refused a phase with no goal; a person and
+interactive Martin state any phase, and `--none` is never refused for it. Its form and refusals are in [mc-goals.md](mc-goals.md#stated-order).
 
 `create` makes `~/mc/programs/<programme>/` with `PROGRAMME.json` (state
 `draft`, an area repair included, created now), `README.md` from its template, and empty `goals/`
@@ -143,8 +145,13 @@ and `evidence/` — no `proposals/`: a programme is an order, and proposals wait
 ([mc-layout.md](mc-layout.md)) — so `mc goal new <programme>/<goal>`
 is available once Martin sets the programme `ready`. It refuses a name that exists (exit 1) and, when the page
 template cannot be read, makes nothing. `record` gives an existing directory
-without a record its record and touches nothing else; it refuses a directory
-that is missing or already has a record (exit 1). Both refuse a bad name, a
+without a record its record and touches nothing else; on a directory that
+already has a valid record it changes that record's `end` (`--end`) and
+`horizon` (`--horizon <slug>`, or `none` for null), whichever are given, and
+keeps every other key as it was (`changeProgrammeRecord`, under the runner's
+lock). It refuses a missing directory, a directory without a record and no
+`--end`, and a change the record does not validate (an area repair keeps a null
+horizon) (exit 1), and a call with neither flag (exit 2). Both refuse a bad name, a
 blank `--end`, a blank `--purpose`, a horizon that is not a slug, an `--area` that is
 not `<repo>/<id>`, `--horizon` together with `--area`, and `--from-proposal`
 without `--area` with exit 2, before any write; `record` takes none of `--area`,

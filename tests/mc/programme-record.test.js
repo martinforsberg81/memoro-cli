@@ -363,11 +363,28 @@ describe('mc programs record and show', () => {
       assert.equal((await call(['record', 'old', '--end', 'Old is done.', '--horizon', 'mc-autonomy'], a.env)).code, 0);
       assert.equal(recordOf(a.home, 'old').created_by, 'person');
       assert.equal(readFileSync(join(a.home, 'old', 'README.md'), 'utf8'), 'page\n', 'the page is not touched');
-      const again = await call(['record', 'old', '--end', 'Other.'], a.env);
-      assert.equal(again.code, 1);
-      assert.equal(recordOf(a.home, 'old').end, 'Old is done.');
       assert.equal((await call(['record', 'nowhere', '--end', 'e'], a.env)).code, 1);
       assert.equal(existsSync(join(a.home, 'nowhere')), false);
+      mkdirSync(join(a.home, 'bare'));
+      assert.equal((await call(['record', 'bare', '--horizon', 'mc-autonomy'], a.env)).code, 1, 'no record and no --end');
+      assert.equal(existsSync(join(a.home, 'bare', RECORD_FILE)), false);
+    } finally { a.done(); }
+  });
+
+  it('changes the end and horizon of a record that is there, every other key as it was', async () => {
+    const a = area();
+    try {
+      mkdirSync(join(a.home, 'old'));
+      assert.equal((await call(['record', 'old', '--end', 'Old is done.', '--horizon', 'mc-autonomy'], a.env)).code, 0);
+      const before = recordOf(a.home, 'old');
+      const end = await call(['record', 'old', '--end', ' Other. '], { ...a.env, MC_ROLE: 'martin' });
+      assert.equal(end.code, 0, end.err);
+      assert.deepEqual(recordOf(a.home, 'old'), { ...before, end: 'Other.' });
+      assert.equal((await call(['record', 'old', '--horizon', 'none'], a.env)).code, 0);
+      assert.deepEqual(recordOf(a.home, 'old'), { ...before, end: 'Other.', horizon: null });
+      assert.equal((await call(['record', 'old'], a.env)).code, 2, 'neither flag');
+      assert.equal((await call(['record', 'old', '--end', ' '], a.env)).code, 2, 'a blank end');
+      assert.deepEqual(recordOf(a.home, 'old'), { ...before, end: 'Other.', horizon: null });
     } finally { a.done(); }
   });
 

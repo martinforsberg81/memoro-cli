@@ -910,8 +910,10 @@ programme:
   unknown flag, a missing programme, and a caller not allowed. Exit 1, nothing
   written: a programme with no directory, one with no record or one not stated
   (its phases run in sequence and `mc goal phase` orders its goals), an invalid
-  record (`mc programs show` says why), a phase in which the programme has no
-  goal that parses, and a statement that would make a cycle (the message names
+  record (`mc programs show` says why), for the manager a phase in which the
+  programme has no goal that parses (a person and interactive Martin may name
+  any phase, and removing with `--none` is never refused for it; renumbering
+  below drops a goalless phase's key again), and a statement that would make a cycle (the message names
   its phases). A person, interactive Martin and the manager role may
   call it, the last also with `MC_HEADLESS=1`; every other role and a caller
   with `MC_GOAL` and no `MC_ROLE` is refused, the message naming the role. A

@@ -33,7 +33,7 @@ import { defaultRepos } from '../brief-collect.js';
 import { runDocsMerge } from '../docs-merge.js';
 import { setProgrammePriorities, validPriority } from '../programme-priority.js';
 import {
-  AREA_RE, RECORD_FILE, changePhases, createProgramme, cycleOf, newRecord, readRecord, recordPage, recordPageTemplate, recordView, setRecordState, writeRecord,
+  AREA_RE, RECORD_FILE, changePhases, changeProgrammeRecord, createProgramme, cycleOf, newRecord, readRecord, recordPage, recordPageTemplate, recordView, setRecordState, writeRecord,
 } from '../programme-record.js';
 import { GOAL_FILE, HOLD_FILE, appendEntry, listDirsOf, logStamp, parseGoal, programsGoals, readHold, readTextOrNull } from '../goals.js';
 import { NAME_RE } from '../plan-schema.js';
@@ -124,7 +124,10 @@ function writeCheck(verb, { positional, flags }) {
   const [name] = positional;
   if (!NAME_RE.test(name)) return `"${name}" is not a programme name: lower-case letters, digits and hyphens, at most 64, starting with a letter or digit`;
   if (reservedRoleName(name)) return reservedRoleHint(name);
-  if (flags.end === null || !flags.end.trim()) return `mc programs ${verb} needs --end "<a sentence saying when the programme is done>"`;
+  if (verb === 'record' && flags.end === null && flags.horizon === null) return 'mc programs record needs --end "<a sentence saying when the programme is done>", --horizon <slug|none>, or both';
+  if (verb === 'create' && flags.end === null) return `mc programs ${verb} needs --end "<a sentence saying when the programme is done>"`;
+  if (flags.end !== null && !flags.end.trim()) return `mc programs ${verb} needs --end "<a sentence saying when the programme is done>"`;
+  if (verb === 'record' && flags.horizon === 'none') return null;
   if (flags.horizon !== null && !NAME_RE.test(flags.horizon)) return `--horizon "${flags.horizon}" is not a slug: lower-case letters, digits and hyphens, at most 64, starting with a letter or digit`;
   if (verb === 'record') {
     for (const flag of ['area', 'purpose', 'from-proposal']) if (flags[flag] !== undefined && flags[flag] !== null) return `mc programs record takes no --${flag}; mc programs create does`;
@@ -331,8 +334,21 @@ function writeVerb(verb, { positional, flags }, { env, stdout, stderr, read, can
   try {
     if (verb === 'record') {
       if (!existsSync(dir)) return problem(`no programme ${name} — ${dir} does not exist; mc programs create ${name} --end "…" makes a new one`);
-      if (existsSync(join(dir, RECORD_FILE))) return problem(`${name} already has a record (${join(dir, RECORD_FILE)}) — mc programs show ${name} prints it; it is not replaced`);
-      writeRecord(dir, newRecord({ horizon: flags.horizon, end: flags.end.trim(), createdBy: writer.by, now }));
+      const horizon = flags.horizon === 'none' ? null : flags.horizon;
+      if (existsSync(join(dir, RECORD_FILE))) {
+        // A record that is there: its end and horizon are changed, every other key as it was.
+        const outcome = changeProgrammeRecord(dir, (record) => ({
+          ...record,
+          ...(flags.end !== null ? { end: flags.end.trim() } : {}),
+          ...(flags.horizon !== null ? { horizon } : {}),
+        }), { root: workRoot(env), lock }, 'programme-record');
+        if (!outcome.ok) return problem(`could not change ${name}'s record: ${outcome.problems.join('; ') || outcome.status}`);
+        const said = [flags.end !== null ? `end "${outcome.record.end}"` : null, flags.horizon !== null ? `horizon ${outcome.record.horizon ?? 'none'}` : null].filter(Boolean).join(', ');
+        stdout.write(`${name}: record ${outcome.changed ? 'changed' : 'already reads so'} — ${said}\n`);
+        return 0;
+      }
+      if (flags.end === null) return problem(`${name} has no record — mc programs record ${name} --end "…" gives it one`);
+      writeRecord(dir, newRecord({ horizon, end: flags.end.trim(), createdBy: writer.by, now }));
       stdout.write(`${name}: record written to ${join(dir, RECORD_FILE)} — state draft\n`);
       return 0;
     }
@@ -536,7 +552,9 @@ function afterVerb({ positional, flags }, { env, stdout, stderr, read, lock }) {
   if (found.record.phases === undefined) return refuse(`${name}'s record does not state its phases, so they run in sequence — mc goal phase orders its goals`);
   const goals = programsGoals({ home, list: (path) => (path === home ? [name] : listDirsOf(path)), ...(read ? { read } : {}) })
     .filter((goal) => goal.programme === name && goal.problems.length === 0);
-  for (const phase of [waiting, ...named]) {
+  // The manager states waits only between phases that hold goals; a person and interactive Martin write any phase,
+  // and anyone may remove what a phase waits for.
+  for (const phase of writer.by === 'manager' && named.length ? [waiting, ...named] : []) {
     if (!goals.some((goal) => goal.phase === phase)) return refuse(`${name} has no goal in phase ${phase} — a phase waits and is waited for only where it has a goal`);
   }
   const stated = (phases) => {

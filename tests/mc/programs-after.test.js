@@ -116,11 +116,12 @@ describe('mc programs after: refuses with the state on disk', () => {
     } finally { a.done(); }
   });
 
-  it('exits 1 for a phase with no goal', async () => {
+  it('exits 1 for the manager naming a phase with no goal', async () => {
     const a = area();
+    const manager = { ...a.env, MC_ROLE: 'manager' };
     try {
-      await refused(a, ['after', 'prog', '4', '1'], /no goal in phase 4/u);
-      await refused(a, ['after', 'prog', '1', '4'], /no goal in phase 4/u);
+      await refused(a, ['after', 'prog', '4', '1'], /no goal in phase 4/u, 1, manager);
+      await refused(a, ['after', 'prog', '1', '4'], /no goal in phase 4/u, 1, manager);
     } finally { a.done(); }
   });
 
@@ -166,6 +167,22 @@ describe('mc programs after: who may call', () => {
         const { code, err } = await call(['after', 'prog', '3', '2', '1'], { ...a.env, ...extra });
         assert.equal(code, 0, `${JSON.stringify(extra)}: ${err}`);
         assert.deepEqual(recordOf(a.home).phases.after, { 3: [1, 2] });
+      } finally { a.done(); }
+    }
+  });
+});
+
+describe('mc programs after: a phase with no goal', () => {
+  it('lets a person and interactive Martin state and remove it, and anyone remove it', async () => {
+    for (const extra of [{}, { MC_ROLE: 'martin' }]) {
+      const a = area();
+      try {
+        assert.equal((await call(['after', 'prog', '4', '1'], { ...a.env, ...extra })).code, 0);
+        assert.deepEqual(recordOf(a.home).phases.after, { 4: [1] });
+        assert.equal((await call(['after', 'prog', '2', '5'], { ...a.env, ...extra })).code, 0);
+        assert.deepEqual(recordOf(a.home).phases.after, { 2: [5], 4: [1] });
+        assert.equal((await call(['after', 'prog', '4', '--none'], { ...a.env, MC_ROLE: 'manager' })).code, 0);
+        assert.deepEqual(recordOf(a.home).phases.after, { 2: [5] });
       } finally { a.done(); }
     }
   });
