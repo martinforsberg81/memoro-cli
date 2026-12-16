@@ -180,12 +180,30 @@ export function cycleOf(after) {
   return null;
 }
 
+/** One thing a phase waits for outside its programme: `<programme>` or `<programme>#<part>`. */
+export const OUTSIDE_REF = /^([a-z0-9][a-z0-9-]{0,63})(?:#([1-9]\d*))?$/u;
+
+/** The problems of `phases.outside`: absent, or `{ "<phase>": [<programme> | <programme>#<part>, …] }`, each list non-empty, sorted, none twice. */
+function outsideProblems(outside) {
+  if (outside === undefined) return [];
+  if (outside === null || typeof outside !== 'object' || Array.isArray(outside)) return ['phases.outside: an object with a key for each phase that waits outside its programme'];
+  const problems = [];
+  for (const [key, list] of Object.entries(outside)) {
+    if (!PHASE_NUMBER.test(key)) { problems.push(`phases.outside.${key}: the key must be a phase number, a whole number from 1`); continue; }
+    const ok = Array.isArray(list) && list.length > 0 && list.every((ref) => typeof ref === 'string' && OUTSIDE_REF.test(ref))
+      && list.every((ref, at) => at === 0 || ref > list[at - 1]);
+    if (!ok) problems.push(`phases.outside.${key}: what it waits for outside its programme, <programme> or <programme>#<part>, sorted, none twice, at least one`);
+  }
+  return problems;
+}
+
 /** The problems of a parsed `phases` value; none when it is of the form of the record. */
 function phasesProblems(value) {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return ['phases: an object { "order": "stated", "after": { "<phase>": [<phases it waits for>] } }'];
   const problems = [];
-  for (const key of Object.keys(value)) if (key !== 'order' && key !== 'after') problems.push(`phases.${key}: unknown key`);
+  for (const key of Object.keys(value)) if (!['order', 'after', 'outside'].includes(key)) problems.push(`phases.${key}: unknown key`);
   if (value.order !== PHASES_ORDER) problems.push(`phases.order: must be "${PHASES_ORDER}"`);
+  problems.push(...outsideProblems(value.outside));
   if (value.after === undefined) return problems;
   const { after } = value;
   if (after === null || typeof after !== 'object' || Array.isArray(after)) { problems.push('phases.after: an object with a key for each phase that waits'); return problems; }
@@ -350,7 +368,8 @@ export function changePhases(dir, change, options = {}) {
  * cut reads it: a goal dropped in or before its minute no longer counts as cut (`countedGoals`, programme-turn.js), so
  * ready again re-cuts nothing a drop since left behind, and draft then ready is what commissions a re-cut.
  * `options.after` is the order the parts of the document give (`partsOrder`, programme-turn.js): given, the same
- * write states the record's phases with it, so the state and the dependencies are one write.
+ * write states the record's phases with it, so the state and the dependencies are one write; `options.outside`, what
+ * its parts wait for in other programmes, is written beside it, and its absence clears what was there.
  * Returns `{ ok: true, record, changed }` or `{ ok: false, status, problems }`.
  */
 export function setRecordState(dir, state, options = {}) {
@@ -359,7 +378,7 @@ export function setRecordState(dir, state, options = {}) {
     if (refusal) return { problems: [refusal] };
     const setReady = state === 'ready' && record.state !== 'ready';
     return normalized({ ...record, state, ...(setReady ? { ready_at: instant(options.now ?? new Date()) } : {}),
-      ...(options.after ? { phases: { order: PHASES_ORDER, after: options.after } } : {}) });
+      ...(options.after ? { phases: { order: PHASES_ORDER, after: options.after, ...(options.outside ? { outside: options.outside } : {}) } } : {}) });
   }, options, 'programme-state');
 }
 

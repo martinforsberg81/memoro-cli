@@ -1955,6 +1955,7 @@ function listGoals(args, ctx) {
         const at = standing.phases.find((item) => item.phase === phase);
         state = at.state === 'finished' ? 'done' : at.state === 'current' ? 'in progress' : 'waiting';
         if (at.after.length) state += ` · after phase ${at.after.join(', ')}`;
+        if (at.outside?.length) state += ` · after ${at.outside.map((ref) => ref.replace('#', ' part ')).join(', ')}`;
       }
       stdout.write(`${one} · phase ${phase} · ${state}\n`);
       for (const goal of own.filter((item) => !item.problems.length && item.phase === phase)) {

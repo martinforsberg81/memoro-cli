@@ -85,6 +85,9 @@ instead of repeating them. Nothing here outlives the programme.>
 Repeat `### Part n — <name>` for each piece of work: code cuts one goal per
 part, and its sessions are given the part as it stands. A part waits for the
 part before it unless it holds the line `In parallel with the previous part.`
+A part that needs another programme's work holds the line
+``Waits for `<programme>`.`` or ``Waits for `<programme>` part <n>.``
+(`parts <n> and <m>.`); `state ready` refuses a name that is not there.
 The cut adds the documentation goal, which writes `docs/technical/`, so an
 order has no Documentation part (`mc programs state ready` refuses one): name
 the pages it writes under Order. Code checks nothing else a part says; Martin

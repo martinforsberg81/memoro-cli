@@ -190,6 +190,15 @@ test('what a part waits for: the part before it, or with the line "In parallel w
   assert.equal(partsOrder('# no parts\n'), null, 'a document with no part gives no order');
 });
 
+// Fault it guards: a part's wait on another programme is not written by ready, so the runner admits it at once.
+test('a part that waits for another programme: the line "Waits for `<programme>`[ part(s) <n>…]." gives the record\'s outside, a fenced one does not', () => {
+  const order = (...lines) => `## Parts\n\n${lines.map((line, at) => `### Part ${at + 1} — P${at + 1}\n\n${line}\n`).join('\n')}`;
+  assert.deepEqual(partsOrder(order('Closes: a.', 'Waits for `photos-surface`.\n  waits for `curated-photos` parts 5, 4 and 6  ')),
+    { after: { 2: [1], 3: [2] }, outside: { 2: ['curated-photos#4', 'curated-photos#5', 'curated-photos#6', 'photos-surface'] } });
+  assert.deepEqual(partsOrder(order('Waits for `other` part 2.', 'Closes: b.')), { after: { 2: [1], 3: [2] }, outside: { 1: ['other#2'] } }, 'a first part may wait outside');
+  assert.deepEqual(partsOrder(order('Closes: a.', '```\nWaits for `other`.\n```\nIt waits for `other` later.')), { after: { 2: [1], 3: [2] } }, 'a fenced example and words inside a sentence are no line');
+});
+
 // Order mc-parts-are-goals, Part 3. Fault replayed: `cutParts` made to cut without the last goal (its block removed):
 // the four goals asserted here are then three, and the first assertion on `cut(s)` fails.
 test('the cut: one goal per part with none and one more, last, for the documentation; each in build · ready, named, holding its mark and no text of its own', () => {

@@ -865,6 +865,35 @@ test('a named phase with all goals dropped, with no goal, or whose only goal doe
   assert.equal(phaseOpen(waiting, broken, order), true, 'a goal that does not parse holds nothing');
 });
 
+// Fault it guards: a phase whose order part says it waits for another programme is admitted at once and its builds
+// spin on absent prerequisites (photos-app Part 2, 2026-12-15). Replayed by making `openIn` ignore `order.outside`.
+test('a phase that waits for another programme opens only when that programme, or that part of its order, is finished', () => {
+  const goalAt = (programme, name, stage, part) => ({ [`/h/${programme}/goals/${name}/GOAL.json`]: goalJsonV2({ stage, phase: part, part }) });
+  const otherRecord = (state) => ({ '/h/other/PROGRAMME.json': `${JSON.stringify({ ...PROG_RECORD, version: 2, state, ready_at: '2026-11-14T10:20:30Z', phases: { order: 'stated' } })}\n` });
+  const files = (...parts) => Object.assign({ [RECORD_PATH]: recordText({ order: 'stated', after: { 2: [1] }, outside: { 2: ['other', 'side#4'] } }) }, ...parts);
+  // The directories under `path` in the file model, as listDirsOf gives them: no file, no dot directory.
+  const dirsIn = (store, path) => [...new Set(Object.keys(store).filter((file) => file.startsWith(`${path}/`))
+    .map((file) => file.slice(path.length + 1).split('/')).filter((rest) => rest.length > 1 && !rest[0].startsWith('.')).map((rest) => rest[0]))].sort();
+  const order = (store) => programmeOrder('prog', { home: '/h', read: (path) => store[path] ?? null, list: (path) => dirsIn(store, path) });
+  const goals = [listed('prog/one', 'done', 1), listed('prog/two', 'build', 2)];
+  const open = (store) => phaseOpen(goals[1], goals, order(store));
+  const producing = files(otherRecord('ready'), goalAt('other', 'a', 'build', 1), goalAt('other', 'b', 'done', 2), goalAt('side', 'four', 'review', 4), goalAt('side', 'five', 'done', 5));
+  assert.deepEqual(order(producing).outside, { 2: ['other', 'side#4'] }, 'both still to finish');
+  assert.equal(open(producing), false, 'phase 2 waits while other has a goal in build and side part 4 is in review');
+  const sideDone = { ...producing, ...goalAt('side', 'four', 'done', 4) };
+  assert.deepEqual(order(sideDone).outside, { 2: ['other'] }, 'a finished part is no longer waited for');
+  assert.equal(open(sideDone), false);
+  const allDone = { ...sideDone, ...goalAt('other', 'a', 'dropped', 1) };
+  assert.equal(order(allDone).outside, undefined, 'nothing left to wait for');
+  assert.equal(open(allDone), true, 'phase 2 opens when every goal of other is done or dropped and side part 4 is done');
+  const archived = { ...files(otherRecord('ready'), goalAt('other', 'b', 'done', 2)), [`/h/side/goals/.archive/four/GOAL.json`]: goalJsonV2({ stage: 'done', phase: 4, part: 4 }) };
+  assert.equal(open(archived), true, 'an archived part goal is finished');
+  assert.equal(open(files(otherRecord('draft'), goalAt('other', 'b', 'done', 2), goalAt('side', 'four', 'done', 4))), false, 'a programme in draft still has work to come');
+  assert.equal(open(files(otherRecord('ready'), goalAt('side', 'five', 'done', 5))), false, 'a ready programme with no goal yet and a part with no goal yet are not finished');
+  assert.equal(open(files()), true, 'a programme whose directory is gone was archived');
+  assert.equal(phaseOpen(goals[0], goals, order(producing)), true, 'the phase that names no outside wait is untouched');
+});
+
 test('the order of a programme is read from its record: none and a record without phases are sequential, an invalid record holds', () => {
   const read = (files) => (programme) => programmeOrder(programme, { home: '/h', read: (path) => files[path] ?? null });
   assert.deepEqual(read({})('prog'), { kind: 'sequential' });

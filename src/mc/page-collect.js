@@ -64,7 +64,7 @@ import { itemDirectory, listDeskItems } from './desk-items.js';
 import { briefLineOf } from './page-desk.js';
 import { horizonsDir, readHorizons } from './desk-horizons.js';
 import { readProgrammePriority } from './programme-priority.js';
-import { FINISHED, SEQUENTIAL, goalName, goalSession, mergeAnswered, phaseOpen, phaseOrder, phaseStanding, programsGoals, readHold, readTextOrNull, sessions as goalSessions, stageEntryIndex, waitsOnPerson } from './goals.js';
+import { FINISHED, SEQUENTIAL, goalName, outsideFinished, goalSession, mergeAnswered, phaseOpen, phaseOrder, phaseStanding, programsGoals, readHold, readTextOrNull, sessions as goalSessions, stageEntryIndex, waitsOnPerson } from './goals.js';
 import { statePath } from './docker.js';
 import { devSection, readPool } from './dev-pool.js';
 import { GITHUB_STATE, githubFailures, mayAsk } from './github-backoff.js';
@@ -1168,7 +1168,8 @@ function recordReader(env) {
     if (!seen.has(name)) seen.set(name, readRecord(join(programsHome(env), name), { read: (path) => readTextOrNull(path) }));
     return seen.get(name);
   };
-  return { found, order: (name) => phaseOrder(found(name)) };
+  const home = programsHome(env);
+  return { found, order: (name) => phaseOrder(found(name), { finished: (ref) => outsideFinished(ref, { home }) }) };
 }
 
 /** A programme's phase order from its record under the programmes home, each read once per call of this. */
@@ -1224,6 +1225,7 @@ function statedPhaseSection(goals, order) {
         number,
         state: number == null ? 'invalid' : byNumber.get(number).state,
         after: number == null ? [] : byNumber.get(number).after,
+        ...(number != null && byNumber.get(number).outside ? { outside: byNumber.get(number).outside } : {}),
         goals: own,
       })),
   };

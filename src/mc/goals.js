@@ -727,16 +727,54 @@ export const SEQUENTIAL = Object.freeze({ kind: 'sequential' });
  * and `invalid` for a record that is there and does not validate — which holds
  * every phase, as a `.hold.json` that does not parse still holds.
  */
-export function phaseOrder(found) {
+export function phaseOrder(found, { finished = () => false } = {}) {
   if (found?.status === 'invalid') return { kind: 'invalid', problems: found.problems };
   const phases = found?.status === 'valid' ? found.record.phases : undefined;
   if (!phases || phases.order !== 'stated') return SEQUENTIAL;
-  return { kind: 'stated', after: Object.fromEntries(Object.entries(phases.after ?? {}).map(([phase, list]) => [Number(phase), [...list]])) };
+  // What each phase waits for in other programmes and is not yet finished, resolved when the order is read; absent when nothing is.
+  const outside = Object.fromEntries(Object.entries(phases.outside ?? {})
+    .map(([phase, list]) => [Number(phase), list.filter((ref) => !finished(ref))])
+    .filter(([, list]) => list.length));
+  return {
+    kind: 'stated',
+    after: Object.fromEntries(Object.entries(phases.after ?? {}).map(([phase, list]) => [Number(phase), [...list]])),
+    ...(Object.keys(outside).length ? { outside } : {}),
+  };
 }
 
 /** `programme`'s order, read from its directory under `home` with `read` (text or null). */
-export function programmeOrder(programme, { home = programsHome(), read = readTextOrNull } = {}) {
-  return phaseOrder(readRecord(join(home, programme), { read: (path) => read(path) }));
+export function programmeOrder(programme, { home = programsHome(), read = readTextOrNull, list = listDirsOf } = {}) {
+  return phaseOrder(readRecord(join(home, programme), { read: (path) => read(path) }), { finished: (ref) => outsideFinished(ref, { home, read, list }) });
+}
+
+/**
+ * Whether what a phase waits for in another programme (`phases.outside`) is finished, read under `home`:
+ * `<programme>#<part>` when every goal cut from that part of its order is done or dropped, live or archived (an
+ * archived goal is finished); `<programme>` when the record reads done, or it is not a draft, has a goal, live or
+ * archived, and every live goal that parses is done or dropped. A programme whose directory is gone was archived
+ * and is finished. A part with no goal yet, and a programme with none, are not: their work is still to be cut.
+ */
+export function outsideFinished(ref, { home = programsHome(), read = readTextOrNull, list = listDirsOf } = {}) {
+  const [programme, partWord] = ref.split('#');
+  const dir = join(home, programme);
+  if (read(join(dir, 'README.md')) === null && readRecord(dir, { read: (path) => read(path) }).status === 'none' && !list(join(dir, GOALS_DIR)).length) return true;
+  const goalsDir = join(dir, GOALS_DIR);
+  const parsed = (base) => list(base).map((name) => read(join(base, name, GOAL_FILE))).filter((text) => text !== null && text !== undefined)
+    .map((text) => parseGoal(text)).filter((goal) => !goal.problems);
+  const live = parsed(goalsDir);
+  const archived = parsed(join(goalsDir, ARCHIVE_DIR));
+  const done = (goal) => FINISHED.includes(goal.stage);
+  if (partWord !== undefined) {
+    const part = Number(partWord);
+    const mine = live.filter((goal) => goal.part === part);
+    if (mine.length) return mine.every(done);
+    return archived.some((goal) => goal.part === part);
+  }
+  const record = readRecord(dir, { read: (path) => read(path) });
+  if (record.status === 'valid' && record.record.state === 'done') return true;
+  if (record.status === 'valid' && record.record.state === 'draft') return false;
+  if (!live.length && !archived.length) return false;
+  return live.every(done);
 }
 
 const phaseOf = (goal) => goal.phase ?? 1;
@@ -746,6 +784,7 @@ const unfinishedOf = (goal) => !goal.problems?.length && !FINISHED.includes(goal
 function openIn(own, order, phase) {
   if (order.kind === 'invalid') return false;
   if (order.kind === 'stated') {
+    if ((order.outside?.[phase] ?? []).length) return false;
     return !(order.after[phase] ?? []).some((named) => own.some((goal) => unfinishedOf(goal) && phaseOf(goal) === named));
   }
   const unfinished = own.filter(unfinishedOf).map(phaseOf);
@@ -757,9 +796,10 @@ function openIn(own, order, phase) {
  * `order` — the one function every reader of the phase rule asks (`phaseOpen`,
  * the runner, `mc goal list`, the page, tidy, the desk). `phases` has one
  * entry per phase of the goals that parse, ascending: `{ phase, state, open,
- * after }` where `state` is `finished` (every goal done or dropped), `current`
- * (open, with something to finish) or `waiting`, and `after` the phases the
- * record states it waits for. `current` is the lowest phase with an unfinished
+ * after, outside }` where `state` is `finished` (every goal done or dropped), `current`
+ * (open, with something to finish) or `waiting`, `after` the phases the
+ * record states it waits for, and `outside` what it waits for in other
+ * programmes and is not yet finished (`<programme>` or `<programme>#<part>`). `current` is the lowest phase with an unfinished
  * goal; `invalid` is true for a record that does not validate.
  */
 export function phaseStanding(own, order = SEQUENTIAL) {
@@ -772,7 +812,9 @@ export function phaseStanding(own, order = SEQUENTIAL) {
     phases: numbers.map((phase) => {
       const finished = !parsed.some((goal) => unfinishedOf(goal) && phaseOf(goal) === phase);
       const open = openIn(parsed, order, phase);
-      return { phase, state: finished ? 'finished' : open ? 'current' : 'waiting', open, after: order.kind === 'stated' ? order.after[phase] ?? [] : [] };
+      const outside = order.kind === 'stated' ? order.outside?.[phase] ?? [] : [];
+      return { phase, state: finished ? 'finished' : open ? 'current' : 'waiting', open, after: order.kind === 'stated' ? order.after[phase] ?? [] : [],
+        ...(outside.length ? { outside } : {}) };
     }),
   };
 }
@@ -794,7 +836,8 @@ export function currentPhase(goals, programme) {
  * none given is a programme whose phases are sequential): in a sequential
  * programme no goal of its programme in a lower phase is still to finish; in
  * one whose phases are stated, every goal of each phase its phase is stated to
- * wait for is done or dropped; with an invalid record never. Done and dropped
+ * wait for is done or dropped, and everything it waits for in other programmes
+ * is finished (`outsideFinished`); with an invalid record never. Done and dropped
  * both finish a goal. The goals of one phase run side by side.
  */
 export function phaseOpen(goal, goals, order = SEQUENTIAL) {
