@@ -103,6 +103,27 @@ On main now:
   writes them into mc on another machine. When no push has succeeded for six
   hours the desk's opening says so at its top
   ([status and the desk](../mc-backup.md#status-and-the-desk)).
+  Its [scan](../mc-backup.md#the-secret-scan) stops a push on a production
+  D1 query result (`d1-remote-result`) as on a credential. `mc shot` keeps no
+  browser profile between logins; only the session is kept, in the keychain.
+- The runner's daily tidy also removes what ended work leaves
+  ([E, Y and D](../mc-tidy.md#e--residue-of-ended-work)): residue in archived
+  goals, programmes and horizons once mc-state holds their records; landed
+  local branches, and ended ones unchanged for 14 days after they are
+  [archived in mc-state](../mc-backup.md#archived-branches); and finished
+  desk, curation and Claude-job checkouts. A manual `mc tidy --apply` or a
+  disk-pressure pass does not run these three. GitHub deletes a merged pull
+  request's head branch ([merged head branches](../mc-merge.md#merged-head-branches)).
+- A part of an order can wait for another programme, or for parts of its
+  order, with the line ``Waits for `<programme>`.``; `ready` writes it as
+  `phases.outside` and the runner opens the phase once that work is finished
+  ([what a part waits for](../mc-run.md#the-cut-of-a-ready-order)). `ready`
+  refuses an order with a part heading the cut cannot read.
+  [`mc programs record`](../mc-plan.md#a-programme-with-a-record) can change an
+  existing record's end and horizon.
+- Every merge round reads the repository's test declaration from the
+  candidate after the base merge, so pull request rounds regenerate declared
+  derived files ([the measurement checkout](../mc-merge.md#the-measurement-checkout)).
 
 ## Decisions
 
