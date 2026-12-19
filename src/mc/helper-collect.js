@@ -14,6 +14,9 @@
  *     synced into docs/TODO.md (decision mc-2);
  *   - AI-provider error counts — `GET /admin/ai-usage/provider-errors`,
  *     using the admin token and no provider messages;
+ *   - per-code error counts — `GET /admin/errors/codes`;
+ *   - daily failure analytics — `GET /admin/analytics/counts` and
+ *     `GET /admin/security/signin-funnel` (failure fields only);
  *   - deploys — `~/mc/runner/log/deploys.tsv`, which is what `mc deploy`
  *     wrote around the deploy itself, read from this disk;
  *   - what is live — `GET /api/version`, public like the D1 probe, kept in

@@ -25,7 +25,7 @@ function add(map, key, n) {
 
 export function failureCounts({ codesRaw, analyticsRaw, signinRaw } = {}) {
   const codes = read(codesRaw, (body) => {
-    if (!Array.isArray(body.codes) || typeof body.truncated !== 'boolean') throw new Error('invalid codes');
+    if (body.hours !== 24 || !Array.isArray(body.codes) || typeof body.truncated !== 'boolean') throw new Error('invalid codes');
     const rows = body.codes.map((row) => ({
       code: code(row.code), occurrences: count(row.occurrences), accounts: count(row.accounts),
       sinceRelease: row.sinceRelease === null ? null : codeRelease(row.sinceRelease),
@@ -35,7 +35,7 @@ export function failureCounts({ codesRaw, analyticsRaw, signinRaw } = {}) {
     })) };
   });
   const analytics = read(analyticsRaw, (body) => {
-    if (!Array.isArray(body.http5xx)) throw new Error('invalid 5xx counts');
+    if (body.days !== 1 || !Array.isArray(body.http5xx)) throw new Error('invalid 5xx counts');
     const groups = new Map();
     const rows = body.http5xx.map((row) => {
       const routeClass = code(row.routeClass, /^[a-z][a-z.-]{0,47}$/u);
@@ -64,6 +64,7 @@ export function failureCounts({ codesRaw, analyticsRaw, signinRaw } = {}) {
   const signin = read(signinRaw, (body) => {
     // The existing funnel also counts starts and successes. Do not retain or
     // use those, nor read the per-day or provider/usage breakdown.
+    if (body.days !== 1) throw new Error('invalid sign-in window');
     const groups = new Map();
     const failures = body.totals.failuresByStageAndReason;
     if (!failures || typeof failures !== 'object' || Array.isArray(failures)) throw new Error('invalid sign-in counts');

@@ -136,11 +136,11 @@ function opsBody(nightly = nightlyOp()) {
   };
 }
 const OPS = opsBody();
-const EMPTY_CODES = { ok: true, truncated: false, codes: [] };
+const EMPTY_CODES = { ok: true, hours: 24, truncated: false, codes: [] };
 const EMPTY_ANALYTICS = { ok: true, days: 1, http5xx: [], assistantNotDone: {
   outcomes: { partial: 0, recoverable_error: 0, uncertain: 0, terminal_error: 0 }, unfoundedClaims: 0,
 } };
-const EMPTY_SIGNIN = { ok: true, totals: { failuresByStageAndReason: {}, clientReportsByReason: {} } };
+const EMPTY_SIGNIN = { ok: true, days: 1, totals: { failuresByStageAndReason: {}, clientReportsByReason: {} } };
 
 /** `/api/version` — public, three fields, and what the page reads afterwards. */
 const LIVE_SHA = 'b3e65b6c5d4e3f2a1b0c9d8e7f6a5b4c3d2e1f00';
