@@ -1378,7 +1378,7 @@ describe('the signals desk', () => {
     const at = '2026-11-14T08:30:00Z';
     const pass = { kind: 'weekly', date: '2026-11-14', started_at: at, ended_at: at, ok: true, signals_read: 2, account: '/signals/account.md',
       proposals: [{ path: '/one', repair: { outcome: 'released' } }, { path: '/two', repair: { outcome: 'failed' } }] };
-    writeFileSync(signalsStatePath(d.env), JSON.stringify({ weekly: { '2026-W46': pass }, critical: {}, interrupted: [] }));
+    writeFileSync(signalsStatePath(d.env), JSON.stringify({ weekly: { '2026-W46': pass }, critical: { '2026-11-14': { kind: 'critical', date: '2026-11-14', started_at: '2026-11-14T09:00:00Z' } }, interrupted: [] }));
     const log = deskRunsPath(d.env);
     mkdirSync(join(d.env.MC_WORK_ROOT, 'runner', 'log'), { recursive: true });
     writeFileSync(log, `${tsvHeader()}\n${[

@@ -24,7 +24,9 @@ export function signalsPasses(state) {
 
 export function signalsSince({ env, since, now, read = readDeskText }) {
   return signalsPasses(readSignalsState(env, read)).filter(pass => {
-    const at = Date.parse(pass.updated_at || pass.ended_at || pass.started_at);
+    // A live start has spent its date but has no news for the opening yet.
+    if (!pass.ended_at) return false;
+    const at = Date.parse(pass.updated_at || pass.ended_at);
     return at > Date.parse(since) && at <= now.getTime();
   }).map(({ before: _before, before_account: _account, ...pass }) => pass);
 }
