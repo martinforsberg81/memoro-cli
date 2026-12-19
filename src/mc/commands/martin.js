@@ -41,7 +41,12 @@ export const ROUTES = {
     if (flags.resume && positional[0] === 'new') return '--resume expects a conversation ID or prefix';
     return null;
   } },
-  signals: { booleans: ['--weekly'], check: ({ flags, positional }) => !flags.weekly || positional.length ? 'use mc martin signals --weekly' : null },
+  signals: { booleans: ['--weekly'], strictValues: ['--critical'], check: ({ flags, positional }) => {
+    if (positional.length || flags.weekly === Boolean(flags.critical)) return 'use mc martin signals --weekly or --critical <date>';
+    if (flags.critical && (!/^\d{4}-\d{2}-\d{2}$/u.test(flags.critical)
+      || !Number.isFinite(Date.parse(flags.critical)) || new Date(flags.critical).toISOString().slice(0, 10) !== flags.critical)) return '--critical expects a UTC date (YYYY-MM-DD)';
+    return null;
+  } },
   brief: { booleans: ['--json'], strictValues: ['--since'], check: ({ positional }) => positional.length ? `unknown argument ${positional[0]}` : null },
   get: { booleans: ['--all', '--json'], strictValues: ['--programme', '--goal'], check: ({ flags, positional }) => {
     if (positional.length) return `unknown argument ${positional[0]}`;
@@ -67,8 +72,10 @@ export async function run(argv, deps = {}) {
     const error = parsed.error || ROUTES.signals.check(parsed);
     const stderr = deps.stderr || process.stderr;
     if (error) { stderr.write(`mc: ${error}\n`); return 2; }
-    const result = await (deps.signalsPass || runSignalsPass)({ env: deps.env || process.env, now: deps.now, manual: true, deps: deps.signals || {} });
-    if (!result.started) { stderr.write(`mc: ${result.reason || 'the signals pass already ran this week'}\n`); return result.reason ? 1 : 0; }
+    const kind = parsed.flags.weekly ? 'weekly' : 'critical';
+    const date = parsed.flags.critical;
+    const result = await (deps.signalsPass || runSignalsPass)({ env: deps.env || process.env, now: deps.now, manual: true, kind, date, deps: deps.signals || {} });
+    if (!result.started) { stderr.write(`mc: ${result.reason || (kind === 'weekly' ? 'the signals pass already ran this week' : 'the critical pass already ran on ' + date)}\n`); return result.reason ? 1 : 0; }
     (deps.stdout || process.stdout).write(`${signalsLine(result.pass)}\n`);
     return Number(!result.ok);
   }

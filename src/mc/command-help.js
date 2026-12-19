@@ -800,6 +800,7 @@ export const COMMAND_USAGE = Object.freeze({
   martin: [
     "usage — mc martin [--local] [--new] [--resume [<id>]] [--codex|--claude|--agy] [--model <model>] [--bg]\n",
     '        mc martin signals --weekly  run the bounded weekly signals pass locally\n',
+    '        mc martin signals --critical <date>  run the eligible critical signals pass for that UTC day\n',
     "        mc martin brief [--json] [--since <timestamp>]\n",
     "        mc martin get [--all] [--json]\n",
     "        mc martin get --programme <programme> [--json]\n",
