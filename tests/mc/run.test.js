@@ -8485,7 +8485,9 @@ test('signals chore starts after 06 UTC once per ISO week; an earlier critical p
   assert.equal(call.cwd, join(s.root, 'martin', 'signals'));
   assert.deepEqual([call.env.MC_ROLE, call.env.MC_HEADLESS, call.env.MC_MARTIN_PASS, call.env.MC_MODEL, call.timeoutMs],
     ['martin', '1', 'signals', TEST_CATALOG.decision[0].model, 60 * 60_000]);
-  assert.ok(call.args.some(x => x.includes(s.path)));
+  assert.ok(call.args.some(x => x.includes(s.state().weekly['2026-W52'].input)));
+  assert.ok(readFileSync(s.state().weekly['2026-W52'].input, 'utf8').includes(s.path));
+  assert.ok(call.args.every(x => !x.includes(s.path)), 'the offered ground is in a file, not the process arguments');
   const pass = s.state().weekly['2026-W52'];
   assert.equal(pass.ok, true);
   assert.deepEqual(pass.keys, [SIGNAL_KEY]);
@@ -8508,7 +8510,7 @@ test('signals crash spends the weekly start and records the proposal even withou
   // The next weekly pass must include the missed week.
   s.at('2026-12-28T06:01:00Z');
   s.f.deps.deskSignals.session = async call => {
-    assert.ok(call.args.some(x => x.includes(s.path)), 'the failed week is read again');
+    assert.ok(readFileSync(s.state().weekly['2026-W53'].input, 'utf8').includes(s.path), 'the failed week is read again');
     writeFileSync(join(call.cwd, '2026-12-28-weekly.md'), `- ${SIGNAL_KEY} — already proposed\n`);
     return { status: 0 };
   };
@@ -8529,7 +8531,7 @@ test('signals quota removes the weekly start, preserving filed keys for the next
   assert.equal(s.state().weekly['2026-W52'], undefined);
   assert.deepEqual(s.state().interrupted[0].proposals.map(x => x.keys), [[SIGNAL_KEY]]);
   s.f.deps.deskSignals.session = async call => {
-    assert.ok(call.args.some(x => x.includes(`Already filed this ISO week, even by a pass without an account — file no proposal for these keys: ${JSON.stringify([SIGNAL_KEY])}`)));
+    assert.ok(readFileSync(s.state().weekly['2026-W52'].input, 'utf8').includes(`Already filed this ISO week, even by a pass without an account — file no proposal for these keys: ${JSON.stringify([SIGNAL_KEY])}`));
     return original(call);
   };
   s.at(`${SIGNAL_DATE}T15:00:00Z`);

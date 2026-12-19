@@ -3,7 +3,7 @@ import { mkdirSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { requireCapability } from '../adapters/index.js';
 import { areaKeysOnDisk, listAllProposals, placementWords } from './area-proposals.js';
-import { writeJsonAtomic } from './atomic-write.js';
+import { writeFileAtomic, writeJsonAtomic } from './atomic-write.js';
 import { gatewayLaunch, gatewayRefusal } from './billing-route.js';
 import { deskBudget, deskBudgetReason, readDeskText } from './desk-budget.js';
 import { appendRun, realSession, walkDecision } from './desk-learning.js';
@@ -184,9 +184,13 @@ export async function runSignalsPass({ env = process.env, now = () => new Date()
     const proposals = listAllProposals(env);
     const previous = [...new Set(signalsPasses(state).filter(x => x.week === week).flatMap(x => (x.proposals || []).flatMap(p => p.keys)))];
     const account = join(dir, `${date}-${kind}.md`);
-    const pass = { kind, date, week, account, started_at: time.toISOString(), keys: material.keys, before: proposals.map(x => x.path), before_account: readDeskText(account), proposals: [], signals_read: 0 };
+    const input = join(runnerDir(env), 'log', 'signals', `${date}-${kind}-${time.getTime()}.md`);
+    const pass = { kind, date, week, account, input, started_at: time.toISOString(), keys: material.keys, before: proposals.map(x => x.path), before_account: readDeskText(account), proposals: [], signals_read: 0 };
+    // A real desk may have thousands of waiting proposals. Keep the whole offered ground
+    // in a file, not a single argv string (Linux limits one argument to 128 KiB).
+    writeFileAtomic(input, promptFor({ env, pass, material, previous, proposals }) + '\n');
     const args = headlessArgs({ toolId: launch.id, adapter: launch.adapter, model: candidate.model, effort: candidate.effort,
-      instructions: instructionsFor(launch.id, role.overlay), prompt: promptFor({ env, pass, material, previous, proposals }), profileArgs, stream: false, cache: role.cache });
+      instructions: instructionsFor(launch.id, role.overlay), prompt: `Run the bounded signals pass. Read the assignment at ${input} first, using successive ranges if needed. It gives the signals, weekly catalogue lines, ground, prior exclusions and the exact account path and format. Read the offered signals and relevant ground before planning; the Signal keys lines and Repair lines are machine-readable. Only the signals pass authority applies. Write the account, then end.`, profileArgs, stream: false, cache: role.cache });
     const processLaunch = gatewayLaunch({ provider: requireCapability(launch.id, 'BILLING_PROVIDER'), model: candidate.model, bin: launch.spec.bin, args, billing: billing.billing, runnerAdmission: !manual && Boolean(deps.reserveAdmission) });
     const wait = processLaunch.reserve && deps.reserveAdmission.blocked(processLaunch.reserve);
     if (wait) return { started: false, reason: wait };
@@ -207,7 +211,7 @@ export async function runSignalsPass({ env = process.env, now = () => new Date()
       pass.reason = note;
       state.interrupted.push(pass);
       delete state[kind][key];
-    } else if (result.status !== 0 && !pass.ok) pass.reason = `${pass.reason} (exit ${result.status}; ${note})`;
+    } else if (result.status !== 0 && !pass.ok) pass.reason = `${pass.reason} (exit ${result.status}; ${result.error?.code || note})`;
     save(env, state);
     (deps.logRun || (row => appendRun(row, env)))({ ...summary, ts: now().toISOString(), name: `signals:${kind}:${date}`, kind: 'signals', exit: result.status,
       seconds: Math.round((now() - time) / 1000), pr: '-', note, model: candidate.model, cls: 'decision', tool: candidate.tool, effort: candidate.effort, billing: billing.billing });
