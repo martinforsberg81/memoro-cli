@@ -12,7 +12,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { martinDir, mcHome, programsHome } from './paths.js';
 import { itemDirectory, itemStore, listDeskItems, readGoalDeskItem, REPAIR_STOP_KIND } from './desk-items.js';
-import { costSum, deskCeiling, deskRunsPath, readDeskText } from './desk-budget.js';
+import { costSum, deskCeiling, deskRunsPath, readDeskText, deskRun } from './desk-budget.js';
 import { ledgerPath, rowAnswer } from './jev.js';
 import { FINISHED, goalReferences, programmeOrder, programsGoals } from './goals.js';
 import { readRunRows } from './landed.js';
@@ -22,10 +22,11 @@ import { isTextSort } from './desk-texts.js';
 import { buildChanges, listLessons } from './desk-lessons.js';
 import { areaKeysOnDisk, areaKeysToName, areasHome, FALLBACK_AREAS } from './area-proposals.js';
 import { programmeRoutes } from './helper-turn.js';
+import { signalsSince } from './signals-state.js';
 import { backupLate, readBackupStatus } from './backup-status.js';
 
 export const DAY_MS = 24 * 60 * 60 * 1000;
-const PASSES = ['desk-prepare', 'decision', 'learning', 'ask-reader'];
+const PASSES = ['desk-prepare', 'decision', 'learning', 'ask-reader', 'signals'];
 const BEGINNING = '1970-01-01T00:00:00.000Z';
 const LAST_OPEN = 'last-open.json';
 
@@ -100,7 +101,7 @@ export function costReading({ env, now, read = readDeskText }) {
     // The header is the first non-blank line, as readRunRows takes it.
     const lines = String(read(deskRunsPath(env)) ?? '').split('\n').filter((line) => line.trim());
     const [header = '', ...body] = lines;
-    const rows = readRunRows([header, ...body.filter((line) => PASSES.some((pass) => line.includes(pass)))].join('\n')).filter((row) => PASSES.includes(row.kind));
+    const rows = readRunRows([header, ...body.filter((line) => PASSES.some((pass) => line.includes(pass)))].join('\n')).filter(deskRun);
     const today = rows.filter((row) => String(row.ts).slice(0, 10) === day);
     const week = rows.filter((row) => timeOf(row.ts) <= nowMs && nowMs - timeOf(row.ts) < 7 * DAY_MS);
     out.today = costSum(today); out.last_seven_days = costSum(week);
@@ -261,5 +262,6 @@ export function buildOpening({ env = process.env, home = programsHome(env), now 
     ...(horizonData ? { horizons: horizonData } : {}),
     changes: buildChanges({ lessons: listLessons({ env }), items, goals: goalReferences({ home }), since, now }),
     placing: buildPlacing({ env, home, now }),
+    signals: signalsSince({ env, since, now, read }),
   };
 }

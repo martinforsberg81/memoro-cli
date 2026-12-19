@@ -92,7 +92,7 @@ export async function run(argv, deps = {}) {
       // hand, so it is where mc's skills are kept current (skills.js). Its own
       // try: a sync that fails must not cost the session its context.
       let synced = [];
-      try { synced = (deps.syncSkills || syncSkills)(env) || []; } catch { synced = []; }
+      try { if (env.MC_MARTIN_PASS !== 'signals') synced = (deps.syncSkills || syncSkills)(env) || []; } catch { synced = []; }
       const found = (deps.worktreesAt || worktreesAt)(cwd, deps);
       let servers = [];
       try { servers = (deps.listServers || listServers)({ reap: false }).servers || []; } catch { servers = []; }

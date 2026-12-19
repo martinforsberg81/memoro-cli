@@ -123,6 +123,7 @@ import { runDocsMerge } from './docs-merge.js';
 import { releaseWorkArea } from './work-area.js';
 import { cutParts, orderBrief, orderText, partBrief, partLeftWords, partOfOrder, programmeDirs, programmeDue, readTurnState, recordTurnFailure, turnName } from './programme-turn.js';
 import { runLearningPass } from './desk-learning.js';
+import { runSignalsPass } from './desk-signals.js';
 import { reconcileLessons } from './desk-lessons.js';
 import { reconcileAreaLearning } from './learning-publication.js';
 import { readProgrammePriority } from './programme-priority.js';
@@ -641,6 +642,7 @@ export function realDeps(env = process.env) {
     // test's filesystem is the one it archives into and the loop is measured
     // rather than replaced.
     collect: (options) => collectHelper({ env, ...options }),
+    deskSignals: {},
     helperTurn: (options) => runHelperTurn({ env, ...options }),
     // The full runs' pass — each due repository's whole suite started beside
     // the merge lane — with its narration in `~/.memoro/mc/nightly/nightly.log`.
@@ -1568,6 +1570,21 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
     });
     if (out.left) say(`intake: ${out.left} file(s) still waiting`);
     return out;
+  }
+
+  async function runSignals() {
+    if (!deps.deskSignals || offlineHeld() || stopRequested() || updateRequested()) return;
+    try {
+      const out = await runSignalsPass({ env: deps.env, now: deps.now, deps: {
+        ...deps.deskSignals, route: routeClass, catalog: deps.catalog(), logRun, say, reserveAdmission,
+        stopped: () => offlineHeld() || stopRequested() || updateRequested(),
+        budget: options => deskBudget({ ...options, read: deps.read }),
+        stderr: { write: text => say(String(text).trimEnd()) },
+      } });
+      if (out.started) say(`signals: pass ${out.ok ? 'completed' : 'failed'} (${out.pass.account})`);
+      else if (out.reason) say(`signals: waiting — ${out.reason}`);
+      if (out.quota && out.quotaScope !== 'model') await quotaPause(out.quotaReset);
+    } catch (error) { say(`signals: waiting — ${error?.message || error}`); }
   }
 
   /**
@@ -4102,6 +4119,7 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
     await runIntakeDrain();
     try { (deps.syncDeskItems || syncDeskItems)({ env: deps.env || process.env, reportIssue: issue => say(`martin items: source issue ${issue.path}: ${issue.error}`) }); }
     catch (error) { say(`martin items: sync failed — ${error?.message || error}`); }
+    await runSignals();
     await runLearning();
     askGithub();
     // `askGithub()` has just fetched every repository, mc's own checkout among

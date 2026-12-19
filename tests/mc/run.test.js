@@ -1,3 +1,4 @@
+import { readSignalsState, signalsStatePath } from '../../src/mc/signals-state.js';
 import { createDiskPressure } from '../../src/mc/disk-pressure.js';
 import * as codexAdapter from '../../src/adapters/codex.js';
 import { effortArgs as codexEffortArgs } from '../../src/adapters/codex.js';
@@ -8433,4 +8434,144 @@ test('programme archive: mixed versions — an older state file reads as nothing
   moved.files[`${ARCHIVED_TO}/PROGRAMME.json`] = moved.files[RECORD_AT];
   for (const path of Object.keys(moved.files)) if (path.startsWith(`${PROG}/`)) delete moved.files[path];
   assert.equal(archiveRunnable(createRunner({ deps: moved.deps })), false);
+});
+
+
+const SIGNAL_DATE = '2026-12-21';
+const SIGNAL_KEY = 'memoro/fingerprint/example';
+function signalsFixture(t, { crash = false, repair = false } = {}) {
+  const l = learningFixture(t);
+  const { f, root } = l;
+  const env = f.deps.env;
+  let clock = new Date(`${SIGNAL_DATE}T05:59:00Z`);
+  f.deps.now = () => clock;
+  const at = text => { clock = new Date(text); };
+  const path = join(root, 'runner', 'log', 'intake', SIGNAL_DATE, `signals-memoro-${SIGNAL_DATE}.jsonl`);
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, JSON.stringify({ repo: 'memoro', kind: 'fingerprint', key: 'example', area: 'memoro/delivery', count: 25, critical: true }) + '\n');
+  const proposal = join(root, 'areas', 'memoro', 'delivery', 'proposals', `${SIGNAL_DATE}-memoro-fault.md`);
+  const calls = [], repairs = [];
+  const state = () => readSignalsState(env);
+  f.deps.deskSignals = {
+    ...f.deps.deskLearning,
+    session: async call => {
+      calls.push(call);
+      assert.equal(state().weekly['2026-W52'].started_at, clock.toISOString(), 'start is durable before the model');
+      if (repair || crash) {
+        mkdirSync(dirname(proposal), { recursive: true });
+        writeFileSync(proposal, `# A fault\nSignal keys: ${JSON.stringify([SIGNAL_KEY])}\n${repair ? `Repair: taken by the signals pass of ${SIGNAL_DATE}\n` : ''}`);
+      }
+      if (!crash) writeFileSync(join(call.cwd, `${SIGNAL_DATE}-weekly.md`), `- ${SIGNAL_KEY} — ${repair ? 'repair ' + proposal : 'covered by a live goal'}\n`);
+      return { status: crash ? 1 : 0, stdout: JSON.stringify({ type: 'result', num_turns: 1, total_cost_usd: 0.5 }), stderr: '' };
+    },
+    repair: async (args, { stdout }) => { repairs.push(args); stdout.write('mc: repair programme fixed is released — the runner cuts its goals\n'); return 0; },
+  };
+  return { ...l, at, env, state, signalCalls: calls, repairs, proposal, path, runner: createRunner({ deps: f.deps }) };
+}
+
+test('signals chore starts after 06 UTC once per ISO week; an earlier critical pass is not its start', async t => {
+  const s = signalsFixture(t);
+  const initial = s.state();
+  initial.critical[SIGNAL_DATE] = { kind: 'critical', date: SIGNAL_DATE, week: '2026-W52',
+    started_at: `${SIGNAL_DATE}T05:00:00Z`, ended_at: `${SIGNAL_DATE}T05:01:00Z`, ok: true, proposals: [], signals_read: 1 };
+  writeFileSync(signalsStatePath(s.env), JSON.stringify(initial));
+  await s.runner.chores();
+  assert.equal(s.signalCalls.length, 0);
+  s.at(`${SIGNAL_DATE}T06:00:00Z`);
+  await s.runner.chores();
+  await s.runner.chores();
+  const [call] = s.signalCalls;
+  assert.equal(s.signalCalls.length, 1);
+  assert.equal(call.cwd, join(s.root, 'martin', 'signals'));
+  assert.deepEqual([call.env.MC_ROLE, call.env.MC_HEADLESS, call.env.MC_MARTIN_PASS, call.env.MC_MODEL, call.timeoutMs],
+    ['martin', '1', 'signals', TEST_CATALOG.decision[0].model, 60 * 60_000]);
+  assert.ok(call.args.some(x => x.includes(s.path)));
+  const pass = s.state().weekly['2026-W52'];
+  assert.equal(pass.ok, true);
+  assert.deepEqual(pass.keys, [SIGNAL_KEY]);
+  assert.equal(pass.signals_read, 1);
+  assert.equal(Object.keys(s.state().critical).length, 1);
+  const runs = String(s.f.files[s.runner.paths.runs]).split('\n').map(line => line.split('\t')).filter(row => row[2] === 'signals');
+  assert.deepEqual(runs.map(row => [row[1], row[3]]), [[`signals:weekly:${SIGNAL_DATE}`, '0']]);
+});
+
+test('signals crash spends the weekly start and records the proposal even without an account', async t => {
+  const s = signalsFixture(t, { crash: true });
+  s.at(`${SIGNAL_DATE}T06:01:00Z`);
+  await s.runner.chores();
+  await s.runner.chores();
+  const pass = s.state().weekly['2026-W52'];
+  assert.equal(s.signalCalls.length, 1);
+  assert.equal(pass.ok, false);
+  assert.match(pass.reason, /without an account/u);
+  assert.deepEqual(pass.proposals.map(x => [x.path, x.keys]), [[s.proposal, [SIGNAL_KEY]]]);
+  // The next weekly pass must include the missed week.
+  s.at('2026-12-28T06:01:00Z');
+  s.f.deps.deskSignals.session = async call => {
+    assert.ok(call.args.some(x => x.includes(s.path)), 'the failed week is read again');
+    writeFileSync(join(call.cwd, '2026-12-28-weekly.md'), `- ${SIGNAL_KEY} — already proposed\n`);
+    return { status: 0 };
+  };
+  await s.runner.chores();
+  assert.equal(s.state().weekly['2026-W53'].ok, true);
+});
+
+test('signals quota removes the weekly start, preserving filed keys for the next attempt', async t => {
+  const s = signalsFixture(t);
+  s.at(`${SIGNAL_DATE}T06:00:00Z`);
+  const original = s.f.deps.deskSignals.session;
+  s.f.deps.deskSignals.session = async call => {
+    mkdirSync(dirname(s.proposal), { recursive: true });
+    writeFileSync(s.proposal, `# Fault\nSignal keys: ${JSON.stringify([SIGNAL_KEY])}\n`);
+    return { status: 1, stderr: 'rate limit exceeded', stdout: '' };
+  };
+  await s.runner.chores();
+  assert.equal(s.state().weekly['2026-W52'], undefined);
+  assert.deepEqual(s.state().interrupted[0].proposals.map(x => x.keys), [[SIGNAL_KEY]]);
+  s.f.deps.deskSignals.session = async call => {
+    assert.ok(call.args.some(x => x.includes(`Already filed this ISO week, even by a pass without an account — file no proposal for these keys: ${JSON.stringify([SIGNAL_KEY])}`)));
+    return original(call);
+  };
+  s.at(`${SIGNAL_DATE}T15:00:00Z`);
+  await s.runner.chores();
+  assert.equal(s.state().weekly['2026-W52'].ok, true);
+});
+
+test('signals and runner repair costs hold the pass at the daily ceiling; ordinary goal repairs do not count', async t => {
+  const s = signalsFixture(t);
+  s.at(`${SIGNAL_DATE}T06:00:00Z`);
+  s.f.files[deskSettingsPath(s.env)] = JSON.stringify({ ceiling_usd_per_day: 2 });
+  s.f.files[s.runner.paths.runs] = `ts\tname\tkind\tcost\n${SIGNAL_DATE}T01:00:00Z\tsignals:critical:x\tsignals\t1\n${SIGNAL_DATE}T02:00:00Z\tsignals-repair:x\trepair\t1\n${SIGNAL_DATE}T03:00:00Z\tgoal:p/g\trepair\t5\n`;
+  await s.runner.chores();
+  assert.equal(s.signalCalls.length, 0);
+  assert.equal(s.state().weekly['2026-W52'], undefined);
+  s.f.files[deskSettingsPath(s.env)] = JSON.stringify({ ceiling_usd_per_day: 3 });
+  await s.runner.chores();
+  assert.equal(s.signalCalls.length, 1);
+});
+
+test('signals repair delivery calls the existing entrance once for a released proposal and never repeats it', async t => {
+  const s = signalsFixture(t, { repair: true });
+  s.at(`${SIGNAL_DATE}T06:00:00Z`);
+  await s.runner.chores();
+  await s.runner.chores();
+  assert.deepEqual(s.repairs, [['--proposal', s.proposal]]);
+  assert.deepEqual(s.state().weekly['2026-W52'].proposals[0].repair.outcome, 'released');
+});
+
+test('signals repair delivery resumes an interrupted draft on successive chores and ends failed at three attempts', async t => {
+  const s = signalsFixture(t, { repair: true });
+  s.at(`${SIGNAL_DATE}T06:00:00Z`);
+  s.f.deps.deskSignals.repair = async (args, { stdout }) => {
+    s.repairs.push(args);
+    if (args[0] === '--proposal') stdout.write('mc: repair programme fixed is draft — source p\n');
+    return 1;
+  };
+  for (let attempt = 1; attempt <= 4; attempt++) {
+    await s.runner.chores();
+    const mark = s.state().weekly['2026-W52'].proposals[0].repair;
+    assert.equal(mark.attempts, Math.min(attempt, 3));
+    assert.equal(mark.outcome, attempt >= 3 ? 'failed' : null);
+  }
+  assert.deepEqual(s.repairs, [['--proposal', s.proposal], ['--resume', 'fixed'], ['--resume', 'fixed']]);
 });

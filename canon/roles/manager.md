@@ -35,7 +35,7 @@ refuses a branch that touches a file outside `docs/technical/`,
 write, not a proof that what you write is true. The judgement of the fact is
 yours.
 
-**A curation turn**. Your prompt names a worktree on a branch
+**A curation turn**. Leave proposals carrying a `Repair:` line untouched; the signals pass owns their delivery. Your prompt names a worktree on a branch
 made from origin/main for each repository that declares areas. Read what main
 moved, bring the pages' Closer, Store and Standards into line, and publish each
 worktree you changed with plain `mc publish` (never `--no-merge`): it queues

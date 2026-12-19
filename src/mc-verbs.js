@@ -1,3 +1,5 @@
+import { signalsRefusal } from './mc/signals-authority.js';
+
 /**
  * The verbs `mc` routes to a module, and the one door they are run through.
  *
@@ -153,7 +155,9 @@ export async function runModule(path, argv, { stdout = process.stdout, stderr = 
  * the capability dispatcher. Here rather than there for the reason the table
  * is: a test can call it without running a command line.
  */
-export async function routeV1Command(args, { stderr = process.stderr, run = runModule } = {}) {
+export async function routeV1Command(args, { stderr = process.stderr, run = runModule, env = process.env } = {}) {
+  const refusal = signalsRefusal(args, env);
+  if (refusal) { stderr.write(refusal); return 2; }
   const command = args[0];
   // `mc sessions …` went with the session verbs (2026-08-30).
   if (command === 'sessions') return moved('mc sessions', stderr);

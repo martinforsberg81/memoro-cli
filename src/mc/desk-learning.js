@@ -55,7 +55,7 @@ export function learningRanToday({ env = process.env, now = new Date(), read = (
 }
 
 /** The `decision` list walked to the first candidate that can launch and be billed (`readerWalk`); no author is passed by. */
-function walkDecision({ env, now, deps }) {
+export function walkDecision({ env, now, deps }) {
   try {
     const billingRoute = deps.billingRoute || billingRouteNow;
     return readerWalk({
@@ -65,14 +65,14 @@ function walkDecision({ env, now, deps }) {
     });
   } catch (error) { return { ok: false, reason: error.message || String(error), setAside: [] }; }
 }
-function appendRun(row, env) {
+export function appendRun(row, env) {
   const path = deskRunsPath(env);
   mkdirSync(join(runnerDir(env), 'log'), { recursive: true });
   let exists = true;
   try { readFileSync(path); } catch (error) { if (error.code !== 'ENOENT') throw error; exists = false; }
   appendFileSync(path, `${exists ? '' : `${tsvHeader()}\n`}${tsvRow(row)}\n`);
 }
-async function realSession({ bin, args, ...options }) {
+export async function realSession({ bin, args, ...options }) {
   const result = await runTool(bin, args, options);
   const timedOut = result.error?.code === 'ETIMEDOUT';
   return { ...result, status: timedOut ? TIMEOUT_EXIT : result.status ?? 1, timedOut, stderr: result.stderr || result.error?.message || '' };

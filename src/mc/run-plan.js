@@ -1168,3 +1168,16 @@ export function describeWatch(toolId, settings) {
   if (requireCapability(toolId, 'WATCH') === null) return 'no check-in, no stall guard';
   return `check-in every ${settings.checkInMinutes} min, killed after ${settings.stallMinutes} min silent`;
 }
+
+export function isoWeek(date) {
+  const thursday = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()));
+  thursday.setUTCDate(thursday.getUTCDate() + 4 - (thursday.getUTCDay() || 7));
+  const year = thursday.getUTCFullYear();
+  const week = Math.ceil(((thursday - Date.UTC(year, 0, 1)) / 86_400_000 + 1) / 7);
+  return `${year}-W${String(week).padStart(2, '0')}`;
+}
+
+/** The weekly start is spent at launch, even if no account was written. */
+export function weeklySignalsDue({ now, state }) {
+  return (now.getUTCDay() !== 1 || now.getUTCHours() >= 6) && !state.weekly[isoWeek(now)];
+}

@@ -798,6 +798,7 @@ export const COMMAND_USAGE = Object.freeze({
     "curation of the area texts (docs/technical/mc-manager.md). It creates no programme: a horizon with no programme waits for Martin.\n",
   ].join(''),
   martin: [
+    '        mc martin signals --weekly  run the bounded weekly signals pass locally\n',
     "usage — mc martin [--local] [--new] [--resume [<id>]] [--codex|--claude|--agy] [--model <model>] [--bg]\n",
     "        mc martin brief [--json] [--since <timestamp>]\n",
     "        mc martin get [--all] [--json]\n",
