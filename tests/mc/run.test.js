@@ -8575,3 +8575,18 @@ test('signals repair delivery resumes an interrupted draft on successive chores 
   }
   assert.deepEqual(s.repairs, [['--proposal', s.proposal], ['--resume', 'fixed'], ['--resume', 'fixed']]);
 });
+
+
+test('a signals repair mark stays pending when the completed pass spent the ceiling, then is delivered when admitted', async t => {
+  const s = signalsFixture(t, { repair: true });
+  s.at(`${SIGNAL_DATE}T06:00:00Z`);
+  s.f.files[deskSettingsPath(s.env)] = JSON.stringify({ ceiling_usd_per_day: 0.1 });
+  await s.runner.chores();
+  const mark = () => s.state().weekly['2026-W52'].proposals[0].repair;
+  assert.equal(mark().attempts, 0);
+  assert.deepEqual(s.repairs, []);
+  s.f.files[deskSettingsPath(s.env)] = JSON.stringify({ ceiling_usd_per_day: null });
+  await s.runner.chores();
+  assert.deepEqual(s.repairs, [['--proposal', s.proposal]]);
+  assert.equal(mark().outcome, 'released');
+});

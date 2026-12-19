@@ -1395,5 +1395,11 @@ describe('the signals desk', () => {
     assert.deepEqual([data.cost.today, data.cost.last_seven_days], [3, 3]);
     assert.equal(await run(args, { ...deps, ...prose }), 0, prose.out.stderr);
     assert.match(prose.out.stdout, /Signals: weekly pass 2026-11-14 — 2 signals read, 1 repair released, 2 proposals filed, 1 repair failed \(\/signals\/account.md\)/u);
+    const opening = io();
+    const prompts = [];
+    assert.equal(await run([], { ...deps, ...opening, interactive: () => true,
+      open: async spec => { prompts.push(spec.prompt); return { ok: true, code: 0 }; } }), 0, opening.out.stderr);
+    assert.match(prompts[0], /Since .*landed\.\nSignals: weekly pass 2026-11-14 — 2 signals read, 1 repair released, 2 proposals filed, 1 repair failed/u);
+
   });
 });
