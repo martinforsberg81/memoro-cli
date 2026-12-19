@@ -962,11 +962,11 @@ export const INTAKE_LOUD_NAMED = 3;
  * was eating exactly the half that makes somebody look.
  *
  * A bullet that is not that shape — a condition that has just started failing
- * has no fingerprint and no count — is all message, which is the right answer
- * for it too.
+ * has no count. Area and critical-reason suffixes belong to the message,
+ * not a new count column.
  */
 function splitError(text) {
-  const full = /^`([^`]+)`\s+—\s+([^—]+?)\s+—\s+(.*)$/u.exec(text);
+  const full = /^`([^`]+)`\s+—\s+(\d+[×x]\s+[^—]+?)\s+—\s+(.*)$/u.exec(text);
   if (full) return { message: full[3].trim(), fingerprint: full[1], count: full[2].trim() };
   const bare = /^`([^`]+)`\s+—\s+(.*)$/u.exec(text);
   if (bare) return { message: bare[2].trim(), fingerprint: bare[1], count: null };

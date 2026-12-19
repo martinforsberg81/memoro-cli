@@ -1,7 +1,7 @@
 /**
  * `mc helper --collect` — the daily digest of what production is telling us,
- * gathered by a script and written to one file. No model is involved here;
- * the model is the turn that reads the file afterwards (step 2).
+ * gathered by a script. The digest and daily signals preserve the readings;
+ * jev chooses areas for previously uncategorised signals.
  *
  * memoro already records everything this reads. Nothing read it unless a
  * person did. The sources do not share one failure domain, which is why each
@@ -60,15 +60,16 @@ import { runAsync as runGitAsync } from './git.js';
 import { defaultRepos } from './repos.js';
 import { cliFailing, cliRows as cliCollect, renderCliSections } from './helper-cli-collect.js';
 import { collectImprovementSuggestions, receiptJson } from './helper-suggestions.js';
+import { collectSignals, digestSignals, writeSignals } from './helper-signals.js';
 import { writeLiveVersion } from './live-version.js';
-import { programsHome, workRoot } from './paths.js';
+import { mcHome, programsHome, workRoot } from './paths.js';
 
 export const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** Fingerprints asked of `/api/admin/errors`, whose own limit caps at 200. */
 export const DEFAULT_LIMIT = 50;
 
-/** Hits in the window above which a *new* fingerprint is marked `!`. */
+/** Minimum daily increase for a new or rising fingerprint to be critical. */
 export const DEFAULT_THRESHOLD = 20;
 
 /**
@@ -128,7 +129,7 @@ export function digestDirs(env = process.env, list = readdirSync) {
 }
 
 /**
- * The newest digest for one repository across every room, or null.
+ * Digest files for one repository across every room, newest day first.
  *
  * One lookup, because two callers want the same answer and the trap is the
  * same in both: `errors-memoro-2026-08-29.md` and `errors-2026-08-30.md` sort
@@ -136,7 +137,7 @@ export function digestDirs(env = process.env, list = readdirSync) {
  * name. Ties go to the earliest directory in `dirs`, which is the inbox —
  * a file being written now beats the same date already filed away.
  */
-export function findDigest(dirs, { repo = 'memoro', exclude = null, read = readFileSync } = {}) {
+function digestFiles(dirs, { repo = 'memoro', exclude = null } = {}) {
   const own = new RegExp(`^errors-${repo}-\\d{4}-\\d{2}-\\d{2}\\.md$`, 'u');
   const legacy = /^errors-\d{4}-\d{2}-\d{2}\.md$/u;
   const found = [];
@@ -152,11 +153,16 @@ export function findDigest(dirs, { repo = 'memoro', exclude = null, read = readF
       found.push({ name, path: join(dir, name) });
     }
   }
-  if (!found.length) return null;
   // Newest first, and the sort is stable — so an equal date keeps the
   // directory order above and the inbox's copy wins over the filed one.
   found.sort((a, b) => dateIn(b.name).localeCompare(dateIn(a.name)));
-  const pick = found[0];
+  return found;
+}
+
+/** The newest digest across every room, or null. */
+export function findDigest(dirs, { repo = 'memoro', exclude = null, read = readFileSync } = {}) {
+  const pick = digestFiles(dirs, { repo, exclude })[0];
+  if (!pick) return null;
   try {
     return { name: pick.name, path: pick.path, text: read(pick.path, 'utf8'), mtime_ms: mtimeOf(pick.path) };
   } catch { return null; }
@@ -220,7 +226,7 @@ export function parseState(text) {
   for (const line of block.split('\n')) {
     const fingerprint = line.match(/^fingerprint\s+(\S+)\s+(\d+)\s*$/u);
     if (fingerprint) { state.fingerprints.set(fingerprint[1], Number(fingerprint[2])); continue; }
-    const failing = line.match(/^failing\s+(\S+)\s*$/u);
+    const failing = line.match(/^failing\s+(.+?)\s*$/u);
     if (failing) state.failing.add(failing[1]);
   }
   return state;
@@ -261,23 +267,45 @@ function dateIn(name) {
 
 /* -------------------------------------------------------------------- delta */
 
-/**
- * What this digest knows that the previous one did not: fingerprints absent
- * from the baseline, and conditions failing now that were not failing then. A
- * first run has no baseline and says so rather than calling everything new.
- */
-export function computeDelta({ fingerprints = [], failing = [], previous, threshold = DEFAULT_THRESHOLD }) {
-  if (!previous) return { first: true, fingerprints: [], failing: [] };
-  const state = parseState(previous.text);
-  const fresh = fingerprints
-    .filter((f) => !state.fingerprints.has(f.fingerprint))
-    .map((f) => ({ ...f, loud: (f.count || 0) >= threshold }));
-  fresh.sort((a, b) => (b.count || 0) - (a.count || 0));
-  return {
-    first: false,
-    fingerprints: fresh,
-    failing: failing.filter((name) => !state.failing.has(name)),
-  };
+/** One reading per earlier day, including legacy names and archived digests. */
+export function digestHistory(env, now, repo) {
+  const today = now.toISOString().slice(0, 10);
+  const seen = new Set();
+  const history = [];
+  for (const file of digestFiles(digestDirs(env), { repo })) {
+    const day = dateIn(file.name);
+    if (day >= today || seen.has(day)) continue;
+    try {
+      const text = readFileSync(file.path, 'utf8');
+      if (!text.includes(STATE_OPEN) || !text.includes(STATE_CLOSE, text.indexOf(STATE_OPEN))) continue;
+      history.push({ ...file, day, text, state: parseState(text) });
+      seen.add(day);
+    } catch { /* A digest that cannot be read is not a baseline. */ }
+  }
+  return history;
+}
+
+/** Delta bullets are new or rising signals, never a standing fingerprint. */
+export function computeDelta({ signals, previous, threshold = DEFAULT_THRESHOLD }) {
+  const fresh = signals.filter((s) => s.kind === 'fingerprint' && s.trend !== 'standing')
+    .map((s) => ({ ...s, fingerprint: s.key, loud: s.critical || s.increase >= threshold }));
+  fresh.sort((a, b) => b.count - a.count);
+  const conditions = signals.filter((s) => s.kind === 'condition' && s.trend === 'new');
+  return { first: !previous, fingerprints: fresh, failing: conditions.map((s) => s.key), conditions };
+}
+
+function renderDelta(delta, threshold) {
+  const out = [];
+  if (delta.first) out.push('_first digest — no baseline_');
+  if (!delta.fingerprints.length && !delta.failing.length) {
+    if (!delta.first) out.push('_nothing new_');
+    return out;
+  }
+  const suffix = (s) => ` — ${s.area}${s.critical ? ` — critical: ${s.criticalReason}` : ''}`;
+  for (const f of delta.fingerprints) out.push(`- ${f.loud ? '!' : '·'} \`${f.key}\` — ${f.line}${suffix(f)}`);
+  for (const s of delta.conditions) out.push(`- ! \`${s.key}\` — failing now, and not in the last digest${suffix(s)}`);
+  out.push('', `\`!\` = a new or rising fingerprint increasing by at least ${threshold} a day, or a newly failing condition. Critical signals carry their reason.`);
+  return out;
 }
 
 /* ------------------------------------------------------------ source shapes */
@@ -527,20 +555,12 @@ export function renderDigest({
   out.push(`# Errors and maintenance — ${stamp(now)}`, '');
   out.push(previous
     ? `Baseline: \`${previous.name}\`. Window: since ${stamp(since)}.`
-    : `First digest — no baseline, so nothing is called new. Window: since ${stamp(since)}.`);
+    : `First digest — no baseline. Window: since ${stamp(since)}.`);
   for (const note of notes) out.push(`> ${note}`);
   out.push('');
 
   out.push('## New since the last digest', '');
-  if (delta.first) out.push('_first digest — no baseline_');
-  else if (!delta.fingerprints.length && !delta.failing.length) out.push('_nothing new_');
-  else {
-    for (const f of delta.fingerprints) {
-      out.push(`- ${f.loud ? '!' : '·'} \`${f.fingerprint}\` — ${f.count}× ${f.status} — ${clip(f.message)}`);
-    }
-    for (const name of delta.failing) out.push(`- ! \`${name}\` — failing now, and not in the last digest`);
-    out.push('', `\`!\` = a new fingerprint at or above ${threshold} hits in the window, or a condition that has just started failing.`);
-  }
+  out.push(...renderDelta(delta, threshold));
   out.push('');
 
   out.push('## Error fingerprints', '');
@@ -706,7 +726,10 @@ function countsText(counts) {
 export function describeDigest({ delta, errors }) {
   if (delta.first) return `first digest, ${errors.rows.length} fingerprints — no baseline yet`;
   const loud = delta.fingerprints.filter((f) => f.loud).length;
-  const parts = [`${delta.fingerprints.length} new fingerprint${delta.fingerprints.length === 1 ? '' : 's'}`];
+  const rising = delta.fingerprints.filter((f) => f.trend === 'rising').length;
+  const fresh = delta.fingerprints.length - rising;
+  const parts = [`${fresh} new fingerprint${fresh === 1 ? '' : 's'}`];
+  if (rising) parts.push(`${rising} rising`);
   if (loud) parts.push(`${loud} above the threshold`);
   if (delta.failing.length) {
     parts.push(`${delta.failing.length} newly failing condition${delta.failing.length === 1 ? '' : 's'}`);
@@ -816,9 +839,10 @@ export async function collectHelper({
   // state block, same threshold — one notion of "new since yesterday".
   repo = 'memoro',
   cli = cliCollect,
+  signalDeps = {},
 } = {}) {
   if (repo === 'memoro-cli') {
-    return collectCli({ env, now, since, threshold, cli });
+    return collectCli({ env, now, since, threshold, cli, signalDeps });
   }
   // Straight to the day's archive: no turn reads a digest any more (Martin, 2026-11-21); the page and the next delta find it there.
   const dir = intakeArchiveDir(env, now);
@@ -888,10 +912,13 @@ export async function collectHelper({
       + 'and no service or operation condition either.');
   }
 
-  const previous = previousDigest(env, name, repo);
-  const delta = computeDelta({
-    fingerprints: errors.rows, failing: failingConditions({ deploy, health, services, operations, offline }), previous, threshold,
+  const history = digestHistory(env, now, repo);
+  const previous = history[0] ?? null;
+  const failing = failingConditions({ deploy, health, services, operations, offline });
+  const signals = await collectSignals({ env, now, repo, root: intakeArchiveRoot(env), deps: signalDeps,
+    signals: digestSignals({ repo, now, fingerprints: errors.rows, failing, history, threshold }),
   });
+  const delta = computeDelta({ signals: signals.rows, previous, threshold });
 
   const text = renderDigest({
     now, since: windowStart, previous, threshold, delta,
@@ -900,12 +927,13 @@ export async function collectHelper({
   mkdirSync(dir, { recursive: true });
   const path = join(dir, name);
   writeFileSync(path, text);
+  writeSignals(signals, now);
   return {
     path,
     text,
     repo,
     data: {
-      since: windowStart, previous, delta, errors, analysis, provider, health, services, operations,
+      since: windowStart, previous, delta, signals, errors, analysis, provider, health, services, operations,
       deploy, live, mainCommit, notes, offline, suggestions,
     },
   };
@@ -918,33 +946,31 @@ export async function collectHelper({
  * already on this disk, written by mc about itself. That is why it is the
  * cheap half and why it can run every day without asking anybody for a token.
  */
-async function collectCli({ env, now, since, threshold, cli = cliCollect }) {
+async function collectCli({ env, now, since, threshold, cli = cliCollect, signalDeps }) {
   const dir = intakeArchiveDir(env, now);
   const repo = 'memoro-cli';
   const name = digestName(now, repo);
   const windowStart = since ? new Date(since) : new Date(now.getTime() - DAY_MS);
-  const measured = cli({ since: windowStart, now });
+  const measured = cli({ root: mcHome(env), work: workRoot(env), since: windowStart, now });
   const failing = cliFailing({ open: measured.open, lastRun: measured.lastRun, now });
-  const previous = previousDigest(env, name, repo);
-  const delta = computeDelta({ fingerprints: measured.rows, failing, previous, threshold });
+  const history = digestHistory(env, now, repo);
+  const previous = history[0] ?? null;
+  const signals = await collectSignals({ env, now, repo, root: intakeArchiveRoot(env), deps: signalDeps,
+    signals: digestSignals({ repo, now, fingerprints: measured.rows, failing, history, threshold }),
+  });
+  const delta = computeDelta({ signals: signals.rows, previous, threshold });
 
   const out = [];
   out.push(`# mc itself — ${stamp(now)}`, '');
   out.push(previous
     ? `Baseline: \`${previous.name}\`. Window: since ${stamp(windowStart)}.`
-    : `First digest for ${repo} — no baseline, so nothing is called new. Window: since ${stamp(windowStart)}.`);
+    : `First digest for ${repo} — no baseline. Window: since ${stamp(windowStart)}.`);
   out.push('', 'memoro-cli has no server to ask. Its production is this machine, and it records',
     'what happens in `logs/mc.log`, `gate-rounds.jsonl`, `repo-leases/leases.log` and',
     '`runner/log/runs.tsv`. This is those four, counted.', '');
 
   out.push('## New since the last digest', '');
-  if (delta.first) out.push('_first digest — no baseline_');
-  else if (!delta.fingerprints.length && !delta.failing.length) out.push('_nothing new_');
-  else {
-    for (const f of delta.fingerprints) out.push(`- ${f.loud ? '!' : '·'} \`${f.fingerprint}\` — ${f.count}× ${f.status} — ${clip(f.message)}`);
-    for (const one of delta.failing) out.push(`- ! \`${one}\` — failing now, and not in the last digest`);
-    out.push('', `\`!\` = a new fingerprint at or above ${threshold} hits in the window, or a condition that has just started failing.`);
-  }
+  out.push(...renderDelta(delta, threshold));
   out.push('');
   out.push(...renderCliSections({ cli: measured, threshold }));
   out.push('## Failing now', '');
@@ -957,12 +983,13 @@ async function collectCli({ env, now, since, threshold, cli = cliCollect }) {
   mkdirSync(dir, { recursive: true });
   const path = join(dir, name);
   writeFileSync(path, text);
+  writeSignals(signals, now);
   return {
     path,
     text,
     repo,
     data: {
-      since: windowStart, previous, delta, notes: measured.notes,
+      since: windowStart, previous, delta, signals, notes: measured.notes,
       errors: { rows: measured.rows, byStatus: measured.byStatus },
       open: measured.open, failing, lastRun: measured.lastRun,
     },

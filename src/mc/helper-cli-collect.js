@@ -260,7 +260,7 @@ export function renderCliSections({ cli, threshold }) {
       out.push(`- ${round.repo} ${(round.prs || []).map((n) => `#${n}`).join(' ')} — started ${short(round.at)}, pid ${round.pid}`
         + `${round.reaped ? ', lease since reaped' : ', **its lease was never reaped**'}`);
     }
-    out.push('', `\`mc log <run>\` for any of these in full. \`!\` above marks ${threshold}+ hits in the window.`);
+    out.push('', `\`mc log <run>\` for any of these in full. \`!\` above marks ${threshold}+ increase per day.`);
     out.push('');
   }
   return out;
