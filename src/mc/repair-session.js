@@ -11,7 +11,7 @@ import { tryGit } from './git.js';
 import { profileArgs } from './portrait.js';
 import { defaultRepos } from './repos.js';
 import { instructionsFor, readCanonRole } from './roles.js';
-import { headlessArgs, sessionAnswer, userMessageLine } from './run-plan.js';
+import { headlessArgs, readSessionOutput, sessionAnswer, userMessageLine } from './run-plan.js';
 import { scrubRuntimeSecretsFromEnv } from './runtime-secrets.js';
 import { withoutSessionIdentity } from './session-role.js';
 
@@ -88,9 +88,15 @@ export async function judgeRepair({ source, orders, revision, env }, deps = {}) 
     };
     const prompt = JSON.stringify({ ...assignment, revisions, areas: areaKeys, evidence,
       repositoryRead: round < MAX_TURNS ? MAX_READS : 0 });
+    const turnStarted = Date.now();
     const result = await (deps.session ?? runTool)(launch.bin, launch.args, {
       cwd: tmpdir(), env: child, timeoutMs, group: true, input: userMessageLine(prompt),
     });
+    if (deps.logRun) {
+      const summary = readSessionOutput({ toolId: tool.id, stdout: result.stdout || '', stderr: result.stderr || '', exitCode: result.status, now: new Date(), model: role.model });
+      deps.logRun({ ...summary, ts: new Date().toISOString(), exit: result.status, seconds: Math.round((Date.now() - turnStarted) / 1000),
+        note: summary.note, model: role.model, tool: tool.id, cls: 'repair', billing: billing.billing });
+    }
     if (result.status !== 0) throw new Error('repair session did not finish; nothing was ordered');
     let answer;
     try { answer = JSON.parse(sessionAnswer(tool.id, result.stdout)); }

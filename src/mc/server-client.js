@@ -12,7 +12,7 @@ export async function routeServerEntrance(entrance, args, {
 } = {}) {
   if (!ENTRANCES.has(entrance) || args.includes('--local') || env.MC_HEADLESS === '1' || !isInteractive(env)
     || args.some(arg => ['--headless', '--intake', '--collect', '--help', '-h'].includes(arg))
-    || (entrance === 'martin' && args[0] === 'get')) return null;
+    || (entrance === 'martin' && ['get', 'signals'].includes(args[0]))) return null;
   try {
     const destination = read(env);
     if (!destination) return null;

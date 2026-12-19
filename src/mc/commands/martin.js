@@ -1,6 +1,9 @@
 /** Martin's interactive decision desk: the opening it starts from, its read-only queue and item commands. */
 import { mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { runSignalsPass } from '../desk-signals.js';
+import { signalsRefusal } from '../signals-authority.js';
+import { signalsLine } from '../signals-state.js';
 import { commandUsage } from '../command-help.js';
 import { martinDir, mcHome, programsHome, workRoot } from '../paths.js';
 import { wakeRunner } from '../run-control.js';
@@ -38,6 +41,7 @@ export const ROUTES = {
     if (flags.resume && positional[0] === 'new') return '--resume expects a conversation ID or prefix';
     return null;
   } },
+  signals: { booleans: ['--weekly'], check: ({ flags, positional }) => !flags.weekly || positional.length ? 'use mc martin signals --weekly' : null },
   brief: { booleans: ['--json'], strictValues: ['--since'], check: ({ positional }) => positional.length ? `unknown argument ${positional[0]}` : null },
   get: { booleans: ['--all', '--json'], strictValues: ['--programme', '--goal'], check: ({ flags, positional }) => {
     if (positional.length) return `unknown argument ${positional[0]}`;
@@ -56,6 +60,18 @@ export const ROUTES = {
 };
 
 export async function run(argv, deps = {}) {
+  const refusal = signalsRefusal(['martin', ...argv], deps.env || process.env);
+  if (refusal) { (deps.stderr || process.stderr).write(refusal); return 2; }
+  if (argv[0] === 'signals') {
+    const parsed = scanArgs(argv.slice(1), ROUTES.signals);
+    const error = parsed.error || ROUTES.signals.check(parsed);
+    const stderr = deps.stderr || process.stderr;
+    if (error) { stderr.write(`mc: ${error}\n`); return 2; }
+    const result = await (deps.signalsPass || runSignalsPass)({ env: deps.env || process.env, now: deps.now, manual: true, deps: deps.signals || {} });
+    if (!result.started) { stderr.write(`mc: ${result.reason || 'the signals pass already ran this week'}\n`); return result.reason ? 1 : 0; }
+    (deps.stdout || process.stdout).write(`${signalsLine(result.pass)}\n`);
+    return Number(!result.ok);
+  }
   if (argv[0] === 'brief') return brief(argv.slice(1), deps);
   if (argv[0] === 'prepare') return prepare(argv.slice(1), deps);
   if (argv[0] === 'ceiling') return ceiling(argv.slice(1), deps);
@@ -117,7 +133,7 @@ function items(argv, deps) {
   const env = deps.env || process.env;
   const role = writerRole(env);
   // The learning pass reads the store: it lists without syncing, takes no lock and writes nothing.
-  const reader = role === 'learning';
+  const reader = role === 'learning' || env.MC_MARTIN_PASS === 'signals';
   if (!DESK_WRITERS.includes(role) && !reader) { stderr.write(`mc: role ${role} cannot sync desk items\n`); return 2; }
   const parsed = scanArgs(argv, ROUTES.items);
   const error = parsed.error || ROUTES.items.check(parsed);
@@ -484,7 +500,7 @@ const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
 /** The opening, or null when the sync could not take the lock: the message is on stderr and nothing is printed or opened. */
 function openingFor({ env, home, now, last, since, deps, stderr }) {
-  try { syncDeskItems({ env, home, now: () => now, reportIssue: issue => stderr.write(`mc: source issue ${issue.path}: ${issue.error}\n`), ...(deps.syncDeps || {}) }); }
+  try { if (env.MC_MARTIN_PASS !== 'signals') syncDeskItems({ env, home, now: () => now, reportIssue: issue => stderr.write(`mc: source issue ${issue.path}: ${issue.error}\n`), ...(deps.syncDeps || {}) }); }
   catch (error) { stderr.write(`mc: ${error.message}\n`); return null; }
   return buildOpening({ env, home, now, last, since, read: deps.read || readDeskText });
 }
@@ -520,6 +536,7 @@ function renderLaunchSnapshot(data) {
     ...(data.review_stops?.length ? ['', ...renderReviewStops(data.review_stops)] : []),
     ...(first ? [`First: ${oneLine(first.text ?? first.reference).slice(0, 160)} (mc martin item ${first.id}).`] : []),
     `Since ${data.since}: ${plural(decisions, 'decision')}, ${plural(data.horizons?.reached.length ?? 0, 'horizon')} reached, ${plural(data.changes.landed.length, 'lesson')} landed.`,
+    ...(data.signals || []).map(signalsLine),
     `Details on request: mc martin brief --since ${data.since}. For the current queue use mc martin items --state for-martin, then mc martin item <id> for one brief.`,
     '',
     "Acknowledge that the desk is ready in one short Swedish sentence, then wait for Martin's instruction before choosing a topic or doing any work.",
@@ -575,6 +592,7 @@ export function renderOpening(data) {
   out.push('', nr.count ? `${plural(nr.count, 'item')} still new or prepared. Oldest: ${nr.oldest.reference} (${nr.oldest.state}), waiting ${nr.oldest.age_hours} hours since ${nr.oldest.source_at}.` : 'Nothing is waiting for preparation.');
   if (nr.stuck.length) out.push(`Stuck after the decision pass, not yours: ${nr.stuck.map((item) => `${item.reference} (preparation failed ${item.prepare_failures} time${item.prepare_failures === 1 ? '' : 's'}, decision ${item.decision_failures} time${item.decision_failures === 1 ? '' : 's'})`).join('; ')}.`);
   if (nr.failed.length) out.push(`Failed: ${nr.failed.map((item) => `${item.reference} (preparation failed ${item.prepare_failures} time${item.prepare_failures === 1 ? '' : 's'}, decision ${item.decision_failures} time${item.decision_failures === 1 ? '' : 's'})`).join('; ')}.`);
+  out.push('', '## Signals', '', ...(data.signals?.length ? data.signals.map(signalsLine) : ['No signals pass in this interval.']));
   out.push('', '## Cost');
   const cost = data.cost;
   out.push('', `Today (UTC ${cost.day}): ${cost.today === null ? 'unreadable' : `$${cost.today.toFixed(4)}`}. Last seven days: ${cost.last_seven_days === null ? 'unreadable' : `$${cost.last_seven_days.toFixed(4)}`}. Ceiling: ${cost.ceiling === null ? 'off' : `$${cost.ceiling}/day`}.`);

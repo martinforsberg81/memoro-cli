@@ -1,3 +1,4 @@
+import { isoWeek, weeklySignalsDue } from '../../src/mc/run-plan.js';
 import { readFileSync } from 'node:fs';
 import { describe, it, test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -931,4 +932,19 @@ describe('the agy-stream reader (fixtures in tests/fixtures/agy, synthesised fro
     const retryable = read('', { stderr: 'AGY_ERROR: {"short_error":"agent executor error: tool call failed","status":"UNKNOWN","retryable":true}', exitCode: 3 });
     assert.deepEqual([retryable.note, retryable.interrupted], ['failed', undefined]);
   });
+});
+
+
+test('weekly signals are due once after Monday 06:00 UTC, independently of critical and across ISO year boundaries', () => {
+  const state = { weekly: {}, critical: { '2026-12-27': { started_at: '2026-12-27T09:00:00Z' } } };
+  const due = at => weeklySignalsDue({ now: new Date(at), state });
+  assert.equal(isoWeek(new Date('2027-01-01T12:00Z')), '2026-W53');
+  assert.equal(due('2026-12-28T05:59:59Z'), false);
+  assert.equal(due('2026-12-28T06:00:00Z'), true);
+  state.weekly['2026-W53'] = { started_at: '2026-12-28T06:00:00Z' };
+  assert.equal(due('2026-12-28T07:00:00Z'), false);
+  assert.equal(due('2027-01-01T07:00:00Z'), false);
+  assert.equal(due('2027-01-04T06:00:00Z'), true);
+  delete state.weekly['2026-W53'];
+  assert.equal(due('2026-12-29T06:00:00Z'), true, 'hold or quota can defer the start beyond Monday');
 });

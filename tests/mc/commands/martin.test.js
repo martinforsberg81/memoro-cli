@@ -1,3 +1,6 @@
+import { routeV1Command } from '../../../src/mc-verbs.js';
+import { run as repairCommand } from '../../../src/mc/commands/repair.js';
+import { signalsStatePath } from '../../../src/mc/signals-state.js';
 import assert from 'node:assert/strict';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -1013,8 +1016,8 @@ describe('mc martin propose', () => {
 
 describe('mc martin brief with horizons', () => {
   const NEXT = '## Proposed changes to your texts'; // the part that follows the horizons
-  const HEADS = ['Proposed changes to your texts (3)', 'Your acts (1)', 'Decided without you', 'Not ready', 'Cost', 'What the system changed', 'Where a new thing goes'].map((h) => `## ${h}`);
-  const KEYS = ['generated_at', 'last_opened', 'since', 'texts', 'acts', 'decided', 'not_ready', 'cost', 'changes', 'placing'];
+  const HEADS = ['Proposed changes to your texts (3)', 'Your acts (1)', 'Decided without you', 'Not ready', 'Signals', 'Cost', 'What the system changed', 'Where a new thing goes'].map((h) => `## ${h}`);
+  const KEYS = ['generated_at', 'last_opened', 'since', 'texts', 'acts', 'decided', 'not_ready', 'cost', 'changes', 'placing', 'signals'];
   const headingsOf = (text) => text.split('\n').filter((line) => line.startsWith('## '));
   const PLAYBACK = ['How it is read', 'How one sees it is reached', 'What is built first', 'What is not built', 'The strangest thing the wording permits'].map((h) => `## ${h}\n\ntext\n`).join('\n');
   const STATEMENT = '\nLine one.\n\nLine two.\nLine three.\nLine four.';
@@ -1331,5 +1334,72 @@ describe('one way to ask: the desk', () => {
     assert.equal(item().goal, 'alpha/one');
     const third = await propose('alpha/two', '2026-11-14T12:00:00Z'); assert.equal(third.id, first.id);
     assert.equal(item().goal, 'alpha/one', 'one that names a goal is left as it is');
+  });
+});
+
+
+describe('the signals desk', () => {
+  it('refuses writes at the dispatcher, but admits the text-proposal entrance and read verbs', async () => {
+    const env = { MC_HEADLESS: '1', MC_ROLE: 'martin', MC_MARTIN_PASS: 'signals' };
+    const refused = [
+      ['programs create', ['programs', 'create', 'new-programme']],
+      ['goal hold', ['goal', 'hold', 'alpha/one']],
+      ['publish', ['publish', '--no-merge']],
+      ['martin item', ['martin', 'item', 'one', 'close', '--by', 'martin']],
+      ['repair', ['repair', '--proposal', '/tmp/proposal.md']],
+      ['ask', ['ask', '--reason', 'A reason']],
+      ['martin horizon', ['martin', 'horizon', 'drop', 'one']],
+      ['martin lesson', ['martin', 'lesson', 'dismiss', 'one']],
+      ['martin ceiling', ['martin', 'ceiling', 'off']],
+      ['martin signals', ['martin', 'signals', '--weekly']],
+      ['deploy', ['deploy']],
+    ];
+    const reached = [];
+    for (const [verb, args] of refused) {
+      const result = io();
+      assert.equal(await routeV1Command(args, { env, stderr: result.stderr, run: (...args) => reached.push(args) }), 2);
+      assert.equal(result.out.stderr, `mc: ${verb} is the interactive desk's — the signals pass leaves it for Martin\n`);
+    }
+    assert.deepEqual(reached, []);
+    const d = openingStore();
+    const output = io();
+    const file = join(d.root, 'text.md');
+    writeFileSync(file, '## Vad den säger\nA\n\n## Vad som föreslås\nB\n\n## Vad som hittades\nC\n');
+    const proposed = ['martin', 'propose', '--text', 'horizon:alpha', '--file', file];
+    assert.equal(await routeV1Command(proposed, { env, run: (_path, argv) => run(argv, { ...output, env: { ...d.env, ...env }, home: d.home }) }), 0, output.out.stderr);
+    assert.ok(output.out.stdout.trim(), 'the real proposal entrance wrote an item');
+    const repair = io();
+    assert.equal(await repairCommand(['--proposal', file], { ...repair, env: { ...d.env, MC_HEADLESS: '1', MC_ROLE: 'martin' } }), 2);
+    assert.match(repair.out.stderr, /only a person at the terminal starts mc repair/u);
+  });
+
+  it('shows interval signals counts, repair outcomes and runner repair costs at the desk', async () => {
+    const d = openingStore();
+    const at = '2026-11-14T08:30:00Z';
+    const pass = { kind: 'weekly', date: '2026-11-14', started_at: at, ended_at: at, ok: true, signals_read: 2, account: '/signals/account.md',
+      proposals: [{ path: '/one', repair: { outcome: 'released' } }, { path: '/two', repair: { outcome: 'failed' } }] };
+    writeFileSync(signalsStatePath(d.env), JSON.stringify({ weekly: { '2026-W46': pass }, critical: { '2026-11-14': { kind: 'critical', date: '2026-11-14', started_at: '2026-11-14T09:00:00Z' } }, interrupted: [] }));
+    const log = deskRunsPath(d.env);
+    mkdirSync(join(d.env.MC_WORK_ROOT, 'runner', 'log'), { recursive: true });
+    writeFileSync(log, `${tsvHeader()}\n${[
+      { name: 'signals:weekly:2026-11-14', kind: 'signals', cost: 1 },
+      { name: 'signals-repair:one', kind: 'repair', cost: 2 },
+      { name: 'goal:alpha/one', kind: 'repair', cost: 6 },
+    ].map(row => tsvRow({ ts: at, ...row })).join('\n')}\n`);
+    const args = ['brief', '--since', '2026-11-14T08:00:00Z'];
+    const json = io(), prose = io();
+    const deps = { env: d.env, home: d.home, now: () => new Date(NOW) };
+    assert.equal(await run([...args, '--json'], { ...deps, ...json }), 0, json.out.stderr);
+    const data = JSON.parse(json.out.stdout);
+    assert.deepEqual(data.signals, [pass]);
+    assert.deepEqual([data.cost.today, data.cost.last_seven_days], [3, 3]);
+    assert.equal(await run(args, { ...deps, ...prose }), 0, prose.out.stderr);
+    assert.match(prose.out.stdout, /Signals: weekly pass 2026-11-14 — 2 signals read, 1 repair released, 2 proposals filed, 1 repair failed \(\/signals\/account.md\)/u);
+    const opening = io();
+    const prompts = [];
+    assert.equal(await run([], { ...deps, ...opening, interactive: () => true,
+      open: async spec => { prompts.push(spec.prompt); return { ok: true, code: 0 }; } }), 0, opening.out.stderr);
+    assert.match(prompts[0], /Since .*landed\.\nSignals: weekly pass 2026-11-14 — 2 signals read, 1 repair released, 2 proposals filed, 1 repair failed/u);
+
   });
 });
