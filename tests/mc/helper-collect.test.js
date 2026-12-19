@@ -836,6 +836,22 @@ describe('mc helper --collect — daily production signals', () => {
     assert.match(fourteenth.text, /- ! `10e3f94c` .* — memoro\/conversation — critical: rising, \+20\.33 a day/u);
   });
 
+  it('requires twice the preceding seven daily rates as well as the increase threshold', async () => {
+    const g = ground();
+    const jev = signalJev();
+    // The old first sighting of slow was large; only the last seven rates
+    // matter now. Fast has a larger increase but is not rising relative to
+    // its usual daily rate. A rate just below the threshold is not critical.
+    for (let i = 1; i <= 9; i++) {
+      savedDigest(g, `2026-12-0${i}`, [['slow', 10000 + i], ['fast', i * 100], ['small', i]]);
+    }
+    const result = await collect(g, { survey: survey([['slow', 10029], ['fast', 950], ['small', 28]]) },
+      { now: day('2026-12-10'), signalDeps: jev.deps });
+    assert.deepEqual(fingerprintsIn(readSignals(result)), [
+      ['slow', 10029, 'rising', 20, true], ['fast', 950, 'standing', 50, false], ['small', 28, 'standing', 19, false],
+    ]);
+  });
+
   it('does not use a key carried in an unread source, and does not treat an unchanged old key as new', async () => {
     const g = ground();
     const jev = signalJev();
