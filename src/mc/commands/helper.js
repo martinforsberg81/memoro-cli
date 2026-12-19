@@ -6,10 +6,10 @@
  * directory or opens a session.
  *
  * `--intake` is **the eye**: the script that reads the five sources memoro
- * already records into `~/mc/intake/errors-<repo>-<date>.md`, and then the
+ * already records into the day's digests and signals, and then the
  * inbox drained — one headless turn with the `intake` role per file, oldest
  * first, each file archived after its turn. `--collect` stops after the digest
- * — no model; only verified suggestion receipts write to production. `mc run` runs both halves on its own cadence,
+ * and its categorised signals — no desk session; only verified suggestion receipts write to production. `mc run` runs both halves on its own cadence,
  * through the modules, not this verb.
  *
  * The verb keeps the name `helper` for the eye's sake: the intake turn

@@ -17,7 +17,7 @@
  */
 import assert from 'node:assert/strict';
 import { sameCommit } from '../../src/mc/helper-collect.js';
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, existsSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, existsSync, appendFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
@@ -28,6 +28,7 @@ import {
   healthState, intakeArchiveDir, intakeDir, parseState, previousDigest, readAdminToken, renderState,
   networkDown, NO_TOKEN, operationsState, scriptFailure, serviceHealthState,
 } from '../../src/mc/helper-collect.js';
+import { digestSignals } from '../../src/mc/helper-signals.js';
 import { readLiveVersion } from '../../src/mc/live-version.js';
 
 const NOW = new Date('2026-08-29T06:00:00.000Z');
@@ -186,7 +187,8 @@ function collect(ground_, overrides = {}, options = {}) {
   const s = stubs(overrides);
   return collectHelper({
     env: ground_.env, now: NOW, memoro: ground_.memoro,
-    script: s.script, getJson: s.getJson, git: s.git, ...options,
+    script: s.script, getJson: s.getJson, git: s.git,
+    signalDeps: { areas: async () => ({ problem: 'fixture has no area declaration' }) }, ...options,
   }).then((result) => ({ ...result, calls: s.calls }));
 }
 
@@ -360,11 +362,13 @@ describe('mc helper --collect — the failure domains', () => {
 });
 
 describe('mc helper --collect — the delta', () => {
-  it('calls nothing new on the first digest', async () => {
+  it('identifies first-seen fingerprints even on the first digest', async () => {
     const g = ground();
     const result = await collect(g);
     assert.equal(result.data.delta.first, true);
     assert.match(result.text, /## New since the last digest\n\n_first digest — no baseline_/u);
+    assert.deepEqual(result.data.delta.fingerprints.map((f) => f.key), ['aaa111', 'bbb222', 'ccc333']);
+    assert.match(result.text, /- ! `aaa111` — 34× new .* — memoro\/delivery — critical: new, \+34 a day/u);
   });
 
   it('names only what the previous digest did not carry', async () => {
@@ -668,7 +672,8 @@ describe('mc helper — the pure builders', () => {
 
   it('takes the threshold as the bar for `!`', () => {
     const previous = { name: 'errors-2026-08-28.md', text: renderState({ fingerprints: [] }) };
-    const delta = computeDelta({ fingerprints: errorRows(SURVEY), previous, threshold: 5 });
+    const signals = digestSignals({ repo: 'memoro', now: NOW, fingerprints: errorRows(SURVEY), failing: [], history: [], threshold: 5 });
+    const delta = computeDelta({ signals, previous, threshold: 5 });
     assert.deepEqual(delta.fingerprints.map((f) => f.loud), [true, true, false]);
   });
 
@@ -748,5 +753,198 @@ describe('mc helper — the pure builders', () => {
     // Sorted as strings, `errors-memoro-…` comes after `errors-…` whatever
     // the dates say, and the baseline would silently be the older file.
     assert.equal(previousDigest(g.env, digestName(NOW), 'memoro').name, 'errors-2026-08-28.md');
+  });
+});
+
+// The historical readings below are small state-block extracts, not new
+// network fixtures. Dates and counts are the inputs to the daily-rate rule.
+const day = (date) => new Date(`${date}T05:00:00Z`);
+function savedDigest(g, date, entries, { failing = [], unread = false } = {}) {
+  const now = day(date);
+  const dir = intakeArchiveDir(g.env, now);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, digestName(now)), [
+    '## Error fingerprints', '', unread ? '_could not read: survey unavailable_' : '_read_', '',
+    '## Operations', '', '_read_', '',
+    renderState({ fingerprints: entries.map(([fingerprint, count]) => ({ fingerprint, count })), failing }),
+  ].join('\n'));
+}
+function survey(entries) {
+  return { ok: true, json: { topFingerprints: entries.map(([fingerprint, count]) => ({
+    fingerprint, count, status: 'new', normalizedMessage: '[worker] Request outcome: exceededMemory',
+  })) } };
+}
+const area = (slug) => ({ name: slug, covers: `Work in ${slug}`, page: `docs/technical/areas/${slug}.md` });
+function signalJev({ ask, areas = [area('delivery'), area('conversation')] } = {}) {
+  const calls = [];
+  const deps = {
+    areas: async () => ({ areas }),
+    readKeys: () => ({ TYPESAFE_API_KEY: 'test-jev-key' }),
+    ask: async (request) => {
+      calls.push(request.body.state.signal);
+      assert.equal(request.body.questions.area.type, 'choice');
+      return ask ? ask(request) : { response: { answers: { area: { choice: 'conversation', probabilities: { conversation: 0.6 } } } } };
+    },
+  };
+  return { calls, deps };
+}
+function readSignals(result) {
+  const rows = readFileSync(result.data.signals.path, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse);
+  assert.deepEqual(rows, result.data.signals.rows);
+  return rows;
+}
+const fingerprintsIn = (rows) => rows.filter((s) => s.kind === 'fingerprint').map((s) => [s.key, s.count, s.trend, s.increase, s.critical]);
+
+describe('mc helper --collect — daily production signals', () => {
+  it('marks first sightings in the November history and measures the December increases across gaps', async () => {
+    const g = ground();
+    const jev = signalJev();
+    const at = async (date, entries) => collect(g, { survey: survey(entries), operations: { ok: true, json: { operations: [] } } },
+      { now: day(date), signalDeps: jev.deps });
+    savedDigest(g, '2026-11-21', []);
+    const first = await at('2026-11-22', [['564e2d33', 479]]);
+    assert.deepEqual(fingerprintsIn(readSignals(first)), [['564e2d33', 479, 'new', 479, true]]);
+    assert.match(first.text, /- ! `564e2d33` — 479× new — \[worker\] Request outcome: exceededMemory — memoro\/conversation — critical: new, \+479 a day/u);
+    savedDigest(g, '2026-11-24', [['564e2d33', 484]]);
+    const second = await at('2026-11-25', [['564e2d33', 501], ['64012f30', 19661]]);
+    assert.deepEqual(fingerprintsIn(readSignals(second)), [
+      ['564e2d33', 501, 'standing', 17, false], ['64012f30', 19661, 'new', 19661, true],
+    ]);
+    assert.equal(jev.calls.filter((call) => call.key === '564e2d33').length, 1);
+    assert.deepEqual(jev.calls.find((call) => call.key === '564e2d33'), {
+      key: '564e2d33', kind: 'fingerprint', line: '479× new — [worker] Request outcome: exceededMemory',
+    });
+    for (const [date, count, memory] of [
+      ['2026-12-01', 5, 532], ['2026-12-02', 15, 543], ['2026-12-03', 25, 554],
+      ['2026-12-04', 32, 564], ['2026-12-05', 37, 570], ['2026-12-06', 41, 574],
+    ]) savedDigest(g, date, [['10e3f94c', count], ['564e2d33', memory]]);
+    savedDigest(g, '2026-12-07', [], { unread: true });
+    const eighth = await at('2026-12-08', [['564e2d33', 592], ['10e3f94c', 57]]);
+    assert.deepEqual(fingerprintsIn(readSignals(eighth)), [
+      ['564e2d33', 592, 'standing', 9, false], ['10e3f94c', 57, 'standing', 8, false],
+    ]);
+    assert.doesNotMatch(eighth.text.split('## Error fingerprints')[0], /564e2d33|10e3f94c/u);
+    for (const [date, count, memory] of [
+      ['2026-12-09', 72, 608], ['2026-12-10', 82, 618], ['2026-12-11', 86, 623],
+    ]) savedDigest(g, date, [['10e3f94c', count], ['564e2d33', memory]]);
+    const fourteenth = await at('2026-12-14', [['10e3f94c', 147], ['564e2d33', 684]]);
+    const rows = readSignals(fourteenth);
+    assert.deepEqual(fingerprintsIn(rows), [
+      ['10e3f94c', 147, 'rising', 61 / 3, true], ['564e2d33', 684, 'rising', 61 / 3, true],
+    ]);
+    assert.deepEqual(rows.filter((s) => s.critical).map((s) => s.key), ['10e3f94c', '564e2d33']);
+    assert.match(fourteenth.text, /- ! `10e3f94c` .* — memoro\/conversation — critical: rising, \+20\.33 a day/u);
+  });
+
+  it('does not use a key carried in an unread source, and does not treat an unchanged old key as new', async () => {
+    const g = ground();
+    const jev = signalJev();
+    savedDigest(g, '2026-12-05', [['564e2d33', 570], ['gone', 999]]);
+    savedDigest(g, '2026-12-06', [['564e2d33', 900]], { unread: true });
+    const result = await collect(g, { survey: survey([['564e2d33', 570]]) }, { now: day('2026-12-07'), signalDeps: jev.deps });
+    assert.deepEqual(fingerprintsIn(readSignals(result)), [['564e2d33', 570, 'standing', 0, false]]);
+  });
+
+  it('marks only the two newly failing December 15 operations, not a standing condition or stale deploy', async () => {
+    const g = ground();
+    const jev = signalJev();
+    savedDigest(g, '2026-12-14', [], { failing: ['operations-action-claims.resolver'] });
+    const broken = nightlyOp({ status: 'partial', tasks: [{ name: 'a', status: 'error', errorCode: 'task_failed' }] });
+    const options = { survey: survey([]), operations: { ok: true, json: opsBody(broken) }, version: OLD_VERSION };
+    const result = await collect(g, options, { now: day('2026-12-15'), signalDeps: jev.deps });
+    assert.deepEqual(readSignals(result).map((s) => [s.key, s.kind, s.trend, s.critical]), [
+      ['deploy-stale', 'condition', 'new', false],
+      ['nightly-tasks-failed', 'condition', 'new', true],
+      ['operations-action-scheduler.nightly', 'condition', 'new', true],
+      ['operations-action-claims.resolver', 'condition', 'standing', false],
+    ]);
+    assert.match(result.text, /`nightly-tasks-failed` .* — critical: newly failing condition/u);
+    assert.match(result.text, /`operations-action-scheduler\.nightly` .* — critical: newly failing condition/u);
+    const next = await collect(g, options, { now: day('2026-12-16'), signalDeps: jev.deps });
+    assert.equal(readSignals(next).some((s) => s.critical), false);
+    const unread = { ...options, operations: { ok: false, error: 'operations unavailable' } };
+    await collect(g, unread, { now: day('2026-12-17'), signalDeps: jev.deps });
+    const afterUnread = await collect(g, options, { now: day('2026-12-18'), signalDeps: jev.deps });
+    assert.equal(readSignals(afterUnread).some((s) => s.critical), false);
+    await collect(g, { ...options, operations: { ok: true, json: OPS } }, { now: day('2026-12-19'), signalDeps: jev.deps });
+    const recurrence = await collect(g, options, { now: day('2026-12-20'), signalDeps: jev.deps });
+    assert.deepEqual(readSignals(recurrence).filter((s) => s.critical).map((s) => s.key),
+      ['nightly-tasks-failed', 'operations-action-scheduler.nightly']);
+  });
+
+  it('writes a digest on jev failure, retries a fallback, and remembers a clear area across absent days', async () => {
+    const g = ground();
+    const broken = signalJev({ ask: () => { throw new Error('jev unavailable'); } });
+    const good = signalJev();
+    const options = { survey: survey([['564e2d33', 479]]), operations: { ok: true, json: { operations: [] } } };
+    const first = await collect(g, options, { now: day('2026-11-22'), signalDeps: broken.deps });
+    const signal = readSignals(first).find((s) => s.key === '564e2d33');
+    assert.deepEqual([signal.area, signal.areaSource, signal.areaReason], ['memoro/delivery', 'fallback', 'jev call failed']);
+    assert.match(readFileSync(first.path, 'utf8'), /`564e2d33` .* — memoro\/delivery — critical:/u);
+    const second = await collect(g, options, { now: day('2026-11-23'), signalDeps: good.deps });
+    assert.deepEqual(good.calls.filter((s) => s.kind === 'fingerprint').map((s) => s.key), ['564e2d33']);
+    assert.equal(readSignals(second).find((s) => s.key === '564e2d33').areaSource, 'jev');
+    await collect(g, { ...options, survey: survey([]) }, { now: day('2026-11-24'), signalDeps: good.deps });
+    const fourth = await collect(g, options, { now: day('2026-11-25'), signalDeps: good.deps });
+    assert.equal(readSignals(fourth).find((s) => s.key === '564e2d33').area, 'memoro/conversation');
+    assert.equal(good.calls.filter((s) => s.key === '564e2d33').length, 1);
+  });
+
+  it('records why a choice below 0.6, an unread key or an unread declaration could not categorise a key', async () => {
+    const g = ground();
+    const unsure = signalJev({ ask: () => ({ response: { answers: { area: { choice: 'conversation', probabilities: { conversation: 0.59 } } } } }) });
+    const opts = { survey: survey([['564e2d33', 479]]), operations: { ok: true, json: { operations: [] } } };
+    for (const [date, deps, reason] of [
+      ['2026-11-22', unsure.deps, /under 0\.60/u],
+      ['2026-11-23', { ...unsure.deps, readKeys: () => { throw new Error('unreadable'); } }, /keys source cannot be read/u],
+      ['2026-11-24', { ...unsure.deps, areas: () => ({ problem: 'origin/main unavailable' }) }, /origin\/main unavailable/u],
+    ]) {
+      const result = await collect(g, opts, { now: day(date), signalDeps: deps });
+      const signal = readSignals(result).find((s) => s.key === '564e2d33');
+      assert.deepEqual([signal.area, signal.areaSource], ['memoro/delivery', 'fallback']);
+      assert.match(signal.areaReason, reason);
+    }
+    assert.equal(unsure.calls.filter((s) => s.key === '564e2d33').length, 1);
+  });
+
+  it('uses the single declared mc area for every local signal, with no critical mark or jev call', async () => {
+    const g = ground();
+    const jev = signalJev({ areas: [area('system')] });
+    const result = await collectHelper({ repo: 'memoro-cli', env: g.env, now: NOW, signalDeps: jev.deps,
+      cli: () => ({ rows: [{ fingerprint: 'local', count: 100, status: 'mc', message: 'mc threw' }],
+        byStatus: {}, notes: [], open: [], lastRun: null }),
+    });
+    assert.deepEqual(readSignals(result).map((s) => [s.key, s.kind, s.area, s.areaSource, s.critical]), [
+      ['local', 'fingerprint', 'memoro-cli/system', 'single-page', false],
+      ['runner-log-unreadable', 'condition', 'memoro-cli/system', 'single-page', false],
+    ]);
+    assert.deepEqual(jev.calls, []);
+    assert.doesNotMatch(result.text, /critical:/u);
+  });
+
+  it('takes catalogue rows after the previous collection into the next daily file', async () => {
+    const g = ground();
+    const jev = signalJev();
+    const dir = join(g.root, 'areas', 'memoro', 'conversation', 'suggestions');
+    mkdirSync(dir, { recursive: true });
+    const file = join(dir, 'catalog.jsonl');
+    const rows = ['2026-12-14T04:00:00Z', '2026-12-14T05:30:00Z'].map((at, i) => ({
+      at, file: `suggestion-${i}.md`, area: 'memoro/conversation', why: 'catalogued', ids: [i],
+    }));
+    const opts = { survey: survey([]), operations: { ok: true, json: { operations: [] } } };
+    writeFileSync(file, `${JSON.stringify(rows[0])}\n`);
+    const first = await collect(g, opts, { now: day('2026-12-14'), signalDeps: jev.deps });
+    assert.deepEqual(readSignals(first).filter((s) => s.kind === 'suggestion').map((s) => s.key), ['suggestion-0.md']);
+    appendFileSync(file, `${JSON.stringify(rows[1])}\n`);
+    const next = await collect(g, opts, { now: day('2026-12-15'), signalDeps: jev.deps });
+    const suggestions = readSignals(next).filter((s) => s.kind === 'suggestion');
+    assert.deepEqual(suggestions.map((s) => [s.key, s.count, s.trend, s.area, s.critical]), [
+      ['suggestion-1.md', 1, 'new', 'memoro/conversation', false],
+    ]);
+    const retry = await collect(g, opts, { now: day('2026-12-15'), signalDeps: jev.deps });
+    assert.deepEqual(readSignals(retry).filter((s) => s.kind === 'suggestion'), suggestions);
+    const later = await collect(g, opts, { now: day('2026-12-16'), signalDeps: jev.deps });
+    assert.deepEqual(readSignals(later).filter((s) => s.kind === 'suggestion'), []);
+    assert.equal(jev.calls.some((s) => s.kind === 'suggestion'), false);
   });
 });

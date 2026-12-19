@@ -18,20 +18,16 @@
  * (`FALLBACK_AREAS.memoro`) with the reason in the catalog line: a suggestion is
  * never left unplaced, and the inbox still drains.
  */
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 
 import { askJev, JEV_KEY, JEV_MODEL } from './jev.js';
 import { readKeysDotenv } from './keys-dotenv.js';
-import { defaultRepos } from './repos.js';
-import { runAsync as runGitAsync } from './git.js';
-import { AREAS_PATH, checkAreas } from './areas.js';
-import { areasHome, FALLBACK_AREAS, pageSlug } from './area-proposals.js';
+import { areasHome, FALLBACK_AREAS } from './area-proposals.js';
 import { writeFileAtomic } from './atomic-write.js';
 import { intakeDir } from './helper-collect.js';
-
-/** The probability at which jev's area is taken; below it the fallback area is. */
-export const CATALOG_THRESHOLD = 0.6;
+import { CATALOG_THRESHOLD, pageCriteria, readChoice, repositoryAreas } from './intake-areas.js';
+export { CATALOG_THRESHOLD, pageCriteria, readChoice } from './intake-areas.js';
 
 /** The one question: which page's areas the suggestion concerns. */
 export const CATALOG_INSTRUCTION = 'Which area of the Memoro app does this suggestion from a user of the app concern, given what each area covers';
@@ -48,56 +44,11 @@ export function suggestionRows(text) {
   } catch { return null; }
 }
 
-/**
- * jev's options: one per area page memoro declares, keyed by the page's slug
- * with `_` for `-`, described by the names and coverage of the areas on it.
- * `{ criteria: { key: description }, slugOf: { key: slug } }`.
- */
-export function pageCriteria(areas = []) {
-  const pages = new Map();
-  for (const area of areas) {
-    if (typeof area.page !== 'string' || !area.page.trim()) continue;
-    const slug = pageSlug(area.page);
-    if (!pages.has(slug)) pages.set(slug, []);
-    pages.get(slug).push(`${area.name}: ${area.covers}`);
-  }
-  const criteria = {};
-  const slugOf = {};
-  for (const [slug, parts] of [...pages].sort(([a], [b]) => (a < b ? -1 : 1))) {
-    const key = slug.replace(/-/gu, '_');
-    criteria[key] = parts.join(' ');
-    slugOf[key] = slug;
-  }
-  return { criteria, slugOf };
-}
-
-/** jev's choice from a response, or null when the response does not hold one of the keys with a probability. */
-export function readChoice(response, criteria) {
-  const area = response?.answers?.area;
-  const choice = area?.choice;
-  const p = area?.probabilities?.[choice];
-  if (typeof choice !== 'string' || !Object.hasOwn(criteria, choice)) return null;
-  if (typeof p !== 'number' || !Number.isFinite(p) || p < 0 || p > 1) return null;
-  return { choice, p, probabilities: area.probabilities, model: typeof response.model === 'string' ? response.model : JEV_MODEL };
-}
-
 /** `~/mc/areas/<repo>/<slug>/suggestions/`: where an area's catalogued suggestions are kept as they came. */
 export function areaSuggestionsDir(key, env = process.env) {
   const [repo, slug] = String(key).split('/');
   return join(areasHome(env), repo, slug, 'suggestions');
 }
-
-async function memoroAreas(env, git) {
-  const repo = defaultRepos(env).find((one) => one.name === 'memoro');
-  if (!repo || !existsSync(repo.git)) return { problem: 'no memoro repository on this machine' };
-  const shown = await git(repo.path, ['show', `origin/main:${AREAS_PATH}`]);
-  if (!shown) return { problem: `memoro's ${AREAS_PATH} cannot be read on origin/main` };
-  const read = checkAreas(shown, `memoro's ${AREAS_PATH}`);
-  return read.ok ? { areas: read.areas } : { problem: read.reason };
-}
-
-const realGit = (cwd, args) => runGitAsync(undefined, ['-C', cwd, ...args], { timeoutMs: 20_000 })
-  .then((r) => (r.error || r.status !== 0 ? null : String(r.stdout || '')));
 
 /**
  * Catalogue one suggestion file in the inbox. Returns a turn-shaped outcome
@@ -117,7 +68,7 @@ export async function catalogSuggestion({ env = process.env, now = new Date(), f
   const fallback = FALLBACK_AREAS.memoro;
   let placed = fallback;
   let why;
-  const listed = await (deps.areas || ((e) => memoroAreas(e, deps.git || realGit)))(env);
+  const listed = await (deps.areas || ((e) => repositoryAreas('memoro', e, deps.git)))(env);
   if (listed.problem) {
     why = `jev was not asked (${listed.problem}), so it waits in the fallback area`;
   } else {

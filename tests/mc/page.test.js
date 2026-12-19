@@ -1578,6 +1578,10 @@ describe('INTAKE', () => {
     assert.deepEqual([condition.message, condition.fingerprint, condition.count],
       ['failing now, and not in the last digest — `gate-round-died (2)`', null, null]);
 
+    const categorised = newErrorLines('## New since the last digest\n- ! `nightly-tasks-failed` — failing now, and not in the last digest — memoro/delivery — critical: newly failing condition').lines[0];
+    assert.deepEqual([categorised.message, categorised.fingerprint, categorised.count],
+      ['failing now, and not in the last digest — memoro/delivery — critical: newly failing condition', 'nightly-tasks-failed', null]);
+
     // The table counts the delta; full messages remain available in JSON.
     for (const columns of [60, 100, 160]) {
       const lines = renderPageLines(pageData({ intake }), { columns });
