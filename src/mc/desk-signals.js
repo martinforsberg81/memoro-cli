@@ -1,8 +1,8 @@
 /** The scheduled and terminal signals pass, and delivery of its repair marks. */
 import { mkdirSync, readdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { requireCapability } from '../adapters/index.js';
-import { areaKeysOnDisk, listAllProposals, placementWords } from './area-proposals.js';
+import { areaKeysOnDisk, areasHome, listAllProposals, placementWords } from './area-proposals.js';
 import { writeFileAtomic, writeJsonAtomic } from './atomic-write.js';
 import { gatewayLaunch, gatewayRefusal } from './billing-route.js';
 import { deskBudget, deskBudgetReason, readDeskText } from './desk-budget.js';
@@ -70,7 +70,7 @@ function promptFor({ env, pass, material, previous, proposals }) {
     `Suggestion catalogue lines (no user content):\n${material.suggestions.map(x => JSON.stringify(x)).join('\n') || '(none)'}`,
     `Previous accounts (read these before planning):\n${material.accounts.join('\n') || '(none)'}`,
     `Unfinished goals:\n${goals.join('\n') || '(none)'}\nOpen programmes:\n${programs.map(x => `${x.name} — ${x.line}`).join('\n') || '(none)'}`,
-    `Waiting proposals:\n${proposals.map(x => x.path).join('\n') || '(none)'}`,
+    `Waiting proposals, paths relative to ${areasHome(env)} (look for work covering the relevant keys and areas):\n${proposals.map(x => relative(areasHome(env), x.path)).join('\n') || '(none)'}`,
     placementWords(areaKeysOnDisk(env), env),
     `Already filed this ISO week, even by a pass without an account — file no proposal for these keys: ${JSON.stringify(previous)}`,
     `Use exactly these repo/kind/key identifiers in the account and in each proposal's single Signal keys: <JSON array of strings> line. For an existing functionality fault include Repair: taken by the signals pass of ${pass.date} on its own line. Do not edit any existing proposal.\nKeys:\n${material.keys.join('\n') || '(none)'}`,
@@ -156,7 +156,7 @@ async function deliverRepairs({ env, now, state, deps, passes = signalsPasses(st
 }
 
 /** Serialize manual and runner passes with their delivery, including across runner handovers. */
-export async function runSignalsPass({ env = process.env, now = () => new Date(), manual = false, kind = 'weekly', date = signalDay(now()), deps = {} } = {}) {
+export async function runSignalsPass({ env = process.env, now = () => new Date(), manual = false, kind = 'weekly', date: requestedDate = null, deps = {} } = {}) {
   const claimPath = join(runnerDir(env), 'signals.claim');
   const claim = takeClaim(claimPath, { pid: process.pid });
   if (!claim.ok) return { started: false, reason: claim.error || 'a signals pass is already running' };
@@ -165,6 +165,7 @@ export async function runSignalsPass({ env = process.env, now = () => new Date()
     recover(state, env, now, deps.logRun || (row => appendRun(row, env)));
     await deliverRepairs({ env, now, state, deps });
     const time = now();
+    const date = requestedDate || signalDay(time);
     const week = isoWeek(day(date));
     const key = kind === 'weekly' ? week : date;
     if (state[kind][key] || (!manual && kind === 'weekly' && !weeklySignalsDue({ now: time, state }))) return { started: false };
