@@ -62,7 +62,7 @@ There are two catalogues, and they are looked up in that order:
 
 What canon holds today: four stage/goal roles, each one file, plus the Martin desk, preparation, decision and ask-reader roles and the three that
 stay apart (Martin, 2026-11-03, goal `plan-session-roles`: a role says what
-the session is for; a verb file says how a verb is used). The plan role went with `mc plan` on 2026-11-21: the runner cuts a ready order by code, and no session plans. Mend retains its former delivery recovery work (Martin, 2026-11-07 and 2026-11-09). The finish role was removed on 2026-11-15: a rejected goal returns to build, and `finish` is a name kept for old records (their stage, their run rows, the `finish` model list).
+the session is for; a verb file says how a verb is used). The plan role went with `mc plan` on 2026-11-21: the runner cuts a ready order by code; there is no separate plan session. Mend retains its former delivery recovery work (Martin, 2026-11-07 and 2026-11-09). The finish role was removed on 2026-11-15: a rejected goal returns to build, and `finish` is a name kept for old records (their stage, their run rows, the `finish` model list).
 
 | role | model | started as | who launches it |
 |---|---|---|---|
@@ -72,12 +72,12 @@ the session is for; a verb file says how a verb is used). The plan role went wit
 | `review-session` | opus | `review-session:goal` | `mc run`, the review of a goal in `review` |
 | `mend-session` | opus | `mend-session` | `mc run`, one headless session only after a merge failure (conflict, failed candidate check or moved judged head) ([mc-goals.md](mc-goals.md) § *Repair and mend*) |
 | `manager` | opus | `manager` | `mc run`, the manager's horizon and curation turns ([mc-run.md](mc-run.md)); `mc manager --headless`, an explicit fresh task; never a conversation |
-| `martin` | opus | `martin` | `mc martin`, foreground in `~/mc/martin/`; never the runner |
+| `martin` | opus | `martin` | `mc martin`, foreground in `~/mc/martin/`; also the bounded signals pass launched by the runner or terminal, on the `decision` list with `MC_MARTIN_PASS=signals` and `MC_HEADLESS=1` |
 | `intake` | sonnet | `intake` | only a person's `mc helper --intake`, one headless turn per file; the runner starts none (Martin, 2026-11-21) |
 | `decision` | opus | `decision` | runner lane or a person’s `mc decision [<id>]`, unattended on its own `decision` list; full goal desk authority within headless hooks ([mc-martin.md](mc-martin.md)) |
 | `desk-prepare` | sonnet | `desk-prepare` | only a person's `mc martin prepare`, one fresh headless evidence-only turn per item on the `build` list; the runner starts none (Martin, 2026-11-21); no goal identity or mutation authority ([mc-martin.md](mc-martin.md)) |
 | `learning` | opus | `learning` | `mc learning` or chores, one headless session on the `decision` list in `~/mc/martin/lessons/`. It updates factual area information and records dispositions, never creates a programme or goal ([mc-martin.md](mc-martin.md) § *Lessons and the learning pass*) |
-| `repair` | opus | `repair` | `mc repair`, with `MC_ROLE=repair` and `MC_HEADLESS=1`. It reads one defect to propose a bounded functionality repair or record why none is established. |
+| `repair` | opus | `repair` | `mc repair` from the terminal or the runner's direct repair entrance after signals, with `MC_ROLE=repair` and `MC_HEADLESS=1`. It reads one defect to propose a bounded functionality repair or record why none is established. |
 
 The repair role has no execution tools and inherits neither another session's
 identity nor runtime secrets. The caller feeds selected evidence on stdin and
@@ -105,8 +105,9 @@ MC_PROGRAMME_REVIEW_TOKEN.
 ### Martin's decision desk
 
 `mc martin` is a foreground-only desk in `~/mc/martin/`, distinct from
-the manager and helper. It cannot be launched by the runner or an unattended
-session. Its `get` subcommand is a model-free, read-only view over live
+the manager and helper. An unattended interactive launch is refused; the
+sole unattended Martin session is the bounded [signals pass](mc-martin.md#signals-pass)
+(Martin, 2026-12-19). Its `get` subcommand is a model-free, read-only view over live
 goal records, not a cache or a second queue store; see [mc-martin.md](mc-martin.md).
 A resumed conversation receives a fresh queue snapshot so remembered goals are
 not treated as current.
@@ -117,7 +118,15 @@ stage, hand off to an appropriate stage, rewrite goal/criteria/programme plan,
 move stages backward or forward, or drop. The goal verbs enforce it and log
 `by martin`; the role text alone is not authorization. It preserves JSON
 validation and acceptance, review, gate, publish and merge evidence. It cannot
-mark criteria met administratively; its `done` finishes only a goal with nothing to land, under the same truth rule (`done` in [mc-goals.md](mc-goals.md)). The unattended `decision` role has the same goal authority, including rewriting, backward moves and dropping, but never `done`. Its default list is `claude:opus:high`, then `codex:gpt-6.2-sol:high`; the interactive Martin role stays interactive-only. Headless hooks still refuse decision deploy/admin/production-data/credential acts. Other session roles retain their bounds.
+mark criteria met administratively; its `done` finishes only a goal with nothing to land, under the same truth rule (`done` in [mc-goals.md](mc-goals.md)). The unattended `decision` role has the same goal authority, including rewriting, backward moves and dropping, but never `done`. Its default list is `claude:opus:high`, then `codex:gpt-6.2-sol:high`; the interactive Martin desk stays interactive-only. Headless hooks still refuse decision deploy/admin/production-data/credential acts. Other session roles retain their bounds.
+
+The signals pass uses the same canon role with an explicit bounded section,
+not the interactive authority above. `MC_MARTIN_PASS=signals` switches the
+command dispatcher to its read/propose allow-list; it writes only its own
+account, new area proposals and held-text proposals, and cannot order work,
+change goals or horizons, publish or call repair itself. The runner delivers
+its repair marks after the session. The launch, reading window, account,
+ceiling and failure rules are in [mc-martin.md](mc-martin.md#signals-pass).
 
 Horizons, what the desk holds as worked toward, are set, moved, reopened and dropped only by the interactive Martin role or a person; the unattended manager may mark one reached and may propose one as a text item, and never creates one. [mc-martin.md](mc-martin.md) § Horizons holds the rest.
 

@@ -2,7 +2,7 @@
 
 `mc plan`, the interactive plan session a person opened on a programme, was
 removed on 2026-11-21 (Martin). `mc plan` is an unknown command, there is no
-plan role, and no session writes a goal. The desk (`mc martin`) writes a
+plan role, and no delivery session writes its own goal. The desk (`mc martin`) writes a
 programme's order and sets it ready, [code cuts a ready order](mc-run.md#the-cut-of-a-ready-order)
 into one goal per part, and a goal written by hand is written with the
 `mc goal` verbs. The archive by hand is `mc programs archive <programme>`.
@@ -251,6 +251,16 @@ the no-record page only when no README exists. `mc programs show` prints the
 
 ### Repair drafts
 
+The terminal repair entrance is also called directly by the runner for
+repair-marked proposals from the [signals pass](mc-martin.md#signals-pass)
+(Martin, 2026-12-19). The signals session may plan an area proposal but
+writes no draft order and cannot invoke `mc repair`. The runner calls the
+same draft, independent reading and release path with `--proposal`,
+resuming an interrupted draft with `--resume` when needed. Source ownership
+and the review/release contract below apply unchanged; repeat delivery of
+an owned source returns its existing order. The runner records the outcomes
+and retries under the daily desk ceiling as specified in the pass contract.
+
 The draft is a full programme document with affected repositories, three to
 eight numbered parts, observable acceptance and original source pointers in
 Where things are. The draft writer rejects an order outside that part range
@@ -479,7 +489,7 @@ Decision logs record requested and identified role/programme, evidence source,
 conversation id and resume/exclude/fresh/refusal, without copying transcript
 or prompt content. Session ownership and headless restrictions are unchanged.
 
-The desk owns the coherent programme README/design, prerequisite investigation/decisions and the order. The runner starts no session on a draft, and no session plans: [code cuts a ready order](mc-run.md#the-cut-of-a-ready-order) into one goal in build per part (Martin, 2026-11-21);
+The desk owns the coherent programme README/design, prerequisite investigation/decisions and the order. The runner starts no delivery session on an unreleased draft; there is no separate plan session: [code cuts a ready order](mc-run.md#the-cut-of-a-ready-order) into one goal in build per part (Martin, 2026-11-21);
 a red merge gets a mend session (a
 merge failure only; a `blocked` goal before merge is Martin's), with its own role ([mc-goals.md](mc-goals.md) § *Finish
 and mend*).
