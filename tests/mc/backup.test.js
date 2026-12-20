@@ -81,6 +81,7 @@ const NEVER = {
   'mc/programs/p1/node_modules/y.js': 'NODE-MODULES-NESTED\n',
   'mc/programs/p1/shots/s.txt': 'SHOTS-NESTED\n',
   '.memoro/mc/shots/a.txt': 'SHOTS-HOME\n',
+  '.memoro/mc/sweep-claims.json': '{"claims":[{"repo":"memoro","pid":12345}]}\n',
   'mc/programs/p1/goals/g1/run.lock': 'LOCK-FILE\n',
   'mc/runner/log/2026-12-11/session.jsonl': '{"transcript":"TRANSCRIPT-LINE"}\n',
   'mc/restricted/case.md': 'RESTRICTED-DATA\n',

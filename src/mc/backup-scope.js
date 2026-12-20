@@ -208,6 +208,7 @@ export const BACKUP_SCOPE = Object.freeze({
       'dev-servers': leave(RUNTIME),
       docker: leave(RUNTIME),
       'full-runs.json': leave(RUNTIME),
+      'sweep-claims.json': leave(RUNTIME),
       runner: leave(RUNTIME),
       'runtime-secret-names': leave(`${RUNTIME}: names of secrets`),
       'data-rights-cases': leave('personal data cases: never leave this computer'),

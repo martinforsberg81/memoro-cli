@@ -687,20 +687,40 @@ export function sweepHistory(repo, { root = mcHome() } = {}) {
   }
 }
 
-function recordSweep(repo, row, root) {
-  const rows = sweepHistory(repo, { root });
+// A later measurement of a different tip cannot acknowledge an earlier
+// measured red. Only coalesce landings we have not measured yet.
+function pendingSweeps(rows) {
+  const pending = new Map();
+  for (const row of rows) {
+    if (row.delivered) pending.delete(row.commit);
+    else if (row.pending_delivery || row.red.length) pending.set(row.commit, row);
+  }
+  return [...pending.values()];
+}
+
+function recordSweep(repo, history, row, root) {
+  const rows = [...history, row];
   // Keep the latest green covering each historical member even through a
-  // long sequence of reds. A bounded tail suffices for the ordinary reading.
+  // long sequence of reds, and keep every outstanding delivery until it is
+  // acknowledged. A bounded tail suffices for the ordinary reading.
+  const pending = new Set(pendingSweeps(rows));
+  const keep = new Set(pending);
   const greens = new Set();
-  for (const prior of [...rows, row].reverse()) {
+  for (const prior of [...rows].reverse()) {
     if (prior.delivered && prior.outcome === 'green') {
       const covered = prior.members.filter(member => !greens.has(member));
       covered.forEach(member => greens.add(member));
-      if (covered.length) prior.keep = true;
+      if (covered.length) keep.add(prior);
     }
   }
-  writeJsonAtomic(sweepPath(root, repo), [...rows, row].filter((prior, index, all) =>
-    prior.keep || index >= all.length - 100).map(({ keep, ...prior }) => prior));
+  writeJsonAtomic(sweepPath(root, repo), rows.filter((prior, index, all) =>
+    keep.has(prior) || index >= all.length - 100).map(prior => {
+    // The latest pending row for a tip holds the combined delivery payload.
+    // Older attempts remain in the history without duplicating that payload.
+    if (pending.has(prior)) return prior;
+    const { pending_delivery, ...measurement } = prior;
+    return measurement;
+  }));
 }
 
 export function sweepDeclared(repo, { root = mcHome(), git = sweepGit, sha = 'origin/main' } = {}) {
@@ -740,6 +760,33 @@ export function sweepResult(report) {
     && !(report.extra_gates || []).some(gate => gate.unavailable || gate.ran === false)
     && !(report.candidate?.red?.length && !report.candidate.red_files?.length);
   return { members, red, files, commands, complete };
+}
+
+// Keep the evidence of a red until the receiver acknowledges it. Replaying a
+// tip may find different reds (or pass); neither erases an observed failure.
+// Prefer the most recent measurement of each member that is still red.
+function pendingRepair(report, result, previous, history) {
+  const files = result.files.filter(file => result.red.includes(file));
+  const commands = result.commands.filter(command => result.red.includes(`command:${command.packageScript}`));
+  const tests = (report.candidate?.red_tests || []).filter(test => result.red.includes(test.file)).map(shapeMainRedTest);
+  for (const file of files) {
+    if (!tests.some(test => test.file === file) && [...(report.cut_files || []), ...(report.stalled_files || [])].includes(file)) {
+      tests.push({ file, name: null, error: [report.reason || 'did not finish in the sweep'] });
+    }
+  }
+  const green = { ...previous?.green };
+  for (const member of result.red) {
+    if (!Object.hasOwn(green, member)) {
+      green[member] = history.findLast(row => row.delivered && row.outcome === 'green' && row.members.includes(member))?.commit || null;
+    }
+  }
+  return {
+    files: [...new Set([...(previous?.files || []), ...files])],
+    commands: [...(previous?.commands || []).filter(command => !result.red.includes(`command:${command.packageScript}`)), ...commands],
+    tests: [...(previous?.tests || []).filter(test => !result.red.includes(test.file)), ...tests],
+    incomplete: [...(previous?.incomplete || []).filter(member => !result.red.includes(member)), ...(!result.complete ? result.red : [])],
+    green,
+  };
 }
 
 /**
@@ -842,7 +889,12 @@ export async function sweepRun(repo, {
     onMeasuring?.(claim);
     const history = sweepHistory(repo.name, { root });
     const latest = history.findLast(row => row.delivered);
-    if (!wait && latest?.commit === sha) return latest;
+    const outstanding = pendingSweeps(history);
+    // Recheck the selection under the claim: another starter could have
+    // recorded a red between the chore's history read and this claim.
+    if (!wait && outstanding.length && outstanding[0].commit !== sha) return null;
+    const pending = outstanding.find(row => row.commit === sha);
+    if (!wait && !pending && latest?.commit === sha) return latest;
     const report = await measure(sha);
     if (signal?.aborted) { tell(`not run  main ${shortSha(sha)} — stopped before it finished`); return null; }
     const result = sweepResult(report);
@@ -854,52 +906,56 @@ export async function sweepRun(repo, {
       members: result.members, red: result.red, outcome: result.red.length ? 'red' : result.complete && report.ok ? 'green' : 'not run', delivered: false };
     const accepted = [];
     const errors = [];
-    if (row.red.length) {
+    const delivery = pendingRepair(report, result, pending?.pending_delivery, history);
+    const red = [...delivery.files, ...delivery.commands.map(command => `command:${command.packageScript}`)];
+    if (red.length) {
+      row.pending_delivery = delivery;
+      // Journal the observed red before asking the receiver. If the starter
+      // dies after either write, its successor has the tip and the evidence.
+      // Even if this write fails, try the repair and the final history write.
+      try { recordSweep(repo.name, history, row, root); }
+      catch (error) { tell(`could not save pending delivery at ${shortSha(sha)}: ${error.message}`); }
       // One request preserves the existing mixed main/release-red rule. Its
       // receipt maps each member to its existing or newly created entry.
-      const tests = (report.candidate?.red_tests || []).filter(test => row.red.includes(test.file)).map(shapeMainRedTest);
-      const files = result.files.filter(file => row.red.includes(file));
-      const commands = result.commands.filter(command => row.red.includes(`command:${command.packageScript}`));
-      for (const file of files) {
-        if (!tests.some(test => test.file === file) && [...(report.cut_files || []), ...(report.stalled_files || [])].includes(file)) {
-          tests.push({ file, name: null, error: [report.reason || 'did not finish in the sweep'] });
-        }
-      }
       const asked = repair({ repo: repo.name, root: workRoot(env), base: sha, finder: `the sweep of ${shortSha(sha)}`,
-        withMembers: true, files, commands, tests,
+        withMembers: true, files: delivery.files, commands: delivery.commands, tests: delivery.tests,
         contains: (commit, base) => {
           const result = git(repo.path, ['merge-base', '--is-ancestor', commit, base]);
           return result?.status === 0 ? true : result?.status === 1 ? false : null;
         } });
       if (asked?.skipped) errors.push(asked.skipped);
-      else for (const member of row.red) {
+      else for (const member of red) {
         const answer = asked?.member_results?.find(one => one.file === member);
         if (!answer?.id || !['created', 'open', 'finished'].includes(answer.status)) errors.push(`no delivery answer for ${member}`);
         else accepted.push({ member, id: answer.id });
       }
     }
-    row.delivered = !errors.length && (result.red.length > 0 || (result.complete && report.ok)
+    row.delivered = !errors.length && (red.length > 0 || (result.complete && report.ok)
       || (report.stopped_at === 'selection' && report.reason === 'no sweep member is in the full plan'));
+    if (row.delivered) delete row.pending_delivery;
     // A red that stopped the round still goes to mend. A mere preparation
     // or measurement fault is due again, never a delivered green.
     let historyError = null;
-    try { recordSweep(repo.name, row, root); }
+    try { recordSweep(repo.name, history, row, root); }
     catch (error) { historyError = error.message; row.delivered = false; }
     const commands = row.members.filter(member => member.startsWith('command:')).length;
     const counts = `${row.members.length - commands} files and ${commands} command gates ${result.complete ? 'in' : 'selected, stopped after'} ${durationWords(row.seconds)}`;
     const queued = accepted.map(one => one.id.slice(0, 8)).join(', ');
-    if (historyError || errors.length) tell(`not delivered  main ${shortSha(sha)} — ${historyError ? `sweep history could not be written (${historyError})` : `main-red queue could not be written (${errors.join('; ')})`}; sweeping again at the next pass; ${counts}${row.red.length ? `; red: ${row.red.join(', ')}` : ''}${queued ? `; main-red mend queued: ${queued}` : ''}`);
-    else if (row.outcome === 'red') tell(`red  main ${shortSha(sha)} — ${row.red.length} red: ${row.red.join(', ')} — main-red mend queued: ${queued || 'none'}; ${counts}`);
-    else if (row.outcome === 'green') tell(`green  main ${shortSha(sha)} — ${counts}`);
-    else tell(`not run  main ${shortSha(sha)} — ${report.reason || 'not completely measured'}; ${counts}`);
+    const replayed = red.filter(member => !row.red.includes(member));
+    const replay = replayed.length ? `; earlier reds at this tip: ${replayed.join(', ')}` : '';
+    const mend = queued ? `; main-red mend queued: ${queued}` : '';
+    if (historyError || errors.length) tell(`not delivered  main ${shortSha(sha)} — ${historyError ? `sweep history could not be written (${historyError})` : `main-red queue could not be written (${errors.join('; ')})`}; sweeping again at the next pass; ${counts}${row.red.length ? `; red: ${row.red.join(', ')}` : ''}${replay}${mend}`);
+    else if (row.outcome === 'red') tell(`red  main ${shortSha(sha)} — ${row.red.length} red: ${row.red.join(', ')} — main-red mend queued: ${queued || 'none'}; ${counts}${replay}`);
+    else if (row.outcome === 'green') tell(`green  main ${shortSha(sha)} — ${counts}${replay}${mend}`);
+    else tell(`not run  main ${shortSha(sha)} — ${report.reason || 'not completely measured'}; ${counts}${replay}${mend}`);
 
     // The durable delivery precedes attribution. A failed attribution never
     // rolls delivery back or opens a separate entry.
     if (row.delivered) for (const { member, id } of accepted) {
       if (signal?.aborted) break;
-      const green = history.findLast(prior => prior.delivered && prior.outcome === 'green' && prior.members.includes(member))?.commit;
+      const green = delivery.green[member];
       const first = await firstRedFor(repo, member, green, sha, {
-        git, signal, tipMeasured: result.complete, measureMember: (commit, name) => measure(commit, [name]),
+        git, signal, tipMeasured: !delivery.incomplete.includes(member), measureMember: (commit, name) => measure(commit, [name]),
       });
       const { reason, ...firstRed } = first;
       const words = first.kind === 'at' ? `first red at ${shortSha(first.commit)}${first.pr ? ` (${repo.name}#${first.pr})` : ''}`
@@ -925,19 +981,22 @@ export async function sweepTick({
   const started = [];
   for (const repo of unique(repos || await knownRepos({ env }))) {
     if (shouldStop() || signal?.aborted || handover?.aborted) break;
-    if (!declared(repo, { root, git })) continue;
+    const history = sweepHistory(repo.name, { root });
+    const pending = pendingSweeps(history)[0];
+    if (!pending && !declared(repo, { root, git })) continue;
     const head = sweepHead(repo, git);
     if (!head.sha) {
       sweepSpeaker(repo, root, say, clock)(`not run — origin/main could not be read (${head.reason}); trying again at the next pass`);
       continue;
     }
     if (running.has(repo.path)) continue;
-    // Do not wait on someone else's old tip and then measure that obsolete
-    // tip: another pass will pick the newest tip when the claim is free.
+    // Do not wait on someone else's tip: another pass will pick the newest
+    // tip when the claim is free, unless a measured red still needs delivery.
     if (liveClaims({ root, kind: 'sweep', ...options.claims }).some(claim => claim.repo === repo.name)) continue;
-    if (sweepHistory(repo.name, { root }).findLast(row => row.delivered)?.commit === head.sha) continue;
-    const state = { measuring: false, repo: repo.name, sha: head.sha, since: null, kind: 'sweep' };
-    const tracked = sweepRun(repo, { root, env, sha: head.sha, say, narrate: () => {}, clock, git, signal, handover, ...options, wait: false,
+    if (!pending && history.findLast(row => row.delivered)?.commit === head.sha) continue;
+    const sha = pending?.commit || head.sha;
+    const state = { measuring: false, repo: repo.name, sha, since: null, kind: 'sweep' };
+    const tracked = sweepRun(repo, { root, env, sha, say, narrate: () => {}, clock, git, signal, handover, ...options, wait: false,
       onMeasuring: claim => { state.measuring = true; state.since = claim.started; },
     }).finally(() => { if (running.get(repo.path) === tracked) running.delete(repo.path); });
     Object.defineProperties(tracked, Object.fromEntries(Object.keys(state).map(key => [key, { get: () => state[key] }])));

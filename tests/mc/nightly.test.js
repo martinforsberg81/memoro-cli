@@ -1398,7 +1398,7 @@ describe('the partial sweep after each landing', () => {
   });
 
   it('replays an undelivered sweep without opening a second entry for the already delivered member', async t => {
-    const f = fx(t, () => MEMBERS);
+    const f = fx(t, sha => sha === A ? MEMBERS : []);
     let skip = true;
     const repair = request => {
       const answer = f.options.repair(request);
@@ -1411,11 +1411,60 @@ describe('the partial sweep after each landing', () => {
     const first = f.entries().map(row => row.id);
     assert.deepEqual(f.entries().map(row => row.file), MEMBERS);
     skip = false;
-    await (await f.tick({ repair })).done;
+    f.setTip(B);
+    f.setTip(C);
+    // A successor has no in-memory state from the failed delivery. Only the
+    // unmeasured B is coalesced, not the measured red at A.
+    await (await f.tick({ repair, running: new Map() })).done;
+    assert.equal(f.rows().at(-1).commit, A);
     assert.equal(f.rows().at(-1).delivered, true);
     assert.deepEqual(f.entries().map(row => row.file), MEMBERS);
     assert.deepEqual(f.entries().map(row => row.id), first);
-    assert.deepEqual(f.events.filter(event => event[0] === 'round'), [['round', A, null], ['round', A, null]]);
+    await (await f.tick({ repair })).done;
+    await (await f.tick({ repair })).done;
+    assert.equal(f.rows().at(-1).commit, C);
+    assert.equal(f.rows().at(-1).delivered, true);
+    assert.deepEqual(f.entries().map(row => row.file), MEMBERS);
+    assert.deepEqual(f.entries().map(row => row.id), first);
+    assert.deepEqual(f.events.filter(event => event[0] === 'round'), [['round', A, null], ['round', A, null], ['round', C, null]]);
+  });
+
+  it('keeps the measured red through an interrupted delivery and a later green replay', async t => {
+    let red = true;
+    const f = fx(t, sha => sha === A && red ? MEMBERS : []);
+    let saved;
+    await (await f.tick({ repair: () => {
+      // The receiver never acknowledged (or even wrote) the reds. The
+      // observations must already be durable at this boundary.
+      saved = f.rows().at(-1);
+      throw new Error('injected interruption');
+    } })).done;
+    assert.ok(saved, 'the measured reds must be recorded before invoking the receiver');
+    assert.equal(saved.commit, A);
+    assert.equal(saved.delivered, false);
+    assert.deepEqual(saved.red, MEMBERS);
+    assert.deepEqual(f.entries(), []);
+    red = false;
+    f.setTip(B);
+    // Even an intervening manual measurement of the newer, green tip
+    // cannot acknowledge the older red.
+    await f.run(B);
+    await (await f.tick({ running: new Map() })).done;
+    assert.deepEqual(f.events.filter(event => event[0] === 'repair'), [
+      ['repair', A, MEMBERS, 'the sweep of aaaaaaa'],
+    ]);
+    assert.deepEqual(f.entries().map(row => [row.file, row.base, row.first_red]), MEMBERS.map(member =>
+      [member, A, { kind: 'seen', commit: A, pr: null, range: null }]));
+    assert.equal(f.entries()[0].tests[0].name, 'bad');
+    assert.equal(f.entries()[1].command.id, 'audit');
+    assert.equal(f.rows().at(-1).commit, A);
+    assert.equal(f.rows().at(-1).delivered, true);
+    assert.equal(f.rows().at(-1).outcome, 'green');
+    await (await f.tick()).done;
+    await (await f.tick()).done;
+    assert.deepEqual(f.events.filter(event => event[0] === 'round'), [
+      ['round', A, null], ['round', B, null], ['round', A, null], ['round', B, null],
+    ]);
   });
 
   it('a successor leaves the sweep checkout alone while a predecessor or its child group holds the claim', async t => {
