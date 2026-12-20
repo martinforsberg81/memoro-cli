@@ -86,6 +86,37 @@ async function pass(root, extra = {}) {
 }
 
 describe('a full run', () => {
+  it('hands over completed files early, then delivers every red including a skipped early request', async () => {
+    const root = home();
+    try {
+      const files = ['tests/early.test.js', 'tests/skipped.test.js', 'tests/last.test.js'];
+      const requests = [], said = [];
+      const repair = (request) => {
+        const asked = requests.length === 1 ? { skipped: 'lock busy' } : requestMainRepair({ ...request, root });
+        requests.push({ files: request.files, base: request.base, asked });
+        return asked;
+      };
+      const repo = REPOS[0];
+      await fullRun(repo, { root, env: { ...process.env, MC_WORK_ROOT: root }, repair, say: line => said.push(line),
+        round: options => scheduledRound({ ...options, gate: async ({ onRed }) => {
+          for (const file of files.slice(0, 2)) onRed({ file, commit: SHA, tests: [{ file, name: file, error: ['assertion'] }] });
+          assert.deepEqual(requests.map(request => request.files), files.slice(0, 2).map(file => [file]));
+          assert.equal(readNightlyHistory(repo.path, { root }).runs.length, 0);
+          assert.deepEqual(readMainMends({ root, repo: repo.name }).map(entry => entry.file), [files[0]]);
+          return { ...report({ commit: SHA, red: files, verdict: 'red' }), candidate: { red: files, red_files: files,
+            red_tests: files.map(file => ({ file, name: file, error: ['assertion'] })), totals: { tests: 3 } } };
+        } }),
+      });
+      assert.deepEqual(requests.map(({ files, base }) => [files, base]), [[[files[0]], SHA], [[files[1]], SHA], [[...files].sort(), SHA]]);
+      assert.deepEqual(requests[2].asked.open, requests[0].asked.created);
+      assert.equal(requests[2].asked.created.length, 2);
+      assert.deepEqual(readMainMends({ root, repo: repo.name }).map(entry => entry.file).sort(), [...files].sort());
+      assert.equal(said.filter(line => line.includes('red at aaaaaaa after')).length, 2);
+      assert.equal(readFileSync(nightlyLogPath(root), 'utf8').split('\n').filter(line => line.includes('red at aaaaaaa after')).length, 2);
+      assert.equal(readNightlyHistory(repo.path, { root }).runs.at(-1).commit, SHA);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
   it('a command-only full-run red stays red in history and queues main repair with retained diagnostics', async () => {
     const root = home();
     const failure = { kind: 'output', tail: ['unbound token'] };

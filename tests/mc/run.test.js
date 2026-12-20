@@ -19,7 +19,9 @@ import { answerHeldMend, answerMainMend, publishMainMend, readMainMends, request
 import { readRelease, releaseBranch, releasePath, writeRelease } from '../../src/mc/deploy-release.js';
 import { attemptRelease, continueRelease, deployWorktreePath, run as deployCommand, ship } from '../../src/mc/commands/deploy.js';
 import { prepare } from '../../src/mc/deploy-prepare.js';
-import { fullRun } from '../../src/mc/nightly-loop.js';
+import { fullRun, sweepRound } from '../../src/mc/nightly-loop.js';
+import { runGate } from '../../src/mc/repo-gate.js';
+import { readNightlyHistory } from '../../src/mc/nightly-history.js';
 import { makeTempRepo, git as fixtureGit } from './_helpers/git-fixture.js';
 import { MEMORY_MIN_FREE_PERCENT, RUNNER_LOG_MAX_BYTES, createRunner, dockerNote, realDeps, runLoop, UPDATE_POLL_MS } from '../../src/mc/run.js';
 import { newRecord, readRecord, writeRecord } from '../../src/mc/programme-record.js';
@@ -6882,7 +6884,7 @@ test('a release mend starts from the release on origin, not from main', async (t
   assert.deepEqual(readMainMends(state).map(({ base, state, pr }) => [base, state, pr]), [[cut, 'published', 42]]);
 });
 
-for (const failure of [null, 'technical', 'suite']) {
+for (const failure of [null, 'technical', 'suite', 'sweep-red', 'sweep-green', 'sweep-unmeasured', 'sweep-fallback', 'mid-run']) {
   test(`a typed release continues after its mend lands${failure ? ` (with a ${failure} stop)` : ''}`, async (t) => {
     const fx = makeTempRepo({ name: 'runner-release' });
     t.after(fx.cleanup);
@@ -6892,8 +6894,23 @@ for (const failure of [null, 'technical', 'suite']) {
     const live = fixtureGit(fx.dir, 'rev-parse HEAD');
     mkdirSync(join(fx.dir, '.mc'));
     const declaration = { schema_version: 1, suites: [{ name: 'release-smoke', argv: ['node', 'fixture.js'] }], environments: { dev: { service: 'app' } } };
+    const sweeping = failure?.startsWith('sweep-');
+    const file = 'tests/red.test.js';
+    const architecture = 'tests/architecture.test.js';
+    const another = 'tests/other.test.js';
+    if (sweeping) {
+      const selector = `printf '%s' '${JSON.stringify({ files: [architecture, file, another], commands: [] })}'`;
+      Object.assign(declaration, { prepare: null, prepare_why: 'fixture', select: selector, select_full: selector, select_why: 'fixture',
+        sweep: { files: [architecture] }, sweep_why: 'fixture' });
+      mkdirSync(join(fx.dir, 'tests'));
+      const pass = "import test from 'node:test'; test('green', () => {});";
+      writeFileSync(join(fx.dir, 'package.json'), JSON.stringify({ type: 'module', scripts: { test: 'node --test tests/*.test.js' } }));
+      writeFileSync(join(fx.dir, architecture), pass);
+      writeFileSync(join(fx.dir, file), failure === 'sweep-red' ? "import test from 'node:test'; import assert from 'node:assert/strict'; test('previous red', () => assert.fail('still red'));" : pass);
+      writeFileSync(join(fx.dir, another), "throw new Error('not in the sweep');");
+    }
     writeFileSync(join(fx.dir, '.mc/test.json'), JSON.stringify(declaration));
-    fixtureGit(fx.dir, 'add .mc/test.json');
+    fixtureGit(fx.dir, sweeping ? 'add .mc/test.json package.json tests' : 'add .mc/test.json');
     fixtureGit(fx.dir, 'commit -qm cut');
     const cut = fixtureGit(fx.dir, 'rev-parse HEAD');
     const branch = releaseBranch(cut);
@@ -6904,7 +6921,6 @@ for (const failure of [null, 'technical', 'suite']) {
     fixtureGit(fx.dir, 'switch -q main');
     fixtureGit(fx.dir, 'push -q origin main');
     const at = new Date(f.deps.now().getTime() - 1000).toISOString();
-    const file = 'tests/red.test.js';
     const release = { branch, cut: { sha: cut, at }, row: { sha: cut, started: at }, holder: 'typed@desk', live, head: cut,
       state: 'red', reds: [file], claimed_reds: [file], repairs: [], cut_run: { commit: cut, red: [file] } };
     writeRelease(root, release);
@@ -6917,6 +6933,9 @@ for (const failure of [null, 'technical', 'suite']) {
     assert.deepEqual([readRelease(root).head, readRelease(root).state], [head, 'measuring']);
 
     const events = [];
+    let fullCount = 0;
+    let currentHead = head;
+    let laterHead = null;
     const { promise: reachedFullRun, resolve: fullStarted } = Promise.withResolvers();
     const { promise: mayFinish, resolve: finishFull } = Promise.withResolvers();
     t.after(finishFull);
@@ -6934,11 +6953,32 @@ for (const failure of [null, 'technical', 'suite']) {
     const options = {
       root, path, env, git, clock: () => tick++, nightly: () => null, fetchVersion: async () => ({ commit: live }),
       readMerger: () => null, runningRounds: () => ({}), deploys: f.deps.deploys,
+      sweepRound: async options => {
+        assert.equal(readRelease(root).state, 'sweeping');
+        assert.equal(options.checkout, 'sweep-release');
+        const result = await sweepRound({ ...options, gate: gateOptions => runGate({ ...gateOptions, candidateCwds: () => [],
+          git: (args, { cwd }) => failure === 'sweep-fallback' && args[0] === 'worktree' && args[1] === 'add'
+            ? { status: 1, stderr: 'fixture checkout failure' }
+            // Every sweep fixture has a freshly added, clean worktree. The
+            // repository model has no reset or clean operation.
+            : ['reset', 'clean'].includes(args[0]) ? { status: 0, stdout: '', stderr: '' } : gitRun(cwd, args),
+        }) });
+        events.push(['sweep', result.sweep.members, result.stopped_at]);
+        return result;
+      },
       gate: {
         root: fx.mcHome,
-        fullRun: (repo, options) => fullRun(repo, { ...options, round: async ({ sha, ref }) => {
-          events.push(['full', sha, ref]); fullStarted();
+        fullRun: (repo, options) => fullRun(repo, { ...options, round: async ({ sha, ref, onRed }) => {
+          fullCount += 1;
+          events.push(['full', sha, ref]);
+          if (failure === 'mid-run' && fullCount === 1) {
+            onRed({ file: 'tests/early.test.js', commit: sha, tests: [{ file: 'tests/early.test.js', name: 'early', error: ['assertion'] }] });
+          }
+          fullStarted();
           await mayFinish;
+          if (failure === 'sweep-unmeasured' || (failure === 'mid-run' && fullCount > 1))
+            return { base: { commit: sha }, stopped_at: 'suite', reason: 'output cut', cut_files: [another], candidate: null, ok: false };
+          if (failure === 'mid-run') onRed({ file: 'tests/late.test.js', commit: sha, tests: [{ file: 'tests/late.test.js', name: 'late', error: ['assertion'] }] });
           return { base: { commit: sha }, candidate: { red: [], tests: 1 }, ok: true };
         } }),
       },
@@ -6982,16 +7022,76 @@ for (const failure of [null, 'technical', 'suite']) {
     const runner = createRunner({ deps: f.deps });
     const running = runner.runRelease();
     await Promise.race([reachedFullRun, running]);
+    if (failure === 'sweep-red') {
+      assert.deepEqual(events, [['sweep', [architecture, file], 'red']], JSON.stringify({ release: readRelease(root), log: f.log }, null, 2));
+      assert.deepEqual(readRelease(root).reds, [file]);
+      assert.equal(readRelease(root).state, 'red');
+      assert.deepEqual(readMainMends(state).map(({ file, state, base }) => [file, state, base]), [[file, 'landed', cut], [file, 'queued', head]]);
+      assert.deepEqual(readNightlyHistory(path, { root: fx.mcHome }).runs, []);
+      return;
+    }
+    if (failure === 'mid-run') {
+      const early = readMainMends(state).find(entry => entry.file === 'tests/early.test.js');
+      assert.equal(early?.state, 'queued', 'early red admitted during the measurement');
+      assert.equal(early.base, head);
+      assert.equal(readRelease(root).activity.head, head);
+      fixtureGit(fx.dir, `switch -q ${branch}`);
+      fixtureGit(fx.dir, 'commit --allow-empty -qm early-mend');
+      laterHead = fixtureGit(fx.dir, 'rev-parse HEAD');
+      fixtureGit(fx.dir, `push -q origin ${branch}`);
+      fixtureGit(fx.dir, 'switch -q main');
+      updateMainMends(state, entries => Object.assign(entries.find(entry => entry.id === early.id), { state: 'published', pr: 15821 }));
+      answerMainMend({ ...state, pr: 15821, landed: true, commit: laterHead, baseBranch: branch });
+      assert.equal(readRelease(root).head, laterHead);
+      assert.equal(runner.runRelease(), running, 'old preparation still holds the release');
+      assert.equal(fullCount, 1);
+      currentHead = laterHead;
+    }
     const typed = { ...options, env: { ...env, MC_HEADLESS: '' }, repos: [{ name: 'memoro', path }],
       stdout: { write: () => {} }, stderr: { write: () => {} }, startPreparer: () => assert.fail('second preparation') };
     assert.equal(await deployCommand([], typed), 0, 'a typed deploy neither cuts nor measures another release');
     assert.equal(await deployCommand(['--accept-red', 'not during the full run'], typed), 1);
     assert.deepEqual(fixtureGit(fx.dir, 'ls-remote --heads origin').split('\n').filter((line) => line.includes('\trefs/heads/release/')),
-      [`${head}\trefs/heads/${branch}`]);
+      [`${currentHead}\trefs/heads/${branch}`]);
     finishFull();
     await running;
+    if (failure === 'mid-run') {
+      assert.deepEqual(events, [['full', head, `origin/${branch}`]], 'old green cannot even run suites on the new head');
+      assert.equal(readRelease(root).head, laterHead);
+      assert.equal(readRelease(root).activity, null);
+      const late = readMainMends(state).find(entry => entry.file === 'tests/late.test.js');
+      assert.equal(late?.base, laterHead, 'a later old-head red is queued on the current head');
+      assert.equal(late.state, 'queued');
+      assert.equal(readNightlyHistory(path, { root: fx.mcHome }).runs.at(-1).commit, head);
+      assert.equal(spawns, 0);
+      // Settle the later repair, then a different full run (not the old green)
+      // is required. Its unmeasured member must still prevent shipping.
+      fixtureGit(fx.dir, `switch -q ${branch}`);
+      fixtureGit(fx.dir, 'commit --allow-empty -qm late-mend');
+      const finalHead = fixtureGit(fx.dir, 'rev-parse HEAD');
+      fixtureGit(fx.dir, `push -q origin ${branch}`);
+      fixtureGit(fx.dir, 'switch -q main');
+      updateMainMends(state, entries => Object.assign(entries.find(entry => entry.id === late.id), { state: 'published', pr: 15822 }));
+      answerMainMend({ ...state, pr: 15822, landed: true, commit: finalHead, baseBranch: branch });
+      await runner.runRelease();
+      assert.deepEqual(events, [['full', head, `origin/${branch}`], ['full', finalHead, `origin/${branch}`]]);
+      assert.deepEqual(readNightlyHistory(path, { root: fx.mcHome }).runs.map(run => run.commit), [head, finalHead]);
+      assert.equal(spawns, 0);
+      return;
+    }
+    if (failure === 'sweep-unmeasured') {
+      assert.deepEqual(events, [['sweep', [architecture, file], null], ['full', head, `origin/${branch}`]]);
+      assert.equal(spawns, 0);
+      assert.equal(readRelease(root).state, 'red');
+      assert.equal(readNightlyHistory(path, { root: fx.mcHome }).runs.at(-1).red, null);
+      return;
+    }
+    if (failure === 'sweep-fallback') {
+      assert.equal(readRelease(root).sweep.outcome, 'not-run');
+      assert.ok(f.log.some(line => /not run .*fixture checkout failure.*measuring the whole suite/u.test(line)), f.log.join('\n'));
+    }
     const tree = deployWorktreePath(env);
-    const fullAndSuite = [['full', head, `origin/${branch}`], ['server', tree, head], ['suites', ['release-smoke']]];
+    const fullAndSuite = [...(sweeping ? [['sweep', failure === 'sweep-fallback' ? [] : [architecture, file], failure === 'sweep-fallback' ? 'worktree' : null]] : []), ['full', head, `origin/${branch}`], ['server', tree, head], ['suites', ['release-smoke']]];
     const deploy = ['deploy', tree, head, branch, branch];
     if (failure === 'suite') {
       assert.deepEqual(events, fullAndSuite);

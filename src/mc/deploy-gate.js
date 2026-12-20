@@ -258,7 +258,7 @@ export async function measureGate({
   const unmeasured = full.state === 'unmeasured' || full.state === 'moved';
   const redFull = full.state === 'red' || full.state === 'stalled';
   if (unmeasured || (redFull && !dryRun && !acceptRed)) return { full, exercise: null };
-  stage('suites', full);
+  if (stage('suites', full) === false) return { full, exercise: null, superseded: true };
   say(`mc: suites — starting a local server of ${short(sha)} and running what .mc/test.json declares`);
   const exercise = await exerciseApp({ sha, env, say, deps: suites, own, outputDir, gateRef: branch ? sha : GATE_REF, branch, path, signal, onLocalSpawn });
   return { full, exercise };

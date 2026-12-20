@@ -5813,6 +5813,29 @@ describe('mc deploy — cutting a measured release', () => {
     assert.deepEqual(f.remoteReleases(), [`${f.tip}\trefs/heads/${f.branch}`]);
   });
 
+  it('reads the release sweep running, red, and not run, and exposes sweeping in JSON', async () => {
+    const first = { branch: releaseBranch(SHA), cut: { sha: SHA, at }, head: LIVE, state: 'sweeping',
+      state_at: at, row: { started: at, sha: SHA }, reds: [], repairs: [12], merge_back: null };
+    writeRelease(work, first);
+    const out = io();
+    const d = deps({ ...out, releaseCutting: true });
+    assert.equal(await run(['--dry-run', '--json'], d), 0);
+    assert.equal(JSON.parse(out.out.stdout).release.state, 'sweeping');
+    const watch = io();
+    const states = [
+      { ...first, state: 'red', reds, sweep: { head: LIVE, outcome: 'red' } },
+      { ...first, state: 'measuring', sweep: { head: LIVE, outcome: 'not-run', reason: 'checkout failed' } },
+      { ...first, state: 'deployed', closed: 'merged' },
+    ];
+    assert.equal(await run(['--follow'], deps({ ...watch, releaseCutting: true, signals: new EventEmitter(), alive: () => false,
+      sleep: async () => writeRelease(work, states.shift()) })), 0);
+    assert.deepEqual(watch.out.stdout.trimEnd().split('\n').filter(line => line.includes('sweep of ')), [
+      'mc: sweep of 9f8e7d6 (the release head): running since 2026-11-23 01:10',
+      `mc: sweep of 9f8e7d6 (the release head): RED (2): ${reds.join(', ')} — a repair is on its way`,
+      'mc: sweep of 9f8e7d6 (the release head): not run (checkout failed) — measuring the whole suite',
+    ]);
+  });
+
   it('follows release changes and the deployer log, with the exit of the watch only', async () => {
     const first = { branch: releaseBranch(SHA), cut: { sha: SHA, at }, head: SHA, state: 'red',
       state_at: at, row: { started: at, sha: SHA }, reds, repairs: [], merge_back: null };

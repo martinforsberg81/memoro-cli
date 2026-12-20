@@ -845,7 +845,8 @@ function releaseBusy(record, { root, alive = processAlive, env, gate }) {
   if (record.activity?.pid && alive(record.activity.pid)) return true;
   const prep = readPreparation(root);
   if (prep?.release === record.cut.at && preparationState(prep, { alive }) === 'running') return true;
-  return liveClaims({ root: gate?.root ?? mcHome(env), alive }).some((claim) => overlaps(claim, { repo: REPO, sha: record.head }));
+  return liveClaims({ root: gate?.root ?? mcHome(env), alive, kind: 'all' }).some((claim) =>
+    claim.repo === REPO && (claim.ref === releaseRef(record.branch) || overlaps(claim, { repo: REPO, sha: record.head })));
 }
 
 async function releaseCommand(release, opts, deps) {
@@ -940,11 +941,18 @@ export async function continueRelease(deps) {
     return null;
   }
   if (release.activity?.pid && (deps.alive || processAlive)(release.activity.pid)) return null;
+  // A preparer can outlive the runner that started it, as can its child groups.
+  const prep = readPreparation(root);
+  if (prep?.release === release.cut.at && preparationState(prep, { alive: deps.alive || processAlive }) === 'running') return null;
+  if (liveClaims({ root: deps.gate?.root ?? mcHome(env), alive: deps.alive || processAlive, kind: 'all' })
+    .some(claim => claim.repo === REPO && claim.ref === releaseRef(release.branch))) return null;
   return attemptRelease(release, { ...deps, follow: false });
 }
 
 function stopRelease(release, deps, row, code, full) {
   const { root, retry, acceptRed } = deps;
+  const current = openRelease(root);
+  if (!sameRelease(current, release) || current.head !== release.head || current.drop_reason) return;
   if (!retry && classifyStop({ outcome: row.outcome, code })) {
     // Queue first. A process lost before the stop marker can requeue from
     // this same row, which the mend register deduplicates.
@@ -965,9 +973,13 @@ export async function attemptRelease(release, deps) {
   const alive = deps.alive || processAlive;
   const now = () => new Date(deps.clock?.() ?? Date.now()).toISOString();
   const holder = { name: releaseAuthority(release) };
-  const attempt = { pid: process.pid, at: now() };
+  const attempt = { pid: process.pid, at: now(), head: release.head, kind: acceptRed || retry ? 'exclusive' : 'measurement' };
   const owns = (r) => r.activity?.pid === attempt.pid && r.activity?.at === attempt.at && !r.drop_reason;
-  const clear = () => changeRelease(release, deps, (r) => owns(r) ? { ...r, activity: null } : null);
+  const clear = () => {
+    // Landing preserves the activity until the old preparation really ends.
+    // It may clear only its own claim, including when the head has advanced.
+    changeRelease(release, { ...deps, matchHead: false }, (r) => owns(r) ? { ...r, activity: null } : null);
+  };
   const claimed = changeRelease(release, deps, (r) => {
     const restarting = restartStopped && releasePreparationStop(root, r);
     if (r.state === 'deploying' || r.state === 'deployed' || r.drop_reason ||
@@ -981,7 +993,7 @@ export async function attemptRelease(release, deps) {
   let cells = {};
   const stop = (reason, code, full) => {
     const current = openRelease(root);
-    if (!sameRelease(current, release) || !owns(current)) return { result: 'stopped', reason };
+    if (!sameRelease(current, release) || current.head !== release.head || !owns(current)) return { result: 'stopped', reason };
     const row = recordRefusal({ sha: release.head, holder: holder.name, note: reason, gate: cells, takeBack: release.take_back_cells }, env);
     stderr.write(`mc: ${reason} — nothing was deployed\n`);
     stopRelease(release, deps, row, code, full);
@@ -999,6 +1011,10 @@ export async function attemptRelease(release, deps) {
     const prepared = await prepareStage({
       plan, opts, env, root, holder, say, stdout, stderr, deps, own: true, release,
     });
+    const current = openRelease(root);
+    if (!sameRelease(current, release) || current.head !== release.head || !owns(current)) return { result: 'superseded' };
+    if (prepared.result?.superseded) return { result: 'superseded' };
+    if (prepared.result?.sweep?.outcome === 'red') return { result: 'stopped', reason: 'release sweep red' };
     if (prepared.code != null) {
       if (prepared.code === 130) return { code: 130 };
       return stop(prepared.note, prepared.stop || 'prepare');
@@ -1024,6 +1040,9 @@ export async function attemptRelease(release, deps) {
       }
       return { result: 'stopped', reason: gate.refusal.note };
     }
+    // A cached green preparation must close mend admission too, before the
+    // exact-head check and starting the deployer.
+    if (!acceptRed && !changeRelease(release, deps, r => owns(r) ? { ...r, state: 'green', reds: [] } : null)) return { result: 'superseded' };
     if (git(path, ['fetch', 'origin', release.branch, '--quiet']) === null || !verification()) return stop(`could not confirm ${release.branch} at ${short(release.head)}`, 'prepare');
     let refused;
     let started;
@@ -1785,6 +1804,17 @@ async function shipJob(job, deps = {}) {
   try {
     progress.report('waiting', 'Waiting for deployment lane');
     holding = await holdBuildLane(job, { ...deps, stdout });
+    // A mend admitted during measurement may have been in the merger's lane
+    // when the deployer was started. Read the head after that lane has let go.
+    if (job.release) {
+      const current = openRelease(job.root);
+      if (!sameRelease(current, job.release) || current.head !== sha || current.drop_reason) {
+        const note = `the release head moved after preparing ${short(sha)} — nothing was deployed`;
+        recordEnd(key, { outcome: FAILED, stopped_at: 'moved', note }, env);
+        stderr.write(`mc: ${note}\n`);
+        return 1;
+      }
+    }
     progress.report('prepare', 'Preparing deploy worktree');
     // mc's own worktree: one holder at a time (the suites of an exercise, `mc
     // language` and this deployer never stand in it together), taken before the
@@ -2108,6 +2138,7 @@ async function prepareStage({ plan, opts, env, root, holder, say, stdout, stderr
       const runs = release && release.head === release.cut.sha && release.cut_run ? [release.cut_run]
         : (deps.gate?.history || readNightlyHistory)(plan.path, { root: deps.gate?.root ?? mcHome(env) }).runs;
       const now = fullRunVerdict(runs, record.sha).state;
+      if (record.result?.sweep?.outcome === 'red' && release?.sweep?.head === release.head) return { done: record };
       const then = record.result?.full?.state;
       if (now === then) return { done: record };
       stale = `mc: the preparation of ${plan.short} read the full run as ${then}, the history says ${now} now — preparing again`;

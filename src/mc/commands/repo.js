@@ -34,7 +34,7 @@ import { installPushGuard, pushCheckLines, pushGuardState, pushVerdict } from '.
 import { currentHolder } from '../work-identity.js';
 import { fullRunLanes, runGate, verdictHeadline } from '../repo-gate.js';
 import { addClaimGroup, awaitClaim, claimFullRun, claimHolder, releaseClaim } from '../full-run-claim.js';
-import { repairFromRun, runOfReport } from '../nightly-loop.js';
+import { earlyHandoffs, repairFromRun, runOfReport } from '../nightly-loop.js';
 import { readNightlyHistory, recordNightlyRun } from '../nightly-history.js';
 import { slowTestLines } from '../test-times.js';
 import { runMergeRound } from '../repo-merge.js';
@@ -447,6 +447,10 @@ export async function gate(opts, { stdout, stderr, ...deps }) {
       onSpawn: (pgid) => addClaimGroup(held, pgid, { root: historyRoot, ...claims }),
     });
   }
+  const repair = deps.repair || requestMainRepair;
+  const say = (message) => stderr.write(`mc: ${message}\n`);
+  const early = alone ? earlyHandoffs(repoRef, { root: historyRoot, repair, say }) : null;
+  if (early) round.onRed = early.onRed;
   let report;
   try {
     recordRoundStart({
@@ -462,9 +466,9 @@ export async function gate(opts, { stdout, stderr, ...deps }) {
       recordNightlyRun(run, { root: historyRoot });
       try {
         repairFromRun(repoRef, report, run, {
-          repair: deps.repair || requestMainRepair,
-          say: (message) => stderr.write(`mc: ${message}\n`),
+          repair, say,
         });
+        early.finish(report);
       } catch (error) {
         stderr.write(`mc: main's repair could not be asked for — ${error?.message || error}\n`);
       }

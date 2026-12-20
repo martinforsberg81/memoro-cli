@@ -46,12 +46,12 @@
 import { execFile, spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { availableParallelism, loadavg, tmpdir } from 'node:os';
-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
-import { basename, dirname, join, resolve } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, watch, writeFileSync } from 'node:fs';
+import { basename, dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { claimLease, releaseLease } from './repo-lease.js';
-import { cancelledFiles, killedFiles, loadFailedFiles, redFiles, redNames, redNamesIn, redTests, sameFailure, tapTotals } from './tap-red.js';
+import { cancelledFiles, completedAssertionRed, killedFiles, loadFailedFiles, redFiles, redNames, redNamesIn, redTests, sameFailure, tapTotals } from './tap-red.js';
 import { mainsOf, redAtFrozenBase } from './gate-settle.js';
 import { readMainRed, recordMainRed, redAt } from './selector-miss.js';
 import { shapeMainRedTest } from './main-repair.js';
@@ -71,7 +71,7 @@ import { ensureSharedDeps } from './shared-deps.js';
 import { prepareCacheDir, prepareCandidate } from './prepare-cache.js';
 import { duplicateRow } from './archive-plan.js';
 import { readRounds, recordRound } from './repo-round-log.js';
-import { PROCESS_PROGRESS_PRELOAD, TIMES_REPORTER, measuredSeconds, outputCut, recordTestTimes, recordTooSlow, progressTracker, runProgress, slowTests, testsMeasured } from './test-times.js';
+import { PROCESS_PROGRESS_PRELOAD, TIMES_REPORTER, measuredSeconds, outputCut, recordTestTimes, recordTooSlow, progressTracker, processProgress, runProgress, slowTests, testsMeasured } from './test-times.js';
 import { UNKNOWN, declarationFor, expandSweep, gateLaneOf, repoDeclarationPath, tablePath } from './repo-gate-table.js';
 import { intakeDir } from './helper-collect.js';
 import { areaKeysOnDisk, keyProposalsDir } from './area-proposals.js';
@@ -184,6 +184,7 @@ export async function runGate({
   // this round, which is the merger's pid in a merge.
   holderPid = process.pid,
   onProgress = () => {},
+  onRed = null,
   admitPr = null,
   // Stops the round from outside: step 2 of round-abort, the merger's watch.
   signal = null,
@@ -987,6 +988,13 @@ export async function runGate({
     // Returns the finished report, or null when every red file is main's and
     // the change touches none of them: the round goes on.
     const retry = declared.declaration.retry_once || { files: [], gates: [] };
+    const announcedReds = new Set();
+    const fileRed = wholeSuite && !sweep && !facts.pr && onRed ? (member) => {
+      if (retry.files.includes(member.file) || announcedReds.has(member.file)) return;
+      announcedReds.add(member.file);
+      try { onRed({ ...member, commit: report.base.commit }); }
+      catch (error) { say(`early handoff of ${member.file} failed: ${error.message}`); }
+    } : null;
     // Shared by suite, previous-red and own-test phases, without granting an
     // own-test assertion any new exemption or retry policy.
     const classifyUnmeasured = (result) => {
@@ -1152,7 +1160,7 @@ export async function runGate({
       }));
       if (!selection.ok) return finish('selection', selection.reason);
       if (sweep) {
-        const picked = expandSweep(selection, measured.declaration.sweep, sweep.members ?? null);
+        const picked = expandSweep(selection, measured.declaration.sweep, sweep.members ?? null, sweep.additionalMembers);
         report.sweep.members = picked.members;
         report.sweep.left_out = picked.leftOut;
         if (!picked.members.length) return finish('selection', 'no sweep member is in the full plan');
@@ -1333,8 +1341,8 @@ export async function runGate({
     // Gates follow the suite, never overlap its lanes (Martin, 2026-11-09).
     // The immutable base commit still reaches every command.
     const after = reused || greenFiles || (selection
-      ? await timed('suite', () => measureSelected({ tests: runTests, git: askGit, cwd: headDir, files: runFiles, flags, say, is, signal }))
-      : await timed('suite', () => measure({ suite: runSuite, git: askGit, cwd: headDir, command: commandLine.run, say, is })));
+      ? await timed('suite', () => measureSelected({ tests: runTests, git: askGit, cwd: headDir, files: runFiles, flags, say, is, signal, onRed: fileRed }))
+      : await timed('suite', () => measure({ suite: runSuite, git: askGit, cwd: headDir, command: commandLine.run, say, is, onRed: fileRed })));
     const selectedGates = !reused && runCommands?.length ? await runSelectedCommands({
       commands: runCommands, cwd: headDir, env, mode: gateMode, baseRef: report.base.commit || baseRef, say, timed, clock, shell: trackedCommand,
       docker: dockerIo, holderPid, dockerLabel, root, signal, outputDir: commandOutputDir,
@@ -1668,9 +1676,9 @@ function scopeOf(report) {
  * the whole verdict, so an unfinished run stops the round rather than counting
  * as evidence.
  */
-async function measure({ suite, git, cwd, command, say, is }) {
+async function measure({ suite, git, cwd, command, say, is, onRed = null }) {
   const at = await git(['rev-parse', 'HEAD'], { cwd });
-  const run = await suite({ cwd, command, onLine: (line) => say(line) });
+  const run = await suite({ cwd, command, onLine: (line) => say(line), ...(onRed ? { onRed } : {}) });
   if (run.aborted) return { ok: false, aborted: true, reason: 'was stopped before it finished' };
   const totals = tapTotals(run.tap);
   if (run.timedOut) return { ok: false, stalled: true, reason: `ran past ${Math.round(run.timeoutMs / 60_000)} min and was stopped — a test that never ends` };
@@ -2024,10 +2032,10 @@ async function runSelectedCommands({
  * matters more here than for a full suite: a selected list is short enough that
  * "no tests ran" is an easy accident and an expensive one.
  */
-async function measureSelected({ tests, git, cwd, files, flags, say, is, signal = null }) {
+async function measureSelected({ tests, git, cwd, files, flags, say, is, signal = null, onRed = null }) {
   const at = await git(['rev-parse', 'HEAD'], { cwd });
   const commit = at?.status === 0 ? String(at.stdout || '').trim() : null;
-  const run = await tests({ cwd, files, flags, signal, onLine: (line) => say(line) });
+  const run = await tests({ cwd, files, flags, signal, onLine: (line) => say(line), ...(onRed ? { onRed } : {}) });
   if (run.aborted) return { ok: false, aborted: true, reason: 'was stopped before it finished' };
   const totals = tapTotals(run.tap);
   if (run.timedOut) return { ok: false, stalled: true, reason: `ran past ${Math.round(run.timeoutMs / 60_000)} min and was stopped — a test that never ends` };
@@ -2878,7 +2886,7 @@ export function testBatches(files, classes = {}, lanes = 1) {
  * as one result: the TAP of each batch in order (`tapTotals` adds up one
  * summary per process), the first non-zero exit, and the time budget shared.
  */
-export async function realTests({ cwd, files, flags = [], plan = null, onBatch = null, onLine = () => {}, env = process.env, timeoutMs = suiteTimeoutMs(env), lanes = testLanes({ env }), classes = {}, signal = null, times = null, runBatch = runTestBatch, progressMs = SUITE_PROGRESS_MS } = {}) {
+export async function realTests({ cwd, files, flags = [], plan = null, onBatch = null, onLine = () => {}, env = process.env, timeoutMs = suiteTimeoutMs(env), lanes = testLanes({ env }), classes = {}, signal = null, times = null, runBatch = runTestBatch, progressMs = SUITE_PROGRESS_MS, onRed = null } = {}) {
   // Resolved once here, unless the caller resolved it (the session's worker and the
   // candidate round do, so provenance reaches the spawn): the same function as
   // `mc gate` configuration reads, so the requested policy and the spawned one agree.
@@ -2892,7 +2900,7 @@ export async function realTests({ cwd, files, flags = [], plan = null, onBatch =
   const launched = [];
   const noteBatch = (batch) => { launched.push(batch); onBatch?.(batch); };
   if (batches.length === 1) {
-    const only = await runBatch({ cwd, files, plan: resolved, flags: resolved.flags, onBatch: noteBatch, onLine, env, timeoutMs, lanes: batches[0].lanes, resource: batches[0].name, signal, times, progressMs });
+    const only = await runBatch({ cwd, files, plan: resolved, flags: resolved.flags, onBatch: noteBatch, onLine, env, timeoutMs, lanes: batches[0].lanes, resource: batches[0].name, signal, times, progressMs, ...(onRed ? { onRed } : {}) });
     return { ...only, batches: launched };
   }
   const started = Date.now();
@@ -2903,7 +2911,7 @@ export async function realTests({ cwd, files, flags = [], plan = null, onBatch =
   const cut = [];
   for (const batch of batches) {
     const left = timeoutMs === null ? null : Math.max(1000, timeoutMs - (Date.now() - started));
-    const ran = await runBatch({ cwd, files: batch.files, plan: resolved, flags: resolved.flags, onBatch: noteBatch, onLine, env, timeoutMs: left, lanes: batch.lanes, resource: batch.name, signal, times, progressMs });
+    const ran = await runBatch({ cwd, files: batch.files, plan: resolved, flags: resolved.flags, onBatch: noteBatch, onLine, env, timeoutMs: left, lanes: batch.lanes, resource: batch.name, signal, times, progressMs, ...(onRed ? { onRed } : {}) });
     tap += ran.tap;
     stderr += ran.stderr || '';
     tests.push(...(ran.tests || []));
@@ -2932,7 +2940,50 @@ function recordStartedGroup(child, recorder) {
   return null;
 }
 
-function runTestBatch({ cwd, files, plan = null, flags = [], onBatch = null, onLine = () => {}, env = process.env, timeoutMs = suiteTimeoutMs(env), lanes = testLanes({ env }), resource = 'standard', signal = null, times = null, progressMs = SUITE_PROGRESS_MS } = {}) {
+// A native TAP stream with in-band file boundaries. Separate reporter pipes
+// cannot establish which TAP diagnostics have arrived at the instant a file's
+// summary arrives. Drop our markers before the round reads its TAP.
+const BOUNDED_TAP = pathToFileURL(join(dirname(fileURLToPath(import.meta.url)), 'test-tap-reporter.mjs')).href;
+function tapFileHandoff({ marker, cwd, files = null, beatFile, onRed, signal }) {
+  let fileTap = '';
+  const pending = new Map();
+  let watcher = null;
+  const close = () => { watcher?.close(); watcher = null; };
+  const publish = () => {
+    if (!pending.size) { close(); return; }
+    // The file's summary proves its TAP ended, the existing process heartbeat
+    // proves it exited rather than being killed after writing that summary.
+    const exited = new Set(processProgress([beatFile]).exited.map(one => one.file));
+    for (const [path, red] of pending) if (exited.has(path)) {
+      pending.delete(path);
+      if (!signal?.aborted) onRed(red);
+    }
+    if (!pending.size) close();
+  };
+  return {
+    line(line) {
+      if (!line.startsWith(`# ${marker}`)) { fileTap += `${line}\n`; return false; }
+      const path = Buffer.from(line.slice(marker.length + 2), 'base64url').toString('utf8');
+      const file = files ? files.find(file => path === file || path.endsWith(`/${file}`)) : relative(cwd, path);
+      const red = file && completedAssertionRed(fileTap, file);
+      fileTap = '';
+      if (red && beatFile && !signal?.aborted) {
+        pending.set(path, red);
+        // Usually the exit is already visible. If not, follow the heartbeat
+        // without polling or waiting for the next (possibly slow) file's TAP.
+        publish();
+        if (pending.size && !watcher) {
+          try { watcher = watch(beatFile, { persistent: false }, publish); watcher.on('error', close); } catch { /* end handoff remains */ }
+          publish();
+        }
+      }
+      return true;
+    },
+    close() { publish(); close(); },
+  };
+}
+
+function runTestBatch({ cwd, files, plan = null, flags = [], onBatch = null, onLine = () => {}, env = process.env, timeoutMs = suiteTimeoutMs(env), lanes = testLanes({ env }), resource = 'standard', signal = null, times = null, progressMs = SUITE_PROGRESS_MS, onRed = null } = {}) {
   return new Promise((resolve, reject) => {
     // Stopped before it started: nothing is spawned, and no batch is recorded.
     if (signal?.aborted) return resolve({ code: null, tap: '', timedOut: false, aborted: true, timeoutMs });
@@ -2964,9 +3015,12 @@ function runTestBatch({ cwd, files, plan = null, flags = [], onBatch = null, onL
       times.completeProcesses?.(beatFile);
       rmSync(beatFile, { force: true });
     };
+    const marker = onRed ? `mc-file-summary-${randomUUID()} ` : null;
+    const tapReporter = marker ? BOUNDED_TAP : 'tap';
+    const handoff = marker ? tapFileHandoff({ marker, cwd, files, beatFile, onRed, signal }) : null;
     const reporters = timesFile
-      ? ['--test-reporter=tap', '--test-reporter-destination=stdout', `--test-reporter=${TIMES_REPORTER}`, `--test-reporter-destination=${timesFile}`]
-      : ['--test-reporter=tap'];
+      ? [`--test-reporter=${tapReporter}`, '--test-reporter-destination=stdout', `--test-reporter=${TIMES_REPORTER}`, `--test-reporter-destination=${timesFile}`]
+      : [`--test-reporter=${tapReporter}`];
     // What the run measured, each test by name (`testsMeasured`), read before the
     // file goes; the tests cut at their limit go to the too-slow file (`recordTooSlow`).
     const noteTimes = () => {
@@ -2996,7 +3050,7 @@ function runTestBatch({ cwd, files, plan = null, flags = [], onBatch = null, onL
     };
     const child = spawn(process.execPath, argv, {
       cwd,
-      env: { ...clean, NODE_OPTIONS: beatFile ? `${inherited} --import=${PROCESS_PROGRESS_PRELOAD}`.trim() : inherited, ...(beatFile ? { MC_TEST_PROGRESS: beatFile } : {}) },
+      env: { ...clean, ...(marker ? { MC_TAP_FILE_MARKER: marker } : {}), NODE_OPTIONS: beatFile ? `${inherited} --import=${PROCESS_PROGRESS_PRELOAD}`.trim() : inherited, ...(beatFile ? { MC_TEST_PROGRESS: beatFile } : {}) },
       stdio: ['ignore', 'pipe', 'pipe'],
       detached: true,
     });
@@ -3031,18 +3085,24 @@ function runTestBatch({ cwd, files, plan = null, flags = [], onBatch = null, onL
     beat?.unref?.();
     child.stdout.setEncoding('utf8');
     child.stdout.on('data', (chunk) => {
-      tap += chunk;
+      if (!marker) tap += chunk;
       pending += chunk;
       const lines = pending.split('\n');
       pending = lines.pop() ?? '';
-      for (const line of lines) if (/^# (tests|pass|fail) /u.test(line)) onLine(line.trim());
+      for (const line of lines) {
+        if (handoff?.line(line)) continue;
+        if (marker) tap += `${line}\n`;
+        if (/^# (tests|pass|fail) /u.test(line)) onLine(line.trim());
+      }
     });
     child.stderr.setEncoding('utf8');
     child.stderr.on('data', (chunk) => { stderr += chunk; });
-    child.on('error', (error) => { clearInterval(beat); settle(); signal?.removeEventListener('abort', onAbort); resolve({ code: -1, tap, stderr, error: error.message, aborted }); });
+    child.on('error', (error) => { handoff?.close(); clearInterval(beat); settle(); signal?.removeEventListener('abort', onAbort); resolve({ code: -1, tap, stderr, error: error.message, aborted }); });
     // A batch whose output was cut short exits as an unknown exit, whatever its code said.
     child.on('close', (code) => {
       clearInterval(beat);
+      handoff?.close();
+      if (marker) tap += pending;
       const { tests, cut } = noteTimes();
       settle(); signal?.removeEventListener('abort', onAbort);
       if (recordError) return reject(recordError);
@@ -3189,7 +3249,7 @@ export function suiteProgressLine({ beatFile = null, tap = '', startedAt, total 
  * `suiteCommand` stopped making; the default keeps that behaviour for a caller
  * that names nothing.
  */
-export function realSuite({ cwd, command = 'npm test', onLine = () => {}, env = process.env, timeoutMs = suiteTimeoutMs(env), lanes = testLanes({ env }), signal = null, times = null, progressMs = SUITE_PROGRESS_MS } = {}) {
+export function realSuite({ cwd, command = 'npm test', onLine = () => {}, env = process.env, timeoutMs = suiteTimeoutMs(env), lanes = testLanes({ env }), signal = null, times = null, progressMs = SUITE_PROGRESS_MS, onRed = null } = {}) {
   return new Promise((resolve, reject) => {
     // Stopped before it started: nothing is spawned.
     if (signal?.aborted) return resolve({ code: null, tap: '', timedOut: false, aborted: true, timeoutMs });
@@ -3216,7 +3276,8 @@ export function realSuite({ cwd, command = 'npm test', onLine = () => {}, env = 
     // and every full-suite round died on the close event.
     const timesFile = times ? join(tmpdir(), `mc-test-times-${randomUUID()}.jsonl`) : null;
     if (timesFile) times.track?.(timesFile);
-    const reporters = `--test-reporter=tap --test-reporter-destination=stdout${timesFile ? ` --test-reporter=${TIMES_REPORTER} --test-reporter-destination=${timesFile}` : ''}`;
+    const marker = onRed ? `mc-file-summary-${randomUUID()} ` : null;
+    const reporters = `--test-reporter=${marker ? BOUNDED_TAP : 'tap'} --test-reporter-destination=stdout${timesFile ? ` --test-reporter=${TIMES_REPORTER} --test-reporter-destination=${timesFile}` : ''}`;
     // A heartbeat per test file's process (`test-progress-preload.mjs`), beside
     // the reporter: node holds back every later file's events until the files
     // before it have reported, so the reporter alone shows no motion while a slow
@@ -3225,6 +3286,7 @@ export function realSuite({ cwd, command = 'npm test', onLine = () => {}, env = 
     const beatFile = times?.trackProcesses ? join(tmpdir(), `mc-test-progress-${randomUUID()}.jsonl`) : null;
     if (beatFile) times.trackProcesses(beatFile);
     const preload = beatFile ? ` --import=${PROCESS_PROGRESS_PRELOAD}` : '';
+    const handoff = marker ? tapFileHandoff({ marker, cwd, beatFile, onRed, signal }) : null;
     const noteBeats = () => {
       if (!beatFile) return;
       times.completeProcesses?.(beatFile);
@@ -3248,7 +3310,7 @@ export function realSuite({ cwd, command = 'npm test', onLine = () => {}, env = 
       shell: true,
       // The round's lane count, for a suite that runs its own runner (memoro's
       // `runner.mjs` reads it); a caller that set one keeps it.
-      env: { MC_TEST_LANES: String(lanes), ...clean, NODE_OPTIONS: `${inherited} ${reporters}${preload}`.trim(), ...(beatFile ? { MC_TEST_PROGRESS: beatFile } : {}) },
+      env: { MC_TEST_LANES: String(lanes), ...clean, ...(marker ? { MC_TAP_FILE_MARKER: marker } : {}), NODE_OPTIONS: `${inherited} ${reporters}${preload}`.trim(), ...(beatFile ? { MC_TEST_PROGRESS: beatFile } : {}) },
       stdio: ['ignore', 'pipe', 'pipe'],
       detached: true,
     });
@@ -3270,13 +3332,17 @@ export function realSuite({ cwd, command = 'npm test', onLine = () => {}, env = 
     let pending = '';
     child.stdout.setEncoding('utf8');
     child.stdout.on('data', (chunk) => {
-      tap += chunk;
+      if (!marker) tap += chunk;
       pending += chunk;
       const lines = pending.split('\n');
       pending = lines.pop() ?? '';
       // Only the milestones: a TAP stream is thousands of lines and the point
       // of saying anything is to show the round is alive.
-      for (const line of lines) if (/^# (tests|pass|fail) /u.test(line)) onLine(line.trim());
+      for (const line of lines) {
+        if (handoff?.line(line)) continue;
+        if (marker) tap += `${line}\n`;
+        if (/^# (tests|pass|fail) /u.test(line)) onLine(line.trim());
+      }
     });
     // Once a minute the suite says how far it has got, so that a run of tens
     // of minutes is never taken for a stuck one: the terminal following a deploy,
@@ -3291,10 +3357,12 @@ export function realSuite({ cwd, command = 'npm test', onLine = () => {}, env = 
     child.stderr.setEncoding('utf8');
     child.stderr.on('data', () => { /* npm's own noise; the verdict is in the TAP */ });
 
-    child.on('error', (error) => { clearInterval(beat); noteBeats(); settle(); signal?.removeEventListener('abort', onAbort); resolve({ code: -1, tap, stderr, error: error.message, aborted }); });
+    child.on('error', (error) => { handoff?.close(); clearInterval(beat); noteBeats(); settle(); signal?.removeEventListener('abort', onAbort); resolve({ code: -1, tap, stderr, error: error.message, aborted }); });
     // A suite whose output was cut short exits as an unknown exit, whatever its code said.
     child.on('close', (code) => {
       clearInterval(beat);
+      handoff?.close();
+      if (marker) tap += pending;
       const { cut, tests, covered } = noteTimes();
       settle(); signal?.removeEventListener('abort', onAbort);
       if (recordError) return reject(recordError);

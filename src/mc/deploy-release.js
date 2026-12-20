@@ -12,7 +12,7 @@ const when = (at) => String(at || '').slice(0, 16).replace('T', ' ');
 
 export const releaseBranch = (sha) => `release/${short(sha)}`;
 export const releaseRef = (branch) => `origin/${branch}`;
-export const canRepairRelease = (record) => Boolean(record && !record.drop_reason && !record.activity && !record.stop && ['red', 'measuring'].includes(record.state));
+export const canRepairRelease = (record) => Boolean(record && !record.drop_reason && (!record.activity || record.activity.kind === 'measurement') && !record.stop && ['red', 'measuring', 'sweeping'].includes(record.state));
 export const releaseHolder = (record) => `${record.branch} for ${record.holder}, ${record.cut.at}`;
 export const sameRelease = (a, b) => Boolean(a && b && a.branch === b.branch && a.cut.at === b.cut.at);
 export const releaseShippedLines = (record) => [
@@ -145,13 +145,17 @@ export function releaseOpenLine({ branch, cut, repairs }) {
   return `mc: ${branch} is open — cut ${when(cut.at)}, ${repairs.length} repair${repairs.length === 1 ? '' : 's'} landed`;
 }
 
-export function releaseStateLine({ state, state_at, head, reds, suite_reds, stop, build, merge_back }) {
+export function releaseStateLine({ state, state_at, head, reds, suite_reds, stop, build, merge_back, sweep }) {
   if (stop && stop.code !== 'stopped') {
     const tail = stop.retry ? 'automatic retry spent; waiting on Martin' : 'a deploy repair is on its way';
     return `mc: ${short(head)} (the release head): stopped (${stop.code}) — ${tail}`;
   }
   const full = `mc: full run of ${short(head)} (the release head):`;
-  const redSubject = suite_reds?.length && reds.every((name) => name.startsWith('suite:'))
+  const sweepLine = `mc: sweep of ${short(head)} (the release head):`;
+  if (state === 'sweeping') return `${sweepLine} running since ${when(state_at)}`;
+  const swept = sweep?.head === head ? sweep : null;
+  if (state === 'measuring' && swept?.outcome === 'not-run') return `${sweepLine} not run (${swept.reason}) — measuring the whole suite`;
+  const redSubject = swept?.outcome === 'red' ? sweepLine : suite_reds?.length && reds.every((name) => name.startsWith('suite:'))
     ? `mc: suites of ${short(head)} (the release head):` : full;
   switch (state) {
     case 'measuring': return `${full} measuring since ${when(state_at)}`;

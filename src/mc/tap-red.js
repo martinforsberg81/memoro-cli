@@ -263,6 +263,18 @@ function failingBlocks(tap) {
 }
 
 /** Which of `files` a path is in, matched by its tail as `redFiles` does; `files` null takes the path as it is. */
+// This is called only at a file-summary boundary of the native TAP stream.
+// A timeout, cancellation, signal or load failure is not an early assertion
+// red. Read the failure with the very parser the final verdict uses.
+export function completedAssertionRed(tap, file) {
+  const owner = ownerIn([file]);
+  const blocks = failingBlocks(tap).filter(block => [...block.locations, block.own].some(owner));
+  if (blocks.some(block => block.signal || block.failureType === 'cancelledByParent' || block.failureType === 'testTimeoutFailure' || (block.failureType === 'hookFailed' && block.error.some(line => HOOK_TIMEOUT.test(line))))) return null;
+  if (!blocks.some(block => block.failureType === 'testCodeFailure' && block.type === 'test' && !TEST_FILE.test(block.own))) return null;
+  const tests = redTests(tap, [file]).filter(test => test.file === file);
+  return tests.length && redFiles(tap, [file]).length ? { file, tests } : null;
+}
+
 function ownerIn(files) {
   if (files == null) return (path) => path || null;
   const wanted = [...new Set(files.map(String).filter(Boolean))];

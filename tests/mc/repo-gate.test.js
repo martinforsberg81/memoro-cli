@@ -4443,6 +4443,59 @@ describe('a merge checks the change, while the full run keeps everything', () =>
       } finally { fx.cleanup(); }
     });
   }
+  it('hands off only a completed assertion file while the full plan is still running', async () => {
+    const fx = fixture();
+    const red = 'tests/a-ordinary.test.js', later = 'tests/z-deferred.test.js', retry = 'tests/retry.test.js', cut = 'tests/cut.test.js';
+    const flag = join(fx.root, 'early'), retried = join(fx.root, 'retried'), ready = join(fx.root, 'ready');
+    try {
+      for (const kind of ['assertion', 'retry', 'cut']) {
+        const files = kind === 'assertion' ? [red, later] : [kind === 'retry' ? retry : cut];
+        const commands = [{ packageScript: 'ci-binding' }];
+        writeJson(join(fx.mcHome, 'repo-gates.json'), { repo: { prepare: null, prepare_why: 'fixture',
+          select_full: 'record full', select: 'record change', extra_gates: [], retry_once: { files: [retry] } } });
+        const observed = [], invoked = [], gates = [], results = [];
+        let finished = false;
+        const report = await fx.run({ pr: null, full: true, isolated: true, holdLease: false,
+          lanes: 2,
+          select: request => selectFiles({ ...request, run: async () => ({ status: 0, stdout: JSON.stringify({ files, commands }) }) }),
+          tests: async request => {
+            invoked.push([...request.files]);
+            for (const file of request.files) {
+              const path = join(request.cwd, file);
+              mkdirSync(dirname(path), { recursive: true });
+              const body = file === red ? `test('assertion', async () => { for (let i = 0; i < 100 && !existsSync(${JSON.stringify(ready)}); i++) await new Promise(resolve => setTimeout(resolve, 10)); assert.equal(1, 2); });`
+                : file === later ? `test('later still running', async () => { writeFileSync(${JSON.stringify(ready)}, '');
+                    for (let i = 0; i < 100 && !existsSync(${JSON.stringify(flag)}); i++) await new Promise(resolve => setTimeout(resolve, 10));
+                    assert.ok(existsSync(${JSON.stringify(flag)})); });`
+                : file === retry ? `test('flips', () => { const seen = existsSync(${JSON.stringify(retried)}); writeFileSync(${JSON.stringify(retried)}, ''); assert.ok(seen); });`
+                : "test('cut before summary', () => process.exit(0));";
+              writeFileSync(path, `import test from 'node:test'; import assert from 'node:assert/strict'; import { existsSync, writeFileSync } from 'node:fs';\n${body}`);
+            }
+            const result = await realTests(request); results.push(result); return result;
+          },
+          onRed: member => { observed.push([member.file, member.commit, finished, member.tests[0].name]); writeFileSync(flag, ''); },
+          shell: async command => { gates.push(command); return { status: 1, stdout: 'command red', stderr: '' }; },
+        });
+        finished = true;
+        assert.deepEqual(report.selection.selected, files);
+        assert.deepEqual(gates, ["npm run ci-binding"]);
+        assert.equal(report.ok, false);
+        if (kind === 'assertion') {
+          assert.deepEqual(observed, [[red, 'base1111', false, 'assertion']], JSON.stringify({ report, results }, null, 2));
+          assert.deepEqual(report.candidate.red_files, [red]);
+          assert.deepEqual(report.candidate.totals, { tests: 2, pass: 1, fail: 1, cancelled: 0, runs: 1, finished: true });
+          assert.deepEqual(invoked, [files]);
+        } else {
+          assert.deepEqual(observed, []);
+          if (kind === 'retry') {
+            assert.deepEqual(report.flipped.files, [retry]);
+            assert.deepEqual(invoked, [[retry], [retry]]);
+          } else assert.deepEqual(report.cut_files, [cut]);
+        }
+      }
+    } finally { fx.cleanup(); }
+  });
+
   it('the full plan retains ordinary, deferred and main-only tests plus every command suite', async () => {
     const fx = fixture();
     try {

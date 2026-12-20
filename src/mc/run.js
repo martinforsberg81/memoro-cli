@@ -1431,7 +1431,7 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
         running: fullRuns,
         signal: fullRunsAbort.signal,
         handover: handoverAbort.signal,
-        ...(release?.state === 'measuring' && !release.stop && !release.drop_reason ? { deferRepo: 'memoro' } : {}),
+        ...(['measuring', 'sweeping'].includes(release?.state) && !release.stop && !release.drop_reason ? { deferRepo: 'memoro' } : {}),
       });
       const started = tick?.started || [];
       if (started.length) {
@@ -2940,6 +2940,11 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
         requestMainRepair({ ...mendState(repo.name), repo: repo.name, base: release.head, release: release.branch, suites: release.suite_reds });
       }
       const historyRoot = mcHome(deps.env);
+      if (release.sweep?.head === release.head && release.sweep.outcome === 'red') {
+        repairReleaseRun(repo, release, { commit: release.head, red: release.sweep.reds },
+          { ...mendState(repo.name), historyRoot, say, report: release.sweep.report, now: deps.now });
+        return;
+      }
       const run = (release.head === release.cut.sha && release.cut_run)
         || readNightlyHistory(repo.path, { root: historyRoot }).runs.findLast((run) =>
           run.commit === release.head && (run.ref === releaseRef(release.branch) || (release.state === 'red' && !run.ref)));
