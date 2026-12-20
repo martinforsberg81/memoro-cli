@@ -137,7 +137,7 @@ function opsBody(nightly = nightlyOp()) {
 }
 const OPS = opsBody();
 const EMPTY_CODES = { ok: true, hours: 24, truncated: false, codes: [] };
-const EMPTY_ANALYTICS = { ok: true, days: 1, http5xx: [], assistantNotDone: {
+const EMPTY_ANALYTICS = { ok: true, days: 1, http5xx: [], clientErrors: [], assistantNotDone: {
   outcomes: { partial: 0, recoverable_error: 0, uncertain: 0, terminal_error: 0 }, unfoundedClaims: 0,
 } };
 const EMPTY_SIGNIN = { ok: true, days: 1, totals: { failuresByStageAndReason: {}, clientReportsByReason: {} } };
@@ -1025,7 +1025,8 @@ describe('the eye reads failure counts', () => {
       const result = await collect(ground(), { ...options, [failed]: bad });
       assert.match(result.text, /could not read: fixture unavailable/u);
       const state = parseState(result.text);
-      assert.deepEqual([...state.windowCounts.keys()], ['codes', 'analytics', 'signin'].filter((key) => key !== failed));
+      assert.deepEqual([...state.windowCounts.keys()], ['codes', 'analytics', 'clientErrors', 'signin']
+        .filter((key) => key !== failed && !(key === 'clientErrors' && failed === 'analytics')));
       const from = (row) => row[0] === 'error-code' ? 'codes' : row[1].startsWith('signin:') ? 'signin' : 'analytics';
       assert.deepEqual(members(result), expected.filter((row) => from(row) !== failed));
       assert.equal(result.data.errors.rows.length, 3);
@@ -1054,5 +1055,43 @@ describe('the eye reads failure counts', () => {
     assert.deepEqual(rows.filter((row) => row.critical).map((row) => row.key), ['http_5xx:mail.list']);
     assert.equal(rows.find((row) => row.key === 'http_5xx:assistant').trend, 'standing');
     assert.equal(rows.find((row) => row.key === 'assistant_not_done:terminal_error').trend, 'rising');
+  });
+
+  it('renders and categorises client error rows without treating a pre-deploy answer as zero', async () => {
+    const g = ground();
+    const { clientErrors: _, ...oldAnswer } = EMPTY_ANALYTICS;
+    const jev = signalJev();
+    const daily = (date, json) => collect(g, { analytics: { ok: true, json } }, { now: day(date), signalDeps: jev.deps });
+    const old = await daily('2026-12-17', oldAnswer);
+    assert.match(old.text, /Client errors: _could not read: invalid counts response_/u);
+    assert.ok(parseState(old.text).windowCounts.has('analytics'));
+    assert.ok(!parseState(old.text).windowCounts.has('clientErrors'));
+    const clientErrors = [
+      { area: 'camera', step: 'deliver', errorName: 'Error', platform: 'ios', count: 25, message: 'private message' },
+      { area: 'camera', step: 'deliver', errorName: 'Error', platform: 'android', count: 4 },
+      { area: 'camera', step: 'deliver', errorName: 'TypeError', platform: 'ios', count: 2 },
+    ];
+    const read = await daily('2026-12-18', { ...EMPTY_ANALYTICS, clientErrors });
+    const members = [
+      ['client_error:camera:deliver:Error:ios', 25],
+      ['client_error:camera:deliver:Error:android', 4],
+      ['client_error:camera:deliver:TypeError:ios', 2],
+    ];
+    for (const { area, step, errorName, platform, count } of clientErrors) {
+      assert.ok(read.text.includes(`| ${area} | ${step} | ${errorName} | ${platform} | ${count} |`));
+    }
+    const signals = readSignals(read).filter(row => row.kind === 'client-error');
+    assert.deepEqual(signals.map(row => [row.key, row.count]), members);
+    assert.ok(signals.every(row => row.trend === 'new' && !row.critical && row.area === 'memoro/conversation'));
+    assert.deepEqual([...parseState(read.text).windowCounts.get('clientErrors')], members);
+    assert.doesNotMatch(JSON.stringify({ text: read.text, data: read.data }), /private message/u);
+
+    const zero = await daily('2026-12-19', EMPTY_ANALYTICS);
+    assert.match(zero.text, /_no client errors in the window_/u);
+    assert.deepEqual([...parseState(zero.text).windowCounts.get('clientErrors')], []);
+    assert.deepEqual(readSignals(zero).filter(row => row.kind === 'client-error'), []);
+    const rising = await daily('2026-12-20', { ...EMPTY_ANALYTICS, clientErrors });
+    const signal = readSignals(rising).find(row => row.key === members[0][0]);
+    assert.deepEqual([signal.kind, signal.trend, signal.increase, signal.critical], ['client-error', 'rising', 12.5, false]);
   });
 });
