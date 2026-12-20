@@ -136,6 +136,11 @@ function opsBody(nightly = nightlyOp()) {
   };
 }
 const OPS = opsBody();
+const EMPTY_CODES = { ok: true, hours: 24, truncated: false, codes: [] };
+const EMPTY_ANALYTICS = { ok: true, days: 1, http5xx: [], assistantNotDone: {
+  outcomes: { partial: 0, recoverable_error: 0, uncertain: 0, terminal_error: 0 }, unfoundedClaims: 0,
+} };
+const EMPTY_SIGNIN = { ok: true, days: 1, totals: { failuresByStageAndReason: {}, clientReportsByReason: {} } };
 
 /** `/api/version` — public, three fields, and what the page reads afterwards. */
 const LIVE_SHA = 'b3e65b6c5d4e3f2a1b0c9d8e7f6a5b4c3d2e1f00';
@@ -173,6 +178,9 @@ function stubs(overrides = {}) {
     calls.urls.push(url);
     calls.auth.set(path, token);
     if (path === '/admin/ai-usage/provider-errors') return overrides.provider ?? { ok: true, json: PROVIDER };
+    if (path === '/admin/errors/codes') return overrides.codes ?? { ok: true, json: EMPTY_CODES };
+    if (path === '/admin/analytics/counts') return overrides.analytics ?? { ok: true, json: EMPTY_ANALYTICS };
+    if (path === '/admin/security/signin-funnel') return overrides.signin ?? { ok: true, json: EMPTY_SIGNIN };
     if (path === '/admin/analysis') return overrides.analysis ?? { ok: true, json: ANALYSIS };
     if (path === '/admin/health') return overrides.services ?? { ok: true, json: HEALTH };
     if (path === '/admin/operations/status') return overrides.operations ?? { ok: true, json: OPS };
@@ -206,7 +214,7 @@ describe('mc helper --collect — the sources', () => {
     const g = ground();
     const { calls } = await collect(g);
     const paths = calls.urls.map((u) => new URL(u).pathname).sort();
-    assert.deepEqual(paths, ['/admin/ai-usage/provider-errors', '/admin/analysis', '/admin/health', '/admin/operations/status', '/api/admin/suggestions', '/api/version', '/ping-d1']);
+    assert.deepEqual(paths, ['/admin/ai-usage/provider-errors', '/admin/analysis', '/admin/analytics/counts', '/admin/errors/codes', '/admin/health', '/admin/operations/status', '/admin/security/signin-funnel', '/api/admin/suggestions', '/api/version', '/ping-d1']);
     assert.deepEqual(paths.filter((p) => p.startsWith('/api/admin/')), ['/api/admin/suggestions'], 'only the token-admitted suggestion route uses /api/admin');
   });
 
@@ -215,6 +223,9 @@ describe('mc helper --collect — the sources', () => {
     const { calls } = await collect(g);
     assert.equal(calls.auth.get('/admin/ai-usage/provider-errors'), 'test-token');
     assert.equal(calls.auth.get('/admin/analysis'), 'test-token');
+    assert.equal(calls.auth.get('/admin/errors/codes'), 'test-token');
+    assert.equal(calls.auth.get('/admin/analytics/counts'), 'test-token');
+    assert.equal(calls.auth.get('/admin/security/signin-funnel'), 'test-token');
     assert.equal(calls.auth.get('/admin/health'), 'test-token');
     assert.equal(calls.auth.get('/admin/operations/status'), 'test-token');
     assert.equal(calls.auth.get('/ping-d1'), '', 'the D1 probe needs no credential');
@@ -412,11 +423,11 @@ describe('mc helper --collect — the delta', () => {
       failing: [],
     }));
     const down = { ok: false, error: 'fetch failed', unreached: true };
-    const result = await collect(g, { provider: down, analysis: down, services: down, operations: down, ping: down, version: down });
+    const result = await collect(g, { provider: down, analysis: down, services: down, operations: down, ping: down, version: down, codes: down, analytics: down, signin: down });
     assert.deepEqual(result.data.delta.failing, [], 'no request answered, so nothing was measured about D1');
     assert.doesNotMatch(result.text, /! `d1-unreachable`|failing d1-unreachable/u, 'neither in the alarm list nor the state');
     assert.doesNotMatch(result.text, /failing /u, 'no service or operation condition either');
-    assert.match(result.text, /> This machine could not reach the network in this run: all 6 requests to production went unanswered \(fetch failed\)/u);
+    assert.match(result.text, /> This machine could not reach the network in this run: all 9 requests to production went unanswered \(fetch failed\)/u);
     assert.match(result.text, /`\/admin\/health`: _could not read: fetch failed_/u);
     assert.match(result.text, /## Operations\n\n_could not read: fetch failed_/u);
   });
@@ -962,5 +973,86 @@ describe('mc helper --collect — daily production signals', () => {
     const later = await collect(g, opts, { now: day('2026-12-16'), signalDeps: jev.deps });
     assert.deepEqual(readSignals(later).filter((s) => s.kind === 'suggestion'), []);
     assert.equal(jev.calls.some((s) => s.kind === 'suggestion'), false);
+  });
+});
+
+describe('the eye reads failure counts', () => {
+  const codes = { ok: true, json: { ...EMPTY_CODES, codes: [
+    { code: 'email', occurrences: 23, accounts: 4, sinceRelease: 'abcdef00-0000-4000-8000-000000000001' },
+  ] } };
+  const analytics = { ok: true, json: { ...EMPTY_ANALYTICS, http5xx: [
+    { routeClass: 'mail.list', status: 503, code: 'UPSTREAM', count: 13 },
+    { routeClass: 'mail.list', status: 500, code: 'none', count: 17 },
+    { routeClass: 'assistant', status: 502, code: 'none', count: 5 },
+  ], assistantNotDone: { ...EMPTY_ANALYTICS.assistantNotDone, outcomes: {
+    ...EMPTY_ANALYTICS.assistantNotDone.outcomes, terminal_error: 24,
+  }, unfoundedClaims: 3 } } };
+  const signin = { ok: true, json: { ...EMPTY_SIGNIN, totals: {
+    failuresByStageAndReason: { 'callback:invalid_state': 11, 'callback:missing_code': 6, 'activation:activation_failed': 2 },
+    clientReportsByReason: { watchdog_timeout: 4 }, started: 98765, succeeded: 65432,
+  } } };
+  const options = { codes, analytics, signin };
+  const readFailureSignals = (result) => readSignals(result).filter((row) => ['error-code', 'analytics'].includes(row.kind));
+  const members = (result) => readFailureSignals(result).map(({ kind, key, count }) => [kind, key, count]);
+  const expected = [
+    ['error-code', 'email', 23],
+    ['analytics', 'http_5xx:mail.list', 30], ['analytics', 'http_5xx:assistant', 5],
+    ['analytics', 'assistant_not_done:terminal_error', 24], ['analytics', 'assistant_not_done:unfounded_claims', 3],
+    ['analytics', 'signin:callback', 17], ['analytics', 'signin:activation', 2], ['analytics', 'signin:client', 4],
+  ];
+
+  it('renders the two sections, retains only failure counts and categorises their keys', async () => {
+    const result = await collect(ground(), options, { signalDeps: signalJev().deps });
+    assert.ok(result.calls.urls.includes('https://meetmemoro.app/admin/errors/codes?hours=24'));
+    assert.ok(result.calls.urls.includes('https://meetmemoro.app/admin/analytics/counts?days=1'));
+    assert.ok(result.calls.urls.includes('https://meetmemoro.app/admin/security/signin-funnel?days=1'));
+    assert.match(result.text, /## AI-provider errors[\s\S]*## Error codes[\s\S]*## Failure analytics[\s\S]*## Health/u);
+    assert.match(result.text, /\| `email` \| 23 \| 4 \| abcdef00-0000-4000-8000-000000000001 \|/u);
+    assert.match(result.text, /\| mail.list \| 503 \| UPSTREAM \| 13 \|/u);
+    assert.match(result.text, /\| mail.list \| 500 \| none \| 17 \|/u);
+    assert.match(result.text, /\| terminal_error \| 24 \|/u);
+    assert.match(result.text, /\| unfounded_claims \| 3 \|/u);
+    assert.match(result.text, /\| callback \| 17 \|/u);
+    assert.match(result.text, /\| client \| 4 \|/u);
+    assert.deepEqual(members(result), expected);
+    assert.ok(readFailureSignals(result).every((row) => row.trend === 'new' && !row.critical && row.area === 'memoro/conversation'));
+    assert.doesNotMatch(JSON.stringify({ text: result.text, data: result.data, signals: result.data.signals.rows }), /98765|65432/u);
+  });
+
+  it('an unread route costs only its own reading, not the other tables or signals', async () => {
+    const bad = { ok: false, error: 'fixture unavailable' };
+    for (const failed of ['codes', 'analytics', 'signin']) {
+      const result = await collect(ground(), { ...options, [failed]: bad });
+      assert.match(result.text, /could not read: fixture unavailable/u);
+      const state = parseState(result.text);
+      assert.deepEqual([...state.windowCounts.keys()], ['codes', 'analytics', 'signin'].filter((key) => key !== failed));
+      const from = (row) => row[0] === 'error-code' ? 'codes' : row[1].startsWith('signin:') ? 'signin' : 'analytics';
+      assert.deepEqual(members(result), expected.filter((row) => from(row) !== failed));
+      assert.equal(result.data.errors.rows.length, 3);
+      if (failed !== 'codes') assert.match(result.text, /\| `email` \| 23 \|/u);
+      if (failed !== 'analytics') assert.match(result.text, /\| mail.list \| 503 \|/u);
+      if (failed !== 'signin') assert.match(result.text, /\| callback \| 17 \|/u);
+    }
+  });
+
+  it('compares daily totals against read windows in the preceding seven days, not cumulative deltas', async () => {
+    const g = ground();
+    const daily = (date, overrides) => collect(g, overrides, { now: day(date) });
+    const withHttp = (n) => ({ ok: true, json: { ...EMPTY_ANALYTICS, http5xx: [
+      { routeClass: 'mail.list', status: 503, code: 'UPSTREAM', count: n },
+    ] } });
+    // This older high count must not suppress the rise.
+    await daily('2026-12-10', { analytics: withHttp(1000) });
+    await daily('2026-12-12', { analytics: withHttp(12) });
+    await daily('2026-12-13', {}); // read zero
+    await daily('2026-12-14', { analytics: { ok: false, error: 'unread' } });
+    await daily('2026-12-18', { analytics: withHttp(12) });
+    const result = await daily('2026-12-19', options);
+    const rows = readFailureSignals(result);
+    const mail = rows.find((row) => row.key === 'http_5xx:mail.list');
+    assert.deepEqual([mail.count, mail.increase, mail.trend, mail.critical], [30, 22, 'rising', true]);
+    assert.deepEqual(rows.filter((row) => row.critical).map((row) => row.key), ['http_5xx:mail.list']);
+    assert.equal(rows.find((row) => row.key === 'http_5xx:assistant').trend, 'standing');
+    assert.equal(rows.find((row) => row.key === 'assistant_not_done:terminal_error').trend, 'rising');
   });
 });
