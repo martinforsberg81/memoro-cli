@@ -249,7 +249,10 @@ rechecked during goal admission, including goals that already read
 `build · ready`. Ordinary state values do not clear the hold. Build needs
 the current release and its reconciliation, which the runner's cut records
 (*The cut of a ready order*).
-The terminal starts `mc repair`. The runner takes over after release.
+A person starts `mc repair` at the terminal; the sole unattended repair
+entrance is the runner's delivery of marks after a signals pass. It calls
+the same draft/review/release functions directly, not the terminal command
+from a session. The runner cuts the order after release.
 
 ## Lanes
 
@@ -337,7 +340,7 @@ role tells the session to read LOG.md first.
   The run row's kind is `repair`; it ranks as finish did. It fixes what review
   found, gates, publishes and moves the goal to review.
 - A goal mend uses `mend-session` for merge failures (conflict, failed candidate check or moved judged head), repairs and requeues merge. Pre-merge blockers are resolved in-role or sent directly to Martin. The first two failed merges run mend; its ready result retries delivery. The third failed merge waits on Martin. Both run in the goal's worktree, a repair build on the finish list and mend on the mend list (never the goal's class), and write the merge handoff when they queue. See
-  [repair and mend](mc-goals.md#repair-and-mend). A draft gets no session, and no session plans: a ready order is cut by code (*The cut of a ready order*).
+  [repair and mend](mc-goals.md#repair-and-mend). A draft gets no delivery session, and there is no plan session on a goal: a ready order is cut by code (*The cut of a ready order*).
 
 These are fresh sessions, not a resumed execution chain. If a session ends
 after handing its goal to merge, its lane is available for the next assignment
@@ -682,7 +685,7 @@ The runner log names the provider and either says when its reserve is
 eligible again or that its API is off. If there is no eligible route, the
 normal pick reconsiders the work. This applies to goals, decisions, programme
 planning, scheduled manager, both goal-less mends, and
-scheduled learning.
+scheduled learning and signals.
 
 ### Quota scope (`QUOTA_SCOPE`)
 
@@ -719,7 +722,7 @@ model slug to ISO instant. A
 file without the map reads as empty, and an instant that has passed holds
 nothing. `chooseCandidate` judges the provider's refusal first and then the
 candidate's own model refusal; a model refusal is never a reason to route to an
-API key. The lane-wide `quotaPause` (the learning pass) runs for a plan-scoped quota only. `mc run --billing` names
+API key. The lane-wide `quotaPause` (learning and signals passes) runs for a plan-scoped quota only. `mc run --billing` names
 the refused model and its reset (`agy 57% (gemini-4-argon-high refused until
 2026-11-22T17:27:21.000Z) plan …`), and `billingRoute` for another model of the
 provider still reads *plan available*.
@@ -839,7 +842,7 @@ A goal names no model and no class (Martin, 2026-11-21: the classes `fast`, `med
 and `large` are removed): its build sessions run on the catalog's one `build` list.
 Every other unattended role runs on its
 own catalog list: `review`, `finish` (a repair build), `mend`, `manager` (an unattended manager turn
-without an explicit tool or model) and `decision` (desk items). A role list never borrows `build`'s
+without an explicit tool or model) and `decision` (desk items, learning and signals passes). A role list never borrows `build`'s
 candidates: with none of its own usable and its API off, the session waits
 (Martin, 2026-11-09). Interactive `mc martin` keeps its own
 selection. The route
@@ -949,7 +952,7 @@ never zero.
   names, else for the quota sleep — the model's for a model-scoped quota, the
   provider's otherwise (*Quota scope*) — by one function
   (`plan-refusal.js`) the runner's `refuseProvider`, the helper
-  and manager turns and the learning pass all call; a write
+  and manager turns, learning and signals passes all call; a write
   that fails is said and the session's result stands.
 - **Both providers are polled independently** at startup when no recent attempt
   exists, then every 15 minutes, outside chores and lanes. Reads do not overlap
@@ -1035,8 +1038,8 @@ ran and what they used.
 ## What runs beside it
 
 The helper collect runs once per UTC day, on the first chore pass after 05:00Z;
-the inbox drain catalogues up to three app suggestions per pass with jev, no model
-turn ([mc-helper.md](mc-helper.md)). Daily
+the collect writes digests and categorised signals; the inbox drain catalogues
+up to three app suggestions per pass with jev, no desk model turn ([mc-helper.md](mc-helper.md)). Daily
 dependency readings and tidy use their own recorded rows too.
 
 Nothing prepares desk items unattended (Martin, 2026-11-21: "Desk-prepare är
@@ -1044,7 +1047,21 @@ ett skämt. Saknar värde. Ta bort trigger."): after the model-free desk item
 sync, a new item waits for the decision lane or the desk as it is.
 `mc martin prepare [<id>]` remains a person's manual entry ([mc-martin.md](mc-martin.md)).
 
-Right after the item sync each chores round reconciles legacy goal-linked lessons
+After collect, suggestion drain and desk item sync, `runSignals` calls
+`runSignalsPass` (`desk-signals.js`). It delivers pending repair marks first,
+then admits today's eligible critical pass ahead of a due weekly pass; the
+weekly start is due after Monday 06:00 UTC and once per ISO week. The two
+cadences are independent. With STOP, UPDATE or an offline hold it starts
+none; no chores run under `--once`. A shared claim excludes terminal and
+runner passes. Starts, failed-account catch-up, per-key critical quiet,
+quota retry and repair attempts are durable in `runner/signals.json`.
+Admission uses the `decision` list and the desk ceiling; every ended pass
+writes a `signals` run row. Repair delivery calls the existing repair
+entrance directly after the pass and on subsequent chores, capped at three
+attempts per mark, under the same ceiling. See [Signals pass](mc-martin.md#signals-pass)
+for the schedule, account, authority and outcomes.
+
+After signals, each chores round reconciles legacy goal-linked lessons
 and outstanding area corrections. Pending PRs are observed independently of
 learning admission: a PR merged into main records the correction, and a
 closed unmerged PR records a failed publication. An unknown observation leaves

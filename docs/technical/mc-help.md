@@ -20,7 +20,9 @@ starts an operation or asks for authentication. A script's own flags after
 The page is `mc`: a number shows a goal. The overview draws programme work
 trees inline under their horizons or in Other. `mc goal` writes the
 brief, criteria, phase, stage and log; `mc martin` is the person's interactive entrance
-(`mc helper` is the eye and has none); `mc manager` is headless only
+(`mc martin signals --weekly` or `--critical <date>` is the bounded
+[signals pass](mc-martin.md#signals-pass), also started by chores; `mc helper`
+is the eye and has no interactive entrance); `mc manager` is headless only
 (`mc manager --headless --prompt`, [mc-manager.md](mc-manager.md)) and the runner starts it itself. A session already
 running uses its own verbs, not an entrance that starts another session.
 `mc learning` is a terminal command for factual area updates, starting the
@@ -51,6 +53,12 @@ exits 1; malformed arguments, incident feedback without a task ID or an
 incident timestamp and build, or a digest that needs fingerprint selection
 exit 2 without ordering. The digest selection reports the available IDs.
 Sources, records and draft admission are in [mc-plan.md](mc-plan.md#repair-drafts).
+
+The command keeps its terminal guard. The runner alone also invokes the
+existing repair entrance directly for `Repair:` proposals from the
+[signals pass](mc-martin.md#signals-pass), with `--proposal` or `--resume`,
+under the desk ceiling and durable retry rule. The signals session itself
+cannot call `mc repair`.
 
 `mc programs repair-stop <programme> --title <text> --summary <text>
 [--item <id>]` is for the live assigned repair author. Only interactive Martin

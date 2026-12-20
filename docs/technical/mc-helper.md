@@ -3,21 +3,22 @@
 Linux SSH interactive launches keep their provider alive past the terminal ([Claude background session or Codex app-server](mc-interactive-sessions.md)); macOS retains the existing foreground terminal.
 
 `mc helper` is the eye: what production says, read each day and written as a
-digest, and the inbox of files drained one turn at a time. Martin's own word —
+digest and categorised signals file per repository, and the inbox of files
+drained one turn at a time. Martin's own word —
 a bug, something that should be better — is not here: it is said at the desk,
-`mc martin`, which places it ([mc-martin.md](mc-martin.md), *Placing*). **The
-only thing the eye produces is a proposal** — a file in the `proposals/` of the
-area it concerns, `~/mc/areas/<repo>/<area>/proposals/`, that nobody acts on
-until Martin picks it up at `mc martin`, or the manager's curation turn reads it
-([mc-manager.md](mc-manager.md)).
+`mc martin`, which places it ([mc-martin.md](mc-martin.md), *Placing*). The
+collect and catalogue record evidence, not orders. Manual intake produces
+area proposals. The [signals pass](mc-martin.md#signals-pass) reads the daily
+signals weekly or on a critical mark, files proposals and marks existing
+functionality faults for the runner to deliver through repair.
 
 | | what it does |
 |---|---|
-| `mc helper --intake` | **the eye.** The day's digest per repository, then the inbox drained: one headless turn per file, oldest first, each file archived the moment its turn ends |
-| `mc helper --collect` | the eye's script half alone: write `~/mc/runner/log/intake/<date>/errors-<repo>-<date>.md` for each repository, with the delta against that repository's previous digest. **No model, no writes to production** |
+| `mc helper --intake` | **the eye.** The day's digest and signals per repository, then the inbox drained, oldest first: suggestions catalogued, other files given one headless turn, each archived when handled |
+| `mc helper --collect` | the eye's script half alone: write `~/mc/runner/log/intake/<date>/errors-<repo>-<date>.md` for each repository, and `signals-<repo>-<date>.jsonl` beside it. **No desk model session; jev categorises uncategorised signals.** The suggestion receipt is the only production write |
 | `--since <iso>` | the window; default is the last 24 h |
 | `--limit <n>` | fingerprints asked for; default 50, the route caps at 200 |
-| `--threshold <n>` | hits at or above which a *new* fingerprint is marked `!`; default 20 |
+| `--threshold <n>` | daily increase at or above which a new or rising fingerprint is marked `!`; default 20; also the threshold for daily-window trends |
 | `--model <model>` | override the role's model for the intake turns |
 
 **The bare verb is refused.** A call with neither `--intake` nor `--collect` —
@@ -31,9 +32,9 @@ The directory `~/mc/helper/` is left alone: the eye's state and the old desk's
 conversations stay where they are, and nothing creates or reads it for a
 session any more.
 
-Nothing here changes a goal. A proposal is read at the next brief and
-Martin orders it or drops it — that is the arrangement that lets the eye run
-unattended every day.
+Collection and intake change no goal. Ordinary proposals wait for the desk;
+repair-marked proposals from the signals pass have the bounded delivery path
+described under *Who acts on it*.
 
 ## The inbox
 
@@ -85,15 +86,18 @@ did, and nothing alerted: surveyed 2026-08-29, there was no uptime check, no
 notifier and no Logpush. The eye does not add a monitoring system. It adds a
 reader.
 
-Eight sources, and they do not share one failure domain. Each section of the
-digest says what it could not read, and the run still succeeds: one source
-that does not answer must not cost us the other seven.
+The digest sources have separate failure domains. Each section says what it
+could not read, and the run still succeeds: a source that does not answer
+must not cost us the other readings.
 
 | section | how it is read | credential | timeout |
 |---|---|---|---|
 | error fingerprints | `scripts/admin/survey-errors.mjs --env production --limit <n> --since <iso>`, JSON on stdout; the script reads the counts from `GET /admin/errors/counts` | the script resolves `ADMIN_TOKEN` itself | 60 s |
 | analysis items | `GET /admin/analysis` — the server's own LLM pass over errors and feedback | bearer `ADMIN_TOKEN` | 30 s |
 | AI-provider errors | `GET /admin/ai-usage/provider-errors?days=1` — counts only, no provider messages | bearer `ADMIN_TOKEN` | 30 s |
+| error codes | `GET /admin/errors/codes?hours=24` — per-code counts, affected-account counts and release | bearer `ADMIN_TOKEN` | 30 s |
+| failure analytics | `GET /admin/analytics/counts?days=1` — 5xx, assistant not-done and client-error counts | bearer `ADMIN_TOKEN` | 30 s |
+| sign-in failures | `GET /admin/security/signin-funnel?days=1` — failure totals only | bearer `ADMIN_TOKEN` | 30 s |
 | deploys | the last `deployed` row of `~/mc/runner/log/deploys.tsv`, which `mc deploy` wrote — read from disk | none | — |
 | what is live | `GET /api/version` — `{ commit, build, build_time }`, kept in `~/mc/runner/version.json` for the page | none | 30 s |
 | service health | `GET /admin/health` — secrets, D1, R2, KV, both Vectorize indexes, queues | bearer `ADMIN_TOKEN` | 30 s |
@@ -136,7 +140,7 @@ assumed:
   database.
 - **The token is never rendered, logged or returned.** It is read from the
   environment, or from `ADMIN_TOKEN` in `.dev.vars` in the memoro checkout,
-  and handed to `fetch` as a bearer. With no token, the two routes that want
+  and handed to `fetch` as a bearer. With no token, the routes that require
   one are *reported as unread*, not attempted.
 
 The digest also carries `origin/main`'s sha and date from the local memoro
@@ -158,6 +162,23 @@ rather than two windows.
   not complete, and the incident summary. The conclusion is taken as given —
   it is memoro's judgement of its own processes. Until 2026-10-03 the digest
   had a standing "Not readable" section here instead.
+
+### Failure counts
+
+Error codes are the same counts as the session-admin Errors tab, not log
+lines. The eye keeps occurrences, number of accounts and since which release;
+it does not use the owner-hit indicator. A truncated page is shown as lower
+bounds, not a complete comparison window.
+
+Failure analytics keeps 5xx answers by route class, status and code; assistant
+not-done calls by failed outcome and unfounded claims; generic client errors
+by coded area, step, error name and platform; and sign-in failures summed by
+stage (including the separate client-stage reports). It keeps no starts,
+success or provider/usage breakdown of the funnel. Only failure analytics,
+not product or usage analytics, are read (Martin, 2026-12-19). An unread
+counts route has its own *could not read* line. A successful empty series
+means zero; an analytics reply without `clientErrors` is unread for that
+series, even when the other analytics are readable.
 
 ### What it does not read
 
@@ -184,11 +205,16 @@ block:
     failing deploy-stale
     -->
 
-Two lists: the fingerprints this digest saw with their counts, and the named
+The state holds the fingerprints this digest saw with their counts, and the named
 operational conditions that were failing when it was written
 (`deploy-stale`, `d1-unreachable`, `d1-unhealthy`, `health-<service>`,
-`nightly-tasks-failed`, `nightly-stale`, `operations-action-<key>`). The next
-run diffs against them.
+`nightly-tasks-failed`, `nightly-stale`, `operations-action-<key>`). It also
+holds the daily-window readings, with `window-read <source>` followed by
+`window-count <source> <key> <count>` for each measured key. Sources are
+`codes`, `analytics`, `clientErrors`, `signin`; the marker without a count
+row means a successful zero/empty window. An unread or truncated source
+has no window marker and is not a comparison baseline. The v1 state format
+accepts older blocks without these rows.
 
 - `health-<service>` — a service `/admin/health` reports as anything but
   `healthy`, e.g. `health-r2`. `not_configured` counts: a binding missing in
@@ -206,9 +232,10 @@ An unread route raises none of these: a 401 on `/admin/health` is the
 section's *could not read*, not an unhealthy service.
 
 `d1-unreachable` is not raised when **no request to production got an answer
-at all** in the run: `/admin/analysis`, `/admin/health`,
-`/admin/operations/status`, `/ping-d1` and `/api/version` all threw rather
-than returned (a route skipped for want of a token is left out of the count).
+at all** in the run: all the attempted JSON GETs (provider errors, analysis, service
+health, operations, D1, version, error codes, analytics counts and sign-in
+funnel) threw rather than returned (a route skipped for want of a token is
+left out of the count).
 That is the collector without a network, and the digest says so in one line at
 the top instead; no service or operation condition is raised either. On 2026-09-15, 09-29 and
 10-02 every request said `fetch failed`, the digest opened on
@@ -216,11 +243,12 @@ the top instead; no service or operation condition is raised either. On 2026-09-
 answer, so it does not count, and one answer anywhere is enough to raise
 `d1-unreachable` as before.
 
-The baseline is **the newest digest that is not the one being written**, so a
-second run on the same day measures against yesterday instead of comparing
-today's file with itself and reporting nothing new. A first run has no
-baseline and says `first digest — no baseline` rather than calling all fifty
-fingerprints new.
+The history is one readable state block per earlier UTC date, newest first,
+from the inbox and the daily archive. Same-day re-collection replaces the
+file without using that day as a trend baseline. A first run says
+`first digest — no baseline` and reports the first-seen fingerprints and
+conditions as new. Trend and critical admission use the rules below, not
+just the previous file's membership.
 
 Each repository's baseline is its own: the name carries the repository, so a
 delta is never measured against the other system's digest. memoro also
@@ -228,10 +256,83 @@ accepts the older unprefixed `errors-<date>.md`, because renaming a file whose
 only purpose is to be *the previous one* would otherwise throw away a day of
 delta.
 
+## Daily signals
+
+`~/mc/runner/log/intake/<date>/signals-<repo>-<date>.jsonl` is published
+after the corresponding digest, one JSON object per signal. It includes
+standing signals as well as new or rising ones. Each row has `repo`, `kind`,
+`key`, `count`, `trend`, `increase`, `area`, `areaSource`, `areaReason`,
+`critical` and `criticalReason` (null when not critical). Count/condition
+rows have a compact `line` of evidence; suggestion rows carry `at`. The
+kinds are `fingerprint`, `condition`, `suggestion`, `error-code`, `analytics`
+and `client-error`. The pass identifies a key by `repo/kind/key`, not a
+filename date. A missing key produces no signal.
+
+**Trend is computed, not judged by a model.** The threshold is 20 by default.
+
+- Fingerprints use the newest earlier read digest holding the key as
+  baseline. The day's increase is (count − baseline count) / elapsed UTC
+  days, not the lifetime count. If no reading holds it, the trend is `new`
+  and the increase is the count. Otherwise it is `rising` when the daily
+  increase meets the threshold and is at least twice the mean of the up to
+  seven preceding daily rates for that key (using the same elapsed-day
+  rule); `standing` otherwise. Unread sources and gaps without the key do
+  not supply zero counts. Rates keep their numeric precision.
+- A failing condition has count 1. It is `standing` if the newest earlier
+  reading of its source held it, `new` otherwise (increase 0 or 1). A read
+  recovery followed by failure is new again; an unread day is not recovery.
+- The error-code, analytics and client-error series are **daily-window
+  counts**, not cumulative counters. Compare a positive count to the mean
+  of that key in the previous seven calendar days of successfully read
+  windows for its source; a missing key in a read window counts as zero.
+  The increase is today's count minus that mean. No usable window means
+  `new`; otherwise `rising` if today's count is at least the threshold and
+  twice the mean, else `standing`. Truncated code windows are lower bounds
+  and never enter the history. Zero counts emit no signal. The 5xx signal
+  key is `http_5xx:<route class>`, summed over status/code groups; the table
+  retains those groups. Other keys are the error code itself,
+  `assistant_not_done:<outcome>` (including `unfounded_claims`),
+  `signin:<stage>`, and `client_error:<area>:<step>:<errorName>:<platform>`.
+- Each suggestion catalogue line written since the newest earlier signals
+  file and through the collection time yields a `new` signal, keyed by its
+  catalogue file name, with the original-id count and the catalogue's area
+  and reason. `areaSource` is `catalogue`; no suggestion text or original
+  ids are copied into signals. The first collect includes the existing
+  catalogue; a same-day retry keeps the day's window. The file's timestamp
+  is the collection time, not the end of jev latency, so a suggestion
+  catalogued after collection is read next time.
+
+**Area.** For a key not previously categorised, jev answers one `choice`
+question with the signal's key, kind and compact digest line and the
+repository's distinct declared area pages from `.mc/areas.json` on
+`origin/main` (the same choice as suggestion cataloguing, with secret
+redaction). At p ≥ 0.6 the area applies (`areaSource: jev`); the newest
+stored jev choice for that kind/key is reused even across gaps. A repository
+with one declared page uses it directly (`single-page`, currently
+`memoro-cli/system`). With low confidence, unread declaration/keys or a
+failed jev call, the file is still written with `areaSource: fallback`, the
+reason and `memoro/delivery` or `memoro-cli/system`. A fallback does not
+cache a categorisation; the key is asked again when it appears.
+
+**Critical.** Only memoro operational problems qualify, by a fixed rule:
+
+- a newly failing `d1-unreachable`, `d1-unhealthy`, `health-<service>`,
+  `nightly-tasks-failed`, `nightly-stale` or `operations-action-<key>`;
+- a `new` or `rising` fingerprint whose daily increase meets the threshold;
+- a `rising` 5xx route-class count that meets the threshold (no baseline
+  means new, not critical).
+
+Deploy age, memoro-cli signals, suggestions and other count series are
+never critical. The digest's `!` is an attention mark, not critical admission:
+it also marks noncritical new conditions and qualifying CLI fingerprints.
+Only the explicit `critical` flag starts the
+[critical signals pass](mc-martin.md#signals-pass), with its ceiling and
+per-key quiet period.
+
 ## Two repositories, one eye
 
-memoro's production is the deployed service — seven remote sources and an admin
-token. memoro-cli has no server, and for a week that was read as
+memoro's production is the deployed service, read through the routes and
+admin token above. memoro-cli has no server, and for a week that was read as
 "nothing to collect", so every failure in mc itself was found by a person
 noticing it. On 2026-08-30 sixteen gate rounds stopped on a held lease in one
 day, and that was a feeling rather than a number.
@@ -261,24 +362,27 @@ that way. Counting them made every newly started goal a new fingerprint and
 buried the sessions that did fail. A `success` row with any other exit is still
 named, exit code and all.
 
-One turn per digest, not one over both: `repo:` is the frontmatter key
-everything downstream routes on, and a reader left to infer it would get it
-right most days. The days it did not would be a proposal filed against the
-wrong system.
+One digest and signals file per repository: `repo:` is the routing identity.
+The signals pass reads both repositories, not one turn per digest.
 
 ## The digest
 
 `~/mc/runner/log/intake/<date>/errors-<repo>-<date>.md` (in `~/mc/intake/` before 2026-11-21), in this order:
 
-- **New since the last digest** — the agenda. One bullet per new fingerprint
-  and per newly failing condition, marked `!` at or above the threshold and
-  `·` below it.
+- **New since the last digest** — one bullet per new or rising fingerprint
+  and newly failing condition, marked `!` for qualifying increases and new
+  conditions, `·` for smaller new fingerprints. Each ends in its area and,
+  when marked critical, `critical: <reason>`. The full signal set (including
+  daily-window counts) is in JSONL.
 - **Error fingerprints** — the window's table, with the per-status group
   counts above it. Context, not a to-do list.
 - **Analysis items** — what the server's own LLM pass produced, read
   directly. The helper never fires the `POST` that *runs* that pass; it runs
   on the server's own cadence.
 - **AI-provider errors** — provider, model, refusal reason, calls.
+- **Error codes** — code, occurrences, accounts, since release.
+- **Failure analytics** — 5xx groups, assistant not-done outcomes, client
+  errors by area/step/error name/platform and sign-in failures by stage.
 - **Health** — `/admin/health`'s verdict and one row per service, then
   `/ping-d1`'s D1 verdict and the calls it timed.
 - **Deploy** — last success, age, consecutive failures, or the silent index;
@@ -378,14 +482,15 @@ and calls `collectHelper` and `drainIntake` directly rather than the verb.
 Neither is a goal build: no worktree, no branch, no PR.
 
 **The collect is a day.** It runs once per calendar day, at the top of
-the first chore pass after 05:00Z, and writes one digest per repository. `helperDue`
+the first chore pass after 05:00Z, and writes a digest and signals file per repository. `helperDue`
 (`run-plan.js`) reads `~/mc/runner/log/runs.tsv` and nothing else — there is no
 stamp file beside it to fall out of step with — and looks for a row
 whose `kind` is `helper` and whose date is today. The row goes in whether the
 collect worked or not, which is the whole of "a failed collect is logged, never
 retried within the day": a `collect-failed` row closes the day exactly as a
 successful one does.
-There is no model in this half — it writes two files and two rows.
+It writes the digest and signals file for each repository, and two run
+rows. Jev categorises uncategorised keys; this half starts no desk session.
 
 **The drain is a question about a directory.** In the runner it takes app
 suggestions only (`drainIntake`'s `suggestionsOnly`); `mc helper --intake` takes
@@ -439,19 +544,28 @@ A `~/mc/runner/STOP` file stops both. The drain checks it between files, never
 inside one, and a turn that hit the quota pauses the runner through its shared quota pause.
 
 `mc helper --intake` at a terminal goes through the same `drainIntake`, the same
-cap and the same archive — one drain, not two. The desk has no schedule at all:
-it runs when Martin opens it.
+cap and the same archive — one drain, not two. The signals pass has its own
+weekly and critical admission ([mc-martin.md](mc-martin.md#signals-pass)).
 
 ## Who acts on it
 
-No session turns a proposal into work on its own, with one bounded exception.
+Collection does not order work. The bounded signals pass is the automated
+planning path; the existing repair entrance, not the signals session itself,
+releases repairs.
 
+- **The signals pass** ([mc-martin.md](mc-martin.md#signals-pass)) reads
+  the daily categorised signals, suggestion catalogue metadata and existing
+  work. It files proposals for uncovered keys, marking established faults
+  in existing functionality for repair. After the pass the runner delivers
+  those marks through the ordinary repair entrance; new functionality,
+  design changes and analytics trends wait as ordinary proposals.
 - **The manager's curation turn** ([mc-manager.md](mc-manager.md)) — its prompt
   lists the waiting proposals of every area's `proposals/`, each with its area,
   oldest first. It creates no programme: a proposal that reports a
   defect against an area text, in an area with no repair in flight, is put to
   Martin with `mc martin propose`, and Martin creates that area's repair
   programme (`mc programs create … --area … --from-proposal`); the others wait.
+  Curation leaves proposals with a `Repair:` line untouched.
 - **Martin**, at `mc martin`, orders one (`mc programs create … --from-proposal`,
   which archives it in its area's `proposals/archive/` under `Utfall: ordered in
   programme <name>`) or has it archived there with its own `Utfall:` line. The
@@ -464,16 +578,16 @@ No session turns a proposal into work on its own, with one bounded exception.
   somebody has to go and look up; the line is the thing that makes them look.
   With no digest it says `no digest yet — mc helper --intake has not run`
   rather than printing a zero that would read as "production is quiet". The
-  section reads the newest digest **in the inbox**, and the inbox now drains —
-  see *What is not done*.
+  section reads the newest digest per repository from the inbox and archive.
 
 ## The Contract
 
 - The eye **reads** production; its sole write is the receipt of verified local suggestion copies. No other purge or status
   change on an error, no deploy, not even `/ping-kv`'s probe key.
-- The eye never lists, edits or deletes a proposal that is already waiting.
-  It only adds.
-- It changes no goal. Proposals are its only output.
+- Manual intake may read waiting proposal metadata for context but only adds
+  proposals; it never edits or deletes them.
+- It changes no goal. Its outputs are digests, categorised signals,
+  suggestion copies/catalogue records and manual intake proposals.
 - No resident session, no watcher, no pulse. The eye runs when the runner
   runs it and exits.
 - Alerting beyond the page — push, mail, macOS notification — is a separate
@@ -484,7 +598,9 @@ No session turns a proposal into work on its own, with one bounded exception.
 | file | what |
 |---|---|
 | `src/mc/commands/helper.js` | the verb: the refusal of the bare call, and behind `--intake` the collect and the same drain the runner uses |
-| `src/mc/helper-collect.js` | the eight sources, the delta, the state block, the rendered digest, `helperDir`, `intakeDir`, `intakeArchiveDir` |
+| `src/mc/helper-collect.js` | the source reads, the delta, the state block, the rendered digest, `helperDir`, `intakeDir`, `intakeArchiveDir` |
+| `src/mc/helper-signals.js` | fingerprint and condition trends, jev categorisation and catalogue window, signals JSONL |
+| `src/mc/helper-failure-counts.js` | counts-only projections, daily-window state, trends and tables |
 | `src/mc/helper-turn.js` | the prompt over one named file, `repoOfFile`, the ground: the unfinished goals under `~/mc/programs/` and each checkout's historical log, the headless session, the measured `wrote` — and `drainIntake`, the loop that archives every file the moment its turn ends |
 | `canon/roles/intake.md` | what the turn is, what it may write, how it judges |
 | `src/mc/run-plan.js` | `helperDue` and `collectNote` for the day; `intakeQueue`, `intakeNote`, `INTAKE_KIND` and `INTAKE_PER_ROUND` for the drain |
@@ -498,14 +614,16 @@ The intake role file reaches its session the same way every other role file does
 `canon/roles/all-sessions.md`, then the role's own words,
 assembled by `instructionsFor`. That mechanism is [`mc-roles.md`](mc-roles.md).
 
-mc does not read a proposal. It used to parse a fixed frontmatter and fixed
+The ordinary proposal listing does not read proposal contents. It used to
+parse a fixed frontmatter and fixed
 section names out of every file, in three places that disagreed with each
 other: a proposal whose first prose line was not marked `# ` was counted by the
 page, missing from the brief, and recorded as "wrote nothing" by the very turn
 that had just written it, with no error anywhere. The parse existed so a script
 could say what kind of thing each file was; nothing needs that. `listAllProposals`
 returns the markdown names by area, and a session that has to know what is in
-one opens it.
+one opens it. The signals pass additionally reads the explicit signal-key
+and repair lines of newly filed proposals for its durable delivery record.
 
 Tests: `tests/mc/helper-collect.test.js` (the digest on stubbed script output
 and stubbed routes, the delta against a previous digest, the failure domains
@@ -524,27 +642,6 @@ cases in `tests/mc/page.test.js`. No network and no model in any of them.
 
 ## What is not done
 
-**The delta's baseline is in the room that now drains.** `previousDigest` reads
-`~/mc/intake/` and only `~/mc/intake/`, so the baseline for tomorrow's digest is
-yesterday's file — the same file the drain archives the moment its turn ends.
-Measured 2026-09-05 against the real function: with yesterday's digest in the
-inbox the baseline is `errors-memoro-2026-09-04.md`; with it moved to
-`~/mc/runner/log/intake/<date>/` the baseline is `null`, which renders as *first
-digest — no baseline* and an empty *New since the last digest*. Today's backlog
-of fourteen files hides it — the drain takes three a pass, oldest first, so the
-newest digest is not archived on the day it is written — but once the inbox is
-empty every day's digest will be a first digest, and *the delta is the agenda*
-is the rule the whole turn judges by. The fix is a baseline that looks in the
-archive as well as the inbox; proposal `2026-09-05-digest-baseline-archived.md`.
-
-**The page's INTAKE section reads a name the collector stopped writing.**
-`readDigest` (`page-collect.js`) matches `errors-<date>.md` only, so it has not
-seen a digest since the repository prefix landed: measured 2026-09-05, it read
-`errors-2026-08-30.md`, six days stale, while today's two digests sat beside it.
-Once the inbox drains it will find nothing at all and say `no digest yet`. That
-is not the drain's doing, but the drain makes it permanent; proposal
-`2026-09-05-page-intake-digest.md`.
-
 `scripts/sync-todo.mjs`, the `/improve` command and the `docs/TODO.md`
 production sentinels in `~/memoro` still exist. Decision `mc-2` retires them
 once the helper has run for a week: two systems doing the same thing, and
@@ -557,6 +654,7 @@ making a human in a terminal into the queue. The helper has to earn it first.
 
 Each exact kind/text pair becomes one `intake/suggestion-<sha256>.md`, retaining every original id, kind, text, build and UTC day. Existing copies are found in the inbox and the intake archive, so retries do not requeue an already judged file. Atomic write, file/directory sync and exact read-back precede `POST /api/admin/suggestions/receipt`, which names only that batch's copied ids. A receipt is a transfer acknowledgement, not a new approval request (Martin, 2026-11-16 and 2026-11-18). An unavailable list, invalid row, failed copy or unconfirmed receipt is visible in collection notes and the User feedback maintenance row; unrelated error collection continues. Next collection retries unacknowledged ids. No new programme or goal is created by collection.
 
-**A suggestion is catalogued by jev and kept as it is** (Martin, 2026-11-20: "Katalogiseringen ska göras av jev. Billigt anrop." and "Mc ska inte skriva någon förslagsfil från suggestion; vi sparar suggestion såsom den är tills vi bestämt om det ska göras något med den."). The drain gives a `suggestion-*.md` file no model turn: `catalogSuggestion` (`src/mc/intake-catalog.js`) asks jev one `choice` question, which of memoro's area pages (the distinct `page`s of memoro's `.mc/areas.json` on origin/main, each described by its areas' names and coverage) the suggestion concerns. At p ≥ 0.6 the file is copied unchanged to `~/mc/areas/memoro/<slug>/suggestions/`; below it, or when jev, its key or the area declaration cannot be read, it goes to the fallback area `memoro/delivery`. One JSON line in that folder's `catalog.jsonl` records when, the area, why (jev's choice, probability and model, or the reason for the fallback) and the original ids. No proposal is written. The inbox's copy is archived as every intake file is, and stays the id ledger collection searches. The runner's line reads `kept as it is in <area>, catalogued by jev`. Error digests and files a person drops in keep the model turn.
+**A suggestion is catalogued by jev and kept as it is** (Martin, 2026-11-20: "Katalogiseringen ska göras av jev. Billigt anrop." and "Mc ska inte skriva någon förslagsfil från suggestion; vi sparar suggestion såsom den är tills vi bestämt om det ska göras något med den."). The drain gives a `suggestion-*.md` file no model turn: `catalogSuggestion` (`src/mc/intake-catalog.js`) asks jev one `choice` question, which of memoro's area pages (the distinct `page`s of memoro's `.mc/areas.json` on origin/main, each described by its areas' names and coverage) the suggestion concerns. At p ≥ 0.6 the file is copied unchanged to `~/mc/areas/memoro/<slug>/suggestions/`; below it, or when jev, its key or the area declaration cannot be read, it goes to the fallback area `memoro/delivery`. One JSON line in that folder's `catalog.jsonl` records when, the area, why (jev's choice, probability and model, or the reason for the fallback) and the original ids. No proposal is written. The inbox's copy is archived as every intake file is, and stays the id ledger collection searches. The runner's line reads `kept as it is in <area>, catalogued by jev`. Files a person explicitly drains keep their intake turn. Daily digests do not
+enter the drain; their signals and catalogue metadata go to the signals pass.
 
 The local status in `helper/suggestions/status.json` describes the last collection and pending receipts, not a live server backlog count. A successful empty list is zero; a failed read is an error, never proof that no feedback exists. At most three batches of 200 are fetched per collection (the app admits 500 waiting rows).

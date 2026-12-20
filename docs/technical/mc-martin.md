@@ -5,7 +5,9 @@ Linux SSH interactive launches keep their provider alive past the terminal ([Cla
 `mc martin` is Martin's foreground interactive decision desk in
 `~/mc/martin/`. It has a distinct owner and conversation identity. `--new`,
 `--resume [id]`, `--codex`/`--claude` and `--model` follow `openInWorkArea`;
-there is no headless form and the runner never launches it. A resumed
+the interactive desk has no unattended launch. The bounded
+[signals pass](#signals-pass) is the sole system-started `mc martin` session
+(Martin, 2026-12-19), not an interactive conversation. A resumed
 conversation receives a refresh of the same opening as a reply, not what it
 remembers of earlier openings. Launch does not make per-goal checkouts.
 
@@ -47,7 +49,8 @@ code repair takes the same route and is kept to what is small and certain;
 anything else is a programme order or a repair programme. A text Martin holds
 changes only on his word.
 
-Planning at the desk is done in programme orders. A goal is the build's
+Interactive planning at the desk is done in programme orders; the bounded
+signals pass plans only area proposals. A goal is the build's
 construction for dividing an order into buildable pieces: code cuts one goal
 per part of a ready programme's page, and the desk meets a goal only when it
 has stopped (waiting in status `Martin`, wrong, or stuck).
@@ -57,7 +60,8 @@ has stopped (waiting in status `Martin`, wrong, or stuck).
 Launch first syncs the durable desk items (below). New and resumed sessions
 receive a compact snapshot with the queue counts, the first waiting item's
 title and ID, and counts of decisions, reached horizons and landed lessons
-since the previous opening. The prompt directs the session to acknowledge
+since the previous opening, followed by one line per ended signals pass or
+updated repair delivery in that interval. The prompt directs the session to acknowledge
 readiness in Swedish and wait for Martin to choose the work.
 
 `mc martin item <id>` reads one current brief. `mc martin brief` prints the
@@ -68,7 +72,7 @@ launch advances the marker. `brief` writes nothing except the sync's own
 store writes. A refused or failed launch leaves `last-open.json` intact.
 
 The opening's data is built in `src/mc/desk-opening.js`, with no sync, lock or
-writer: texts, acts, stuck, not ready, decided and cost, each by one function,
+writer: texts, acts, stuck, not ready, decided, signals and cost,
 and the reading of `last-open.json`. `martin.js` re-exports them. The page's DESK section ([mc-ui.md](mc-ui.md#desk))
 calls the same functions, so it reads the same texts, acts, decided, not ready
 and cost from the store as the last sync left it. The page runs no sync, takes
@@ -109,13 +113,16 @@ The full opening printed by `mc martin brief` has these parts, in this order (Ho
    decision failure; then the items the decision pass gave up on (a for-martin
    item that is neither a text change nor an act), as a stuck list by reference.
    They are the runner's, not his, and are not listed above.
-6. **Cost** — the desk's spend on the UTC day and over the last seven days
-   (`desk-prepare`, `decision` and `learning` rows of `runs.tsv`; runs of unknown
-   cost within those seven days are counted, not summed), and the daily ceiling
-   or `off`.
-7. **What the system changed** — from the lessons and the item store only (see
+6. **Signals** — ended weekly and critical passes and later repair outcomes
+   within the interval, with the same account links and counts as the launch
+   snapshot (see [Signals pass](#signals-pass)), or no passes in the interval.
+7. **Cost** — the desk's spend on the UTC day and over the last seven days
+   (the same run kinds as the [daily ceiling](#daily-unattended-desk-ceiling);
+   runs of unknown cost within those seven days are counted, not summed),
+   and the daily ceiling or `off`.
+8. **What the system changed** — from the lessons and the item store only (see
    *Lessons and the learning pass*). It never lists lessons or prints their text.
-8. **Where a new thing goes** — what the session needs to place a thing Martin
+9. **Where a new thing goes** — what the session needs to place a thing Martin
    says that answers no waiting item (*Placing*, below): the UTC date of the
    opening, the proposal file name shape `<date>-<mc|memoro>-<slug>.md`, where it
    goes — `<areas home>/<repo>/<area>/proposals/` of the area it concerns, absolute,
@@ -133,7 +140,8 @@ full opening and after the waiting counts of the launch snapshot, and
 `brief --json` carries `backup: { hours, reason }` ([mc-backup.md](mc-backup.md#status-and-the-desk)).
 
 `brief --json` carries `texts`, `acts` and `not_ready.stuck` for these parts, and no
-`yours`; its last key, `placing`, is `{ date, file_name, programs_path,
+`yours`; `signals` holds the interval passes, their counts, proposals and
+repair outcomes. `placing` is `{ date, file_name, programs_path,
 areas_path, areas: [<repo>/<area>], fallbacks: { mc, memoro }, programmes: [{ name, line }] }`.
 
 The interval is `(since, now]`, where `since` is the time of the last
@@ -141,7 +149,9 @@ successful opening, or the store's `first_sync_at` before the first opening.
 Each launch that succeeds writes `~/mc/martin/last-open.json` as
 `{ "at": <launch time> }`, after the session has started. A file that does not
 hold a valid time refuses the launch with exit 1 and is not replaced by a
-fresh history. An unattended launch is refused as before, with exit 2.
+fresh history. An unattended interactive launch is refused with exit 2:
+`mc: martin is an interactive-only desk; unattended launch refused`. The
+signals subcommand does not advance this interactive opening marker.
 
 In a sequential programme every unfinished goal waits for the phase below it,
 so a phase-1 goal blocks each later-phase goal that is not finished and whose
@@ -548,15 +558,18 @@ file is also off. `mc martin ceiling` prints the setting and today's desk sum;
 `mc martin ceiling off` writes null. Only a person may change the setting.
 There is no implicit ceiling or held work while it is off.
 
-`desk-budget.js` is the shared admission reading for both unattended desk
-passes: manual preparation, the decision pass and the learning pass. It sums today's UTC
-`runs.tsv` `cost` values for `desk-prepare`, `decision` and `learning` only; other days/kinds and unknown
-costs (`-`) do not contribute. Before each turn it rereads the setting and sum.
+`desk-budget.js` is the shared admission reading for the desk's metered turns.
+It sums today's UTC `runs.tsv` `cost` values for `desk-prepare`, `decision`,
+`learning`, `ask-reader`, `signals` and `repair` rows whose name starts with
+`signals-repair:`. Other days/kinds, ordinary goal repair rows and unknown
+costs (`-`) do not contribute. The signals pass and each subsequent repair
+delivery use this same admission reading. Before each turn it rereads the setting and sum.
 When the setting is non-null and the sum is at least it, no desk turn starts;
 the chores pass explains the hold once in that round. Already running turns
 are not interrupted and a turn can take the day's cost over the ceiling.
 An unreadable/invalid setting holds preparation with an explicit error, rather
-than silently disabling a ceiling. Decision admission uses the same reading and refuses invalid settings too.
+than silently disabling a ceiling. Decision admission uses the same reading and refuses invalid settings too; signals admission and repair delivery also
+fail closed on an invalid reading.
 
 
 ## Unattended decision pass
@@ -604,7 +617,8 @@ desk's authority; acceptance checks, independent review, gate, publication
 and merge remain mandatory. It never marks a goal done: the merger does, and
 the interactive desk for a goal with nothing to land (`done` in
 [mc-goals.md](mc-goals.md)). Martin's interactive
-role remains refused unattended. Headless deploy, admin override, production
+role remains refused unattended except for the bounded signals pass below.
+Headless deploy, admin override, production
 data and credential hooks still apply to decision sessions.
 
 What reaches Martin is the rule in
@@ -690,6 +704,119 @@ interruption (`offline`, `login`, `server`, `credits`, `key`) or
 entry and spends no attempt: the item is eligible for another pick.
 Admission refusals also spend no attempt. The runner's existing mechanical `Martin` settings are unchanged; the
 pass handles what they leave rather than moving their ownership into the runner.
+
+## Signals pass
+
+`mc martin signals --weekly` and `mc martin signals --critical <date>` are
+the bounded reading and planning entrance over the eye's categorised
+[signals files](mc-helper.md#daily-signals). The runner calls the same pass
+as the terminal commands. The terminal runs it locally, not through the
+interactive server entrance. No `mc me`, user content, usage analytics or
+one-model-turn-per-file reading is involved (Martin, 2026-12-19).
+
+**Admission.** The weekly start is due on Monday after 06:00 UTC, or the
+first later chore pass in the same ISO week, after the day's collect.
+A critical pass is due the same day today's memoro signals file carries an
+eligible `critical` mark, with priority over a due weekly start. It does not
+spend the week's start. No more than one admitted critical start per UTC
+day. A key admitted to a critical pass in the previous seven days (fewer
+than seven elapsed UTC dates) is quiet: a condition cannot start another
+pass, whether still failing or failing again; a count (fingerprint or 5xx
+analytics) can only start another if its `increase` is at least twice the
+last admitted increase. Quiet recurrences belong to the weekly reading.
+After seven elapsed dates the old start is no longer a restriction.
+A manual weekly run does not wait for Monday's hour; a manual critical run
+uses the requested UTC date's file and the same quiet and once-a-day rule.
+Both share the desk ceiling, model admission and durable start records.
+
+The `martin` role runs with `MC_HEADLESS=1` and `MC_MARTIN_PASS=signals`,
+on the `decision` list via the reader walk, in `~/mc/martin/signals/`, with
+a sixty-minute limit. It is not given the interactive desk's authority.
+`~/mc/runner/signals.claim` serialises runner and terminal passes and repair
+delivery. The assignment is a file under `~/mc/runner/log/signals/` so the
+waiting proposal list is not limited by the size of one process argument.
+It names both repositories' files for the seven-day window ending at the
+pass date, catalogue metadata in that window, previous accounts, unfinished
+goals, open programmes and waiting proposals. Critical passes read today's
+admitted keys first and plan/account only those; the rest is ground.
+
+**What the pass may do.** Plan uncovered signals in area proposals, not in
+an order (Martin, 2026-12-19):
+
+- An established fault in existing functionality gets a proposal naming
+  the keys, with `Repair: taken by the signals pass of <date>` on its own
+  line and disposition `repair` in the account. The runner, not this
+  session, delivers it through the [repair entrance](mc-plan.md#repair-drafts).
+- New functionality, a changed design or an analytics trend gets an
+  ordinary area proposal waiting for Martin. A held text is proposed with
+  `mc martin propose` in the usual brief form.
+- A key covered by existing work or an earlier account gets no proposal;
+  the account says why. Weekly accounts read critical accounts first and
+  record already-accounted keys in the window without planning them again.
+
+Each new proposal carries one `Signal keys: <JSON array of strings>` line,
+using the exact `repo/kind/key` identifiers from the assignment. A key may
+be filed at most once in an ISO week; the assignment excludes keys from
+that week's previously measured proposals, even from failed or interrupted
+passes. The session does not edit existing proposals. Its only writes are
+new area proposals, its own account and `mc martin propose` for held texts.
+The command allow-list (`signals-authority.js`, before dispatch) admits
+`goal list|show|areas`, `programs list|show`, `proposals [--json]`, `decisions`,
+the read-only Martin routes `get`, `brief`, `items`, `item <id>`, `horizons`,
+`lessons`, `ceiling`, `propose`, and the session hooks. It skips desk sync
+when reading the brief. Other commands, including goal or programme writes,
+`publish`, `repair`, `ask`, and Martin item/horizon/lesson/ceiling mutations,
+exit 2: `mc: <verb> is the interactive desk's — the signals pass leaves it for Martin`.
+It changes no code, opens no worktree, writes no draft order and starts no
+other session. Other unattended interactive Martin launches remain refused.
+
+**Accounts and recovery.** `~/mc/martin/signals/<date>-weekly.md` or
+`<date>-critical.md` accounts for each distinct offered key: a line
+`- <repo/kind/key> — <disposition and reason>`, naming any filed proposal
+and its repair/proposal disposition. With no keys it records that fact.
+The runner records the start before spawning in `~/mc/runner/signals.json`,
+under `weekly.<ISO week>` or `critical.<date>`. On ending, it records the
+number of accounted keys, success only for a complete account, and the
+proposals filed (measured before/after, independent of the account). Every
+ended run has a `runs.tsv` row of kind `signals`. A crash spends the start;
+runner recovery measures an unfinished start too. A quota ending or billing
+refusal moves the record to `interrupted`, preserving filed keys but giving
+back the start for retry. A failed weekly start, or a spent critical start
+without a complete account not yet caught up by a successful weekly pass,
+widen the next weekly reading to fourteen days. A successful weekly
+account consumes its snapshot of pending critical failures; another
+critical success or a failed/quota weekly attempt does not. A critical
+start held by the ceiling does not spend the date; its date, keys and
+reason are recorded and included in the next successful weekly account.
+
+**Repair delivery.** The durable repair intent is the proposal's matching
+`Repair:` line and nonempty `Signal keys:` list, even if the session never
+finished its account. The runner records and delivers each mark using the
+existing draft/review/release entrance with `--proposal <path>`, or
+`--resume <programme>` when it has a draft to resume. Each attempt is
+recorded before the call. A mark with no final outcome is retried in later
+chore passes, at most three attempts, then recorded `failed`. Terminal
+outcomes are `released`, `insufficient evidence` (proposal retained),
+`possible duplicate`, `at Martin`, `already ordered`, `already fixed`,
+`previously declined`. The repair entrance's source ownership makes
+repeated delivery safe. The daily desk ceiling admits each delivery as
+well as each pass; a pending mark waits if held. Repair model rows are
+kind `repair`, named `signals-repair:<proposal file>`. Ordinary curation
+must leave `Repair:` proposals untouched.
+
+**Opening.** Ended passes are shown without a follow-up arranged by Martin.
+Examples:
+
+- `Signals: weekly pass 2026-12-21 — 14 signals read, 2 repairs released, 3 proposals filed (~/mc/martin/signals/2026-12-21-weekly.md)`
+- `Signals: critical pass 2026-12-20 — 2 critical signals, 1 repair released (~/mc/martin/signals/2026-12-20-critical.md)`
+- `Signals: weekly pass 2026-12-21 failed — ended without an account`
+
+Weekly proposal counts include repair proposals; critical proposal counts
+name ordinary proposals when any were filed. Failed repair marks add their
+count. A running start does not appear as a failed pass. The interval uses
+`updated_at` for subsequent repair outcomes, otherwise `ended_at`. The
+snapshot, `brief --since` Signals section and `brief --json` read the same
+pass records. No push alert or dashboard is added.
 
 ## Lessons and the learning pass
 
