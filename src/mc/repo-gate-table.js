@@ -751,7 +751,7 @@ export function declaresSweep(repoPath, { root = mcHome(), treeDeclaration = nul
 
 /** Narrow only the already-resolved full plan. The selector still owns the
  * invocation, classes and order. Explicit members are used for red replay. */
-export function expandSweep(selection, sweep, members = null) {
+export function expandSweep(selection, sweep, members = null, additionalMembers = []) {
   const files = new Set();
   const commands = new Set();
   const leftOut = [];
@@ -765,6 +765,15 @@ export function expandSweep(selection, sweep, members = null) {
       ? (command.id || command.packageScript) === id : `command:${command.packageScript}` === id);
     if (!matches.length) leftOut.push(id);
     matches.forEach(command => commands.add(command));
+  }
+  // Previous-head reds are exact member names, not patterns. They can add
+  // ordinary tests or gates, but never invent anything outside this plan.
+  for (const member of additionalMembers) {
+    if (selection.files.includes(member)) files.add(member);
+    else {
+      const command = selection.commands.find(command => `command:${command.packageScript}` === member);
+      if (command) commands.add(command);
+    }
   }
   const picked = { files: [...new Set(selection.files.filter(file => files.has(file)))],
     commands: selection.commands.filter(command => commands.has(command)) };

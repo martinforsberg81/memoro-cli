@@ -73,11 +73,11 @@ export function shapeMainRedTest(test) {
  */
 export const suiteMemberKey = (name) => `suite:${name}`;
 
-export function requestMainRepair({ repo, base, files, tests = [], commands = [], checks = [], suites = [], pr = null, finder = null, withMembers = false, contains = null, now = () => new Date(), release = null, root = workRoot(), ...options }) {
+export function requestMainRepair({ repo, base, files, tests = [], commands = [], checks = [], suites = [], pr = null, finder = null, withMembers = false, contains = null, now = () => new Date(), release = null, releaseStarted = null, early = false, root = workRoot(), ...options }) {
   const state = { ...options, root };
   try {
     const red = [...new Set(files || [])].filter(Boolean).sort();
-    const members = [...red.map(file => ({ file })), ...commands.map(command => ({
+    let members = [...red.map(file => ({ file })), ...commands.map(command => ({
       file: `command:${command.packageScript}`, command,
     })), ...suites.filter((suite) => suite?.name).map(suite => ({ file: suiteMemberKey(suite.name), suite })),
     ...checks.map(check => ({ file: check.key, check }))];
@@ -86,16 +86,26 @@ export function requestMainRepair({ repo, base, files, tests = [], commands = []
       // The runner lock also guards the cut. Read the release and update its
       // claims in the same critical section as the mend rows.
       const active = repo === 'memoro' ? openRelease(root, state.read) : null;
-      if (release && (!canRepairRelease(active) || active.branch !== release || active.head !== base)) {
+      if (release && (!canRepairRelease(active) || active.branch !== release ||
+          (releaseStarted ? active.row.started !== releaseStarted : active.head !== base))) {
         return { skipped: 'no matching release head taking repairs' };
       }
-      const names = [...new Set(members.map(({ file }) => file))];
       const claimed = new Set(active?.claimed_reds || []);
+      if (release && active.head !== base) {
+        // A run of an older head can still be reporting. Its claimed members
+        // have already reached this release; only new names go to its current head.
+        members = members.filter(({ file }) => !claimed.has(file) || !entries.some(entry => belongsToRelease(entry, active) && entry.file === file));
+        if (!members.length) return { created: [], open: [], finished: [] };
+        base = active.head;
+      }
+      const names = [...new Set(members.map(({ file }) => file))];
       if (!release && names.every((file) => claimed.has(file))) return { skipped: `all reds are claimed by ${active.branch}` };
       if (release) {
-        const reds = [...new Set([...(active.state === 'red' ? active.reds : []), ...names])];
-        if (active.state !== 'red' || reds.length !== active.reds.length || names.some((file) => !claimed.has(file))) {
-          writeRelease(state.root, { ...active, state: 'red', state_at: active.state === 'red' ? active.state_at : now().toISOString(),
+        const measuring = early && active.activity?.kind === 'measurement' && active.activity.head === active.head;
+        const nextState = measuring ? active.state : 'red';
+        const reds = [...new Set([...(active.reds || []), ...names])];
+        if (active.state !== nextState || reds.length !== active.reds.length || names.some((file) => !claimed.has(file))) {
+          writeRelease(state.root, { ...active, state: nextState, state_at: active.state === nextState ? active.state_at : now().toISOString(),
             reds, claimed_reds: [...new Set([...claimed, ...names])] }, state.write);
         }
       }
@@ -204,7 +214,9 @@ export function answerMainMend({ repo, pr, landed, reason, commit = null, baseBr
     // must not miss the new head or move it backwards on an already noted PR.
     if (repair && landed && baseBranch === repair.release_branch && commit && !release.repairs.includes(Number(pr))) {
       writeRelease(state.root, { ...release, head: commit, state: 'measuring', state_at: now().toISOString(),
-        reds: [], repairs: [...release.repairs, Number(pr)] }, state.write);
+        previous_reds: [...new Set([...(release.previous_reds || []), ...(release.reds || []),
+          ...entries.filter(entry => belongsToRelease(entry, release) && entry.base === release.head).map(entry => entry.file)])],
+        sweep: null, reds: [], repairs: [...release.repairs, Number(pr)] }, state.write);
     }
     for (const entry of answered) {
       if (landed && (!entry.release_branch || baseBranch === entry.release_branch)) { entry.state = 'landed'; if (commit) entry.landed_commit = commit; }

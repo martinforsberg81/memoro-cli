@@ -47,7 +47,7 @@ export const CLAIMS_SCHEMA = 'mc-full-run-claims';
 export const CLAIM_POLL_MS = 5000;
 
 export function claimsPath(root = mcHome(), kind = null) {
-  return join(root, kind === 'sweep' ? 'sweep-claims.json' : 'full-runs.json');
+  return join(root, kind === 'sweep' ? 'sweep-claims.json' : kind === 'sweep-release' ? 'sweep-release-claims.json' : 'full-runs.json');
 }
 
 function readAll(root, { strict = false, kind = null } = {}) {
@@ -63,7 +63,7 @@ function readAll(root, { strict = false, kind = null } = {}) {
 
 /** The stored claims `pid` started, live or not — what a stop of that starter reads its groups from. */
 export function claimsOf(pid, { root = mcHome() } = {}) {
-  return readAll(root, { strict: true }).filter((claim) => claim.pid === pid);
+  return [...readAll(root, { strict: true }), ...readAll(root, { kind: 'sweep-release', strict: false })].filter((claim) => claim.pid === pid);
 }
 
 /** Whether the process group `pgid` has a process left: `kill(-pgid, 0)`, EPERM counting as alive. */
@@ -114,7 +114,7 @@ export function claimHolder(claim, { root = mcHome(), alive = processAlive, grou
 
 /** The full runs in flight: claims whose process, or a group of whose run, is alive. */
 export function liveClaims({ root = mcHome(), alive = processAlive, groupAlive: groupLives = groupAlive, kind = null } = {}) {
-  const rows = kind === 'all' ? [...readAll(root), ...readAll(root, { kind: 'sweep' })] : readAll(root, { kind });
+  const rows = kind === 'all' ? [...readAll(root), ...readAll(root, { kind: 'sweep' }), ...readAll(root, { kind: 'sweep-release' })] : readAll(root, { kind });
   return rows.filter((claim) => !claim.waiting && claimLive(claim, { alive, groupAlive: groupLives }));
 }
 

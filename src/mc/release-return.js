@@ -12,12 +12,13 @@ import { workRoot } from './paths.js';
 import { realLock } from './runner-lock.js';
 
 /** Re-read before writing. A late preparation must never overwrite a drop
- * or a newer head. All release writers use the runner/register lock. */
+ * or a newer head. Only clearing an owned activity may follow head movement;
+ * it changes no verdict or head. All writers use the runner/register lock. */
 export function changeRelease(record, options, change) {
-  const { env = process.env, root = workRoot(env), lock = realLock } = options;
+  const { env = process.env, root = workRoot(env), lock = realLock, matchHead = true } = options;
   return withDeploysLock(env, () => {
     const current = readRelease(root);
-    if (current?.closed || !sameRelease(record, current) || record.head !== current.head) return null;
+    if (current?.closed || !sameRelease(record, current) || (matchHead && record.head !== current.head)) return null;
     const next = change(current);
     if (next) writeRelease(root, next);
     return next;
