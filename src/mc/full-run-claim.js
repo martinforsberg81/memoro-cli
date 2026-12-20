@@ -46,13 +46,13 @@ export const CLAIMS_SCHEMA = 'mc-full-run-claims';
 /** How often a follower looks again at the run it waits for. */
 export const CLAIM_POLL_MS = 5000;
 
-export function claimsPath(root = mcHome()) {
-  return join(root, 'full-runs.json');
+export function claimsPath(root = mcHome(), kind = null) {
+  return join(root, kind === 'sweep' ? 'sweep-claims.json' : 'full-runs.json');
 }
 
-function readAll(root, { strict = false } = {}) {
+function readAll(root, { strict = false, kind = null } = {}) {
   try {
-    const raw = JSON.parse(readFileSync(claimsPath(root), 'utf8'));
+    const raw = JSON.parse(readFileSync(claimsPath(root, kind), 'utf8'));
     if (raw?.schema !== CLAIMS_SCHEMA || !Array.isArray(raw.claims)) throw new Error('invalid full-run claim register');
     return raw.claims.filter((claim) => claim && claim.pid);
   } catch (error) {
@@ -106,20 +106,21 @@ export function claimLive(claim, { alive = processAlive, groupAlive: groupLives 
  * it does. Read from the stored claim, whose groups grow as its run starts them.
  */
 export function claimHolder(claim, { root = mcHome(), alive = processAlive, groupAlive: groupLives = groupAlive } = {}) {
-  const stored = readAll(root).find((other) => sameClaim(other, claim)) || claim;
+  const stored = readAll(root, { kind: claim.kind }).find((other) => sameClaim(other, claim)) || claim;
   if (!stored.released && alive(stored.pid)) return `pid ${stored.pid}`;
   const group = livingGroup(stored, groupLives);
   return group === null ? `pid ${stored.pid}` : `the suite of a stopped starter (group ${group})`;
 }
 
 /** The full runs in flight: claims whose process, or a group of whose run, is alive. */
-export function liveClaims({ root = mcHome(), alive = processAlive, groupAlive: groupLives = groupAlive } = {}) {
-  return readAll(root).filter((claim) => !claim.waiting && claimLive(claim, { alive, groupAlive: groupLives }));
+export function liveClaims({ root = mcHome(), alive = processAlive, groupAlive: groupLives = groupAlive, kind = null } = {}) {
+  const rows = kind === 'all' ? [...readAll(root), ...readAll(root, { kind: 'sweep' })] : readAll(root, { kind });
+  return rows.filter((claim) => !claim.waiting && claimLive(claim, { alive, groupAlive: groupLives }));
 }
 
 /** Whether a run claimed as `claim` is the measurement a starter of `repo` at `sha` wants. */
-export function overlaps(claim, { repo, sha = null, ref = null }) {
-  if (claim.repo !== repo) return false;
+export function overlaps(claim, { repo, sha = null, ref = null, kind = null }) {
+  if (claim.repo !== repo || (claim.kind || null) !== kind) return false;
   if (sha && claim.sha) return claim.sha === sha;
   return (claim.ref || null) === ref;
 }
@@ -133,19 +134,19 @@ export function overlaps(claim, { repo, sha = null, ref = null }) {
  * the repository free.
  */
 export function claimFullRun({
-  repo, sha = null, ref = null, verb = 'full run', root = mcHome(), alive = processAlive,
+  repo, sha = null, ref = null, verb = 'full run', kind = null, root = mcHome(), alive = processAlive,
   groupAlive: groupLives = groupAlive, lock = realLock, pid = process.pid, now = () => new Date(), deploy = false, preparation = null,
 }) {
   return lock(root, () => {
-    const live = readAll(root).filter((claim) => claimLive(claim, { alive, groupAlive: groupLives }));
-    const reservation = deploy && live.find((claim) => claim.waiting && claim.repo === repo && claim.pid === pid && claim.sha === sha && (claim.ref || null) === ref);
-    const active = live.find((claim) => !claim.waiting && claim.repo === repo);
-    const firstDeploy = live.find((claim) => claim.waiting && claim.repo === repo);
-    const write = (claims) => writeJsonAtomic(claimsPath(root), { schema: CLAIMS_SCHEMA, claims }, { mode: 0o600 });
+    const live = readAll(root, { kind, strict: kind !== null }).filter((claim) => claimLive(claim, { alive, groupAlive: groupLives }));
+    const reservation = deploy && live.find((claim) => claim.waiting && claim.repo === repo && (claim.kind || null) === kind && claim.pid === pid && claim.sha === sha && (claim.ref || null) === ref);
+    const active = live.find((claim) => !claim.waiting && claim.repo === repo && (claim.kind || null) === kind);
+    const firstDeploy = live.find((claim) => claim.waiting && claim.repo === repo && (claim.kind || null) === kind);
+    const write = (claims) => writeJsonAtomic(claimsPath(root, kind), { schema: CLAIMS_SCHEMA, claims }, { mode: 0o600 });
     const others = live.filter((claim) => claim !== reservation);
 
-    const entry = () => ({ repo, sha, pid, started: now().toISOString(), verb, ...(ref ? { ref } : {}), ...(preparation ? { preparation } : {}) });
-    if (active && overlaps(active, { repo, sha, ref })) {
+    const entry = () => ({ repo, sha, pid, started: now().toISOString(), verb, ...(kind ? { kind } : {}), ...(ref ? { ref } : {}), ...(preparation ? { preparation } : {}) });
+    if (active && overlaps(active, { repo, sha, ref, kind })) {
       if (reservation) write(others);
       return { claimed: false, joined: active };
     }
@@ -167,7 +168,7 @@ export function claimFullRun({
 }
 
 function sameClaim(a, b) {
-  return a.repo === b.repo && a.pid === b.pid && a.sha === b.sha && a.ref === b.ref
+  return a.repo === b.repo && a.kind === b.kind && a.pid === b.pid && a.sha === b.sha && a.ref === b.ref
     && a.started === b.started && a.waiting === b.waiting;
 }
 
@@ -180,13 +181,13 @@ export function addClaimGroup(claim, pgid, { root = mcHome(), lock = realLock, i
   if (!claim || !Number.isInteger(pgid) || pgid <= 0) throw new Error('no full-run claim or process group to record');
   const identity = identityOf(pgid);
   lock(root, () => {
-    const claims = readAll(root, { strict: true });
+    const claims = readAll(root, { strict: true, kind: claim.kind });
     const own = claims.find((other) => sameClaim(other, claim));
     if (!own || own.released) throw new Error('the full-run claim is no longer held');
     const groups = Array.isArray(own.groups) ? own.groups : [];
     if (!groups.includes(pgid)) own.groups = [...groups, pgid];
     own.group_ids = { ...own.group_ids, [pgid]: identity };
-    writeJsonAtomic(claimsPath(root), { schema: CLAIMS_SCHEMA, claims }, { mode: 0o600 });
+    writeJsonAtomic(claimsPath(root, claim.kind), { schema: CLAIMS_SCHEMA, claims }, { mode: 0o600 });
   }, { name: 'full-run-claim', strict: true });
 }
 
@@ -198,14 +199,14 @@ export function releaseClaim(claim, { root = mcHome(), lock = realLock, alive = 
   if (!claim) return;
   lock(root, () => {
     const rest = [];
-    for (const other of readAll(root)) {
+    for (const other of readAll(root, { kind: claim.kind, strict: true })) {
       if (sameClaim(other, claim)) {
         if (livingGroup(other, groupLives) !== null) rest.push({ ...other, released: true });
       } else if (claimLive(other, { alive, groupAlive: groupLives })) {
         rest.push(other);
       }
     }
-    try { writeJsonAtomic(claimsPath(root), { schema: CLAIMS_SCHEMA, claims: rest }, { mode: 0o600 }); } catch { /* the pid's death releases it anyway */ }
+    try { writeJsonAtomic(claimsPath(root, claim.kind), { schema: CLAIMS_SCHEMA, claims: rest }, { mode: 0o600 }); } catch { /* the pid's death releases it anyway */ }
   }, { name: 'full-run-claim', strict: true });
 }
 
@@ -236,7 +237,7 @@ export async function awaitClaim(claim, {
   });
   for (;;) {
     if (signal?.aborted) return;
-    const stored = readAll(root).find((other) => sameClaim(other, claim));
+    const stored = readAll(root, { kind: claim.kind }).find((other) => sameClaim(other, claim));
     if (!stored || !claimLive(stored, { alive, groupAlive: groupLives })) return;
     await nap(pollMs);
     if (signal?.aborted) return;

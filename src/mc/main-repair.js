@@ -73,7 +73,7 @@ export function shapeMainRedTest(test) {
  */
 export const suiteMemberKey = (name) => `suite:${name}`;
 
-export function requestMainRepair({ repo, base, files, tests = [], commands = [], checks = [], suites = [], pr = null, contains = null, now = () => new Date(), release = null, root = workRoot(), ...options }) {
+export function requestMainRepair({ repo, base, files, tests = [], commands = [], checks = [], suites = [], pr = null, finder = null, contains = null, now = () => new Date(), release = null, root = workRoot(), ...options }) {
   const state = { ...options, root };
   try {
     const red = [...new Set(files || [])].filter(Boolean).sort();
@@ -121,7 +121,7 @@ export function requestMainRepair({ repo, base, files, tests = [], commands = []
           ...(suite ? { suite: { name: suite.name, exit: suite.exit ?? null, verdict: [...(suite.verdict || [])], output_path: suite.output_path || null, sha: suite.sha || null } } : {}),
           ...(check ? { check: { part: check.part, why: check.why, sha: check.sha, started: check.started, verdict: check.verdict, taken_back: Boolean(check.taken_back),
             ...(check.output_path ? { output_path: check.output_path } : {}) } } : {}),
-          finder: check?.finder || (pr ? `round of ${repo}#${pr}` : 'the full run'),
+          finder: check?.finder || finder || (pr ? `round of ${repo}#${pr}` : 'the full run'),
           state: 'queued', failures: 0, created: now().toISOString() });
         created.push(id);
       }
@@ -129,6 +129,16 @@ export function requestMainRepair({ repo, base, files, tests = [], commands = []
       return { created, open, ...(checks.length || release ? { finished } : {}), stale, ...(stale.length ? { stale_members: staleMembers } : {}) };
     });
   } catch (error) { return { skipped: error?.message || String(error) }; }
+}
+
+/** Attach evidence to the exact entry returned by delivery, never create a mend. */
+export function attributeMainRepair({ repo, id, firstRed, ...state }) {
+  return updateMainMends({ repo, ...state }, entries => {
+    const entry = entries.find(one => one.id === id);
+    if (!entry) return false;
+    if (!entry.first_red || (entry.first_red.kind !== 'at' && firstRed.kind === 'at')) entry.first_red = firstRed;
+    return true;
+  });
 }
 
 export function belongsToRelease(entry, release) {

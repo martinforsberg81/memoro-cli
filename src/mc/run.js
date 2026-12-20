@@ -79,7 +79,7 @@ import { GOAL_WORKTREE_LOCK, realLock } from './runner-lock.js';
 import { drainingOwners, drainState, drainWaiting, fullRunWords, handOver, mcCheckout, readRunner } from './run-control.js';
 import { collectHelper, describeDigest, HELPER_REPOS, unreadableSections } from './helper-collect.js';
 import { describeTurn, drainIntake, PROMPT_LIMIT_BYTES, runHelperTurn } from './helper-turn.js';
-import { loggedTick, repairReleaseRun } from './nightly-loop.js';
+import { loggedTick, repairReleaseRun, sweepTick } from './nightly-loop.js';
 import { readNightlyHistory } from './nightly-history.js';
 import { canRepairRelease, openRelease, releaseHolder, releaseRef } from './deploy-release.js';
 import { changeRelease } from './release-return.js';
@@ -648,6 +648,7 @@ export function realDeps(env = process.env) {
     // the merge lane — with its narration in `~/.memoro/mc/nightly/nightly.log`.
     // A dependency so a test can drive the chore without a suite behind it.
     nightlyTick: (options) => loggedTick({ env, ...options }),
+    sweepTick: (options) => sweepTick({ env, ...options }),
     // The check after a deploy (`deploy-check.js`): started detached for a
     // deployed row without a verdict. A dependency so a test drives the chore
     // without a process behind it and without writing under the real home.
@@ -1375,6 +1376,7 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
    * repository, and takes no lock a merge round waits for.
    */
   const fullRuns = new Map();
+  const sweeps = new Map();
   // Two signals (mc-tests/full-run-survives-handover, D6). The stop signal
   // reaches a measuring round and is fired by STOP alone; the handover signal
   // reaches the runs that only wait for another run or follow it, and is fired
@@ -1399,6 +1401,17 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
     releaseStep = deps.releaseTick(releaseOptions(repo))
       .catch((error) => say(`release: not continued — ${error.message}`)).finally(() => { releaseStep = null; });
     return releaseStep;
+  }
+
+  async function runSweep() {
+    if (!deps.sweepTick || stopRequested() || updateRequested()) return;
+    try {
+      const tick = await deps.sweepTick({
+        running: sweeps, signal: fullRunsAbort.signal, handover: handoverAbort.signal,
+        shouldStop: () => stopRequested() || updateRequested(), say,
+      });
+      tick?.done?.catch(error => say(`sweep: ${error.message}`));
+    } catch (error) { say(`sweep: pass failed — ${error.message}; trying again at the next pass`); }
   }
 
   async function runNightly() {
@@ -1496,11 +1509,12 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
    * once for the runner that comes next (`fullRunDue`).
    */
   async function settleFullRuns() {
-    if (!fullRuns.size) return;
-    say(`full run: ending ${fullRuns.size} run${fullRuns.size === 1 ? '' : 's'} in flight before the runner leaves`);
+    if (!fullRuns.size && !sweeps.size) return;
+    if (fullRuns.size) say(`full run: ending ${fullRuns.size} run${fullRuns.size === 1 ? '' : 's'} in flight before the runner leaves`);
+    if (sweeps.size) say(`sweep: ending ${sweeps.size} in flight before the runner leaves`);
     handoverAbort.abort(new Error('the runner is leaving'));
     fullRunsAbort.abort(new Error('the runner is leaving'));
-    await Promise.allSettled([...fullRuns.values()]);
+    await Promise.allSettled([...fullRuns.values(), ...sweeps.values()]);
   }
 
   /**
@@ -1517,8 +1531,8 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
    * session: repository, commit and since when, as the run's claim says.
    */
   function fullRunsMeasuring() {
-    return [...fullRuns.values()].filter((run) => run.measuring)
-      .map((run) => ({ repo: run.repo, sha: run.sha || null, since: run.since || null }));
+    return [...fullRuns.values(), ...sweeps.values()].filter((run) => run.measuring)
+      .map((run) => ({ repo: run.repo, sha: run.sha || null, since: run.since || null, ...(run.kind ? { kind: run.kind } : {}) }));
   }
 
   /**
@@ -4135,6 +4149,7 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
     await runDepsDaily();
     runRelease();
     await runNightly();
+    await runSweep();
     await runDeployCheck();
   }
 

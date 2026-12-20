@@ -450,7 +450,7 @@ function predecessorText(predecessor) {
   const runs = predecessor.runs || [];
   const sessions = `${steps.length} session${steps.length === 1 ? '' : 's'}${steps.length ? ` (${steps.join(', ')})` : ''}`;
   // Minutes are enough on a line that has to fit: `2026-11-16 10:00`.
-  const full = runs.map((run) => `a full run of ${run.repo} at ${run.sha ? String(run.sha).slice(0, 7) : 'main'}${run.since ? ` since ${String(run.since).slice(0, 16).replace('T', ' ')}` : ''}`);
+  const full = runs.map((run) => `a ${run.kind === 'sweep' ? 'sweep' : 'full run'} of ${run.repo} at ${run.sha ? String(run.sha).slice(0, 7) : 'main'}${run.since ? ` since ${String(run.since).slice(0, 16).replace('T', ' ')}` : ''}`);
   const parts = [...(steps.length || !runs.length ? [sessions] : []), ...full];
   return `pid ${predecessor.pid} finishing ${parts.join(' and ')}`;
 }

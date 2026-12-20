@@ -25,9 +25,9 @@ import { join } from 'node:path';
 import { describe, it } from 'node:test';
 
 import {
-  SHIPPED, UNKNOWN, declarationFor, gateLaneOf, gateLanes, repoDeclarationPath, tablePath,
+  SHIPPED, UNKNOWN, declarationFor, expandSweep, gateLaneOf, gateLanes, repoDeclarationPath, tablePath,
 } from '../../src/mc/repo-gate-table.js';
-import { gateRoot } from '../../src/mc/repo-gate.js';
+import { gateRoot, selectFiles } from '../../src/mc/repo-gate.js';
 import { sharedDepsPath } from '../../src/mc/paths.js';
 import { SHARED_TREE_REPOS } from '../../src/mc/shared-deps.js';
 
@@ -876,4 +876,32 @@ describe('the fields a declaration can carry', () => {
       assert.deepEqual(fx.ask().declaration.serial_paths, ['tests/sqlite/', 'tests/heavy/']);
     } finally { fx.cleanup(); }
   });
+});
+
+it('rejects malformed sweeps and expands only the prepared full-plan members', async () => {
+  const fx = repo('memoro', { name: 'memoro', dependencies: { next: '15.0.0' } });
+  try {
+    for (const bad of [[], { files: 'tests/a.test.js' }, { gates: [''] }, { tests: [] }]) {
+      fx.declare({ sweep: bad, sweep_why: 'fixture' });
+      assert.equal(fx.ask().ok, false, JSON.stringify(bad));
+      assert.match(fx.ask().reason, /declare sweep/u);
+    }
+    fx.declare({ sweep: { files: [], gates: [] }, sweep_why: '' });
+    assert.equal(fx.ask().ok, false);
+    fx.declare({ sweep: { files: ['tests/architecture/**', 'tests/gone.test.js'], gates: ['audit'] }, sweep_why: 'fixture' });
+    const answer = fx.ask();
+    assert.equal(answer.ok, true);
+    const plan = await selectFiles({ command: answer.declaration.select_full, cwd: fx.path, say: () => {},
+      run: async () => ({ status: 0, stdout: JSON.stringify({
+        files: ['tests/architecture/one.test.js', 'tests/unrelated.test.js'],
+        commands: [{ id: 'audit', packageScript: 'test:audit', passBaseRef: true }, { id: 'other', packageScript: 'test:other' }],
+      }) }) });
+    const sweep = expandSweep(plan, answer.declaration.sweep);
+    assert.deepEqual(sweep.members, ['tests/architecture/one.test.js', 'command:test:audit']);
+    assert.deepEqual(sweep.commands, [plan.commands[0]], 'keep the selector’s own invocation');
+    assert.deepEqual(sweep.leftOut, ['tests/gone.test.js']);
+    assert.deepEqual(expandSweep(plan, { files: ['tests/absent/**'], gates: ['absent'] }).members, []);
+    fx.declare({ sweep: null });
+    assert.equal(fx.ask().declaration.sweep, undefined);
+  } finally { fx.cleanup(); }
 });

@@ -72,7 +72,7 @@ import { prepareCacheDir, prepareCandidate } from './prepare-cache.js';
 import { duplicateRow } from './archive-plan.js';
 import { readRounds, recordRound } from './repo-round-log.js';
 import { PROCESS_PROGRESS_PRELOAD, TIMES_REPORTER, measuredSeconds, outputCut, recordTestTimes, recordTooSlow, progressTracker, runProgress, slowTests, testsMeasured } from './test-times.js';
-import { UNKNOWN, declarationFor, gateLaneOf, repoDeclarationPath, tablePath } from './repo-gate-table.js';
+import { UNKNOWN, declarationFor, expandSweep, gateLaneOf, repoDeclarationPath, tablePath } from './repo-gate-table.js';
 import { intakeDir } from './helper-collect.js';
 import { areaKeysOnDisk, keyProposalsDir } from './area-proposals.js';
 import { classifiedEmptyChange, GATE_MEASUREMENT_VERSION, commandIdentity, findGreen, findGreenForHead, gateConfiguration, selectionHash } from './gate-greens.js';
@@ -139,6 +139,8 @@ export async function runGate({
   // nightly`, which calls this function with this flag rather than copying
   // what it does.
   full = false,
+  // Partial execution of the full selector, always in a separate checkout.
+  sweep = null,
   // The full run of the default branch — the runner's, a deploy's, a hand-typed
   // `mc test <repo> --full` — beside the merge lane rather
   // than in it (Martin, 2026-11-13): no round lock, no phase notes in the lane's
@@ -232,6 +234,9 @@ export async function runGate({
   // claim while its suite lives (`full-run-claim.js`).
   onSpawn = null,
 } = {}) {
+  if (sweep && (!full || !isolated || holdLease || pr != null || prs?.length || ![undefined, 'sweep', 'sweep-release'].includes(sweep.checkout))) {
+    throw new Error('a sweep requires an isolated full selector and its own checkout, with no pull request or lease');
+  }
   const startedAt = clock();
   const origin = monotonic();
   // Where the repository may keep what it learns about its own tests between
@@ -244,7 +249,7 @@ export async function runGate({
   // somebody's unlanded change. Every round reads it. What goes in it is the
   // repository's business; mc only gives it a place.
   env = selectionState(env, {
-    root, repoPath, writes: Boolean(full) && pr == null && !(Array.isArray(prs) && prs.length),
+    root, repoPath, writes: !sweep && Boolean(full) && pr == null && !(Array.isArray(prs) && prs.length),
   });
   // A dev server this round's tests start waits in the admission queue as a
   // gate round, which goes ahead of screenshots after two minutes (`dev-queue.js`).
@@ -329,7 +334,7 @@ export async function runGate({
   // `mc test <repo> --full` names no pull request: there is nothing to merge
   // in, and the one tree is the default branch as fetched.
   const wholeSuite = Boolean(full);
-  const gateMode = mode || (wholeSuite ? 'full' : 'merge');
+  const gateMode = mode || (sweep ? 'sweep' : wholeSuite ? 'full' : 'merge');
   // The round's lanes, answered once, and the load they were answered at: a
   // merge, check or full round runs at least `MERGE_LANES_MIN`, a session's
   // gate the free cores (`testLanes`). The round record names both.
@@ -340,7 +345,7 @@ export async function runGate({
   const ownGroups = new Set();
   let groupRecordError = null;
   // `where` names this round in the too-slow file (`recordTooSlow`): its pull requests, or the whole suite.
-  const timesOf = { root, repo: lane, where: numbers.length ? numbers.map((n) => `#${n}`).join(' ') : 'full', track: progress.track, complete: progress.complete,
+  const timesOf = { root, repo: lane, where: numbers.length ? numbers.map((n) => `#${n}`).join(' ') : sweep ? 'sweep' : 'full', track: progress.track, complete: progress.complete,
     trackProcesses: progress.trackProcesses, completeProcesses: progress.completeProcesses, spawned: (pid) => {
       if (!Number.isInteger(pid)) return;
       ownGroups.add(pid);
@@ -377,10 +382,10 @@ export async function runGate({
     if (tapTotals(result.tap).finished && !result.aborted && !result.timedOut && !result.error) pendingTestRuns.delete(request);
     return result;
   };
-  const label = numbers.length ? (batch ? numbers.map((n) => `#${n}`).join(' ') : `#${numbers[0]}`) : 'the whole suite';
+  const label = sweep ? 'the sweep' : numbers.length ? (batch ? numbers.map((n) => `#${n}`).join(' ') : `#${numbers[0]}`) : 'the whole suite';
   // Where this round writes a failed command gate's whole output: one directory
   // per round under the work root's runner, named in the gate's record.
-  const commandOutputDir = join(workRoot(env), 'runner', 'gate-output', `${repoNameOf(repoPath)}-${numbers.length ? numbers.join('-') : 'full'}-${new Date(Number.isFinite(startedAt) ? startedAt : Date.now()).toISOString().replace(/[:.]/gu, '-')}`);
+  const commandOutputDir = join(workRoot(env), 'runner', 'gate-output', `${repoNameOf(repoPath)}-${numbers.length ? numbers.join('-') : sweep ? 'sweep' : 'full'}-${new Date(Number.isFinite(startedAt) ? startedAt : Date.now()).toISOString().replace(/[:.]/gu, '-')}`);
   // What a command gate that needs Docker is leased and labelled with.
   const dockerIo = docker || { ensure: ensureDocker, release: releaseDocker };
   const dockerLabel = { run: `${gateMode} ${label}`, repo: repoNameOf(repoPath) };
@@ -391,7 +396,8 @@ export async function runGate({
     repo: repoPath,
     // What was measured, as a word: the diff a pull request makes, or the
     // repository's own suite on one tree.
-    full: wholeSuite,
+    full: wholeSuite && !sweep,
+    ...(sweep ? { sweep: { members: [], left_out: [], complete: false } } : {}),
     pr: { number: numbers[0] ?? null, head: null, base: null, head_sha: null, title: null },
     // The batch, when there is one: every pull request's facts and its own
     // tests, in the order they were merged into the candidate. Null for a
@@ -512,6 +518,7 @@ export async function runGate({
         reason = `${reason}; red before it: ${named}`;
       }
     }
+    if (sweep) report.sweep.complete = measuredToEnd;
     report.stopped_at = stoppedAt;
     const unmeasured = [...report.unmeasured.files, ...report.unmeasured.gates];
     report.reason = reason && !measuredToEnd && ['red', 'pr-tests', 'selected-gate', 'extra-gate'].includes(stoppedAt) && unmeasured.length
@@ -548,7 +555,7 @@ export async function runGate({
   // cannot know whether the suite will be complete is a round whose green
   // means nothing, so it stops here rather than after two suite runs. Read
   // before the lock.
-  let declared = fullRef ? null : declarationFor(repoPath, { root, env });
+  let declared = fullRef || sweep ? null : declarationFor(repoPath, { root, env });
   if (declared && !declared.ok) {
     if (holdLease) releaseLease({ repoPath, holder, root });
     return finish('declaration', declared.reason);
@@ -573,7 +580,7 @@ export async function runGate({
     return finish(held.error ? 'reservation' : 'busy', held.error || describeRunning(held.running, lane));
   }
   const ownGateLock = held.took;
-  if (beside) say(`full run started (pid ${process.pid}) — beside the ${lane} lane, in its own checkout, at ${lanes} test lane${lanes === 1 ? '' : 's'}`);
+  if (beside) say(`${sweep ? 'sweep' : 'full run'} started (pid ${process.pid}) — beside the ${lane} lane, in its own checkout, at ${lanes} test lane${lanes === 1 ? '' : 's'}`);
   else if (ownGateLock) say(`gate round started (pid ${process.pid}) — one at a time in the ${lane} lane`);
   else say('the round lock could not be written — running anyway; another round could overlap this one');
 
@@ -663,7 +670,7 @@ export async function runGate({
 
   if (declared) report.declaration = { source: declared.source, ...declared.declaration };
 
-  const checkoutName = beside ? FULL_RUN_CHECKOUT : 'candidate';
+  const checkoutName = beside ? (sweep ? (sweep.checkout || 'sweep') : FULL_RUN_CHECKOUT) : 'candidate';
   const headDir = measurementCheckoutPath(repoPath, workRoot(env), checkoutName);
 
   try {
@@ -698,8 +705,9 @@ export async function runGate({
     // remote-tracking refs: fetching every goal can collide with an unrelated
     // session fetching the same ref, before the release has measured anything.
     if (fullRef && !fullRef.startsWith('origin/')) return finish('base', `not an origin remote-tracking ref: ${fullRef}`);
-    const fetchArgs = fullRef
-      ? ['fetch', 'origin', '--no-tags', '--no-prune', `+refs/heads/${fullRef.slice('origin/'.length)}:refs/remotes/${fullRef}`]
+    const fetchRef = fullRef || (sweep ? 'origin/main' : null);
+    const fetchArgs = fetchRef
+      ? ['fetch', 'origin', '--no-tags', '--no-prune', `+refs/heads/${fetchRef.slice('origin/'.length)}:refs/remotes/${fetchRef}`]
       : ['fetch', 'origin', '--prune'];
     const fetched = await timed('fetch', async () => {
       const first = await askGit(fetchArgs, { cwd: repoPath });
@@ -717,7 +725,7 @@ export async function runGate({
     // here would measure a tree nobody asked about on a repository that calls
     // it something else, so it is read, and a repository that will not say is
     // a stop.
-    const baseRef = facts.pr ? `origin/${facts.pr.base}` : fullRef || await defaultBaseRef({ git: askGit, repoPath });
+    const baseRef = facts.pr ? `origin/${facts.pr.base}` : fetchRef || await defaultBaseRef({ git: askGit, repoPath });
     if (!baseRef) return finish('base', 'no pull request named a base and origin does not say which branch is its default');
     const pinSha = !facts.pr && !fullRef && expectedSha ? expectedSha : null;
     const resolved = await askGit(fullRef || pinSha ? ['rev-parse', '--verify', `${pinSha || baseRef}^{commit}`] : ['rev-parse', baseRef], { cwd: repoPath });
@@ -746,12 +754,12 @@ export async function runGate({
       if (candidate.holders?.length) report.holders = candidate.holders;
       return finish('worktree', candidate.reason);
     }
-    say(beside ? `using the full run's own measurement checkout ${headDir}` : `using the merger's measurement checkout ${headDir}`);
+    say(beside ? `using the ${sweep ? 'sweep' : 'full run'}'s own measurement checkout ${headDir}` : `using the merger's measurement checkout ${headDir}`);
 
     if (!facts.pr) {
       say(pinSha
-        ? `measuring ${baseRef} at ${report.base.commit.slice(0, 7)} — the whole suite, one tree`
-        : `measuring ${baseRef} as fetched — the whole suite, one tree`);
+        ? `measuring ${baseRef} at ${report.base.commit.slice(0, 7)} — ${sweep ? 'the sweep' : 'the whole suite'}, one tree`
+        : `measuring ${baseRef} as fetched — ${sweep ? 'the sweep' : 'the whole suite'}, one tree`);
     } else if (!batch) {
       // The candidate is measured *after* merging the current base into it. A PR
       // that is green against the main its author branched from and red against
@@ -804,10 +812,13 @@ export async function runGate({
     planForSuite = suitePlan(headDir);
     if (!planForSuite.commandLine.ok && !planForSuite.selects) return finish('suite', planForSuite.commandLine.reason);
     const { selectCommand, selects, commandLine } = planForSuite;
+    if (sweep && (!selects || (!declared.declaration.sweep && !sweep.members))) {
+      return finish('selection', !selects ? 'no full selector for the sweep' : 'repository declares no sweep');
+    }
     report.command = selects ? selectCommand : commandLine.command;
     // Distinct from selection.full_suite, which reports a selector that
     // could not narrow a change rather than the command we chose to run.
-    if (wholeSuite && selects) report.full_suite = { command: selectCommand, source: 'declared-plan' };
+    if (wholeSuite && selects && !sweep) report.full_suite = { command: selectCommand, source: 'declared-plan' };
     else if (!selects) report.full_suite = { command: commandLine.run, source: commandLine.source };
 
     // A project log that carries a row twice. `merge=union` on it keeps both
@@ -844,7 +855,7 @@ export async function runGate({
     // dependencies is measured below, from the candidate, and a measurement
     // beats a report of what an install thought it did.
     const deps = await untilStopped(ensureSharedDeps({
-      repo: headDir, repoName: repoNameOf(repoPath), env, install: (cwd) => npmCiAsync(cwd, childSignal()), ownTree: headDir,
+      repo: headDir, repoName: repoNameOf(repoPath), env, install: (cwd) => npmCiAsync(cwd, childSignal(), sweep ? ownSpawn() : undefined), ownTree: headDir,
     }));
     if (deps.state === 'installed-own') say(`the candidate's own dependency tree was installed — ${deps.why}`);
     if (!deps.ok) say(`the candidate's dependency tree could not be installed — ${deps.why}`);
@@ -1137,8 +1148,16 @@ export async function runGate({
     if (selects) {
       selection = await timed('selection', () => select({
         command: selectCommand, cwd: headDir, env, say, mainOnly: [], signal: childSignal(),
+        ...(sweep ? { run: (command, options) => shell(command, { ...options, onSpawn: ownSpawn(options) }) } : {}),
       }));
       if (!selection.ok) return finish('selection', selection.reason);
+      if (sweep) {
+        const picked = expandSweep(selection, measured.declaration.sweep, sweep.members ?? null);
+        report.sweep.members = picked.members;
+        report.sweep.left_out = picked.leftOut;
+        if (!picked.members.length) return finish('selection', 'no sweep member is in the full plan');
+        selection = { ...selection, files: picked.files, commands: picked.commands, full: false };
+      }
       fileClasses = selection.classes || {};
       report.selection = {
         command: selectCommand,
@@ -1158,8 +1177,8 @@ export async function runGate({
         // selection was, byte for byte, without retaining the whole reason map here.
         raw_sha256: selection.raw?.sha256 ?? null,
       };
-      say(`selection: ${selection.files.length} test file${selection.files.length === 1 ? '' : 's'} reached by this change`);
-      if (selection.files.length === 0 && !classifiedEmptyChange(selection)) {
+      say(`selection: ${selection.files.length} test file${selection.files.length === 1 ? '' : 's'} ${sweep ? 'in the sweep' : 'reached by this change'}`);
+      if (selection.files.length === 0 && !sweep && !classifiedEmptyChange(selection)) {
         return finish('selection', 'the repository selected no test files for this change at all — that is not a measurement');
       }
       if (classifiedEmptyChange(selection)) {
@@ -1301,7 +1320,7 @@ export async function runGate({
     const runCommands = rerun ? rerun.commands : selection?.commands;
     // No test process is needed for a delta with only command work, or for
     // a positively classified empty change. Neither claims a test execution.
-    const greenFiles = ((rerun && !rerun.files.length) || classifiedEmptyChange(selection)) ? {
+    const greenFiles = ((rerun && !rerun.files.length) || (sweep && !runFiles.length) || classifiedEmptyChange(selection)) ? {
       ok: true,
       result: {
         commit: trim((await askGit(['rev-parse', 'HEAD'], { cwd: headDir })).stdout) || null, is, exit_code: 0, totals: null,
@@ -1338,7 +1357,7 @@ export async function runGate({
     if (!after.ok) return finish(after.stalled ? 'stalled' : 'suite', `the run ${after.reason}${after.stalled ? `; files in flight: ${nameSome(pendingFiles()) || 'none named'}; load ${loadavg()[0]}` : ''}`);
     report.candidate = after.result;
     if (classifiedEmptyChange(selection)) report.candidate.empty_change = true;
-    if (!facts.pr) recordMainRed({ root, repo: repoPath, commit: report.base.commit, result: after.result, covered: after.result.covered, from: 'full' });
+    if (!facts.pr && !sweep) recordMainRed({ root, repo: repoPath, commit: report.base.commit, result: after.result, covered: after.result.covered, from: 'full' });
     // The measured tree's own hash, so a landing can later prove — not
     // assume — that main became exactly what was measured (track 3's
     // correction, 2026-08-23: "verified together" and "landed one at a
@@ -1428,7 +1447,7 @@ export async function runGate({
     // pipe (measured 2026-08-24 — `# tests` never appears), so without this
     // the red names silently degrade to exit codes on every gate that is a
     // node test. A command that is not node ignores the variable.
-    const gates = wholeSuite || !declared.declaration.select_full ? declared.declaration.extra_gates || [] : [];
+    const gates = !sweep && (wholeSuite || !declared.declaration.select_full) ? declared.declaration.extra_gates || [] : [];
     const gateEnv = { ...env, MC_GATE_ROUND: gateMode };
     delete gateEnv.NODE_TEST_CONTEXT;
     gateEnv.NODE_OPTIONS = `${String(env.NODE_OPTIONS || '').replace(/--test-reporter(-destination)?[=\s]\S+/gu, '').trim()} --test-reporter=tap`.trim();
@@ -3055,8 +3074,8 @@ export const commandShell = runShellAsync;
  * without holding the event loop for up to ten minutes. `ensureSharedDeps`
  * reads a throw as the install failing, with npm's stderr as the reason.
  */
-async function npmCiAsync(cwd, signal = null) {
-  const ran = await runTool('npm', ['ci', '--no-audit', '--no-fund'], { cwd, timeoutMs: 10 * 60_000, signal });
+async function npmCiAsync(cwd, signal = null, onSpawn = undefined) {
+  const ran = await runTool('npm', ['ci', '--no-audit', '--no-fund'], { cwd, timeoutMs: 10 * 60_000, signal, onSpawn });
   if (ran.status !== 0) {
     throw Object.assign(new Error(ran.error?.message || `npm ci exited ${ran.status}`), { stderr: ran.stderr });
   }

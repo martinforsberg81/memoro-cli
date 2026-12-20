@@ -272,6 +272,7 @@ export const COMMAND_USAGE = Object.freeze({
     "        mc test prod [--here] [--suite <name>] [--json]          the app, in production\n",
     "        mc test token [--set | --rm]             the production test account, kept by mc\n",
     "        mc test <repo> <pr> [<pr>...] [--json]   measure the change; merge nothing\n",
+    "        mc test <repo> --sweep [<sha>]           the declared sweep on main or the named commit\n",
     "        mc test <repo> --full [--json]           the repository's whole suite, on the default branch\n",
     "        mc test nightly status [--json]          where the full runs come from, and what they found\n",
     "\n",

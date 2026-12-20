@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { answerMainMend, mainMendPrompt, publishMainMend, readMainMends, requestMainRepair, shapeMainRedTest, updateMainMends } from '../../src/mc/main-repair.js';
+import { attributeMainRepair, answerMainMend, mainMendPrompt, publishMainMend, readMainMends, requestMainRepair, shapeMainRedTest, updateMainMends } from '../../src/mc/main-repair.js';
 import { readRelease, releaseBranch, writeRelease } from '../../src/mc/deploy-release.js';
 import { repairReleaseRun } from '../../src/mc/nightly-loop.js';
 import { mainRedPath } from '../../src/mc/selector-miss.js';
@@ -195,4 +195,15 @@ describe('main-red repair evidence', () => {
     assert.match(prompt, /tests\/long\.test\.js:99:5/u);
     assert.match(prompt, /async TestContext\.<anonymous> \(file:\/\/\/repo\/tests\/long\.test\.js:99:5\)/u);
   });
+});
+
+it('enriches only the delivered entry with first_red without opening a new mend', () => {
+  const state = stateWith([landed()]);
+  const { created } = requestMainRepair({ ...state, base: 'swept-tip', files: ['tests/red.test.js'], finder: 'the sweep of swept-t' });
+  assert.equal(created.length, 1);
+  const firstRed = { kind: 'at', commit: 'first-red', pr: 1234, range: null };
+  assert.equal(attributeMainRepair({ ...state, id: created[0], firstRed }), true);
+  assert.equal(attributeMainRepair({ ...state, id: 'gone', firstRed }), false);
+  assert.deepEqual(state.entries().map(row => [row.id, row.first_red]), [['prior-id', undefined], [created[0], firstRed]]);
+  assert.equal(state.entries()[1].finder, 'the sweep of swept-t');
 });
