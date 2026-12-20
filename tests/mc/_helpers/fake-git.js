@@ -1054,7 +1054,7 @@ export class FakeGit {
   }
 
   cmd_fetch({ dir, gitDir, argv }) {
-    const flags = parse(argv, { depth: 1 }, ['q', 'quiet', 'no-tags', 'prune', 'p', 'all', 'tags', 'force', 'f']);
+    const flags = parse(argv, { depth: 1 }, ['q', 'quiet', 'no-tags', 'prune', 'no-prune', 'p', 'all', 'tags', 'force', 'f']);
     const { repo } = this.repoAt(dir, gitDir);
     const [remoteName = 'origin', ...refspecs] = flags.rest;
     const remote = this.remoteRepo(repo, remoteName);
@@ -1068,7 +1068,9 @@ export class FakeGit {
       return '';
     }
     for (const spec of refspecs) {
-      const [source, destination] = spec.split(':');
+      // Fetches in this model already allow tracking-ref updates; the force
+      // refspec's leading '+' is not part of the source ref's name.
+      const [source, destination] = spec.replace(/^\+/u, '').split(':');
       const sourceRef = source.startsWith('refs/') ? source : `refs/heads/${source}`;
       const sha = remote.refs.get(sourceRef);
       if (!sha) this.die(`fatal: couldn't find remote ref ${source}`);
