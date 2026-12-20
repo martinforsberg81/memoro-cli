@@ -14,6 +14,9 @@
  *     synced into docs/TODO.md (decision mc-2);
  *   - AI-provider error counts — `GET /admin/ai-usage/provider-errors`,
  *     using the admin token and no provider messages;
+ *   - per-code error counts — `GET /admin/errors/codes`;
+ *   - daily failure analytics — `GET /admin/analytics/counts` and
+ *     `GET /admin/security/signin-funnel` (failure fields only);
  *   - deploys — `~/mc/runner/log/deploys.tsv`, which is what `mc deploy`
  *     wrote around the deploy itself, read from this disk;
  *   - what is live — `GET /api/version`, public like the D1 probe, kept in
@@ -60,6 +63,7 @@ import { runAsync as runGitAsync } from './git.js';
 import { defaultRepos } from './repos.js';
 import { cliFailing, cliRows as cliCollect, renderCliSections } from './helper-cli-collect.js';
 import { collectImprovementSuggestions, receiptJson } from './helper-suggestions.js';
+import { failureCounts, failureCountState, failureCountSignals, renderFailureCounts } from './helper-failure-counts.js';
 import { collectSignals, digestSignals, writeSignals } from './helper-signals.js';
 import { writeLiveVersion } from './live-version.js';
 import { mcHome, programsHome, workRoot } from './paths.js';
@@ -205,13 +209,17 @@ const STATE_CLOSE = '-->';
 /**
  * What a digest hands the next one: the fingerprints it saw with their
  * counts, and the operational conditions that were failing when it was
- * written. Two lists, one line each, because a delta needs a baseline and
- * nothing in memoro keeps one.
+ * written, and each successfully read daily window count. A delta needs a
+ * baseline; a window-read marker distinguishes a measured zero from no read.
  */
-export function renderState({ fingerprints = [], failing = [] }) {
+export function renderState({ fingerprints = [], failing = [], windowCounts = new Map() }) {
   const lines = [STATE_OPEN];
   for (const f of fingerprints) lines.push(`fingerprint ${f.fingerprint} ${f.count}`);
   for (const name of failing) lines.push(`failing ${name}`);
+  for (const [source, counts] of windowCounts) {
+    lines.push(`window-read ${source}`);
+    for (const [key, count] of counts) lines.push(`window-count ${source} ${key} ${count}`);
+  }
   lines.push(STATE_CLOSE);
   return lines.join('\n');
 }
@@ -219,13 +227,20 @@ export function renderState({ fingerprints = [], failing = [] }) {
 export function parseState(text) {
   const body = String(text || '');
   const from = body.indexOf(STATE_OPEN);
-  const state = { fingerprints: new Map(), failing: new Set() };
+  const state = { fingerprints: new Map(), failing: new Set(), windowCounts: new Map() };
   if (from < 0) return state;
   const to = body.indexOf(STATE_CLOSE, from);
   const block = body.slice(from + STATE_OPEN.length, to < 0 ? body.length : to);
   for (const line of block.split('\n')) {
     const fingerprint = line.match(/^fingerprint\s+(\S+)\s+(\d+)\s*$/u);
     if (fingerprint) { state.fingerprints.set(fingerprint[1], Number(fingerprint[2])); continue; }
+    const read = line.match(/^window-read (\S+)$/u);
+    if (read) { state.windowCounts.set(read[1], new Map()); continue; }
+    const daily = line.match(/^window-count (\S+) (\S+) (\S+)$/u);
+    if (daily && Number.isFinite(Number(daily[3])) && Number(daily[3]) >= 0) {
+      state.windowCounts.get(daily[1])?.set(daily[2], Number(daily[3]));
+      continue;
+    }
     const failing = line.match(/^failing\s+(.+?)\s*$/u);
     if (failing) state.failing.add(failing[1]);
   }
@@ -549,7 +564,7 @@ const sha7 = (sha) => (sha ? String(sha).slice(0, 7) : null);
 export function renderDigest({
   now, since, previous, threshold, delta, errors, analysis, provider, health, deploy, live = null,
   services = { error: 'not read' }, operations = { error: 'not read' },
-  mainCommit, notes = [], offline = false,
+  mainCommit, notes = [], offline = false, failures = failureCounts(),
 }) {
   const out = [];
   out.push(`# Errors and maintenance — ${stamp(now)}`, '');
@@ -601,6 +616,7 @@ export function renderDigest({
   }
   out.push('');
 
+  out.push(...renderFailureCounts(failures));
   out.push('## Health', '');
   if (services.error) out.push(`\`/admin/health\`: _could not read: ${services.error}_`);
   else {
@@ -690,6 +706,7 @@ export function renderDigest({
 
   out.push(renderState({
     fingerprints: errors.rows, failing: failingConditions({ deploy, health, services, operations, offline }),
+    windowCounts: failureCountState(failures),
   }), '');
   return out.join('\n');
 }
@@ -738,11 +755,14 @@ export function describeDigest({ delta, errors }) {
 }
 
 /** Every section that could not be read, so a partial digest still complains. */
-export function unreadableSections({ errors, analysis, provider, health, services, operations }) {
+export function unreadableSections({ errors, analysis, provider, health, services, operations, failures }) {
   return [
     ['error fingerprints', errors],
     ['analysis items', analysis],
     ['AI-provider errors', provider],
+    ['error codes', failures?.codes],
+    ['failure analytics', failures?.analytics],
+    ['sign-in failures', failures?.signin],
     ['service health', services],
     ['D1 health', health],
     ['operations', operations],
@@ -859,7 +879,7 @@ export async function collectHelper({
   if (suggestions.error) notes.push(suggestions.error);
   const missing = { ok: false, error: where };
 
-  const [survey, providerRaw, analysisRaw, servicesRaw, operationsRaw, pingRaw, versionRaw, mainCommit] = await Promise.all([
+  const [survey, providerRaw, analysisRaw, servicesRaw, operationsRaw, pingRaw, versionRaw, mainCommit, codesRaw, analyticsRaw, signinRaw] = await Promise.all([
     haveCheckout
       ? script(memoro, ['scripts/admin/survey-errors.mjs', '--env', 'production',
         '--limit', String(limit), '--since', windowStart.toISOString()], 60_000)
@@ -876,6 +896,9 @@ export async function collectHelper({
     // this is where the answer is fetched and where its age starts counting.
     getJson(`${base}/api/version`, ''),
     haveCheckout ? git(memoro, ['log', '-1', '--format=%h %cI', 'origin/main']) : null,
+    getJson(`${base}/admin/errors/codes?hours=24`, token),
+    getJson(`${base}/admin/analytics/counts?days=1`, token),
+    getJson(`${base}/admin/security/signin-funnel?days=1`, token),
   ]);
 
   const errors = survey.ok
@@ -902,7 +925,8 @@ export async function collectHelper({
   const deploy = deployState(lastDeploy(env), { now, live, checking: attemptInFlight(env) });
   if (versionRaw.ok) writeLiveVersion(versionRaw.json, { env, now });
 
-  const requests = [providerRaw, analysisRaw, servicesRaw, operationsRaw, pingRaw, versionRaw];
+  const failures = failureCounts({ codesRaw, analyticsRaw, signinRaw });
+  const requests = [providerRaw, analysisRaw, servicesRaw, operationsRaw, pingRaw, versionRaw, codesRaw, analyticsRaw, signinRaw];
   const offline = networkDown(requests);
   if (offline) {
     const asked = requests.filter((result) => result.error !== NO_TOKEN);
@@ -916,13 +940,16 @@ export async function collectHelper({
   const previous = history[0] ?? null;
   const failing = failingConditions({ deploy, health, services, operations, offline });
   const signals = await collectSignals({ env, now, repo, root: intakeArchiveRoot(env), deps: signalDeps,
-    signals: digestSignals({ repo, now, fingerprints: errors.rows, failing, history, threshold }),
+    signals: [
+      ...digestSignals({ repo, now, fingerprints: errors.rows, failing, history, threshold }),
+      ...failureCountSignals({ sources: failures, history, now, threshold, repo }),
+    ],
   });
   const delta = computeDelta({ signals: signals.rows, previous, threshold });
 
   const text = renderDigest({
     now, since: windowStart, previous, threshold, delta,
-    errors, analysis, provider, health, services, operations, deploy, live, mainCommit, notes, repo, offline,
+    errors, analysis, provider, health, services, operations, deploy, live, mainCommit, notes, repo, offline, failures,
   });
   mkdirSync(dir, { recursive: true });
   const path = join(dir, name);
@@ -933,7 +960,7 @@ export async function collectHelper({
     text,
     repo,
     data: {
-      since: windowStart, previous, delta, signals, errors, analysis, provider, health, services, operations,
+      since: windowStart, previous, delta, signals, errors, analysis, provider, health, services, operations, failures,
       deploy, live, mainCommit, notes, offline, suggestions,
     },
   };
