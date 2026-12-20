@@ -1,6 +1,7 @@
 import { readSignalsState, signalsLine, signalsStatePath } from '../../src/mc/signals-state.js';
 import { collectSignals, digestSignals, writeSignals } from '../../src/mc/helper-signals.js';
 import { parseState } from '../../src/mc/helper-collect.js';
+import { failureCountSignals } from '../../src/mc/helper-failure-counts.js';
 import { createDiskPressure } from '../../src/mc/disk-pressure.js';
 import * as codexAdapter from '../../src/adapters/codex.js';
 import { effortArgs as codexEffortArgs } from '../../src/adapters/codex.js';
@@ -8750,6 +8751,31 @@ test('signals critical quota leaves the start retryable, but a crash spends it a
   await s.step('2026-12-17');
   assert.equal(calls, 2);
   assert.deepEqual(Object.keys(s.state().critical), ['2026-12-15']);
+});
+
+test('signals a critical analytics row from the failure counts starts the same-day pass', async t => {
+  const s = criticalFixture(t);
+  // Part 4's own rule over its December 19 example: 30 answers against a prior mean of 8.
+  const windowCounts = (day, n) => ({ day, state: { windowCounts: new Map([['analytics', new Map(n ? [['http_5xx:mail.list', n]] : [])]]) } });
+  const history = [windowCounts('2026-12-12', 12), windowCounts('2026-12-13', 0), windowCounts('2026-12-18', 12)];
+  const analytics = count => failureCountSignals({ repo: 'memoro', threshold: 20, now: new Date('2026-12-19T05:00:00Z'), history,
+    sources: { analytics: { counts: [{ key: 'http_5xx:mail.list', count, operational: true, line: 'mail.list 503 UPSTREAM' }] } } });
+  const rows = analytics(30);
+  assert.deepEqual(rows.map(row => [row.kind, row.critical]), [['analytics', true]]);
+  s.writeDay('2026-12-19', rows);
+  await s.step('2026-12-19');
+  const key = 'memoro/analytics/http_5xx:mail.list';
+  const pass = s.state().critical['2026-12-19'];
+  assert.ok(pass, 'a critical pass started on the analytics mark');
+  assert.deepEqual(pass.keys, [key]);
+  assert.equal(pass.ok, true);
+  // Within seven days the same count is quiet; it is a count, so a doubled increase starts again.
+  s.writeDay('2026-12-20', analytics(30));
+  await s.step('2026-12-20');
+  assert.equal(s.state().critical['2026-12-20'], undefined);
+  s.writeDay('2026-12-21', analytics(60));
+  await s.step('2026-12-21');
+  assert.deepEqual(s.state().critical['2026-12-21']?.keys, [key]);
 });
 
 test('signals critical crash after a successful weekly start widens the next weekly reading only', async t => {

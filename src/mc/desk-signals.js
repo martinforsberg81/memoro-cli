@@ -48,10 +48,12 @@ function dueCritical(env, date, state) {
   const recent = Object.values(state.critical).filter(pass => pass.date < date && pass.date > earlierDay(date, 7))
     .sort((a, b) => b.date.localeCompare(a.date));
   return jsonLines(readDeskText(signalsFile(env, date, 'memoro')))
-    .filter(row => row.critical && ['fingerprint', 'condition'].includes(row.kind))
+    // The collect's critical mark is the one rule; every kind that carries it is admitted.
+    .filter(row => row.critical)
     .filter(row => {
       const last = recent.flatMap(pass => pass.critical_signals || []).find(signal => signal.key === signalId(row));
-      return !last || (row.kind === 'fingerprint' && row.increase >= 2 * last.increase);
+      // A condition stays quiet for seven days; a count (fingerprint, analytics) starts again on a doubled increase.
+      return !last || (row.kind !== 'condition' && row.increase >= 2 * last.increase);
     }).map(row => ({ key: signalId(row), increase: row.increase }));
 }
 
