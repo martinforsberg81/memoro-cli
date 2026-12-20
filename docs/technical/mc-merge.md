@@ -1713,6 +1713,12 @@ the one way the runner is: no runner, no full run.
   sessions and full runs of the same repository therefore proceed at once
   (`runGate({ isolated: true })`). A person's `mc test <repo> --full` is
   unchanged: it is a round in the lane, in `candidate`.
+- **The fetch shares refs, not the measurement checkout.** A named full run
+  fetches only its `origin/<branch>` tracking ref, without tag updates or
+  pruning unrelated refs, then checks the exact expected head as before. If
+  Git rejects a round's fetch because another fetch changed the expected old
+  value of an origin tracking ref, the round reports the collision and retries
+  its fetch once. A failed retry or any other fetch failure stops unmeasured.
 - **Two test lanes** (`FULL_RUN_LANES`, `MC_FULL_RUN_LANES` overrides). Fixed
   rather than answered from the load, so a run's length does not depend on when
   it started. Two is the floor `testLanes` keeps for a session's gate at any

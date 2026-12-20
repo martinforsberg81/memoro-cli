@@ -694,7 +694,22 @@ export async function runGate({
     // Fresh, always. What is measured is the tree after the current base has
     // been merged in, and a stale remote-tracking ref is how a round measures
     // a main that moved an hour ago.
-    const fetched = await timed('fetch', async () => askGit(['fetch', 'origin', '--prune'], { cwd: repoPath }));
+    // A named full run needs only its branch. The linked worktrees share
+    // remote-tracking refs: fetching every goal can collide with an unrelated
+    // session fetching the same ref, before the release has measured anything.
+    if (fullRef && !fullRef.startsWith('origin/')) return finish('base', `not an origin remote-tracking ref: ${fullRef}`);
+    const fetchArgs = fullRef
+      ? ['fetch', 'origin', '--no-tags', '--no-prune', `+refs/heads/${fullRef.slice('origin/'.length)}:refs/remotes/${fullRef}`]
+      : ['fetch', 'origin', '--prune'];
+    const fetched = await timed('fetch', async () => {
+      const first = await askGit(fetchArgs, { cwd: repoPath });
+      // Git rejected a ref update because another fetch changed its old value.
+      // Re-read from origin once; never turn a failed fetch into a measurement.
+      const collision = first.status !== 0 && trim(first.stderr).match(/^error: cannot lock ref 'refs\/remotes\/origin\/[^'\r\n]+': is at [0-9a-f]+ but expected [0-9a-f]+$/mu);
+      if (!collision) return first;
+      say(`fetch collided with a concurrent ref update; retrying once — ${collision[0]}`);
+      return askGit(fetchArgs, { cwd: repoPath });
+    });
     if (fetched.status !== 0) return finish('fetch', trim(fetched.stderr) || 'git fetch failed');
 
     // The branch the change is aimed at — or, with no pull request to ask it
