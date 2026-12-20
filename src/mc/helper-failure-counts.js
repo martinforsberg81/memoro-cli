@@ -61,6 +61,22 @@ export function failureCounts({ codesRaw, analyticsRaw, signinRaw } = {}) {
     })));
     return { rows, assistant, counts };
   });
+  // The CLI can land before the Worker deploy. A reply without this series
+  // is unread, not a measured zero (and not a baseline for its later trend).
+  const clientErrors = read(analyticsRaw, (body) => {
+    if (body.days !== 1 || !Array.isArray(body.clientErrors)) throw new Error('invalid client error counts');
+    const slug = (value) => code(value, /^[a-z][a-z-]{0,39}$/u);
+    const rows = body.clientErrors.map((row) => {
+      const platform = row.platform;
+      if (!['ios', 'android', 'web', 'other'].includes(platform)) throw new Error('invalid client platform');
+      return { area: slug(row.area), step: slug(row.step),
+        errorName: code(row.errorName, /^(?:[A-Za-z]{1,30}Error|Error|other)$/u), platform, count: count(row.count) };
+    });
+    return { rows, counts: rows.map(({ area, step, errorName, platform, count }) => ({
+      key: `client_error:${area}:${step}:${errorName}:${platform}`, count,
+      line: `${count}× client errors: ${area}/${step} — ${errorName} (${platform})`,
+    })) };
+  });
   const signin = read(signinRaw, (body) => {
     // The existing funnel also counts starts and successes. Do not retain or
     // use those, nor read the per-day or provider/usage breakdown.
@@ -87,7 +103,7 @@ export function failureCounts({ codesRaw, analyticsRaw, signinRaw } = {}) {
       key: `signin:${row.stage}`, count: row.count, line: `${row.count}× sign-in failures: ${row.stage}`,
     })) };
   });
-  return { codes, analytics, signin };
+  return { codes, analytics, clientErrors, signin };
 }
 
 function codeRelease(value) {
@@ -115,7 +131,7 @@ export function failureCountSignals({ sources, history, now, threshold, repo }) 
       const trend = !past.length ? 'new' : row.count >= threshold && row.count >= 2 * mean ? 'rising' : 'standing';
       const critical = Boolean(row.operational && trend === 'rising' && row.count >= threshold);
       return {
-        repo, kind: source === 'codes' ? 'error-code' : 'analytics', key: row.key,
+        repo, kind: source === 'codes' ? 'error-code' : source === 'clientErrors' ? 'client-error' : 'analytics', key: row.key,
         count: row.count, trend, increase: row.count - mean, line: row.line,
         critical, criticalReason: critical ? `rising, ${row.count} in 24 h (prior mean ${Number(mean.toFixed(2))})` : null,
       };
@@ -123,7 +139,7 @@ export function failureCountSignals({ sources, history, now, threshold, repo }) 
   });
 }
 
-export function renderFailureCounts({ codes, analytics, signin }) {
+export function renderFailureCounts({ codes, analytics, clientErrors, signin }) {
   const out = ['## Error codes', ''];
   if (codes.error) out.push(`_could not read: ${codes.error}_`);
   else {
@@ -140,6 +156,14 @@ export function renderFailureCounts({ codes, analytics, signin }) {
     if (!analytics.rows.length) out.push('', '_no 5xx answers in the window_');
     out.push('', '| assistant not-done outcome | count |', '|---|---|');
     for (const row of analytics.assistant) out.push(`| ${row.outcome} | ${row.count} |`);
+  }
+  out.push('');
+  if (clientErrors.error) {
+    if (clientErrors.error !== analytics.error) out.push(`Client errors: _could not read: ${clientErrors.error}_`);
+  } else {
+    out.push('| client area | step | error name | platform | count |', '|---|---|---|---|---|');
+    for (const row of clientErrors.rows) out.push(`| ${row.area} | ${row.step} | ${row.errorName} | ${row.platform} | ${row.count} |`);
+    if (!clientErrors.rows.length) out.push('', '_no client errors in the window_');
   }
   out.push('');
   if (signin.error) out.push(`\`/admin/security/signin-funnel\`: _could not read: ${signin.error}_`);

@@ -762,6 +762,7 @@ export function unreadableSections({ errors, analysis, provider, health, service
     ['AI-provider errors', provider],
     ['error codes', failures?.codes],
     ['failure analytics', failures?.analytics],
+    ['client errors', failures?.clientErrors?.error === failures?.analytics?.error ? null : failures?.clientErrors],
     ['sign-in failures', failures?.signin],
     ['service health', services],
     ['D1 health', health],
