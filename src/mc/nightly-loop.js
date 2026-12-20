@@ -727,7 +727,7 @@ export async function sweepRound({ repoPath, root = mcHome(), env = process.env,
     ...(ref ? { fullRef: ref } : {}), onSpawn, root, env: { ...env, MC_TEST_LANES: String(lanes) }, onProgress: say });
 }
 
-function sweepResult(report) {
+export function sweepResult(report) {
   const files = [...new Set([...(report.candidate?.red_files || []),
     ...(report.candidate?.red_tests || []).map(test => test.file),
     ...(report.cut_files || []), ...(report.stalled_files || [])].filter(Boolean))];
@@ -818,7 +818,9 @@ export async function sweepRun(repo, {
   const stop = () => signal?.aborted || handover?.aborted;
   let claim;
   while (!stop()) {
-    const result = claimFullRun({ repo: repo.name, sha, kind: 'sweep', verb: 'sweep', root, ...claims });
+    let result;
+    try { result = claimFullRun({ repo: repo.name, sha, kind: 'sweep', verb: 'sweep', root, ...claims }); }
+    catch (error) { tell(`not run  main ${shortSha(sha)} — could not claim the sweep (${error.message}); trying again at the next pass`); return null; }
     if (result.claimed) { claim = result.claim; break; }
     if (!wait) return null;
     const other = result.joined || result.waitFor;
@@ -837,6 +839,8 @@ export async function sweepRun(repo, {
   try {
     onMeasuring?.(claim);
     const history = sweepHistory(repo.name, { root });
+    const latest = history.findLast(row => row.delivered);
+    if (!wait && latest?.commit === sha) return latest;
     const report = await measure(sha);
     if (signal?.aborted) { tell(`not run  main ${shortSha(sha)} — stopped before it finished`); return null; }
     if (report.base?.commit && report.base.commit !== sha) throw new Error('the round measured a different commit');
@@ -846,23 +850,29 @@ export async function sweepRun(repo, {
       members: result.members, red: result.red, outcome: result.red.length ? 'red' : result.complete && report.ok ? 'green' : 'not run', delivered: false };
     const accepted = [];
     const errors = [];
-    for (const member of row.red) {
-      const command = result.commands.find(item => `command:${item.packageScript}` === member);
-      const tests = (report.candidate?.red_tests || []).filter(test => test.file === member).map(shapeMainRedTest);
-      if (!command && !tests.length && [...(report.cut_files || []), ...(report.stalled_files || [])].includes(member)) {
-        tests.push({ file: member, name: null, error: [report.reason || 'did not finish in the sweep'] });
+    if (row.red.length) {
+      // One request preserves the existing mixed main/release-red rule. Its
+      // receipt maps each member to its existing or newly created entry.
+      const tests = (report.candidate?.red_tests || []).filter(test => row.red.includes(test.file)).map(shapeMainRedTest);
+      const files = result.files.filter(file => row.red.includes(file));
+      const commands = result.commands.filter(command => row.red.includes(`command:${command.packageScript}`));
+      for (const file of files) {
+        if (!tests.some(test => test.file === file) && [...(report.cut_files || []), ...(report.stalled_files || [])].includes(file)) {
+          tests.push({ file, name: null, error: [report.reason || 'did not finish in the sweep'] });
+        }
       }
       const asked = repair({ repo: repo.name, root: workRoot(env), base: sha, finder: `the sweep of ${shortSha(sha)}`,
-        files: command ? [] : [member], commands: command ? [command] : [], tests,
+        withMembers: true, files, commands, tests,
         contains: (commit, base) => {
           const result = git(repo.path, ['merge-base', '--is-ancestor', commit, base]);
           return result?.status === 0 ? true : result?.status === 1 ? false : null;
         } });
-      // Stale is the existing main-red rule's finished answer: the repair
-      // already landed after this measured head. No new entry is needed.
-      const id = asked?.created?.[0] || asked?.open?.[0] || asked?.finished?.[0] || asked?.stale?.[0];
-      if (asked?.skipped || !id) errors.push(asked?.skipped || `no delivery answer for ${member}`);
-      else accepted.push({ member, id });
+      if (asked?.skipped) errors.push(asked.skipped);
+      else for (const member of row.red) {
+        const answer = asked?.member_results?.find(one => one.file === member);
+        if (!answer?.id || !['created', 'open', 'finished'].includes(answer.status)) errors.push(`no delivery answer for ${member}`);
+        else accepted.push({ member, id: answer.id });
+      }
     }
     row.delivered = !errors.length && (result.red.length > 0 || (result.complete && report.ok)
       || (report.stopped_at === 'selection' && report.reason === 'no sweep member is in the full plan'));

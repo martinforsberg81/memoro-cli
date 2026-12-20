@@ -199,8 +199,9 @@ describe('main-red repair evidence', () => {
 
 it('enriches only the delivered entry with first_red without opening a new mend', () => {
   const state = stateWith([landed()]);
-  const { created } = requestMainRepair({ ...state, base: 'swept-tip', files: ['tests/red.test.js'], finder: 'the sweep of swept-t' });
+  const { created, member_results } = requestMainRepair({ ...state, base: 'swept-tip', files: ['tests/red.test.js'], finder: 'the sweep of swept-t', withMembers: true });
   assert.equal(created.length, 1);
+  assert.deepEqual(member_results, [{ file: 'tests/red.test.js', id: created[0], status: 'created' }]);
   const firstRed = { kind: 'at', commit: 'first-red', pr: 1234, range: null };
   assert.equal(attributeMainRepair({ ...state, id: created[0], firstRed }), true);
   assert.equal(attributeMainRepair({ ...state, id: 'gone', firstRed }), false);

@@ -73,7 +73,7 @@ export function shapeMainRedTest(test) {
  */
 export const suiteMemberKey = (name) => `suite:${name}`;
 
-export function requestMainRepair({ repo, base, files, tests = [], commands = [], checks = [], suites = [], pr = null, finder = null, contains = null, now = () => new Date(), release = null, root = workRoot(), ...options }) {
+export function requestMainRepair({ repo, base, files, tests = [], commands = [], checks = [], suites = [], pr = null, finder = null, withMembers = false, contains = null, now = () => new Date(), release = null, root = workRoot(), ...options }) {
   const state = { ...options, root };
   try {
     const red = [...new Set(files || [])].filter(Boolean).sort();
@@ -100,6 +100,7 @@ export function requestMainRepair({ repo, base, files, tests = [], commands = []
         }
       }
       const created = []; const open = []; const finished = []; const stale = []; const staleMembers = [];
+      const memberResults = [];
       const sameTarget = (entry) => release
         ? entry.release_branch === release && entry.release_started === active.row.started
         : !entry.release_branch;
@@ -107,12 +108,22 @@ export function requestMainRepair({ repo, base, files, tests = [], commands = []
         // A check member is once-only on its key in any state: a finished one is returned, never made again.
         const pending = entries.find((entry) => sameTarget(entry) && entry.file === file &&
           (check || !FINISHED.includes(entry.state) || (release && entry.base === base)));
-        if (pending) { (FINISHED.includes(pending.state) ? finished : open).push(pending.id); continue; }
+        if (pending) {
+          const done = FINISHED.includes(pending.state);
+          (done ? finished : open).push(pending.id);
+          memberResults.push({ file, id: pending.id, status: done ? 'finished' : 'open' });
+          continue;
+        }
         const latest = entries.findLast((entry) => sameTarget(entry) && entry.file === file);
         if (!check && latest?.state === 'landed' && latest.landed_commit && contains) {
           let includesRepair = null;
           try { includesRepair = contains(latest.landed_commit, base); } catch { /* unknown ancestry opens a fresh entry */ }
-          if (includesRepair === false) { stale.push(latest.id); staleMembers.push({ id: latest.id, file, landed_commit: latest.landed_commit, pr: latest.pr }); continue; }
+          if (includesRepair === false) {
+            stale.push(latest.id);
+            staleMembers.push({ id: latest.id, file, landed_commit: latest.landed_commit, pr: latest.pr });
+            memberResults.push({ file, id: latest.id, status: 'finished' });
+            continue;
+          }
         }
         const id = randomUUID();
         entries.push({ id, file, tests: tests.filter((test) => test.file === file), base,
@@ -124,9 +135,11 @@ export function requestMainRepair({ repo, base, files, tests = [], commands = []
           finder: check?.finder || finder || (pr ? `round of ${repo}#${pr}` : 'the full run'),
           state: 'queued', failures: 0, created: now().toISOString() });
         created.push(id);
+        memberResults.push({ file, id, status: 'created' });
       }
       // `finished`: check members already made and since landed or dropped (a check member is once-only, in any state).
-      return { created, open, ...(checks.length || release ? { finished } : {}), stale, ...(stale.length ? { stale_members: staleMembers } : {}) };
+      return { created, open, ...(checks.length || release ? { finished } : {}), stale, ...(stale.length ? { stale_members: staleMembers } : {}),
+        ...(withMembers ? { member_results: memberResults } : {}) };
     });
   } catch (error) { return { skipped: error?.message || String(error) }; }
 }

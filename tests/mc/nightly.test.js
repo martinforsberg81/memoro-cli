@@ -1291,7 +1291,7 @@ describe('the partial sweep after each landing', () => {
         return { status: 0 };
       },
       round: async ({ sha, members }) => { events.push(['round', sha, members]); return sweepReport(sha, members || MEMBERS, reds(sha)); },
-      repair: request => { events.push(['repair', request.base, request.files[0] || COMMAND, request.finder]); return requestMainRepair(request); },
+      repair: request => { events.push(['repair', request.base, [...request.files, ...request.commands.map(command => `command:${command.packageScript}`)], request.finder]); return requestMainRepair(request); },
       say: line => events.push(['say', line]),
     };
     return { root, events, options, running, setTip: sha => { tip = sha; }, rows: () => sweepHistory(REPO.name, { root }),
@@ -1330,10 +1330,10 @@ describe('the partial sweep after each landing', () => {
     f.events.length = 0;
     await f.run(E);
     const events = f.events.filter(event => event[0] !== 'say');
-    assert.deepEqual(events.slice(0, 3), [
-      ['round', E, null], ['repair', E, FILE, 'the sweep of eeeeeee'], ['repair', E, COMMAND, 'the sweep of eeeeeee'],
+    assert.deepEqual(events.slice(0, 2), [
+      ['round', E, null], ['repair', E, MEMBERS, 'the sweep of eeeeeee'],
     ]);
-    assert.ok(events.slice(3).every(event => event[2].length === 1), 'each attribution measures only its member');
+    assert.ok(events.slice(2).every(event => event[2].length === 1), 'each attribution measures only its member');
     assert.deepEqual(f.entries().map(row => [row.file, row.first_red]), [
       [FILE, { kind: 'at', commit: B, pr: 42, range: null }],
       [COMMAND, { kind: 'at', commit: D, pr: null, range: null }],
@@ -1401,18 +1401,20 @@ describe('the partial sweep after each landing', () => {
     const f = fx(t, () => MEMBERS);
     let skip = true;
     const repair = request => {
-      if (skip && request.commands.length) return { skipped: 'write failed' };
-      return f.options.repair(request);
+      const answer = f.options.repair(request);
+      // The receiver wrote the entries but the caller never got a durable
+      // delivery acknowledgement. The retry must join the very same entries.
+      return skip ? { skipped: 'write failed' } : answer;
     };
     await (await f.tick({ repair })).done;
     assert.equal(f.rows().at(-1).delivered, false);
-    const first = f.entries()[0].id;
-    assert.equal(f.entries().length, 1);
+    const first = f.entries().map(row => row.id);
+    assert.deepEqual(f.entries().map(row => row.file), MEMBERS);
     skip = false;
     await (await f.tick({ repair })).done;
     assert.equal(f.rows().at(-1).delivered, true);
     assert.deepEqual(f.entries().map(row => row.file), MEMBERS);
-    assert.equal(f.entries()[0].id, first);
+    assert.deepEqual(f.entries().map(row => row.id), first);
     assert.deepEqual(f.events.filter(event => event[0] === 'round'), [['round', A, null], ['round', A, null]]);
   });
 
