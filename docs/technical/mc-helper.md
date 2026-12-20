@@ -278,6 +278,10 @@ filename date. A missing key produces no signal.
   seven preceding daily rates for that key (using the same elapsed-day
   rule); `standing` otherwise. Unread sources and gaps without the key do
   not supply zero counts. Rates keep their numeric precision.
+  This is the cumulative-count rule for memoro. The memoro-cli collector
+  counts failure signatures in its requested log window, but uses the same
+  fingerprint comparison (not the daily-window mean below); its signals
+  never become critical.
 - A failing condition has count 1. It is `standing` if the newest earlier
   reading of its source held it, `new` otherwise (increase 0 or 1). A read
   recovery followed by failure is new again; an unread day is not recovery.

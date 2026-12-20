@@ -791,8 +791,8 @@ reason are recorded and included in the next successful weekly account.
 
 **Repair delivery.** The durable repair intent is the proposal's matching
 `Repair:` line and nonempty `Signal keys:` list, even if the session never
-finished its account. The runner records and delivers each mark using the
-existing draft/review/release entrance with `--proposal <path>`, or
+finished its account. The runner records every mark and delivers it after a non-quota ending
+or at a subsequent chore pass, using the existing draft/review/release entrance with `--proposal <path>`, or
 `--resume <programme>` when it has a draft to resume. Each attempt is
 recorded before the call. A mark with no final outcome is retried in later
 chore passes, at most three attempts, then recorded `failed`. Terminal
