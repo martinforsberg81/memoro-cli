@@ -295,11 +295,13 @@ export async function prepare(job, {
           ...r, sweep, previous_reds: [], state: sweep.outcome === 'red' ? 'red' : 'measuring', state_at: now().toISOString(),
           ...(sweep.outcome === 'red' ? { reds: sweep.reds, suite_reds: [], claimed_reds: [...new Set([...r.claimed_reds, ...sweep.reds])] } : {}),
         } : null);
-        if (settled && sweep.outcome === 'red') {
-          repairReleaseRun(repo, settled, { commit: job.sha, red: sweep.reds }, { root: job.root, historyRoot, report: sweep.report,
-            repair: deps.mainRepair, ...deps.mend, say });
+        if (sweep.outcome === 'red') {
+          // A pending mend can also land during a sweep. Its old-head reds
+          // still reach the current release, but its result cannot measure the new head.
+          repairReleaseRun(repo, settled || sweeping, { commit: job.sha, red: sweep.reds }, { root: job.root, historyRoot, report: sweep.report,
+            repair: deps.mainRepair, ...deps.mend, say, followHead: true });
           patch({ stage: 'done', ended: now().toISOString(), result: { sweep } });
-          say(releaseStateLine(settled));
+          if (settled) say(releaseStateLine(settled));
           return 0;
         }
         if (settled && sweep.outcome === 'not-run') say(releaseStateLine(settled));

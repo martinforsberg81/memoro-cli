@@ -7062,6 +7062,7 @@ for (const failure of [null, 'technical', 'suite', 'sweep-red', 'sweep-green', '
       const late = readMainMends(state).find(entry => entry.file === 'tests/late.test.js');
       assert.equal(late?.base, laterHead, 'a later old-head red is queued on the current head');
       assert.equal(late.state, 'queued');
+      assert.deepEqual(readMainMends(state).map(entry => entry.file), [file, 'tests/early.test.js', 'tests/late.test.js']);
       assert.equal(readNightlyHistory(path, { root: fx.mcHome }).runs.at(-1).commit, head);
       assert.equal(spawns, 0);
       // Settle the later repair, then a different full run (not the old green)

@@ -990,7 +990,7 @@ export async function runGate({
     const retry = declared.declaration.retry_once || { files: [], gates: [] };
     const announcedReds = new Set();
     const fileRed = wholeSuite && !sweep && !facts.pr && onRed ? (member) => {
-      if (retry.files.includes(member.file) || announcedReds.has(member.file)) return;
+      if (retry.files.includes(member.file) || announcedReds.has(member.file) || member.tests.some(timeoutCut)) return;
       announcedReds.add(member.file);
       try { onRed({ ...member, commit: report.base.commit }); }
       catch (error) { say(`early handoff of ${member.file} failed: ${error.message}`); }
@@ -1002,10 +1002,7 @@ export async function runGate({
       const cancelled = result.cancelled_files || [];
       if (killed.length) report.killed_files = [...new Map([...(report.killed_files || []), ...killed].map(one => [one.file, one])).values()];
       if (cancelled.length) report.cancelled_files = [...new Set([...(report.cancelled_files || []), ...cancelled])];
-      const cut = (result.red_tests || []).filter(test => {
-        const match = /(?:test )?timed out after\s+(\d+)\s*ms/iu.exec((test.error || []).join(' '));
-        return match && Number(match[1]) !== TEST_TIMEOUT_MS;
-      });
+      const cut = (result.red_tests || []).filter(timeoutCut);
       const files = [...new Set([...killed.map(one => one.file), ...cancelled, ...cut.map(test => test.file).filter(Boolean)])];
       const ignored = new Set([...(result.killed_red || []), ...(result.cancelled_red || []), ...cut.map(test => test.name)]);
       // Drop parent names only when every failing leaf under them was cut.
@@ -2736,6 +2733,12 @@ export function suiteTimeoutMs(env = process.env) {
  * whole run's hour stopping it with no name (memoro #14067, 95 minutes, 2026-10-23).
  */
 export const TEST_TIMEOUT_MS = 10 * 60_000;
+// A shorter execution timeout is a cut, not assertion evidence. The early
+// notification and the final classification must apply the very same rule.
+function timeoutCut(test) {
+  const match = /(?:test )?timed out after\s+(\d+)\s*ms/iu.exec((test.error || []).join(' '));
+  return match && Number(match[1]) !== TEST_TIMEOUT_MS;
+}
 export const ROUND_STALL_MS = 15 * 60_000;
 
 /** The process group of `pid`, or null when it cannot be read (the process is gone). `ps` is asked asynchronously. */

@@ -1042,7 +1042,7 @@ export async function attemptRelease(release, deps) {
     }
     // A cached green preparation must close mend admission too, before the
     // exact-head check and starting the deployer.
-    if (!acceptRed && !changeRelease(release, deps, r => owns(r) ? { ...r, state: 'green', reds: [] } : null)) return { result: 'superseded' };
+    if (!acceptRed && !changeRelease(release, deps, r => owns(r) ? { ...r, state: 'green', state_at: r.state === 'green' ? r.state_at : now(), reds: [] } : null)) return { result: 'superseded' };
     if (git(path, ['fetch', 'origin', release.branch, '--quiet']) === null || !verification()) return stop(`could not confirm ${release.branch} at ${short(release.head)}`, 'prepare');
     let refused;
     let started;

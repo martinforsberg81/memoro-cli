@@ -270,7 +270,7 @@ export function completedAssertionRed(tap, file) {
   const owner = ownerIn([file]);
   const blocks = failingBlocks(tap).filter(block => [...block.locations, block.own].some(owner));
   if (blocks.some(block => block.signal || block.failureType === 'cancelledByParent' || block.failureType === 'testTimeoutFailure' || (block.failureType === 'hookFailed' && block.error.some(line => HOOK_TIMEOUT.test(line))))) return null;
-  if (!blocks.some(block => block.failureType === 'testCodeFailure' && block.type === 'test' && !TEST_FILE.test(block.own))) return null;
+  if (!blocks.some(block => block.failureType === 'testCodeFailure' && block.type === 'test' && !owner(block.own))) return null;
   const tests = redTests(tap, [file]).filter(test => test.file === file);
   return tests.length && redFiles(tap, [file]).length ? { file, tests } : null;
 }
