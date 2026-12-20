@@ -669,7 +669,10 @@ function seconds(ms) {
 
 // The sweep has its own claim, checkout and history. Nothing in fullRunDue,
 // the deploy gate or merge evidence reads this history.
-const sweepPath = (root, repo) => join(root, 'nightly', `${repo}-sweep.json`);
+function sweepPath(root, repo) {
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/u.test(repo)) throw new Error(`invalid sweep repository: ${repo}`);
+  return join(root, 'nightly', `${repo}-sweep.json`);
+}
 const sweepGit = gitRun;
 const shortSha = sha => sha?.slice(0, 7) || 'unknown';
 
@@ -743,28 +746,29 @@ function sweepResult(report) {
  * red, rather than inventing a monotone history from a binary search.
  * Only the one member is ever executed on an attribution step.
  */
-async function firstRedFor(repo, member, green, tip, { git, measureMember, signal }) {
+async function firstRedFor(repo, member, green, tip, { git, measureMember, signal, tipMeasured }) {
   const between = (reason) => ({ kind: 'between', commit: null, pr: null, range: [green, tip], reason });
   if (!green) return { kind: 'seen', commit: tip, pr: null, range: null, reason: 'no green sweep before' };
+  if (!tipMeasured) return between('the tip could not be completely measured');
   if (green === tip) return between('the same commit measured both red and green');
-  const path = git(repo.path, ['rev-list', '--first-parent', '--reverse', `${green}..${tip}`]);
-  const commits = [green, ...String(path?.stdout || '').trim().split(/\s+/u).filter(Boolean)];
-  if (path?.status !== 0 || commits.at(-1) !== tip) return between('first-parent history could not be read');
-  const parent = git(repo.path, ['rev-parse', `${commits[1]}^1`]);
-  if (parent?.status !== 0 || String(parent.stdout).trim() !== green) return between('green is not on the first-parent history');
-  const measured = new Map([[0, false], [commits.length - 1, true]]);
-  async function probe(index) {
-    if (measured.has(index)) return measured.get(index);
-    if (signal?.aborted) throw new Error('sweep stopped');
-    const commit = commits[index];
-    const report = await measureMember(commit, member);
-    const result = sweepResult(report);
-    if (report.base?.commit !== commit || !result.complete || !result.members.includes(member)) throw new Error(`${shortSha(commit)} could not measure ${member}`);
-    const red = result.red.includes(member);
-    measured.set(index, red);
-    return red;
-  }
   try {
+    const path = git(repo.path, ['rev-list', '--first-parent', '--reverse', `${green}..${tip}`]);
+    const commits = [green, ...String(path?.stdout || '').trim().split(/\s+/u).filter(Boolean)];
+    if (path?.status !== 0 || commits.at(-1) !== tip) return between('first-parent history could not be read');
+    const parent = git(repo.path, ['rev-parse', `${commits[1]}^1`]);
+    if (parent?.status !== 0 || String(parent.stdout).trim() !== green) return between('green is not on the first-parent history');
+    const measured = new Map([[0, false], [commits.length - 1, true]]);
+    async function probe(index) {
+      if (measured.has(index)) return measured.get(index);
+      if (signal?.aborted) throw new Error('sweep stopped');
+      const commit = commits[index];
+      const report = await measureMember(commit, member);
+      const result = sweepResult(report);
+      if (report.base?.commit !== commit || !result.complete || !result.members.includes(member)) throw new Error(`${shortSha(commit)} could not measure ${member}`);
+      const red = result.red.includes(member);
+      measured.set(index, red);
+      return red;
+    }
     let a = 0;
     let b = commits.length - 1;
     while (b - a > 1) {
@@ -834,7 +838,7 @@ export async function sweepRun(repo, {
     onMeasuring?.(claim);
     const history = sweepHistory(repo.name, { root });
     const report = await measure(sha);
-    if (signal?.aborted) return null;
+    if (signal?.aborted) { tell(`not run  main ${shortSha(sha)} — stopped before it finished`); return null; }
     if (report.base?.commit && report.base.commit !== sha) throw new Error('the round measured a different commit');
     const result = sweepResult(report);
     for (const omitted of report.sweep?.left_out || []) tell(`left out: ${omitted} (not in the full plan at ${shortSha(sha)})`);
@@ -869,8 +873,9 @@ export async function sweepRun(repo, {
     catch (error) { historyError = error.message; row.delivered = false; }
     const commands = row.members.filter(member => member.startsWith('command:')).length;
     const counts = `${row.members.length - commands} files and ${commands} command gates in ${durationWords(row.seconds)}`;
-    if (historyError || errors.length) tell(`not delivered  main ${shortSha(sha)} — ${historyError ? `sweep history could not be written (${historyError})` : `main-red queue could not be written (${errors.join('; ')})`}; sweeping again at the next pass; ${counts}${row.red.length ? `; red: ${row.red.join(', ')}` : ''}`);
-    else if (row.outcome === 'red') tell(`red  main ${shortSha(sha)} — ${row.red.length} red: ${row.red.join(', ')} — main-red mend queued: ${accepted.map(one => one.id.slice(0, 8)).join(', ') || 'none'}; ${counts}`);
+    const queued = accepted.map(one => one.id.slice(0, 8)).join(', ');
+    if (historyError || errors.length) tell(`not delivered  main ${shortSha(sha)} — ${historyError ? `sweep history could not be written (${historyError})` : `main-red queue could not be written (${errors.join('; ')})`}; sweeping again at the next pass; ${counts}${row.red.length ? `; red: ${row.red.join(', ')}` : ''}${queued ? `; main-red mend queued: ${queued}` : ''}`);
+    else if (row.outcome === 'red') tell(`red  main ${shortSha(sha)} — ${row.red.length} red: ${row.red.join(', ')} — main-red mend queued: ${queued || 'none'}; ${counts}`);
     else if (row.outcome === 'green') tell(`green  main ${shortSha(sha)} — ${counts}`);
     else tell(`not run  main ${shortSha(sha)} — ${report.reason || 'not completely measured'}; ${counts}`);
 
@@ -880,7 +885,7 @@ export async function sweepRun(repo, {
       if (signal?.aborted) break;
       const green = history.findLast(prior => prior.delivered && prior.outcome === 'green' && prior.members.includes(member))?.commit;
       const first = await firstRedFor(repo, member, green, sha, {
-        git, signal, measureMember: (commit, name) => measure(commit, [name]),
+        git, signal, tipMeasured: result.complete, measureMember: (commit, name) => measure(commit, [name]),
       });
       const { reason, ...firstRed } = first;
       const words = first.kind === 'at' ? `first red at ${shortSha(first.commit)}${first.pr ? ` (${repo.name}#${first.pr})` : ''}`

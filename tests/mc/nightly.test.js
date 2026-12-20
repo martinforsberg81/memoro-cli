@@ -30,7 +30,7 @@ import { preloadVerbs, runVerb } from './_helpers/mc-verb.js';
 import { gateLockPath } from '../../src/mc/gate-lock.js';
 import { nightlyLogPath } from '../../src/mc/nightly.js';
 import { nightlyReading, readNightlyHistory, recordNightlyRun } from '../../src/mc/nightly-history.js';
-import { fullRun, fullRunDue, fullRunTick, loggedTick, repairFromRun, scheduledRound, sweepHistory, sweepRun, sweepRound, sweepTick } from '../../src/mc/nightly-loop.js';
+import { fullRun, fullRunDue, fullRunTick, loggedTick, repairFromRun, scheduledRound, sweepHistory, sweepRun, sweepRound, sweepStatus, sweepTick } from '../../src/mc/nightly-loop.js';
 import { readDeployMends, requestDeployRepair } from '../../src/mc/deploy-repair.js';
 import { requestMainRepair, readMainMends } from '../../src/mc/main-repair.js';
 import { addClaimGroup, awaitClaim, claimFullRun, liveClaims, releaseClaim } from '../../src/mc/full-run-claim.js';
@@ -1314,12 +1314,14 @@ describe('the partial sweep after each landing', () => {
     f.setTip(C);
     await (await f.tick({ round })).done;
     assert.deepEqual(measured, [A]);
+    assert.match(sweepStatus(REPO, { root: f.root, git: f.options.git }), /memoro sweep: no green yet; running on aaaaaaa/u);
     resolve();
     await first.done;
     await (await f.tick({ round })).done;
     await (await f.tick({ round })).done;
     assert.deepEqual(measured, [A, C]);
     assert.deepEqual(f.rows().map(row => row.commit), [A, C]);
+    assert.equal(sweepStatus(REPO, { root: f.root, git: f.options.git }), 'memoro sweep: last green ccccccc at 19:12');
   });
 
   it('delivers both reds at the tip before measuring either history, with independent attribution', async t => {
@@ -1348,11 +1350,51 @@ describe('the partial sweep after each landing', () => {
     assert.ok(f.events.some(event => event[0] === 'say' && event[1].includes('history was not monotone')));
   });
 
+  it('attributes between when an intermediate commit cannot measure the member', async t => {
+    const f = fx(t, sha => sha === E ? [FILE] : []);
+    await f.run(A);
+    const round = args => args.sha === C ? { ...sweepReport(C, []), sweep: { members: [], left_out: [FILE], complete: false } }
+      : f.options.round(args);
+    await f.run(E, { round });
+    assert.deepEqual(f.entries()[0].first_red, { kind: 'between', commit: null, pr: null, range: [A, E] });
+  });
+
   it('records first seen without a delivered green covering the member', async t => {
     const f = fx(t, () => [FILE]);
     await f.run(C);
     assert.deepEqual(f.entries()[0].first_red, { kind: 'seen', commit: C, pr: null, range: null });
     assert.deepEqual(f.events.filter(event => event[0] === 'round'), [['round', C, null]]);
+  });
+
+  it('does not use a previous green for a member absent from that sweep', async t => {
+    const f = fx(t, sha => sha === B ? [COMMAND] : []);
+    await f.run(A, { round: () => sweepReport(A, [FILE]) });
+    await f.run(B);
+    assert.deepEqual(f.entries()[0].first_red, { kind: 'seen', commit: B, pr: null, range: null });
+    assert.equal(f.events.filter(event => event[0] === 'round').length, 1);
+  });
+
+  it('UPDATE lets the claimed sweep finish; STOP does not deliver an interrupted one', async t => {
+    const f = fx(t);
+    const handover = new AbortController();
+    const stop = new AbortController();
+    const first = await f.tick({ handover: handover.signal, signal: stop.signal, round: ({ signal }) => {
+      handover.abort();
+      assert.equal(signal.aborted, false);
+      return sweepReport(A);
+    } });
+    await first.done;
+    assert.equal(f.rows().at(-1).delivered, true);
+    f.setTip(B);
+    await (await f.tick({ handover: handover.signal })).done;
+    assert.equal(f.rows().length, 1);
+    const interrupted = await f.tick({ signal: stop.signal, round: () => {
+      stop.abort();
+      return sweepReport(B, MEMBERS, [FILE]);
+    } });
+    await interrupted.done;
+    assert.equal(f.rows().length, 1);
+    assert.deepEqual(f.entries(), []);
   });
 
   it('replays an undelivered sweep without opening a second entry for the already delivered member', async t => {

@@ -3075,7 +3075,7 @@ export const commandShell = runShellAsync;
  * reads a throw as the install failing, with npm's stderr as the reason.
  */
 async function npmCiAsync(cwd, signal = null, onSpawn = undefined) {
-  const ran = await runTool('npm', ['ci', '--no-audit', '--no-fund'], { cwd, timeoutMs: 10 * 60_000, signal, onSpawn });
+  const ran = await runTool('npm', ['ci', '--no-audit', '--no-fund'], { cwd, timeoutMs: 10 * 60_000, signal, onSpawn, group: Boolean(onSpawn) });
   if (ran.status !== 0) {
     throw Object.assign(new Error(ran.error?.message || `npm ci exited ${ran.status}`), { stderr: ran.stderr });
   }

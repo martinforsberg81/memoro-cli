@@ -168,7 +168,7 @@ export function claimFullRun({
 }
 
 function sameClaim(a, b) {
-  return a.repo === b.repo && a.kind === b.kind && a.pid === b.pid && a.sha === b.sha && a.ref === b.ref
+  return a.repo === b.repo && (a.kind || null) === (b.kind || null) && a.pid === b.pid && a.sha === b.sha && a.ref === b.ref
     && a.started === b.started && a.waiting === b.waiting;
 }
 
@@ -199,7 +199,7 @@ export function releaseClaim(claim, { root = mcHome(), lock = realLock, alive = 
   if (!claim) return;
   lock(root, () => {
     const rest = [];
-    for (const other of readAll(root, { kind: claim.kind, strict: true })) {
+    for (const other of readAll(root, { kind: claim.kind, strict: Boolean(claim.kind) })) {
       if (sameClaim(other, claim)) {
         if (livingGroup(other, groupLives) !== null) rest.push({ ...other, released: true });
       } else if (claimLive(other, { alive, groupAlive: groupLives })) {

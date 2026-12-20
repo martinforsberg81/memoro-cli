@@ -91,12 +91,17 @@ export async function run(argv, deps = {}) {
   return gate({ ...opts, check: true, verb: 'test' }, { stdout, stderr });
 }
 
-async function manualSweep(argv, { stdout, stderr, deps }) {
-  const [name, flag, requested] = argv;
-  if (!name || flag !== '--sweep' || argv.length > 3 || (requested && !/^[0-9a-f]{7,40}$/u.test(requested))) {
-    stderr.write('mc: usage: mc test <repo> --sweep [<sha>]\n');
-    return 2;
+export function parseSweepArgs(argv) {
+  const [name, flag, sha] = argv;
+  if (!name || name.startsWith('-') || flag !== '--sweep' || argv.length > 3 || (sha && !/^[0-9a-f]{7,40}$/u.test(sha))) {
+    return { error: 'usage: mc test <repo> --sweep [<sha>]' };
   }
+  return { name, sha: sha || null };
+}
+
+async function manualSweep(argv, { stdout, stderr, deps }) {
+  const { name, sha: requested, error } = parseSweepArgs(argv);
+  if (error) { stderr.write(`mc: ${error}\n`); return 2; }
   const path = await (deps.resolveRepo || resolveRepoPath)(name);
   if (!path) { stderr.write(`mc: unknown repository ${name}\n`); return 1; }
   const repo = { name: repoNameOf(path), path };

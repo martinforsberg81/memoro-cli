@@ -31,7 +31,7 @@ import { parseRunArgs } from '../../src/mc/commands/run.js';
 import { parseArgs as parseDev } from '../../src/mc/commands/dev.js';
 import { parseArgs as parseRepo, parseMergeArgs } from '../../src/mc/commands/repo.js';
 import { parseWatchArgs } from '../../src/mc/commands/merge.js';
-import { parseEnvironmentArgs, parseNightlyArgs, TOKEN_FLAGS } from '../../src/mc/commands/test.js';
+import { parseEnvironmentArgs, parseNightlyArgs, parseSweepArgs, TOKEN_FLAGS } from '../../src/mc/commands/test.js';
 import { parseArgs as parseAsc } from '../../src/mc/commands/asc.js';
 import { parseDeployArgs } from '../../src/mc/commands/deploy.js';
 import { parseArgs as parseTidy } from '../../src/mc/commands/tidy.js';
@@ -89,6 +89,7 @@ const PARSERS = {
     if (argv[0] === 'nightly') return errorOf(parseNightlyArgs(argv.slice(1)));
     if (argv[0] === 'dev' || argv[0] === 'prod') return errorOf(parseEnvironmentArgs(argv[0], argv.slice(1)));
     if (argv[0] === 'token') return errorOf(scanArgs(argv.slice(1), TOKEN_FLAGS));
+    if (argv.includes('--sweep')) return errorOf(parseSweepArgs(argv));
     return errorOf(parseMergeArgs(argv, { full: true }));
   },
   asc: (argv) => errorOf(parseAsc(argv)),
