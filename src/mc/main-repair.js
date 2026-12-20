@@ -149,6 +149,8 @@ export function attributeMainRepair({ repo, id, firstRed, ...state }) {
   return updateMainMends({ repo, ...state }, entries => {
     const entry = entries.find(one => one.id === id);
     if (!entry) return false;
+    // A repeat may have less evidence than the report that opened this entry.
+    // Keep an existing exact attribution; a later exact one can improve a range.
     if (!entry.first_red || (entry.first_red.kind !== 'at' && firstRed.kind === 'at')) entry.first_red = firstRed;
     return true;
   });

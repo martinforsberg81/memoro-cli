@@ -252,10 +252,6 @@ export const SHIPPED = Object.freeze({
     sweep: Object.freeze({
       files: Object.freeze([
         'tests/architecture/**',
-        'tests/scripts/asset-inventory-docs.test.js',
-        'tests/scripts/dev-schema-snapshot.test.js',
-        'tests/scripts/migration-rollout-headers.test.js',
-        'tests/ui/theme-contract.test.js',
       ]),
       gates: Object.freeze([
         'sql-budgets', 'i18n-source', 'i18n-locale', 'i18n-catalogs',
@@ -264,7 +260,7 @@ export const SHIPPED = Object.freeze({
         'legal-gate-full', 'bsqlite-pin', 'repository-audits', 'd1-audits',
       ]),
     }),
-    sweep_why: 'Measured 2026-12-20: architecture files and command gates accounted for 318 of 578 main reds since December 1; exclude browser and PostgreSQL commands for their cost and include the frequent scripts and theme reds.',
+    sweep_why: 'Measured 2026-12-20: architecture files and command gates accounted for 318 of 578 main reds since December 1; exclude browser and PostgreSQL commands for their cost; the initial list measured a median of 375 s at two lanes, exhausting the optional script and UI members under the sizing rule.',
     // The tests and command gates known to flip red-then-green under load
     // with no change (ruling 44 § 5). A red only in these is run once more
     // alone on the candidate before it is red. Not a quarantine: nothing here

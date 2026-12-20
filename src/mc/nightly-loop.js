@@ -715,7 +715,9 @@ export function sweepDeclared(repo, { root = mcHome(), git = sweepGit, sha = 'or
 }
 
 function sweepHead(repo, git) {
-  const result = git(repo.path, ['ls-remote', 'origin', 'refs/heads/main']);
+  let result;
+  try { result = git(repo.path, ['ls-remote', 'origin', 'refs/heads/main']); }
+  catch (error) { return { reason: error.message }; }
   const sha = result?.status === 0 ? String(result.stdout).trim().split(/\s+/u)[0] : null;
   return /^[a-f0-9]{40}$/u.test(sha || '') ? { sha } : { reason: result?.error?.message || `git ls-remote exited ${result?.status ?? 'unknown'}` };
 }
@@ -843,8 +845,10 @@ export async function sweepRun(repo, {
     if (!wait && latest?.commit === sha) return latest;
     const report = await measure(sha);
     if (signal?.aborted) { tell(`not run  main ${shortSha(sha)} — stopped before it finished`); return null; }
-    if (report.base?.commit && report.base.commit !== sha) throw new Error('the round measured a different commit');
     const result = sweepResult(report);
+    if ((report.base?.commit || result.complete || result.red.length) && report.base?.commit !== sha) {
+      throw new Error('the round did not measure the expected commit');
+    }
     for (const omitted of report.sweep?.left_out || []) tell(`left out: ${omitted} (not in the full plan at ${shortSha(sha)})`);
     const row = { commit: sha, at: new Date(clock()).toISOString(), seconds: Math.round((clock() - started) / 1000),
       members: result.members, red: result.red, outcome: result.red.length ? 'red' : result.complete && report.ok ? 'green' : 'not run', delivered: false };
@@ -882,7 +886,7 @@ export async function sweepRun(repo, {
     try { recordSweep(repo.name, row, root); }
     catch (error) { historyError = error.message; row.delivered = false; }
     const commands = row.members.filter(member => member.startsWith('command:')).length;
-    const counts = `${row.members.length - commands} files and ${commands} command gates in ${durationWords(row.seconds)}`;
+    const counts = `${row.members.length - commands} files and ${commands} command gates ${result.complete ? 'in' : 'selected, stopped after'} ${durationWords(row.seconds)}`;
     const queued = accepted.map(one => one.id.slice(0, 8)).join(', ');
     if (historyError || errors.length) tell(`not delivered  main ${shortSha(sha)} — ${historyError ? `sweep history could not be written (${historyError})` : `main-red queue could not be written (${errors.join('; ')})`}; sweeping again at the next pass; ${counts}${row.red.length ? `; red: ${row.red.join(', ')}` : ''}${queued ? `; main-red mend queued: ${queued}` : ''}`);
     else if (row.outcome === 'red') tell(`red  main ${shortSha(sha)} — ${row.red.length} red: ${row.red.join(', ')} — main-red mend queued: ${queued || 'none'}; ${counts}`);
@@ -921,12 +925,13 @@ export async function sweepTick({
   const started = [];
   for (const repo of unique(repos || await knownRepos({ env }))) {
     if (shouldStop() || signal?.aborted || handover?.aborted) break;
-    if (running.has(repo.path) || !declared(repo, { root, git })) continue;
+    if (!declared(repo, { root, git })) continue;
     const head = sweepHead(repo, git);
     if (!head.sha) {
       sweepSpeaker(repo, root, say, clock)(`not run — origin/main could not be read (${head.reason}); trying again at the next pass`);
       continue;
     }
+    if (running.has(repo.path)) continue;
     // Do not wait on someone else's old tip and then measure that obsolete
     // tip: another pass will pick the newest tip when the claim is free.
     if (liveClaims({ root, kind: 'sweep', ...options.claims }).some(claim => claim.repo === repo.name)) continue;
