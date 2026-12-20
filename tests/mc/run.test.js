@@ -8751,3 +8751,53 @@ test('signals critical quota leaves the start retryable, but a crash spends it a
   assert.equal(calls, 2);
   assert.deepEqual(Object.keys(s.state().critical), ['2026-12-15']);
 });
+
+test('signals critical crash after a successful weekly start widens the next weekly reading only', async t => {
+  const s = criticalFixture(t);
+  const initial = s.state();
+  // A manual Monday weekly pass completed before the daily collect.
+  initial.weekly['2026-W51'].started_at = '2026-12-14T04:00:00Z';
+  initial.weekly['2026-W51'].ended_at = '2026-12-14T04:01:00Z';
+  writeFileSync(signalsStatePath(s.env), JSON.stringify(initial));
+  const missed = 'memoro/condition/d1-unreachable';
+  const missedFile = join(s.intake, '2026-12-14', 'signals-memoro-2026-12-14.jsonl');
+  s.writeDay('2026-12-14', [{ repo: 'memoro', kind: 'condition', key: 'd1-unreachable', critical: true }]);
+  const session = s.f.deps.deskSignals.session;
+  s.f.deps.deskSignals.session = async () => ({ status: 1, stderr: 'crash' });
+  await s.step('2026-12-14');
+  const crashed = s.state().critical['2026-12-14'];
+  assert.equal(crashed.ok, false);
+  assert.match(crashed.reason, /without an account/u);
+  assert.deepEqual(crashed.keys, [missed]);
+
+  // A later successful critical pass must not erase the outstanding failure.
+  await decemberConditions(s);
+  s.f.deps.deskSignals.session = session;
+  await s.step('2026-12-15');
+  assert.equal(s.state().critical['2026-12-15'].ok, true);
+  s.at('2026-12-21T06:01:00Z');
+  await s.runner.chores();
+  const weekly = s.state().weekly['2026-W52'];
+  const input = readFileSync(weekly.input, 'utf8');
+  assert.match(input, /Read the material from 2026-12-08 through 2026-12-21 UTC/u);
+  assert.ok(input.includes(missedFile), 'the missed Monday file is offered again');
+  assert.deepEqual(weekly.keys, [missed, ...NIGHTLY_IDS, SIGNAL_KEY].sort());
+  assert.ok(input.includes(`do not plan these keys again: ${JSON.stringify(NIGHTLY_IDS)}`), 'the accounted keys, not the missed key, are excluded');
+  assert.equal(weekly.ok, true);
+
+  // A quota ending does not spend the critical start or widen the reading.
+  const quota = 'memoro/condition/health-worker';
+  s.writeDay('2026-12-22', [{ repo: 'memoro', kind: 'condition', key: 'health-worker', critical: true }]);
+  s.f.deps.deskSignals.session = async () => ({ status: 1, stderr: 'rate limit exceeded' });
+  await s.step('2026-12-22');
+  assert.equal(s.state().critical['2026-12-22'], undefined);
+  assert.deepEqual(s.state().interrupted[0].keys, [quota]);
+  s.f.deps.deskSignals.session = session;
+  s.at('2026-12-28T06:01:00Z');
+  await s.runner.chores();
+  const following = s.state().weekly['2026-W53'];
+  const followingInput = readFileSync(following.input, 'utf8');
+  assert.match(followingInput, /Read the material from 2026-12-22 through 2026-12-28 UTC/u);
+  assert.deepEqual(following.keys, [quota]);
+  assert.equal(following.ok, true);
+});

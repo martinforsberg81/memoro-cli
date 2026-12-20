@@ -62,6 +62,15 @@ function pendingCriticalHolds(state, date) {
     .sort((a, b) => a.date.localeCompare(b.date));
 }
 
+/** Only a completed weekly account consumes a spent critical failure's catch-up. */
+function pendingCriticalFailures(state) {
+  const recovered = new Set(Object.values(state.weekly).filter(pass => pass.ok)
+    .flatMap(pass => pass.critical_failures || []));
+  // Quota endings live in interrupted, not critical: they have not spent a start.
+  return Object.values(state.critical).filter(pass => !pass.ok && !recovered.has(pass.date))
+    .map(pass => pass.date).sort();
+}
+
 function collectMaterial({ env, date, days, dir }) {
   const from = earlierDay(date, days - 1);
   const files = [];
@@ -229,7 +238,9 @@ export async function runSignalsPass({ env = process.env, now = () => new Date()
     const dir = signalsDir(env);
     mkdirSync(dir, { recursive: true });
     const last = Object.values(state.weekly).sort((a, b) => b.started_at.localeCompare(a.started_at))[0];
-    const material = collectMaterial({ env, date, days: kind === 'weekly' && last && !last.ok ? 14 : 7, dir });
+    const criticalFailures = kind === 'weekly' ? pendingCriticalFailures(state) : [];
+    const catchUp = kind === 'weekly' && ((last && !last.ok) || criticalFailures.length > 0);
+    const material = collectMaterial({ env, date, days: catchUp ? 14 : 7, dir });
     const proposals = listAllProposals(env);
     const previous = [...new Set(signalsPasses(state).filter(x => x.week === week).flatMap(x => (x.proposals || []).flatMap(p => p.keys)))];
     const account = join(dir, `${date}-${kind}.md`);
@@ -239,7 +250,7 @@ export async function runSignalsPass({ env = process.env, now = () => new Date()
       .filter(pass => pass.date >= material.from && pass.date <= date)
       .flatMap(pass => pass.accounted_keys || []))].filter(key => keys.includes(key)) : [];
     const pass = { kind, date, week, account, input, started_at: time.toISOString(), keys, before: proposals.map(x => x.path), before_account: readDeskText(account), proposals: [], signals_read: 0,
-      ...(kind === 'critical' ? { critical_signals: critical } : { critical_holds: pendingCriticalHolds(state, date) }) };
+      ...(kind === 'critical' ? { critical_signals: critical } : { critical_holds: pendingCriticalHolds(state, date), critical_failures: criticalFailures }) };
     // A real desk may have thousands of waiting proposals. Keep the whole offered ground
     // in a file, not a single argv string (Linux limits one argument to 128 KiB).
     writeFileAtomic(input, promptFor({ env, pass, material, previous, proposals, coveredCritical }) + '\n');
