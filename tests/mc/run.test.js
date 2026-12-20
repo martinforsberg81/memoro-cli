@@ -1,4 +1,7 @@
-import { readSignalsState, signalsStatePath } from '../../src/mc/signals-state.js';
+import { readSignalsState, signalsLine, signalsStatePath } from '../../src/mc/signals-state.js';
+import { collectSignals, digestSignals, writeSignals } from '../../src/mc/helper-signals.js';
+import { parseState } from '../../src/mc/helper-collect.js';
+import { failureCountSignals } from '../../src/mc/helper-failure-counts.js';
 import { createDiskPressure } from '../../src/mc/disk-pressure.js';
 import * as codexAdapter from '../../src/adapters/codex.js';
 import { effortArgs as codexEffortArgs } from '../../src/adapters/codex.js';
@@ -8448,7 +8451,7 @@ function signalsFixture(t, { crash = false, repair = false } = {}) {
   const at = text => { clock = new Date(text); };
   const path = join(root, 'runner', 'log', 'intake', SIGNAL_DATE, `signals-memoro-${SIGNAL_DATE}.jsonl`);
   mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, JSON.stringify({ repo: 'memoro', kind: 'fingerprint', key: 'example', area: 'memoro/delivery', count: 25, critical: true }) + '\n');
+  writeFileSync(path, JSON.stringify({ repo: 'memoro', kind: 'fingerprint', key: 'example', area: 'memoro/delivery', count: 25, critical: false }) + '\n');
   const proposal = join(root, 'areas', 'memoro', 'delivery', 'proposals', `${SIGNAL_DATE}-memoro-fault.md`);
   const calls = [], repairs = [];
   const state = () => readSignalsState(env);
@@ -8591,4 +8594,236 @@ test('a signals repair mark stays pending when the completed pass spent the ceil
   await s.runner.chores();
   assert.deepEqual(s.repairs, [['--proposal', s.proposal]]);
   assert.equal(mark().outcome, 'released');
+});
+
+const NIGHTLY_KEYS = ['nightly-tasks-failed', 'operations-action-scheduler.nightly'];
+const NIGHTLY_IDS = NIGHTLY_KEYS.map(key => `memoro/condition/${key}`);
+
+function criticalFixture(t) {
+  const s = signalsFixture(t);
+  // The earlier Monday weekly starts have already been spent. A later Monday
+  // is exercised separately, without mistaking a weekly catch-up for a critical run.
+  const state = s.state();
+  for (const [week, date] of [['2026-W50', '2026-12-07'], ['2026-W51', '2026-12-14']]) {
+    state.weekly[week] = { kind: 'weekly', date, week, started_at: `${date}T06:00:00Z`,
+      ended_at: `${date}T06:01:00Z`, ok: true, proposals: [] };
+  }
+  writeFileSync(signalsStatePath(s.env), JSON.stringify(state));
+  const intake = join(s.root, 'runner', 'log', 'intake');
+  const writeDay = (date, rows) => writeSignals({
+    path: join(intake, date, `signals-memoro-${date}.jsonl`), rows,
+  }, new Date(`${date}T05:00:00Z`));
+  const step = async date => {
+    s.at(`${date}T05:01:00Z`);
+    await s.runner.chores();
+  };
+  const passes = [];
+  s.f.deps.deskSignals.session = async call => {
+    const state = s.state();
+    const pass = [...Object.values(state.critical), ...Object.values(state.weekly)].find(x => !x.ended_at);
+    assert.ok(pass, 'start recorded before the session');
+    s.signalCalls.push(call);
+    passes.push(pass);
+    writeFileSync(pass.account, pass.keys.map(key => `- ${key} — considered against current work\n`).join(''));
+    return { status: 0 };
+  };
+  return { ...s, intake, writeDay, step, passes };
+}
+
+// State blocks from the eye's December 14–17 digest archive. Use the actual Part 1
+// signal reader/writer, not a fixture with critical=true supplied by the test.
+async function decemberConditions(s) {
+  let history = [];
+  for (const [date, block] of [
+    ['2026-12-14', 'fingerprint 10e3f94c 147\nfingerprint 564e2d33 684'],
+    ['2026-12-15', 'failing nightly-tasks-failed\nfailing operations-action-scheduler.nightly'],
+    ['2026-12-16', ''],
+    ['2026-12-17', 'failing nightly-tasks-failed\nfailing operations-action-scheduler.nightly'],
+  ]) {
+    const text = `<!-- mc-helper:state v1\n${block}\n-->\n`;
+    const state = parseState(text);
+    const now = new Date(`${date}T05:00:00Z`);
+    if (date !== '2026-12-14') {
+      const signals = digestSignals({ repo: 'memoro', now, fingerprints: [], failing: state.failing, history, threshold: 20 });
+      writeSignals(await collectSignals({ env: s.env, now, repo: 'memoro', root: s.intake, signals,
+        deps: { areas: async () => ({ problem: 'stubbed area reading' }) } }), now);
+    }
+    history.unshift({ day: date, text, state });
+  }
+}
+
+test('signals critical chore spends December 15 once, not the recovered conditions on December 17 or a quiet day', async t => {
+  const s = criticalFixture(t);
+  await decemberConditions(s);
+  const background = 'memoro/fingerprint/background';
+  s.writeDay('2026-12-14', [{ repo: 'memoro', kind: 'fingerprint', key: 'background', critical: false }]);
+  const session = s.f.deps.deskSignals.session;
+  const proposal = join(dirname(s.proposal), '2026-12-15-nightly.md');
+  s.f.deps.deskSignals.session = async call => {
+    const result = await session(call);
+    if (s.passes.at(-1).kind === 'critical') {
+      mkdirSync(dirname(proposal), { recursive: true });
+      writeFileSync(proposal, `# Nightly failure\nSignal keys: ${JSON.stringify(NIGHTLY_IDS)}\nRepair: taken by the signals pass of 2026-12-15\n`);
+    }
+    return result;
+  };
+  await s.step('2026-12-15');
+  await s.step('2026-12-15');
+  await s.step('2026-12-16');
+  await s.step('2026-12-17');
+  assert.deepEqual(s.passes.map(pass => [pass.kind, pass.date, pass.keys]), [['critical', '2026-12-15', NIGHTLY_IDS]]);
+  const pass = s.state().critical['2026-12-15'];
+  assert.equal(pass.ok, true);
+  assert.deepEqual(pass.accounted_keys, NIGHTLY_IDS);
+  assert.equal(pass.account, join(s.root, 'martin', 'signals', '2026-12-15-critical.md'));
+  const input = readFileSync(pass.input, 'utf8');
+  assert.ok(input.indexOf('Read today\'s admitted critical signals FIRST') < input.indexOf('Signals files (read each in full'));
+  assert.match(input, /All other signals.*ground only/u);
+  assert.ok(input.includes(join(s.intake, '2026-12-14', 'signals-memoro-2026-12-14.jsonl')));
+  assert.ok(!pass.keys.includes(background));
+  assert.deepEqual(s.repairs, [['--proposal', proposal]]);
+  assert.equal(pass.proposals[0].repair.outcome, 'released');
+  assert.equal(signalsLine(pass),
+    `Signals: critical pass 2026-12-15 — 2 critical signals, 1 repair released (${pass.account})`);
+  s.at('2026-12-21T06:01:00Z');
+  await s.runner.chores();
+  const weekly = s.state().weekly['2026-W52'];
+  assert.ok(weekly.ok);
+  assert.ok(weekly.keys.includes(SIGNAL_KEY));
+  assert.ok(weekly.keys.includes(NIGHTLY_IDS[0]));
+  const weeklyInput = readFileSync(weekly.input, 'utf8');
+  assert.ok(weeklyInput.includes(pass.account));
+  assert.ok(weeklyInput.includes(`do not plan these keys again: ${JSON.stringify(NIGHTLY_IDS)}`));
+});
+
+test('signals critical quiet period uses the last admitted daily increase, and expires after seven days', async t => {
+  const s = criticalFixture(t);
+  const row = (key, increase, kind = 'fingerprint') => ({ repo: 'memoro', kind, key, increase, critical: true });
+  const condition = row('d1-unreachable', 1, 'condition');
+  for (const [date, rows] of [
+    ['2026-12-08', [row('a', 20), condition]],
+    ['2026-12-09', [row('a', 39), condition]],
+    ['2026-12-10', [row('a', 40), condition]],
+    ['2026-12-11', [row('a', 79), condition]],
+    ['2026-12-12', [row('a', 80), condition]],
+    ['2026-12-15', [row('a', 20), condition]],
+    ['2026-12-19', [row('a', 20), condition]],
+  ]) {
+    s.writeDay(date, rows);
+    await s.step(date);
+  }
+  const a = 'memoro/fingerprint/a', d1 = 'memoro/condition/d1-unreachable';
+  assert.deepEqual(s.passes.map(pass => [pass.date, pass.keys]), [
+    ['2026-12-08', [a, d1]], ['2026-12-10', [a]], ['2026-12-12', [a]], ['2026-12-15', [d1]], ['2026-12-19', [a]],
+  ]);
+});
+
+test('signals critical ceiling refusal leaves the day unspent and the next weekly account records it', async t => {
+  const s = criticalFixture(t);
+  await decemberConditions(s);
+  s.f.files[deskSettingsPath(s.env)] = JSON.stringify({ ceiling_usd_per_day: 0 });
+  await s.step('2026-12-15');
+  assert.deepEqual(s.passes, []);
+  assert.deepEqual(s.state().critical, {});
+  s.f.files[deskSettingsPath(s.env)] = JSON.stringify({ ceiling_usd_per_day: null });
+  s.at('2026-12-21T06:01:00Z');
+  await s.runner.chores();
+  const pass = s.state().weekly['2026-W52'];
+  assert.deepEqual(s.passes.map(x => [x.kind, x.date]), [['weekly', '2026-12-21']]);
+  assert.ok(pass.ok);
+  assert.ok(readFileSync(pass.account, 'utf8').includes(`- 2026-12-15: ${NIGHTLY_IDS.join(', ')} — desk ceiling holds turns`));
+});
+
+test('signals critical quota leaves the start retryable, but a crash spends it and the quiet period', async t => {
+  const s = criticalFixture(t);
+  await decemberConditions(s);
+  let calls = 0;
+  s.f.deps.deskSignals.session = async () => ++calls === 1
+    ? { status: 1, stderr: 'rate limit exceeded' }
+    : { status: 1, stderr: 'crash' };
+  await s.step('2026-12-15');
+  assert.deepEqual(s.state().critical, {});
+  assert.deepEqual(s.state().interrupted[0].keys, NIGHTLY_IDS);
+  s.at('2026-12-15T15:00:00Z');
+  await s.runner.chores();
+  assert.equal(s.state().critical['2026-12-15'].ok, false);
+  await s.runner.chores();
+  await s.step('2026-12-17');
+  assert.equal(calls, 2);
+  assert.deepEqual(Object.keys(s.state().critical), ['2026-12-15']);
+});
+
+test('signals a critical analytics row from the failure counts starts the same-day pass', async t => {
+  const s = criticalFixture(t);
+  // Part 4's own rule over its December 19 example: 30 answers against a prior mean of 8.
+  const windowCounts = (day, n) => ({ day, state: { windowCounts: new Map([['analytics', new Map(n ? [['http_5xx:mail.list', n]] : [])]]) } });
+  const history = [windowCounts('2026-12-12', 12), windowCounts('2026-12-13', 0), windowCounts('2026-12-18', 12)];
+  const analytics = count => failureCountSignals({ repo: 'memoro', threshold: 20, now: new Date('2026-12-19T05:00:00Z'), history,
+    sources: { analytics: { counts: [{ key: 'http_5xx:mail.list', count, operational: true, line: 'mail.list 503 UPSTREAM' }] } } });
+  const rows = analytics(30);
+  assert.deepEqual(rows.map(row => [row.kind, row.critical]), [['analytics', true]]);
+  s.writeDay('2026-12-19', rows);
+  await s.step('2026-12-19');
+  const key = 'memoro/analytics/http_5xx:mail.list';
+  const pass = s.state().critical['2026-12-19'];
+  assert.ok(pass, 'a critical pass started on the analytics mark');
+  assert.deepEqual(pass.keys, [key]);
+  assert.equal(pass.ok, true);
+  // Within seven days the same count is quiet; it is a count, so a doubled increase starts again.
+  s.writeDay('2026-12-20', analytics(30));
+  await s.step('2026-12-20');
+  assert.equal(s.state().critical['2026-12-20'], undefined);
+  s.writeDay('2026-12-21', analytics(60));
+  await s.step('2026-12-21');
+  assert.deepEqual(s.state().critical['2026-12-21']?.keys, [key]);
+});
+
+test('signals critical crash after a successful weekly start widens the next weekly reading only', async t => {
+  const s = criticalFixture(t);
+  const initial = s.state();
+  // A manual Monday weekly pass completed before the daily collect.
+  initial.weekly['2026-W51'].started_at = '2026-12-14T04:00:00Z';
+  initial.weekly['2026-W51'].ended_at = '2026-12-14T04:01:00Z';
+  writeFileSync(signalsStatePath(s.env), JSON.stringify(initial));
+  const missed = 'memoro/condition/d1-unreachable';
+  const missedFile = join(s.intake, '2026-12-14', 'signals-memoro-2026-12-14.jsonl');
+  s.writeDay('2026-12-14', [{ repo: 'memoro', kind: 'condition', key: 'd1-unreachable', critical: true }]);
+  const session = s.f.deps.deskSignals.session;
+  s.f.deps.deskSignals.session = async () => ({ status: 1, stderr: 'crash' });
+  await s.step('2026-12-14');
+  const crashed = s.state().critical['2026-12-14'];
+  assert.equal(crashed.ok, false);
+  assert.match(crashed.reason, /without an account/u);
+  assert.deepEqual(crashed.keys, [missed]);
+
+  // A later successful critical pass must not erase the outstanding failure.
+  await decemberConditions(s);
+  s.f.deps.deskSignals.session = session;
+  await s.step('2026-12-15');
+  assert.equal(s.state().critical['2026-12-15'].ok, true);
+  s.at('2026-12-21T06:01:00Z');
+  await s.runner.chores();
+  const weekly = s.state().weekly['2026-W52'];
+  const input = readFileSync(weekly.input, 'utf8');
+  assert.match(input, /Read the material from 2026-12-08 through 2026-12-21 UTC/u);
+  assert.ok(input.includes(missedFile), 'the missed Monday file is offered again');
+  assert.deepEqual(weekly.keys, [missed, ...NIGHTLY_IDS, SIGNAL_KEY].sort());
+  assert.ok(input.includes(`do not plan these keys again: ${JSON.stringify(NIGHTLY_IDS)}`), 'the accounted keys, not the missed key, are excluded');
+  assert.equal(weekly.ok, true);
+
+  // A quota ending does not spend the critical start or widen the reading.
+  const quota = 'memoro/condition/health-worker';
+  s.writeDay('2026-12-22', [{ repo: 'memoro', kind: 'condition', key: 'health-worker', critical: true }]);
+  s.f.deps.deskSignals.session = async () => ({ status: 1, stderr: 'rate limit exceeded' });
+  await s.step('2026-12-22');
+  assert.equal(s.state().critical['2026-12-22'], undefined);
+  assert.deepEqual(s.state().interrupted[0].keys, [quota]);
+  s.f.deps.deskSignals.session = session;
+  s.at('2026-12-28T06:01:00Z');
+  await s.runner.chores();
+  const following = s.state().weekly['2026-W53'];
+  const followingInput = readFileSync(following.input, 'utf8');
+  assert.match(followingInput, /Read the material from 2026-12-22 through 2026-12-28 UTC/u);
+  assert.deepEqual(following.keys, [quota]);
+  assert.equal(following.ok, true);
 });

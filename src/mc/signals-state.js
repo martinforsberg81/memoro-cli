@@ -38,5 +38,9 @@ export function signalsLine(pass) {
   if (!pass.ok) return `${label} failed — ${pass.reason || 'ended without an account'}${failed ? `, ${failed} repair failed` : ''}`;
   const count = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
   const account = pass.account.startsWith(`${homedir()}/`) ? `~${pass.account.slice(homedir().length)}` : pass.account;
+  if (pass.kind === 'critical') {
+    const ordinary = pass.proposals.filter(x => !x.repair).length;
+    return `${label} — ${count(pass.signals_read, 'critical signal')}, ${count(repairs, 'repair')} released${ordinary ? `, ${count(ordinary, 'proposal')} filed` : ''}${failed ? `, ${failed} repair failed` : ''} (${account})`;
+  }
   return `${label} — ${count(pass.signals_read, 'signal')} read, ${count(repairs, 'repair')} released, ${count(pass.proposals.length, 'proposal')} filed${failed ? `, ${failed} repair failed` : ''} (${account})`;
 }
