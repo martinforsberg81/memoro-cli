@@ -1848,8 +1848,8 @@ export async function collectPage({
           steps: runner.sessions.filter((session) => session.pid === runnerFile.predecessor.pid).map((session) => session.name).filter(Boolean),
           // The full runs it measures, from the claim file it wrote: a
           // predecessor that holds only a run has no lane file.
-          runs: liveClaims({ root: home, alive }).filter((claim) => claim.pid === runnerFile.predecessor.pid)
-            .map((claim) => ({ repo: claim.repo, sha: claim.sha || null, since: claim.started || null })),
+          runs: liveClaims({ root: home, alive, kind: 'all' }).filter((claim) => claim.pid === runnerFile.predecessor.pid)
+            .map((claim) => ({ repo: claim.repo, sha: claim.sha || null, since: claim.started || null, ...(claim.kind ? { kind: claim.kind } : {}) })),
         }
         : null,
       ...mcReading(checkout, runnerFile?.commit ?? null, git),

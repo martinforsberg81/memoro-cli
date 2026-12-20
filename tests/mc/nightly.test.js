@@ -30,9 +30,9 @@ import { preloadVerbs, runVerb } from './_helpers/mc-verb.js';
 import { gateLockPath } from '../../src/mc/gate-lock.js';
 import { nightlyLogPath } from '../../src/mc/nightly.js';
 import { nightlyReading, readNightlyHistory, recordNightlyRun } from '../../src/mc/nightly-history.js';
-import { fullRun, fullRunDue, fullRunTick, loggedTick, repairFromRun, scheduledRound } from '../../src/mc/nightly-loop.js';
+import { fullRun, fullRunDue, fullRunTick, loggedTick, repairFromRun, scheduledRound, sweepHistory, sweepRun, sweepRound, sweepStatus, sweepTick } from '../../src/mc/nightly-loop.js';
 import { readDeployMends, requestDeployRepair } from '../../src/mc/deploy-repair.js';
-import { requestMainRepair } from '../../src/mc/main-repair.js';
+import { requestMainRepair, readMainMends } from '../../src/mc/main-repair.js';
 import { addClaimGroup, awaitClaim, claimFullRun, liveClaims, releaseClaim } from '../../src/mc/full-run-claim.js';
 import { processAlive } from '../../src/mc/lease-owner.js';
 import { realLock } from '../../src/mc/runner-lock.js';
@@ -1250,5 +1250,281 @@ describe('a full run, and a runner handover', () => {
       assert.equal(more, 2);
       assert.deepEqual(liveClaims({ root, alive: () => true }).map((one) => one.pid), [PREDECESSOR], 'the claim it waited on is still held');
     } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+});
+
+describe('the partial sweep after each landing', () => {
+  const REPO = REPOS[0];
+  const COMMITS = ['a', 'b', 'c', 'd', 'e'].map(c => c.repeat(40));
+  const [A, B, C, D, E] = COMMITS;
+  const FILE = 'tests/architecture/one.test.js';
+  const COMMAND = 'command:test:audit';
+  const MEMBERS = [FILE, COMMAND];
+  function sweepReport(sha, members = MEMBERS, reds = []) {
+    const red = members.filter(member => reds.includes(member));
+    const files = red.filter(member => !member.startsWith('command:'));
+    return {
+      ok: !red.length, base: { commit: sha }, verdict: red.length ? 'red' : 'green',
+      sweep: { members, left_out: [], complete: true },
+      candidate: { red: files, red_files: files, red_tests: files.map(file => ({ file, name: 'bad', error: ['bad'] })) },
+      extra_gates: members.includes(COMMAND) ? [{ name: 'test:audit', id: 'audit', ok: !red.includes(COMMAND), exit_code: red.includes(COMMAND) ? 1 : 0 }] : [],
+    };
+  }
+  function fx(t, reds = () => []) {
+    const root = home();
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const events = [];
+    let tip = A;
+    const running = new Map();
+    const env = { MC_WORK_ROOT: root, MC_HOME: root };
+    const options = {
+      root, env, repos: [REPO], running, declared: () => true,
+      clock: () => Date.parse('2026-12-20T19:12:40Z'),
+      git: (_path, args) => {
+        if (args[0] === 'ls-remote') return { status: 0, stdout: `${tip} refs/heads/main` };
+        if (args[0] === 'rev-list') {
+          const [from, to] = args.at(-1).split('..');
+          return { status: 0, stdout: COMMITS.slice(COMMITS.indexOf(from) + 1, COMMITS.indexOf(to) + 1).join('\n') };
+        }
+        if (args[0] === 'rev-parse') return { status: 0, stdout: COMMITS[COMMITS.indexOf(args[1].slice(0, -2)) - 1] };
+        if (args[0] === 'show') return { status: 0, stdout: args.at(-1) === B ? 'Fix one (#42)' : 'Commit without a PR' };
+        return { status: 0 };
+      },
+      round: async ({ sha, members }) => { events.push(['round', sha, members]); return sweepReport(sha, members || MEMBERS, reds(sha)); },
+      repair: request => { events.push(['repair', request.base, [...request.files, ...request.commands.map(command => `command:${command.packageScript}`)], request.finder]); return requestMainRepair(request); },
+      say: line => events.push(['say', line]),
+    };
+    return { root, events, options, running, setTip: sha => { tip = sha; }, rows: () => sweepHistory(REPO.name, { root }),
+      entries: () => readMainMends({ root, repo: REPO.name }),
+      run: (sha, extra = {}) => sweepRun(REPO, { ...options, sha, ...extra }),
+      tick: async extra => sweepTick({ ...options, ...extra }) };
+  }
+
+  it('coalesces two moves during a sweep into one next sweep of the newest tip', async t => {
+    const f = fx(t);
+    let resolve;
+    const measured = [];
+    const round = ({ sha }) => {
+      measured.push(sha);
+      return sha === A ? new Promise(done => { resolve = () => done(sweepReport(A)); }) : sweepReport(sha);
+    };
+    const first = await f.tick({ round });
+    f.setTip(B);
+    await (await f.tick({ round })).done;
+    f.setTip(C);
+    await (await f.tick({ round })).done;
+    assert.deepEqual(measured, [A]);
+    assert.match(sweepStatus(REPO, { root: f.root, git: f.options.git }), /memoro sweep: no green yet; running on aaaaaaa/u);
+    resolve();
+    await first.done;
+    await (await f.tick({ round })).done;
+    await (await f.tick({ round })).done;
+    assert.deepEqual(measured, [A, C]);
+    assert.deepEqual(f.rows().map(row => row.commit), [A, C]);
+    assert.equal(sweepStatus(REPO, { root: f.root, git: f.options.git }), 'memoro sweep: last green ccccccc at 19:12');
+  });
+
+  it('delivers both reds at the tip before measuring either history, with independent attribution', async t => {
+    const f = fx(t, sha => [ ...(sha !== A ? [FILE] : []), ...([D, E].includes(sha) ? [COMMAND] : []) ]);
+    await f.run(A);
+    f.events.length = 0;
+    await f.run(E);
+    const events = f.events.filter(event => event[0] !== 'say');
+    assert.deepEqual(events.slice(0, 2), [
+      ['round', E, null], ['repair', E, MEMBERS, 'the sweep of eeeeeee'],
+    ]);
+    assert.ok(events.slice(2).every(event => event[2].length === 1), 'each attribution measures only its member');
+    assert.deepEqual(f.entries().map(row => [row.file, row.first_red]), [
+      [FILE, { kind: 'at', commit: B, pr: 42, range: null }],
+      [COMMAND, { kind: 'at', commit: D, pr: null, range: null }],
+    ]);
+    assert.ok(f.events.some(event => event[0] === 'say' && event[1].endsWith('command:test:audit first red at ddddddd')));
+    assert.deepEqual(f.rows().at(-1).red, MEMBERS);
+  });
+
+  it('does not claim the first red across a non-monotone history', async t => {
+    const f = fx(t, sha => [B, D, E].includes(sha) ? [FILE] : []);
+    await f.run(A);
+    await f.run(E);
+    assert.deepEqual(f.entries()[0].first_red, { kind: 'between', commit: null, pr: null, range: [A, E] });
+    assert.ok(f.events.some(event => event[0] === 'say' && event[1].includes('history was not monotone')));
+  });
+
+  it('attributes between when an intermediate commit cannot measure the member', async t => {
+    const f = fx(t, sha => sha === E ? [FILE] : []);
+    await f.run(A);
+    const round = args => args.sha === C ? { ...sweepReport(C, []), sweep: { members: [], left_out: [FILE], complete: false } }
+      : f.options.round(args);
+    await f.run(E, { round });
+    assert.deepEqual(f.entries()[0].first_red, { kind: 'between', commit: null, pr: null, range: [A, E] });
+  });
+
+  it('records first seen without a delivered green covering the member', async t => {
+    const f = fx(t, () => [FILE]);
+    await f.run(C);
+    assert.deepEqual(f.entries()[0].first_red, { kind: 'seen', commit: C, pr: null, range: null });
+    assert.deepEqual(f.events.filter(event => event[0] === 'round'), [['round', C, null]]);
+  });
+
+  it('does not use a previous green for a member absent from that sweep', async t => {
+    const f = fx(t, sha => sha === B ? [COMMAND] : []);
+    await f.run(A, { round: () => sweepReport(A, [FILE]) });
+    await f.run(B);
+    assert.deepEqual(f.entries()[0].first_red, { kind: 'seen', commit: B, pr: null, range: null });
+    assert.equal(f.events.filter(event => event[0] === 'round').length, 1);
+  });
+
+  it('UPDATE lets the claimed sweep finish; STOP does not deliver an interrupted one', async t => {
+    const f = fx(t);
+    const handover = new AbortController();
+    const stop = new AbortController();
+    const first = await f.tick({ handover: handover.signal, signal: stop.signal, round: ({ signal }) => {
+      handover.abort();
+      assert.equal(signal.aborted, false);
+      return sweepReport(A);
+    } });
+    await first.done;
+    assert.equal(f.rows().at(-1).delivered, true);
+    f.setTip(B);
+    await (await f.tick({ handover: handover.signal })).done;
+    assert.equal(f.rows().length, 1);
+    const interrupted = await f.tick({ signal: stop.signal, round: () => {
+      stop.abort();
+      return sweepReport(B, MEMBERS, [FILE]);
+    } });
+    await interrupted.done;
+    assert.equal(f.rows().length, 1);
+    assert.deepEqual(f.entries(), []);
+  });
+
+  it('replays an undelivered sweep without opening a second entry for the already delivered member', async t => {
+    const f = fx(t, sha => sha === A ? MEMBERS : []);
+    let skip = true;
+    const repair = request => {
+      const answer = f.options.repair(request);
+      // The receiver wrote the entries but the caller never got a durable
+      // delivery acknowledgement. The retry must join the very same entries.
+      return skip ? { skipped: 'write failed' } : answer;
+    };
+    await (await f.tick({ repair })).done;
+    assert.equal(f.rows().at(-1).delivered, false);
+    const first = f.entries().map(row => row.id);
+    assert.deepEqual(f.entries().map(row => row.file), MEMBERS);
+    skip = false;
+    f.setTip(B);
+    f.setTip(C);
+    // A successor has no in-memory state from the failed delivery. Only the
+    // unmeasured B is coalesced, not the measured red at A.
+    await (await f.tick({ repair, running: new Map() })).done;
+    assert.equal(f.rows().at(-1).commit, A);
+    assert.equal(f.rows().at(-1).delivered, true);
+    assert.deepEqual(f.entries().map(row => row.file), MEMBERS);
+    assert.deepEqual(f.entries().map(row => row.id), first);
+    await (await f.tick({ repair })).done;
+    await (await f.tick({ repair })).done;
+    assert.equal(f.rows().at(-1).commit, C);
+    assert.equal(f.rows().at(-1).delivered, true);
+    assert.deepEqual(f.entries().map(row => row.file), MEMBERS);
+    assert.deepEqual(f.entries().map(row => row.id), first);
+    assert.deepEqual(f.events.filter(event => event[0] === 'round'), [['round', A, null], ['round', A, null], ['round', C, null]]);
+  });
+
+  it('keeps the measured red through an interrupted delivery and a later green replay', async t => {
+    let red = true;
+    const f = fx(t, sha => sha === A && red ? MEMBERS : []);
+    let saved;
+    await (await f.tick({ repair: () => {
+      // The receiver never acknowledged (or even wrote) the reds. The
+      // observations must already be durable at this boundary.
+      saved = f.rows().at(-1);
+      throw new Error('injected interruption');
+    } })).done;
+    assert.ok(saved, 'the measured reds must be recorded before invoking the receiver');
+    assert.equal(saved.commit, A);
+    assert.equal(saved.delivered, false);
+    assert.deepEqual(saved.red, MEMBERS);
+    assert.deepEqual(f.entries(), []);
+    red = false;
+    f.setTip(B);
+    // Even an intervening manual measurement of the newer, green tip
+    // cannot acknowledge the older red.
+    await f.run(B);
+    await (await f.tick({ running: new Map() })).done;
+    assert.deepEqual(f.events.filter(event => event[0] === 'repair'), [
+      ['repair', A, MEMBERS, 'the sweep of aaaaaaa'],
+    ]);
+    assert.deepEqual(f.entries().map(row => [row.file, row.base, row.first_red]), MEMBERS.map(member =>
+      [member, A, { kind: 'seen', commit: A, pr: null, range: null }]));
+    assert.equal(f.entries()[0].tests[0].name, 'bad');
+    assert.equal(f.entries()[1].command.id, 'audit');
+    assert.equal(f.rows().at(-1).commit, A);
+    assert.equal(f.rows().at(-1).delivered, true);
+    assert.equal(f.rows().at(-1).outcome, 'green');
+    await (await f.tick()).done;
+    await (await f.tick()).done;
+    assert.deepEqual(f.events.filter(event => event[0] === 'round'), [
+      ['round', A, null], ['round', B, null], ['round', A, null], ['round', B, null],
+    ]);
+  });
+
+  it('a successor leaves the sweep checkout alone while a predecessor or its child group holds the claim', async t => {
+    const f = fx(t);
+    let leader = true; let group = true;
+    const claims = { alive: pid => pid === 12345 ? leader : true, groupAlive: () => group, identityOf: () => null };
+    const held = claimFullRun({ repo: REPO.name, kind: 'sweep', sha: A, root: f.root, pid: 12345, ...claims }).claim;
+    addClaimGroup(held, 12346, { root: f.root, ...claims });
+    f.setTip(B);
+    await (await f.tick({ claims })).done;
+    leader = false;
+    await (await f.tick({ claims })).done;
+    assert.deepEqual(f.events.filter(event => event[0] === 'round'), []);
+    // A full run can claim its different checkout while the sweep is held.
+    const full = claimFullRun({ repo: REPO.name, sha: B, root: f.root, ...claims });
+    assert.equal(full.claimed, true);
+    assert.equal(liveClaims({ root: f.root, ...claims }).length, 1);
+    group = false;
+    await (await f.tick({ claims })).done;
+    assert.deepEqual(f.events.filter(event => event[0] === 'round'), [['round', B, null]]);
+    releaseClaim(full.claim, { root: f.root, ...claims });
+  });
+
+  it('uses the full executor in its own checkout but writes no full-run or main-red evidence', async t => {
+    const f = fx(t);
+    const dir = join(f.root, 'repo');
+    mkdirSync(dir);
+    writeFileSync(join(f.root, 'repo-gates.json'), JSON.stringify({ repo: {
+      prepare: null, prepare_why: 'fixture installs nothing',
+      select_full: 'fixture selector', sweep: { files: ['tests/architecture/**'], gates: ['audit'] }, sweep_why: 'fixture',
+    } }));
+    const calls = [];
+    const git = (args, { cwd }) => {
+      if (args[0] === 'worktree' && args[1] === 'add') {
+        const checkout = args.at(-2);
+        calls.push(['checkout', checkout]);
+        mkdirSync(join(checkout, 'tests', 'architecture'), { recursive: true });
+        writeFileSync(join(checkout, '.git'), 'gitdir: fixture\n');
+        writeFileSync(join(checkout, FILE), "require('node:test')('one', () => {});\n");
+      }
+      return { status: args[0] === 'rev-parse' && args.includes('--verify') && args.includes('-q') ? 1 : 0,
+        stdout: args[0] === 'symbolic-ref' ? 'origin/main' : args[0] === 'rev-parse' ? A : '', stderr: '' };
+    };
+    const repo = { name: 'repo', path: dir };
+    const row = await sweepRun(repo, { ...f.options, sha: A, round: args => sweepRound({ ...args, gate: opts => runGate({
+      ...opts, git, candidateCwds: () => [],
+      select: async () => ({ ok: true, files: [FILE, 'tests/unrelated.test.js'], commands: [
+        { id: 'audit', packageScript: 'test:audit', command: 'printf audit' },
+        { id: 'other', packageScript: 'test:other', command: 'printf other' },
+      ], classes: { [FILE]: 'heavy' } }),
+      tests: async ({ files }) => { calls.push(['tests', files]); return { status: 0, tap: 'TAP version 13\n1..1\n# tests 1\n# pass 1\n# fail 0\n' }; },
+      shell: async command => { calls.push(['command', command]); return { status: 0, stdout: 'ok', stderr: '' }; },
+    }) }) });
+    assert.equal(row.outcome, 'green');
+    assert.deepEqual(row.members, MEMBERS);
+    assert.match(calls[0][1], /\/sweep$/u);
+    assert.deepEqual(calls.slice(1), [['tests', [FILE]], ['command', 'printf audit']]);
+    assert.deepEqual(readNightlyHistory(dir, { root: f.root }).runs, []);
+    assert.equal(existsSync(join(f.root, 'main-red')), false);
+    assert.equal(existsSync(join(f.root, 'gate-greens.jsonl')), false);
+    assert.equal(fullRunDue(repo, { root: f.root, head: () => A }).due, true);
   });
 });

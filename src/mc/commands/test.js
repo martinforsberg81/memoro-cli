@@ -38,6 +38,7 @@
  * It is a meter and nothing else. Whatever it finds refuses no merge, delays no
  * round and changes no verdict (ruled by Martin, 2026-09-02).
  */
+import { run as gitRun } from '../git.js';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -52,10 +53,11 @@ import {
   accountAvailable, answers, callerWorktree, ensureAppServer, ensureDevServer, forgetToken, isLoopback, notInDev, readDeclaration,
   NO_SHARED_WORKTREE, productionRound, runSuites, serversFor, serviceFor, sharedWorktree, stopServer, storeToken, tierOf, tokenFor,
 } from '../test-environment.js';
-import { knownRepos } from '../nightly-loop.js';
+import { knownRepos, sweepDeclared, sweepRun, sweepStatus } from '../nightly-loop.js';
 import { renderNightlyLines } from '../repo-render.js';
 import { scanArgs } from './flags.js';
-import { gate, parseMergeArgs } from './repo.js';
+import { gate, parseMergeArgs, resolveRepoPath } from './repo.js';
+import { repoNameOf } from '../repos.js';
 import { commandUsage } from '../command-help.js';
 
 /** The one word left: the tick is the runner's, so there is nothing to start or stop. */
@@ -78,6 +80,7 @@ export async function run(argv, deps = {}) {
   // Where the production test-account token lives, so it does not have to
   // live in a shell.
   if (argv[0] === 'token') return token(argv.slice(1), { stdout, stderr, deps });
+  if (argv.includes('--sweep')) return manualSweep(argv, { stdout, stderr, deps });
   const opts = parseMergeArgs(argv, { full: true });
   if (opts.error) {
     stderr.write(`mc: ${opts.error.replace(/mc merge <repo> <pr>[^\n]*/u, 'mc test <repo> <pr> | --full')}\n`);
@@ -86,6 +89,41 @@ export async function run(argv, deps = {}) {
   }
   // The round never lands anything from here, whatever else was typed.
   return gate({ ...opts, check: true, verb: 'test' }, { stdout, stderr });
+}
+
+export function parseSweepArgs(argv) {
+  const [name, flag, sha] = argv;
+  if (!name || name.startsWith('-') || flag !== '--sweep' || argv.length > 3 || (sha && !/^[0-9a-f]{7,40}$/u.test(sha))) {
+    return { error: 'usage: mc test <repo> --sweep [<sha>]' };
+  }
+  return { name, sha: sha || null };
+}
+
+async function manualSweep(argv, { stdout, stderr, deps }) {
+  const { name, sha: requested, error } = parseSweepArgs(argv);
+  if (error) { stderr.write(`mc: ${error}\n`); return 2; }
+  const path = await (deps.resolveRepo || resolveRepoPath)(name);
+  if (!path) { stderr.write(`mc: unknown repository ${name}\n`); return 1; }
+  const repo = { name: repoNameOf(path), path };
+  let sha = requested || null;
+  if (sha && sha.length < 40) {
+    const found = gitRun(path, ['rev-parse', '--verify', `${sha}^{commit}`]);
+    if (found.status !== 0) { stderr.write(`mc: ${sha} could not be resolved\n`); return 1; }
+    sha = found.stdout.trim();
+  }
+  if (!sweepDeclared(repo, { ...(sha ? { sha } : {}) })) {
+    stderr.write(`mc: ${repo.name} declares no sweep — mc test ${repo.name} --full measures the whole suite\n`);
+    return 1;
+  }
+  const controller = new AbortController();
+  const stop = () => controller.abort(new Error('sweep stopped'));
+  process.once('SIGINT', stop);
+  process.once('SIGTERM', stop);
+  try {
+    const run = await sweepRun(repo, { sha, say: line => stdout.write(`${line}\n`),
+      narrate: line => stderr.write(`${line}\n`), signal: controller.signal });
+    return run?.outcome === 'green' && run.delivered ? 0 : 1;
+  } finally { process.off('SIGINT', stop); process.off('SIGTERM', stop); }
 }
 
 /**
@@ -577,9 +615,11 @@ async function nightly(argv, { stdout, stderr }) {
 async function status(opts, { stdout }) {
   const state = tickState();
   const repos = (await knownRepos()).map((repo) => ({ ...repo, nightly: nightlyReading(repo.path) }));
+  const sweeps = repos.map(repo => [repo.name, sweepStatus(repo)]).filter(([, value]) => value);
   if (opts.json) {
     stdout.write(`${JSON.stringify({
       ...state,
+      ...(sweeps.length ? { sweeps: Object.fromEntries(sweeps) } : {}),
       repos: Object.fromEntries(repos.map((repo) => [repo.name, repo.nightly])),
     }, null, 2)}\n`);
     return 0;
@@ -588,7 +628,7 @@ async function status(opts, { stdout }) {
     columns: stdout.columns || 100,
     colour: Boolean(stdout.isTTY) && process.env.NO_COLOR === undefined,
     repos,
-  }).join('\n')}\n`);
+  }).concat(sweeps.map(([, value]) => value)).join('\n')}\n`);
   return 0;
 }
 

@@ -929,7 +929,7 @@ export function drainWaiting(state) {
  * `and`.
  */
 export function fullRunWords(runs) {
-  return (runs || []).map((run) => `a full run of ${run.repo} at ${run.sha ? String(run.sha).slice(0, 7) : 'main'}${run.since ? ` since ${run.since}` : ''}`).join(' and ');
+  return (runs || []).map((run) => `a ${run.kind === 'sweep' ? 'sweep' : 'full run'} of ${run.repo} at ${run.sha ? String(run.sha).slice(0, 7) : 'main'}${run.since ? ` since ${run.since}` : ''}`).join(' and ');
 }
 
 function waitingOn(steps) {

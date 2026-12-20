@@ -66,10 +66,15 @@
  * out of the history.
  */
 import { spawnSync } from 'node:child_process';
-import { tryGit } from './git.js';
+import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { availableParallelism } from 'node:os';
+import { writeJsonAtomic } from './atomic-write.js';
+import { declaresSweep } from './repo-gate-table.js';
+import { run as gitRun, tryGit } from './git.js';
 import { mcHome, workRoot } from './paths.js';
 import { appendNightlyLog, nightlyLogPath } from './nightly.js';
-import { requestMainRepair, shapeMainRedTest } from './main-repair.js';
+import { attributeMainRepair, requestMainRepair, shapeMainRedTest } from './main-repair.js';
 import { openRelease, releaseRef } from './deploy-release.js';
 import { FULL_RUN_FAULTS, requestDeployRepair } from './deploy-repair.js';
 import { mainRecord } from './selector-miss.js';
@@ -78,7 +83,7 @@ import { recordRound, recordRoundStart } from './repo-round-log.js';
 import { fullRunLanes, runGate } from './repo-gate.js';
 import { repoStatus } from './repo-status.js';
 import { currentHolder } from './work-identity.js';
-import { addClaimGroup, awaitClaim, claimFullRun, claimHolder, releaseClaim } from './full-run-claim.js';
+import { addClaimGroup, awaitClaim, claimFullRun, claimHolder, liveClaims, releaseClaim } from './full-run-claim.js';
 
 /**
  * How a scheduled round is written in the round log.
@@ -660,4 +665,353 @@ function line(run) {
 
 function seconds(ms) {
   return `${Math.round((Number(ms) || 0) / 100) / 10}s`;
+}
+
+// The sweep has its own claim, checkout and history. Nothing in fullRunDue,
+// the deploy gate or merge evidence reads this history.
+function sweepPath(root, repo) {
+  if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/u.test(repo)) throw new Error(`invalid sweep repository: ${repo}`);
+  return join(root, 'nightly', `${repo}-sweep.json`);
+}
+const sweepGit = gitRun;
+const shortSha = sha => sha?.slice(0, 7) || 'unknown';
+
+export function sweepHistory(repo, { root = mcHome() } = {}) {
+  try {
+    const rows = JSON.parse(readFileSync(sweepPath(root, repo), 'utf8'));
+    if (!Array.isArray(rows)) throw new Error('invalid sweep history');
+    return rows;
+  } catch (error) {
+    if (error.code === 'ENOENT') return [];
+    throw error;
+  }
+}
+
+// A later measurement of a different tip cannot acknowledge an earlier
+// measured red. Only coalesce landings we have not measured yet.
+function pendingSweeps(rows) {
+  const pending = new Map();
+  for (const row of rows) {
+    if (row.delivered) pending.delete(row.commit);
+    else if (row.pending_delivery || row.red.length) pending.set(row.commit, row);
+  }
+  return [...pending.values()];
+}
+
+function recordSweep(repo, history, row, root) {
+  const rows = [...history, row];
+  // Keep the latest green covering each historical member even through a
+  // long sequence of reds, and keep every outstanding delivery until it is
+  // acknowledged. A bounded tail suffices for the ordinary reading.
+  const pending = new Set(pendingSweeps(rows));
+  const keep = new Set(pending);
+  const greens = new Set();
+  for (const prior of [...rows].reverse()) {
+    if (prior.delivered && prior.outcome === 'green') {
+      const covered = prior.members.filter(member => !greens.has(member));
+      covered.forEach(member => greens.add(member));
+      if (covered.length) keep.add(prior);
+    }
+  }
+  writeJsonAtomic(sweepPath(root, repo), rows.filter((prior, index, all) =>
+    keep.has(prior) || index >= all.length - 100).map(prior => {
+    // The latest pending row for a tip holds the combined delivery payload.
+    // Older attempts remain in the history without duplicating that payload.
+    if (pending.has(prior)) return prior;
+    const { pending_delivery, ...measurement } = prior;
+    return measurement;
+  }));
+}
+
+export function sweepDeclared(repo, { root = mcHome(), git = sweepGit, sha = 'origin/main' } = {}) {
+  // The runner knows bare repositories too. Read their tracked declaration,
+  // not a worktree that happens to be on somebody's goal branch.
+  const result = git(repo.path, ['show', `${sha}:.mc/test.json`]);
+  let treeDeclaration = {};
+  if (result?.status === 0) {
+    try { treeDeclaration = JSON.parse(result.stdout); } catch { /* the measured tree refuses a malformed declaration */ }
+  }
+  return declaresSweep(repo.path, { root, treeDeclaration: treeDeclaration || {} });
+}
+
+function sweepHead(repo, git) {
+  let result;
+  try { result = git(repo.path, ['ls-remote', 'origin', 'refs/heads/main']); }
+  catch (error) { return { reason: error.message }; }
+  const sha = result?.status === 0 ? String(result.stdout).trim().split(/\s+/u)[0] : null;
+  return /^[a-f0-9]{40}$/u.test(sha || '') ? { sha } : { reason: result?.error?.message || `git ls-remote exited ${result?.status ?? 'unknown'}` };
+}
+
+export async function sweepRound({ repoPath, root = mcHome(), env = process.env, say = () => {}, signal, sha, members = null, checkout = 'sweep', ref = null, onSpawn, gate = runGate }) {
+  const lanes = Math.min(fullRunLanes(env), Math.max(1, availableParallelism() - 1));
+  return gate({ repoPath, full: true, sweep: { members, checkout }, isolated: true,
+    mode: 'sweep', holdLease: false, signals: false, lanes, signal, expectedSha: sha,
+    ...(ref ? { fullRef: ref } : {}), onSpawn, root, env: { ...env, MC_TEST_LANES: String(lanes) }, onProgress: say });
+}
+
+export function sweepResult(report) {
+  const files = [...new Set([...(report.candidate?.red_files || []),
+    ...(report.candidate?.red_tests || []).map(test => test.file),
+    ...(report.cut_files || []), ...(report.stalled_files || [])].filter(Boolean))];
+  const commands = failedCommandsOf(report);
+  const members = report.sweep?.members || [];
+  const red = [...files, ...commands.map(command => `command:${command.packageScript}`)].filter(member => members.includes(member));
+  const complete = report.sweep?.complete
+    && !(report.extra_gates || []).some(gate => gate.unavailable || gate.ran === false)
+    && !(report.candidate?.red?.length && !report.candidate.red_files?.length);
+  return { members, red, files, commands, complete };
+}
+
+// Keep the evidence of a red until the receiver acknowledges it. Replaying a
+// tip may find different reds (or pass); neither erases an observed failure.
+// Prefer the most recent measurement of each member that is still red.
+function pendingRepair(report, result, previous, history) {
+  const files = result.files.filter(file => result.red.includes(file));
+  const commands = result.commands.filter(command => result.red.includes(`command:${command.packageScript}`));
+  const tests = (report.candidate?.red_tests || []).filter(test => result.red.includes(test.file)).map(shapeMainRedTest);
+  for (const file of files) {
+    if (!tests.some(test => test.file === file) && [...(report.cut_files || []), ...(report.stalled_files || [])].includes(file)) {
+      tests.push({ file, name: null, error: [report.reason || 'did not finish in the sweep'] });
+    }
+  }
+  const green = { ...previous?.green };
+  for (const member of result.red) {
+    if (!Object.hasOwn(green, member)) {
+      green[member] = history.findLast(row => row.delivered && row.outcome === 'green' && row.members.includes(member))?.commit || null;
+    }
+  }
+  return {
+    files: [...new Set([...(previous?.files || []), ...files])],
+    commands: [...(previous?.commands || []).filter(command => !result.red.includes(`command:${command.packageScript}`)), ...commands],
+    tests: [...(previous?.tests || []).filter(test => !result.red.includes(test.file)), ...tests],
+    incomplete: [...(previous?.incomplete || []).filter(member => !result.red.includes(member)), ...(!result.complete ? result.red : [])],
+    green,
+  };
+}
+
+/**
+ * Bisection finds the transition. A monotonic predicate is not guaranteed by
+ * test results; inspect the remaining commits too before claiming the first
+ * red, rather than inventing a monotone history from a binary search.
+ * Only the one member is ever executed on an attribution step.
+ */
+async function firstRedFor(repo, member, green, tip, { git, measureMember, signal, tipMeasured }) {
+  const between = (reason) => ({ kind: 'between', commit: null, pr: null, range: [green, tip], reason });
+  if (!green) return { kind: 'seen', commit: tip, pr: null, range: null, reason: 'no green sweep before' };
+  if (!tipMeasured) return between('the tip could not be completely measured');
+  if (green === tip) return between('the same commit measured both red and green');
+  try {
+    const path = git(repo.path, ['rev-list', '--first-parent', '--reverse', `${green}..${tip}`]);
+    const commits = [green, ...String(path?.stdout || '').trim().split(/\s+/u).filter(Boolean)];
+    if (path?.status !== 0 || commits.at(-1) !== tip) return between('first-parent history could not be read');
+    const parent = git(repo.path, ['rev-parse', `${commits[1]}^1`]);
+    if (parent?.status !== 0 || String(parent.stdout).trim() !== green) return between('green is not on the first-parent history');
+    const measured = new Map([[0, false], [commits.length - 1, true]]);
+    async function probe(index) {
+      if (measured.has(index)) return measured.get(index);
+      if (signal?.aborted) throw new Error('sweep stopped');
+      const commit = commits[index];
+      const report = await measureMember(commit, member);
+      const result = sweepResult(report);
+      if (report.base?.commit !== commit || !result.complete || !result.members.includes(member)) throw new Error(`${shortSha(commit)} could not measure ${member}`);
+      const red = result.red.includes(member);
+      measured.set(index, red);
+      return red;
+    }
+    let a = 0;
+    let b = commits.length - 1;
+    while (b - a > 1) {
+      const mid = Math.floor((a + b) / 2);
+      if (await probe(mid)) b = mid;
+      else a = mid;
+    }
+    // Confirm the monotonicity needed to call this the first red, including
+    // both sides of the transition. Reuse the measurements already taken.
+    for (let index = 1; index < commits.length - 1; index++) {
+      if (await probe(index) !== (index >= b)) return between('history was not monotone');
+    }
+    const commit = commits[b];
+    const subject = git(repo.path, ['show', '-s', '--format=%s', commit]);
+    const pr = subject?.status === 0 ? /\(#(\d+)\)\s*$/u.exec(String(subject.stdout).trim()) : null;
+    return { kind: 'at', commit, pr: pr ? Number(pr[1]) : null, range: null };
+  } catch (error) {
+    return between(error.message);
+  }
+}
+
+const durationWords = seconds => `${Math.floor(seconds / 60)} min ${seconds % 60} s`;
+
+function sweepSpeaker(repo, root, say, clock) {
+  return message => {
+    const line = `${new Date(clock()).toISOString()}  ${repo.name}  sweep  ${message}`;
+    try {
+      mkdirSync(join(root, 'nightly'), { recursive: true });
+      appendFileSync(join(root, 'nightly', 'sweep.log'), `${line}\n`);
+    } catch (error) { say(`sweep log could not be written: ${error.message}`); }
+    say(line);
+  };
+}
+
+export async function sweepRun(repo, {
+  root = mcHome(), env = process.env, sha = null, say = () => {}, narrate = say,
+  clock = () => Date.now(), git = sweepGit, round = sweepRound, claims = {},
+  repair = requestMainRepair, attribute = attributeMainRepair, signal = null,
+  handover = null, onMeasuring = null, wait = true,
+} = {}) {
+  const tell = sweepSpeaker(repo, root, say, clock);
+  if (!sha) {
+    const head = sweepHead(repo, git);
+    if (!head.sha) { tell(`not run — origin/main could not be read (${head.reason}); trying again at the next pass`); return null; }
+    sha = head.sha;
+  }
+  const stop = () => signal?.aborted || handover?.aborted;
+  let claim;
+  while (!stop()) {
+    let result;
+    try { result = claimFullRun({ repo: repo.name, sha, kind: 'sweep', verb: 'sweep', root, ...claims }); }
+    catch (error) { tell(`not run  main ${shortSha(sha)} — could not claim the sweep (${error.message}); trying again at the next pass`); return null; }
+    if (result.claimed) { claim = result.claim; break; }
+    if (!wait) return null;
+    const other = result.joined || result.waitFor;
+    tell(`waiting for ${shortSha(other.sha)} (${claimHolder(other, { root, ...claims })}) — its sweep holds the checkout`);
+    await awaitClaim(other, { root, ...claims, signal: signal && handover ? AbortSignal.any([signal, handover]) : signal || handover });
+    if (stop()) return null;
+    if (result.joined) {
+      const prior = sweepHistory(repo.name, { root }).findLast(row => row.commit === sha && row.delivered && Date.parse(row.at) >= Date.parse(other.started));
+      if (prior) return prior;
+    }
+  }
+  if (!claim) return null;
+  const started = clock();
+  const onSpawn = pgid => addClaimGroup(claim, pgid, { root, ...claims });
+  const measure = (commit, members = null) => round({ repoPath: repo.path, root, env, sha: commit, members, say: narrate, signal, onSpawn });
+  try {
+    onMeasuring?.(claim);
+    const history = sweepHistory(repo.name, { root });
+    const latest = history.findLast(row => row.delivered);
+    const outstanding = pendingSweeps(history);
+    // Recheck the selection under the claim: another starter could have
+    // recorded a red between the chore's history read and this claim.
+    if (!wait && outstanding.length && outstanding[0].commit !== sha) return null;
+    const pending = outstanding.find(row => row.commit === sha);
+    if (!wait && !pending && latest?.commit === sha) return latest;
+    const report = await measure(sha);
+    if (signal?.aborted) { tell(`not run  main ${shortSha(sha)} — stopped before it finished`); return null; }
+    const result = sweepResult(report);
+    if ((report.base?.commit || result.complete || result.red.length) && report.base?.commit !== sha) {
+      throw new Error('the round did not measure the expected commit');
+    }
+    for (const omitted of report.sweep?.left_out || []) tell(`left out: ${omitted} (not in the full plan at ${shortSha(sha)})`);
+    const row = { commit: sha, at: new Date(clock()).toISOString(), seconds: Math.round((clock() - started) / 1000),
+      members: result.members, red: result.red, outcome: result.red.length ? 'red' : result.complete && report.ok ? 'green' : 'not run', delivered: false };
+    const accepted = [];
+    const errors = [];
+    const delivery = pendingRepair(report, result, pending?.pending_delivery, history);
+    const red = [...delivery.files, ...delivery.commands.map(command => `command:${command.packageScript}`)];
+    if (red.length) {
+      row.pending_delivery = delivery;
+      // Journal the observed red before asking the receiver. If the starter
+      // dies after either write, its successor has the tip and the evidence.
+      // Even if this write fails, try the repair and the final history write.
+      try { recordSweep(repo.name, history, row, root); }
+      catch (error) { tell(`could not save pending delivery at ${shortSha(sha)}: ${error.message}`); }
+      // One request preserves the existing mixed main/release-red rule. Its
+      // receipt maps each member to its existing or newly created entry.
+      const asked = repair({ repo: repo.name, root: workRoot(env), base: sha, finder: `the sweep of ${shortSha(sha)}`,
+        withMembers: true, files: delivery.files, commands: delivery.commands, tests: delivery.tests,
+        contains: (commit, base) => {
+          const result = git(repo.path, ['merge-base', '--is-ancestor', commit, base]);
+          return result?.status === 0 ? true : result?.status === 1 ? false : null;
+        } });
+      if (asked?.skipped) errors.push(asked.skipped);
+      else for (const member of red) {
+        const answer = asked?.member_results?.find(one => one.file === member);
+        if (!answer?.id || !['created', 'open', 'finished'].includes(answer.status)) errors.push(`no delivery answer for ${member}`);
+        else accepted.push({ member, id: answer.id });
+      }
+    }
+    row.delivered = !errors.length && (red.length > 0 || (result.complete && report.ok)
+      || (report.stopped_at === 'selection' && report.reason === 'no sweep member is in the full plan'));
+    if (row.delivered) delete row.pending_delivery;
+    // A red that stopped the round still goes to mend. A mere preparation
+    // or measurement fault is due again, never a delivered green.
+    let historyError = null;
+    try { recordSweep(repo.name, history, row, root); }
+    catch (error) { historyError = error.message; row.delivered = false; }
+    const commands = row.members.filter(member => member.startsWith('command:')).length;
+    const counts = `${row.members.length - commands} files and ${commands} command gates ${result.complete ? 'in' : 'selected, stopped after'} ${durationWords(row.seconds)}`;
+    const queued = accepted.map(one => one.id.slice(0, 8)).join(', ');
+    const replayed = red.filter(member => !row.red.includes(member));
+    const replay = replayed.length ? `; earlier reds at this tip: ${replayed.join(', ')}` : '';
+    const mend = queued ? `; main-red mend queued: ${queued}` : '';
+    if (historyError || errors.length) tell(`not delivered  main ${shortSha(sha)} — ${historyError ? `sweep history could not be written (${historyError})` : `main-red queue could not be written (${errors.join('; ')})`}; sweeping again at the next pass; ${counts}${row.red.length ? `; red: ${row.red.join(', ')}` : ''}${replay}${mend}`);
+    else if (row.outcome === 'red') tell(`red  main ${shortSha(sha)} — ${row.red.length} red: ${row.red.join(', ')} — main-red mend queued: ${queued || 'none'}; ${counts}${replay}`);
+    else if (row.outcome === 'green') tell(`green  main ${shortSha(sha)} — ${counts}${replay}${mend}`);
+    else tell(`not run  main ${shortSha(sha)} — ${report.reason || 'not completely measured'}; ${counts}${replay}${mend}`);
+
+    // The durable delivery precedes attribution. A failed attribution never
+    // rolls delivery back or opens a separate entry.
+    if (row.delivered) for (const { member, id } of accepted) {
+      if (signal?.aborted) break;
+      const green = delivery.green[member];
+      const first = await firstRedFor(repo, member, green, sha, {
+        git, signal, tipMeasured: !delivery.incomplete.includes(member), measureMember: (commit, name) => measure(commit, [name]),
+      });
+      const { reason, ...firstRed } = first;
+      const words = first.kind === 'at' ? `first red at ${shortSha(first.commit)}${first.pr ? ` (${repo.name}#${first.pr})` : ''}`
+        : first.kind === 'between' ? `first red between ${first.range.map(shortSha).join(' and ')} (${reason})`
+          : `first seen at ${shortSha(first.commit)} (${reason})`;
+      tell(`${member} ${words}`);
+      try {
+        if (!attribute({ repo: repo.name, root: workRoot(env), id, firstRed })) tell(`could not attribute ${member}: entry ${id} not found`);
+      } catch (error) { tell(`could not attribute ${member}: ${error.message}`); }
+    }
+    return row;
+  } catch (error) {
+    tell(`not run  main ${shortSha(sha)} — ${error.message}; trying again at the next pass`);
+    return null;
+  } finally { releaseClaim(claim, { root, ...claims }); }
+}
+
+export async function sweepTick({
+  root = mcHome(), env = process.env, repos = null, running = new Map(),
+  shouldStop = () => false, signal = null, handover = null, say = () => {},
+  clock = () => Date.now(), git = sweepGit, declared = sweepDeclared, ...options
+} = {}) {
+  const started = [];
+  for (const repo of unique(repos || await knownRepos({ env }))) {
+    if (shouldStop() || signal?.aborted || handover?.aborted) break;
+    const history = sweepHistory(repo.name, { root });
+    const pending = pendingSweeps(history)[0];
+    if (!pending && !declared(repo, { root, git })) continue;
+    const head = sweepHead(repo, git);
+    if (!head.sha) {
+      sweepSpeaker(repo, root, say, clock)(`not run — origin/main could not be read (${head.reason}); trying again at the next pass`);
+      continue;
+    }
+    if (running.has(repo.path)) continue;
+    // Do not wait on someone else's tip: another pass will pick the newest
+    // tip when the claim is free, unless a measured red still needs delivery.
+    if (liveClaims({ root, kind: 'sweep', ...options.claims }).some(claim => claim.repo === repo.name)) continue;
+    if (!pending && history.findLast(row => row.delivered)?.commit === head.sha) continue;
+    const sha = pending?.commit || head.sha;
+    const state = { measuring: false, repo: repo.name, sha, since: null, kind: 'sweep' };
+    const tracked = sweepRun(repo, { root, env, sha, say, narrate: () => {}, clock, git, signal, handover, ...options, wait: false,
+      onMeasuring: claim => { state.measuring = true; state.since = claim.started; },
+    }).finally(() => { if (running.get(repo.path) === tracked) running.delete(repo.path); });
+    Object.defineProperties(tracked, Object.fromEntries(Object.keys(state).map(key => [key, { get: () => state[key] }])));
+    running.set(repo.path, tracked);
+    started.push(tracked);
+  }
+  return { done: Promise.all(started) };
+}
+
+export function sweepStatus(repo, { root = mcHome(), git = sweepGit } = {}) {
+  if (!sweepDeclared(repo, { root, git })) return null;
+  const rows = sweepHistory(repo.name, { root });
+  const green = rows.findLast(row => row.delivered && row.outcome === 'green');
+  const latest = rows.at(-1);
+  const claim = liveClaims({ root, kind: 'sweep' }).find(one => one.repo === repo.name);
+  return `${repo.name} sweep: ${green ? `last green ${shortSha(green.commit)} at ${green.at.slice(11, 16)}` : 'no green yet'}`
+    + (claim ? `; running on ${shortSha(claim.sha)} since ${claim.started.slice(11, 16)}` : latest && latest !== green ? `; last ${latest.outcome} ${shortSha(latest.commit)}${latest.delivered ? '' : ' (not delivered)'}` : '');
 }

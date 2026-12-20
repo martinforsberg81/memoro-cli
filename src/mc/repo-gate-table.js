@@ -77,7 +77,7 @@
  * that decision has to be findable in the decision log or in a written order.
  */
 import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, matchesGlob } from 'node:path';
 
 import { mcHome, workRoot } from './paths.js';
 import { repoNameOf } from './repos.js';
@@ -249,6 +249,18 @@ export const SHIPPED = Object.freeze({
     deps_notes: Object.freeze([
       Object.freeze({ name: 'wrangler', argv: Object.freeze(['node', 'scripts/check-wrangler.mjs', '--summary']) }),
     ]),
+    sweep: Object.freeze({
+      files: Object.freeze([
+        'tests/architecture/**',
+      ]),
+      gates: Object.freeze([
+        'sql-budgets', 'i18n-source', 'i18n-locale', 'i18n-catalogs',
+        'css-lint', 'css-tokens', 'css-tokens-all', 'check-validators',
+        'migration-collisions', 'migration-collisions-full', 'legal-gate',
+        'legal-gate-full', 'bsqlite-pin', 'repository-audits', 'd1-audits',
+      ]),
+    }),
+    sweep_why: 'Measured 2026-12-20: architecture files and command gates accounted for 318 of 578 main reds since December 1; exclude browser and PostgreSQL commands for their cost; the initial list measured a median of 375 s at two lanes, exhausting the optional script and UI members under the sizing rule.',
     // The tests and command gates known to flip red-then-green under load
     // with no change (ruling 44 § 5). A red only in these is run once more
     // alone on the candidate before it is red. Not a quarantine: nothing here
@@ -440,6 +452,11 @@ export function declarationFor(repoPath, { root = mcHome(), env = process.env, c
         reason: `${name} declares retry_once ${JSON.stringify(declared.retry_once)}, which is not `
           + '{"files": ["<test file>", …], "gates": ["<package script>", …]} — each list optional, every entry a path or a script name.',
       };
+    }
+    if (declared.sweep != null && (!validRetryOnce(declared.sweep)
+      || typeof declared.sweep_why !== 'string' || !declared.sweep_why.trim())) {
+      return { ok: false, name, kind: 'invalid',
+        reason: `${name} must declare sweep as {"files": ["<pattern>"], "gates": ["<id>"]} and a nonempty sweep_why` };
     }
     // A repository-wide ceiling is safety policy, not an optional selector
     // field: a layer above can tune it, and one that says `null` is a stop,
@@ -708,6 +725,9 @@ function normalise(entry, env) {
       files: Array.isArray(entry.retry_once?.files) ? entry.retry_once.files.map(String) : [],
       gates: Array.isArray(entry.retry_once?.gates) ? entry.retry_once.gates.map(String) : [],
     },
+    ...(entry.sweep != null ? { sweep: {
+      files: [...(entry.sweep.files || [])], gates: [...(entry.sweep.gates || [])],
+    }, sweep_why: entry.sweep_why } : {}),
     retry_once_why: entry.retry_once_why ?? null,
     round_timeout_ms: entry.round_timeout_ms ?? null,
     round_timeout_why: entry.round_timeout_why ?? null,
@@ -716,6 +736,39 @@ function normalise(entry, env) {
     // The test files a pull request's selection leaves to the run on main.
     main_only: Array.isArray(entry.main_only) ? entry.main_only.map(String) : [],
   };
+}
+
+/**
+ * Discovery reads the declaration at a local main commit, including a bare
+ * repository's .mc/test.json. Execution validates the actual prepared tree.
+ */
+export function declaresSweep(repoPath, { root = mcHome(), treeDeclaration = null } = {}) {
+  const name = basenameOf(repoPath);
+  const own = treeDeclaration === null ? readRepoDeclaration(repoPath).entry : treeDeclaration;
+  const entry = Object.assign({}, SHIPPED[name], own, readOverrides(root)[name]);
+  return entry.sweep != null;
+}
+
+/** Narrow only the already-resolved full plan. The selector still owns the
+ * invocation, classes and order. Explicit members are used for red replay. */
+export function expandSweep(selection, sweep, members = null) {
+  const files = new Set();
+  const commands = new Set();
+  const leftOut = [];
+  for (const pattern of members === null ? sweep?.files || [] : members.filter(name => !name.startsWith('command:'))) {
+    const matches = selection.files.filter(file => members === null ? matchesGlob(file, pattern) : file === pattern);
+    if (!matches.length) leftOut.push(pattern);
+    matches.forEach(file => files.add(file));
+  }
+  for (const id of members === null ? sweep?.gates || [] : members.filter(name => name.startsWith('command:'))) {
+    const matches = selection.commands.filter(command => members === null
+      ? (command.id || command.packageScript) === id : `command:${command.packageScript}` === id);
+    if (!matches.length) leftOut.push(id);
+    matches.forEach(command => commands.add(command));
+  }
+  const picked = { files: [...new Set(selection.files.filter(file => files.has(file)))],
+    commands: selection.commands.filter(command => commands.has(command)) };
+  return { ...picked, leftOut, members: [...picked.files, ...picked.commands.map(command => `command:${command.packageScript}`)] };
 }
 
 /** `{ files?: string[], gates?: string[] }` and nothing else. */
