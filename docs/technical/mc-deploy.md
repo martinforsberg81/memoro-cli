@@ -280,7 +280,16 @@ The release record, `<mc work root>/runner/deploy-release.json`
 ([`deploy-release.js`](../../src/mc/deploy-release.js)), holds the branch,
 cut sha and time, live sha at cut, current head and state, typed holder and
 row key, first measurement, take-back reading, current and claimed red names,
-landed repair PR numbers and merge-back PR. The cut gets its own
+the cause of each current red (`red_details`), the red names of earlier heads
+(`previous_reds`), the pre-sweep of the current head (`sweep`), landed repair PR
+numbers and merge-back PR. `red_details` has one row `{ member, head, origin:
+'sweep' | 'full', explanation }` for each current red, as
+[the cause of a red](mc-merge.md#the-cause-of-a-red) defines the explanation.
+It belongs to the current head: a landed repair or a new head replaces it and a
+green clears it, while `claimed_reds` stays. A record from before the causes
+were kept reads the cut's run, or else the names, with `no diagnostic recorded`
+or the suite's verdict. Measured evidence is never replaced by such a fallback,
+and a `first_red` the sweep found is kept. The cut gets its own
 `release-cut` row in `deploys.tsv`; a later deployer gets a separate row under
 holder `release/<short> for <who typed it>, <cut time>`. The cut intent is
 recorded before the push so an interrupted cut can be settled against origin.
@@ -304,14 +313,42 @@ The second line follows the state:
 
 | state | line (after `mc: `) |
 |---|---|
+| `sweeping` | `sweep of <sha> (the release head): running since <time>` |
 | `measuring` | `full run of <sha> (the release head): measuring since <time>` |
 | `red` | `full run of <sha> (the release head): RED (<n>): <names> — a repair is on its way` |
+| `red`, after a sweep | `sweep of <sha> (the release head): RED (<n>): <names> — a repair is on its way` |
+| a sweep that did not run | `sweep of <sha> (the release head): not run (<reason>) — measuring the whole suite` |
 | `green` | `full run of <sha> (the release head): green — the suites run against a local server of it` |
 | `deploying` | `deploying <sha> since <time>` |
 | `deployed` | `deployed as build <n>; going back to main through memoro#<n>` |
 
+While the state is `red`, the lines under it say why, one row per red, from
+the record's `red_details` (`releaseRedLines`, over `redDetailLines` in
+[`red-explanation.js`](../../src/mc/red-explanation.js)):
+
+```
+mc:   command:sql:budgets:check (exit 1) — budget exceeded: tables.users 41 > 40 — first red at 5d6e7f8 (memoro#15790) — output /home/…/gate-output/file-ab12…
+mc:   tests/lib/money.test.js:42 — rounds half up — expected 1.01, actual 1.00 (+2 more failing) — measured at 5d6e7f8 — output /home/…/gate-output/file-cd34…
+```
+
+The rows are ordered sweep reds first, then command gates, then test files,
+then by name. At most five are shown; the rest are
+`mc:   … and <n> more: mc deploy --json`. A row reads
+`<member>[ (exit <n>) | :<line>] — [<test name> — ]<message>[ — expected <x>,
+actual <y>][ (+<n> more failing)][ — measured at <sha7>] — [<first red> — ]
+output <path | none>`. The output is `<path> (removed)` when the retained file is
+gone, and a member that was cut, stalled or never measured reads `<member> —
+cut: <reason> — output <path>`. The first-red words are the sweep's:
+`first red at <sha7> (<repo>#<pr>)`, `first red between <a> and <b>`, or `first
+seen at <sha7>`. The block is printed under the RED line, for a stop that is
+`stopped` as well, in the open-release reading, in `--follow` and in the
+ordinary pick and refusal reading of a red tip, which takes the causes from
+that tip's full run and its mends.
+
 `--follow` prints changes to the state line and streams the release's current
-preparation log or the deployer's log as each runs. For example:
+preparation log or the deployer's log as each runs. It prints the state line
+and its block again when the set of reds, their heads or their causes changes,
+although the state line is the same. For example:
 
 ```
 mc: release/1a2b3c4 is open — cut 2026-11-23 01:10, 0 repairs landed
@@ -326,9 +363,12 @@ The watch exits 0 after the return closes, 1 on drop or on a stopped
 preparation, and 130 on ^C, which only stops watching. With no open release,
 it follows the normal preparation or deploy. `--json` reports the open
 release as
-`{ release: { branch, cut: { sha, at }, head, state, reds, repairs, merge_back } }`.
-`reds` is a list of names, `repairs` a list of PR numbers, and `merge_back` a PR
-number or null. A cut includes that summary in its plan; a dry run that would
+`{ release: { branch, cut: { sha, at }, head, state, reds, red_details, repairs, merge_back } }`.
+`state` is one of `sweeping`, `measuring`, `red`, `green`, `deploying` and
+`deployed`. `reds` is a list of names, `red_details` the rows of the explanation
+block in full (every red, not the first five), `repairs` a list of PR numbers,
+and `merge_back` a PR number or null. A pick's `full_run` carries `red_details`
+too. A cut includes that summary in its plan; a dry run that would
 cut has `would_cut: true` and `release: null`. A return refusal adds
 `refusal` to the summary response. When reporting an open release paused by
 an intentional preparation stop, `mc deploy --dry-run --json` includes the
@@ -339,7 +379,37 @@ field is omitted when the open-release report has no preparation stop note.
 
 The runner takes the cut's reds, and any later full-run or gate-suite reds, as
 [release mends](mc-run.md#release-mend). A landed mend advances the head and
-starts measurement of the new sha. A named full run of `origin/release/<short>`
+starts measurement of the new sha. A mend can land while a run of the old head
+is still going: that run is not stopped, its verdict is recorded for the old head
+and cannot ship (a deploy needs a green run of the exact head), its later reds
+are queued on the current head, and the new head is measured when it has ended.
+The current head is checked before the suites, before deploy admission and
+after the deployer has waited for the build lane; a head that has moved stops
+that preparation or deploy (`the release head moved after preparing <sha> —
+nothing was deployed`) and shipping waits for the new head's green.
+
+**The pre-sweep.** A head that a landed repair has produced is not given the
+whole suite at once when the repository [declares a sweep](mc-merge.md#the-sweep-after-every-landing)
+at that sha: the preparation first runs the sweep (stage `sweep`, state
+`sweeping`; the stages are `starting`, `sweep`, `full-run`, `suites`, `done`),
+in its own checkout `<work root>/gate/<slug>/sweep-release` with its own claim
+kind `sweep-release`. Its members are the sweep's and the files and gates of
+the earlier heads' reds (`previous_reds`) that the full plan still has, by
+exact name; suite reds, assertion names and a name the plan lacks are left to
+the full run. A sweep that has run on this head is not repeated.
+
+- **Red.** The reds go to the release mend, the record gets `sweep`, `reds`,
+  `red_details` and `claimed_reds`, and no full run starts for that head. The
+  state is `red` and the line is the sweep's
+  ([above](#reading-and-following)).
+- **Green.** The full run starts as before. Shipping still needs that run's
+  green and the app suites; the sweep decides nothing about shipping.
+- **Not run** (a failed checkout, git or claim, or an empty or incomplete
+  expansion). The full run starts and the state line says why.
+- No declaration: the full run starts at once, as before.
+
+A sweep writes no full-run history and no standing green, and a sweep of an old
+head cannot replace the state of a newer one. A named full run of `origin/release/<short>`
 uses the shared full-run claim with deploy priority before a waiting run of
 main and writes the same history keyed by sha. When green, the head must also
 pass the gate suites against a local server of that exact commit. The gate
