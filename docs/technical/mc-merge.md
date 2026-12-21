@@ -74,6 +74,7 @@ number that is not a number, and the same pull request named twice.
 ```
 mc test  <repo> <pr> [<pr>...] [--json]            measure it; merge nothing
 mc test  <repo> --full [--json]                    the whole suite, on the default branch
+mc test  <repo> --sweep [<sha>]                    the repository's declared sweep, on origin/main or <sha>
 mc merge <repo> <pr> [<pr>...] [--check] [--json]   the same round, then land it
 mc merge <repo> <pr> --docs [--json]                docs-only: the tests that read documents, then squash (also chosen without the flag)
 mc merge <repo> <pr> --watch [--json]               queue it, then follow it to the answer
@@ -816,8 +817,13 @@ No red test becomes a goal; repair goals already in flight finish as goals.
 
 The atomic runner state `~/mc/runner/main-mend/<repo>.json` has version 1 and
 one entry per red file, preserving each test's name, place, error and the first
-lines of its stack, base, finder (round of `<repo>#<pr>`, or the full run) and
-state: queued, running, published (with PR), landed, dropped, or Martin. A queued,
+lines of its stack, base, finder (round of `<repo>#<pr>`, the full run, or the
+sweep of a commit) and
+state: queued, running, published (with PR), landed, dropped, or Martin. Each
+entry also carries the cause as `explanation` ([below](#the-cause-of-a-red)),
+the first failing assertion's raw diagnostic as `tap_diagnostic` so the
+explanation can be rebuilt, the retained output path and, once the sweep has
+attributed the red, `first_red`. A queued,
 running or published file asks for nothing new; a Martin entry also holds
 duplicates until `mc repo mend` answers it. When the merge commit is available,
 a landed entry records it as `landed_commit`. A red measured at a commit that contains the landed repair, or
@@ -1733,7 +1739,9 @@ the one way the runner is: no runner, no full run.
   construction. The round records it as exact-commit evidence
   (`recordMainRed`, `from: full`), and the run hands the red files and tests to
   `requestMainRepair`, the door a merge round's main red goes through, which
-  queues a main-red mend session. A red test never becomes a goal (Martin,
+  queues a main-red mend session; a test file's red goes there
+  [when the file ends](#a-red-file-is-handed-over-when-it-ends), the rest when
+  the run does. A red test never becomes a goal (Martin,
   2026-11-13). A test that never ends is red too (Martin, 2026-11-14): a run
   stopped as stalled hands the files it names as in flight to the same door,
   with the stall as their failure; a stall that names no file asks for nothing
@@ -1780,6 +1788,198 @@ the one way the runner is: no runner, no full run.
   failed, the declaration stopped it, the process died, it stalled. The third is
   not zero failures, and a day of them reported as a green streak would be the
   same false green `--full` was fixed to remove, arriving by another road.
+
+### A red file is handed over when it ends
+
+A whole-suite run of a repository's main (the runner's, and the named run of a
+release head) does not hold a red test file until the suite has ended. A file
+whose process has exited with a failed assertion is handed to the main-red mend
+at once, through the same door the end of the run uses (`earlyHandoffs` in
+[`nightly-loop.js`](../../src/mc/nightly-loop.js), `onRed` in `runGate`).
+
+- **Which rounds.** Only a whole-suite round that is neither a sweep nor a pull
+  request's. The typed cut's deferred path (`deferMainRepair`) is unchanged: it
+  hands over at the end, as before.
+- **Which files.** A file whose TAP has completed with a failed assertion,
+  seen after its process exited (the heartbeat of *A whole suite's progress*
+  below, with a watch on the file). Not a `retry_once.files` file, whose red is
+  settled by its second attempt; not a file cut by a shorter timeout, stalled,
+  unmeasured or killed; not a command gate and not an alone retry. Those are
+  named by the run's end, as before.
+- **The same TAP.** `realSuite` reads the suite through the bounded native
+  reporter `src/mc/test-tap-reporter.mjs`, which adds a file-summary marker
+  line per file in the TAP stream. The marker is stripped before the round reads
+  its TAP, and the file's TAP is written to the gate output directory
+  (`file-<sha256>`). The early red is the parsed TAP the final report reads, so
+  the early hand-over and the final verdict cannot disagree about a file.
+- **Where it goes.** For main, `repairFromRun` with the measured commit and the
+  full run as finder; for a release head, `repairReleaseRun` (the release
+  follows its current head, [see](mc-deploy.md#continuation-and-repairs)). The
+  log line, also appended to `nightly.log`:
+  `<repo>: <file> red at <sha7> after <n> min <s> s — main-red mend queued:
+  <id8>` (`… already open` when dedup answers), or `… red at release head
+  <sha7> after … — release mend queued: <id8>`. A failed hand-over says
+  `early handoff failed — …` and changes nothing; a skipped one is delivered at
+  the end.
+- **The end of the run still asks for every red.** The report's hand-over names
+  all reds; the file handed over early is answered `open` by the dedup of
+  *Its reds go to a main-red mend*. A red the run observed early and the final
+  report does not name is delivered again by `finish`.
+- **A repaired red is not opened twice.** The landed-repair rule above holds
+  unchanged: a file reported at a commit that does not contain its landed
+  repair opens nothing; one measured at a commit that contains it is a
+  recurrence and opens a fresh entry.
+
+### The sweep after every landing
+
+A whole-suite run of memoro takes about half an hour, so a red that main's move
+introduces is found late. A repository may therefore declare a **sweep**: the
+small, fast part of its suite that has found main's reds, measured on every new
+tip of main, beside the full run. It is a meter like the full run: it
+refuses nothing and changes no verdict, merge round, lane or deploy gate.
+
+**The declaration** is `sweep: { files: [<glob>], gates: [<command gate id>] }`
+with a non-empty `sweep_why`, in
+[`src/mc/repo-gate-table.js`](../../src/mc/repo-gate-table.js), overridable in
+`.mc/test.json` and the overrides file as `retry_once` is. Reading validates
+only the shape. `expandSweep` expands it against the prepared tree's full plan
+(`select_full`): files by `matchesGlob`, gates by id or package script, and a
+declared member the plan does not contain is *left out* and named
+(`left out: <member> (not in the full plan at <sha>)`). The members are the
+plan's files and `command:<script>`. An empty expansion runs nothing: the stop
+is `no sweep member is in the full plan`, a *not run* row with nothing to
+deliver.
+
+memoro declares `tests/architecture/**` and fifteen command gates
+(`sql-budgets`, `i18n-source`, `i18n-locale`, `i18n-catalogs`, `css-lint`,
+`css-tokens`, `css-tokens-all`, `check-validators`, `migration-collisions`,
+`migration-collisions-full`, `legal-gate`, `legal-gate-full`, `bsqlite-pin`,
+`repository-audits`, `d1-audits`). The browser contracts, the Postgres
+reference and the Postgres pilot are in the full plan only: they take too long
+or need Docker. The sweep was sized for about 300 s at two lanes; measured on
+mc-server it takes 6 min 37 s – 6 min 41 s. The target is a sizing rule for
+what a declaration may hold, never a timeout. memoro-cli declares no sweep.
+
+**The round** is `runGate({ full: true, sweep, isolated: true, mode: 'sweep',
+holdLease: false, signals: false })` and so the full run's own execution:
+preparation, resource classes, `retry_once`, the alone measurement of a red,
+and the same stall watchdog. It runs the test files, then the command gates,
+at `min(FULL_RUN_LANES, cores − 1)` lanes, in the standing checkout
+`<work root>/gate/<slug>/sweep`: no merge lane, lease or round lock.
+
+**What it writes.** It is a partial measurement and says so: it never writes
+full-run history, the main-red standing evidence (`main-red/<repo>/<commit>.json`)
+or `gate-greens.jsonl`, and `fullRunDue`, the deploy pick and a merge round's
+evidence read nothing it writes. Its own history is
+`~/.memoro/mc/nightly/<repo>-sweep.json`, rows `{ commit, at, seconds, members,
+red, outcome: red | green | not run, delivered, pending_delivery? }`, bounded to
+the last 100 rows, every outstanding pending tip and the latest green covering
+each member.
+
+**When.** `sweepTick` runs in every chore pass beside `runNightly`
+(`runSweep` in `src/mc/run.js`; none under STOP or UPDATE). For each known
+repository that declares a sweep, or has a pending delivery, it reads
+`git ls-remote origin refs/heads/main`. An unreadable main says `not run —
+origin/main could not be read (<reason>); trying again at the next pass`. A
+repository with a sweep running, or a live claim on its sweep checkout, is
+skipped. Otherwise, when main's tip differs from the last delivered sweep's,
+a sweep of that tip starts: landings that arrive during a sweep coalesce to the
+newest tip. A measured red tip whose delivery is still pending goes first,
+and is swept again at that same tip, also after the starter died.
+
+**The claim.** A sweep claims its run in `sweep-claims.json` through the full
+run's claim mechanism (`claimFullRun`, kind `sweep`; the release pre-sweep uses
+kind `sweep-release` in `sweep-release-claims.json`). These files are runtime
+state: `backup-scope.js` leaves them out, and the deploy and full-run claim
+readers do not see them. The claim keeps a live owner's tree through a
+runner's handover and a starter's death, with the child process groups
+recorded. A successor follows or waits (`waiting for <sha> (<holder>) — its
+sweep holds the checkout`) and never resets the checkout under it. STOP ends a
+sweep in flight, which then delivers nothing; an update lets it finish.
+
+**Delivery.** A measured red is first written to the sweep history as
+`pending_delivery` (the test and command facts, the evidence that the
+measurement was complete, and each member's preceding green anchor) and only
+then handed to `requestMainRepair`, once, as one request with `finder: 'the
+sweep of <sha7>'`, `origin: 'sweep'`, `withMembers` and the bisection bounds.
+It never waits for attribution. The row is marked `delivered` only when every
+member's receipt is `created`, `open` or `finished`. A `skipped` answer or a
+history write that failed leaves it undelivered, and the next pass sweeps that
+tip again: delivery is at least once, and the mend's dedup ignores the repeat.
+A tip's pending rows are superseded only by a delivered row of the same tip.
+
+**Attribution.** After delivery, for each red member, in the same checkout and
+running only that member, `firstRedFor` finds the first red commit on main's
+first-parent history between the member's last delivered green sweep and the
+tip: a bisection, then a check that the remaining commits are monotone, which
+bisection alone cannot show. The result is written by `attributeMainRepair`
+as `first_red` on the main-mend entry the delivery opened; it opens no new
+entry, never weakens an exact `first_red` a repeat found, and a failed write is
+logged and changes nothing else:
+
+| `first_red.kind` | meaning |
+|---|---|
+| `at` — `{ commit, pr, range: null }` | first red at `commit`, whose parent is green; `pr` is the `(#<n>)` of its subject, else null |
+| `between` — `{ range: [A, B], reason }` | no exact commit: a step could not be measured, history is not monotone, the green is not on first-parent history, or the tip's measurement was incomplete |
+| `seen` — `{ commit: tip }` | no earlier green sweep covers the member (also a newly declared member): first seen at the tip |
+
+**The log** is `~/.memoro/mc/nightly/sweep.log` (and the runner's output), a
+line `<ISO>  <repo>  sweep  <message>` for each of:
+
+```
+green  main <sha7> — <n> files and <m> command gates in <x> min <y> s
+red  main <sha7> — <n> red: <members> — main-red mend queued: <id8,…>; <counts>
+  <member> — <message>
+  <member> first red at <sha7> (<repo>#<pr>)  |  first red between <A> and <B> (<reason>)  |  first seen at <sha7> (<reason>)
+not run  main <sha7> — <reason>
+not delivered  main <sha7> — main-red queue could not be written (…); sweeping again at the next pass
+```
+
+**Asking for one.** `mc test <repo> --sweep [<sha>]` runs the same round in the
+foreground on origin/main or the named commit and delivers its reds as the
+chore does. It exits 0 only when the outcome is green and delivered, 1
+otherwise and 2 for a usage error. A repository with no declaration prints
+`mc: <repo> declares no sweep — mc test <repo> --full measures the whole suite`
+and exits 1. `mc test nightly status` adds a line for each declaring
+repository, `memoro sweep: last green <sha7> at <HH:MM>` (or `no green yet`)
+followed by `; running on <sha7> since <HH:MM>` or `; last <outcome> <sha7>`
+(`(not delivered)` when it is), and `--json` a `sweeps` object when there are
+any.
+
+The release's own use of the sweep, before the full run of a head a repair has
+moved, is in [the deploy contract](mc-deploy.md#continuation-and-repairs).
+
+### The cause of a red
+
+A red is handed over with its cause, built from the round's own report at the
+moment of measurement (`src/mc/red-explanation.js`), never by running anything
+again. It is stored on the main-mend entry as `explanation` and on a release
+record as `red_details`. An explanation has:
+
+- for a **test file**: `file`, `line` (the first failing test's place),
+  `name`, `message` (the first error line, else `no diagnostic recorded`),
+  `expected` and `actual` when the TAP diagnostic carries them, `more` (the
+  count of further failing assertions) and `output`;
+- for a **command gate**: `id`, `exit_code`, `message`, `detail` and `output`.
+  The message is the first non-blank line of the retained failure tail that is
+  not an npm `> ` echo, a `--- stderr ---` marker or an `[INFO]`, `[DEBUG]` or
+  `[WARN]` line; `detail` keeps up to twenty such lines. The fallbacks are the
+  first test error, a `✖ ` spec line, then the word `failure`;
+- for a **cut, stalled or unmeasured** member: `cut: true` and the cut's reason
+  as the message;
+- for a **suite or check** member: its verdict text and reason;
+- always `output` (the retained path, or null) and `first_red` when the sweep
+  has found it.
+
+A red from before explanations are kept reads `no diagnostic recorded`. The
+red test's TAP and a command gate's output are retained when measured, one file
+per red (`file-<hash>`, `alone-<hash>-<kills>`; for a command gate the final
+failed attempt, the retry's or the alone measurement's); a failed write does
+not fail the round and leaves `output_path` unset. Where the explanation is
+shown, `mc deploy` has its own reading ([the deploy contract](mc-deploy.md#reading-and-following));
+the full-run and sweep logs print its message with the member
+(`<repo>: <member> — <message>`), and a command gate's progress line reads
+`FAILED (exit <n>) — <message>`. The mend session's input is unchanged.
 
 ### A whole suite's progress
 
@@ -1835,7 +2035,8 @@ and since when" differently. `--json` carries `runner` (`running`, `pid`,
 (`last_started`, `detail`), `log`
 and a `repos` object of one reading per repository — the readings themselves
 unchanged. The repository page is where somebody who is asking about a
-repository finds the same fact.
+repository finds the same fact. A repository that declares a [sweep](#the-sweep-after-every-landing)
+gets one more line after the blocks, and `--json` a `sweeps` object.
 
 - **Since when is the first run of the *consecutive* streak.** A test red on
   Monday, green on Tuesday and red on Wednesday has been red since Wednesday.
@@ -1849,7 +2050,12 @@ repository finds the same fact.
   gone green and broken again. The bound is the number of runs kept — fifty
   (`HISTORY_LIMIT`), raised from fourteen on 2026-11-13, when a run began to
   follow every move of main instead of once a day (since 2026-11-15 by the
-  pass itself, with no day gate).
+  pass itself, with no day gate). Each run's row may carry `red_report`, a
+  reference to an immutable file `<mc home>/gate-output/red-<uuid>.json` that
+  holds what the names do not: the commit, the explanations (`red_details`),
+  the red files and tests, failed command gates, cut and stalled files, the
+  stop and the output path. It is accepted only when its commit is the row's.
+  A deferred hand-over and a typed cut read that report, never another run.
 - **A run that measured nothing is transparent, never green.** It neither
   continues a streak nor breaks one, and it is stored as what it was: the last
   *attempt* is its own row on the page, above the last *measurement* it could

@@ -1082,7 +1082,7 @@ are in [mc-martin.md](mc-martin.md#lessons-and-the-learning-pass).
 The chore pass advances an open [typed release](mc-deploy.md#the-release-branch)
 before asking which repositories need a full run of main. It starts no
 continuation under STOP or UPDATE or while one is already in progress. While
-the release needs measurement and has neither a technical stop nor a drop
+the release is measuring or sweeping and has neither a technical stop nor a drop
 pending, `runNightly` defers starting a new full run of memoro's main. Other
 repositories' runs are unaffected.
 
@@ -1104,6 +1104,25 @@ its claim, and starts its own only once the run has ended — and `--once` runs 
 (`mc test nightly start`, a pid file) is deleted; `mc test nightly status` says
 where the full runs now come from. See [`mc-merge.md`](mc-merge.md) § *The full
 run nobody asks for*.
+
+**The sweep** is a second meter of the same chore pass (`runSweep`,
+`sweepTick` in `nightly-loop.js`), started beside `runNightly` and not instead
+of it. For each repository that declares a sweep it reads origin/main's tip and,
+when that differs from the last delivered sweep's tip, starts the declared part
+of the suite on it without waiting, so a red a landing introduces is handed to
+the main-red mend within minutes instead of after the whole run. It takes no
+round lock and no lease, measures in its own checkout
+(`<work root>/gate/<slug>/sweep`) and claims it in `sweep-claims.json`, which is
+runtime state and is not backed up. One sweep runs per repository: a pass that
+finds one running, or a live claim on its checkout, starts none, and the
+landings that come meanwhile coalesce to the newest tip. It starts none under
+STOP or UPDATE and none under `--once`. STOP ends a sweep in flight and it
+delivers nothing; an update does not end it — the runner that handed over
+finishes it as it finishes a full run, and its successor follows or waits on the
+claim and never resets the checkout. A pass that cannot read origin/main says
+so in `sweep.log` and tries again at the next; a pass that throws is said
+(`sweep: pass failed — …; trying again at the next pass`). What a sweep is, measures,
+delivers and attributes is in [`mc-merge.md`](mc-merge.md#the-sweep-after-every-landing).
 
 **The check after a deploy** is the last step of every chore pass
 (`runDeployCheck`, `deployCheckTick` in `deploy-check.js`): it starts, detached,
@@ -1519,7 +1538,10 @@ normal capacity/billing, disk and memory admission, current-lane ownership,
 scratch and session logs. Goal/programme identity is unset. The main-red prompt
 carries the files, errors, base and finder, each red test's place and stack, the
 retained record of the measuring run, and earlier finished repairs of the same
-file; no goal files or proposal are written.
+file; no goal files or proposal are written. The entry also holds the red's
+explanation, and the sweep's `first_red` once it has been found
+([the cause of a red](mc-merge.md#the-cause-of-a-red)); the session's input is
+the same either way.
 If an assembled mend argument exceeds 120 KiB, the runner writes the full
 task and evidence to the session's scratch directory and starts the session
 with instructions to read that file. A provider launch error is logged as a
@@ -1554,6 +1576,23 @@ The runner starts the mend worktree from `origin/release/<short>`, not
 The merger answers a good landing on that base as landed. Settlement advances
 the recorded head and the runner measures it again; a gate-suite red enters
 the same queue as a red from a full run.
+
+A release mend is admitted while the release's own measurement is running, not
+only after it has ended. `canRepairRelease` admits a release that is `red`,
+`measuring` or `sweeping`, with no drop and no stop, and with no activity or
+only a measurement, so a test file red found when its file ends
+([early hand-over](mc-merge.md#a-red-file-is-handed-over-when-it-ends)) and a
+sweep red queue their mends at once. When a mend lands while a run goes on, the
+head advances and the run is not stopped (a run made to go on is never
+stopped): it finishes, its verdict is recorded for the old head and cannot ship,
+since a deploy needs a green run of the exact current head, and its later reds
+are queued on the current head, the old head kept in the entry's cause
+(`measured_head`). A name the release already holds is not queued twice.
+Measurement of the new head starts when the old run has ended (one claim per
+repository). STOP, a drop, an intentional stop and `--accept-red` act as
+before. A release whose head a repair has moved is swept before its full run;
+the pre-sweep is in [the deploy contract](mc-deploy.md#continuation-and-repairs),
+and its reds go to this queue.
 
 Red names stay claimed until the release closes, even after their mends land.
 A main-red request queues nothing if all its names are claimed. If it
