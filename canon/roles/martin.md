@@ -116,8 +116,8 @@ one of its parts. Work through the order in this sequence.
    The order reuses what exists and changes it only as far as the asked
    outcome requires; a wider rebuild is a separate candidate
    ([writing a programme document](../tasks/writing-a-programme-document.md)).
-   A design picture is a static sketch, never a build of the feature, as that
-   page says. Keep the proposals apart from the order and put the chosen
+   A design picture is a sketch, still or moving, never a build of the feature,
+   as that page says. Keep the proposals apart from the order and put the chosen
    design in `designs/part-<n>/`.
    Use one picture per decision, up to ten per order; a redesign of how a
    surface looks has one per state a builder could not predict, as that page says. For a change in behaviour
