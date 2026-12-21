@@ -1817,10 +1817,12 @@ at once, through the same door the end of the run uses (`earlyHandoffs` in
   follows its current head, [see](mc-deploy.md#continuation-and-repairs)). The
   log line, also appended to `nightly.log`:
   `<repo>: <file> red at <sha7> after <n> min <s> s — main-red mend queued:
-  <id8>` (`… already open` when dedup answers), or `… red at release head
-  <sha7> after … — release mend queued: <id8>`. A failed hand-over says
-  `early handoff failed — …` and changes nothing; a skipped one is delivered at
-  the end.
+  <id8>`, or `… red at release head <sha7> after … — release mend queued:
+  <id8>`. When dedup answers with an open entry the line ends `… mend already
+  requested: <id8>`; when the hand-over is skipped (a lock or write error) it
+  ends `… mend not queued; the end hands it over again`, and the end of the run
+  delivers it. A failed hand-over says `early handoff failed — …` and changes
+  nothing.
 - **The end of the run still asks for every red.** The report's hand-over names
   all reds; the file handed over early is answered `open` by the dedup of
   *Its reds go to a main-red mend*. A red the run observed early and the final
@@ -1889,9 +1891,12 @@ and is swept again at that same tip, also after the starter died.
 
 **The claim.** A sweep claims its run in `sweep-claims.json` through the full
 run's claim mechanism (`claimFullRun`, kind `sweep`; the release pre-sweep uses
-kind `sweep-release` in `sweep-release-claims.json`). These files are runtime
-state: `backup-scope.js` leaves them out, and the deploy and full-run claim
-readers do not see them. The claim keeps a live owner's tree through a
+kind `sweep-release` in `sweep-release-claims.json`). Both are runtime state
+that the deploy and full-run claim readers do not see. `backup-scope.js` leaves
+`sweep-claims.json` out as runtime; `sweep-release-claims.json` is in none of
+its lists, so `mc backup` does not copy it and warns `mc backup: <path> is in
+no list of src/mc/backup-scope.js — not copied` for it
+([see](mc-backup.md)). The claim keeps a live owner's tree through a
 runner's handover and a starter's death, with the child process groups
 recorded. A successor follows or waits (`waiting for <sha> (<holder>) — its
 sweep holds the checkout`) and never resets the checkout under it. STOP ends a
