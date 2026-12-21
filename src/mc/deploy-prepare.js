@@ -46,7 +46,8 @@ import { writeJsonAtomic } from './atomic-write.js';
 import { measureGate } from './deploy-gate.js';
 import { readDeployMends, UNFINISHED } from './deploy-repair.js';
 import { changeRelease } from './release-return.js';
-import { openRelease, releaseStateLine, sameRelease } from './deploy-release.js';
+import { openRelease, releaseRedLines, releaseStateLine, sameRelease } from './deploy-release.js';
+import { detailsOfReport } from './red-explanation.js';
 import { releaseSweep, repairReleaseRun, sweepDeclared } from './nightly-loop.js';
 import { mcHome } from './paths.js';
 import { outputDir } from './gate-output.js';
@@ -293,15 +294,15 @@ export async function prepare(job, {
         if (stopped()) return 1;
         const settled = changeRelease(release, options, r => !r.drop_reason && r.activity ? {
           ...r, sweep, previous_reds: [], state: sweep.outcome === 'red' ? 'red' : 'measuring', state_at: now().toISOString(),
-          ...(sweep.outcome === 'red' ? { reds: sweep.reds, suite_reds: [], claimed_reds: [...new Set([...r.claimed_reds, ...sweep.reds])] } : {}),
+          ...(sweep.outcome === 'red' ? { reds: sweep.reds, red_details: detailsOfReport(sweep.report, job.sha, 'sweep'), suite_reds: [], claimed_reds: [...new Set([...r.claimed_reds, ...sweep.reds])] } : {}),
         } : null);
         if (sweep.outcome === 'red') {
           // A pending mend can also land during a sweep. Its old-head reds
           // still reach the current release, but its result cannot measure the new head.
           repairReleaseRun(repo, settled || sweeping, { commit: job.sha, red: sweep.reds }, { root: job.root, historyRoot, report: sweep.report,
-            repair: deps.mainRepair, ...deps.mend, say, followHead: true });
+            repair: deps.mainRepair, ...deps.mend, say, followHead: true, origin: 'sweep' });
           patch({ stage: 'done', ended: now().toISOString(), result: { sweep } });
-          if (settled) say(releaseStateLine(settled));
+          if (settled) { say(releaseStateLine(settled)); for (const line of releaseRedLines(settled)) say(line); }
           return 0;
         }
         if (settled && sweep.outcome === 'not-run') say(releaseStateLine(settled));
@@ -320,7 +321,7 @@ export async function prepare(job, {
         if (next === 'suites' && !currentHead()) return false;
         if (job.release && next === 'suites' && full.state === 'green') {
           const green = changeRelease(job.release, { root: job.root, env }, (r) => !r.drop_reason && r.activity
-            ? { ...r, state: 'green', state_at: now().toISOString(), reds: [] } : null);
+            ? { ...r, state: 'green', state_at: now().toISOString(), reds: [], red_details: [] } : null);
           if (!green) return false;
         }
         patch({ stage: next });

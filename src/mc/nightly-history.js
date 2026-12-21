@@ -90,6 +90,7 @@ export function storedRun(run) {
     reason: run?.reason ? String(run.reason).slice(0, 300) : null,
     tests: run?.tests ?? null,
     red: measured ? [...run.red] : null,
+    ...(run?.red_report ? { red_report: run.red_report } : {}),
     ...(run?.ref ? { ref: run.ref } : {}),
     ...(run?.cut_files?.length ? { cut_files: [...run.cut_files] } : {}),
     ...(run?.stalled_files?.length ? { stalled_files: [...run.stalled_files] } : {}),

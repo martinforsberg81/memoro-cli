@@ -62,6 +62,7 @@ import { runAsync as runGitAsync } from './git.js';
 import { measurementCheckout, measurementCheckoutPath } from './measurement-checkout.js';
 import { cwdsOfUser, processesStandingIn } from './standing.js';
 import { log } from './logger.js';
+import { commandExplanation } from './red-explanation.js';
 import { commandFailure, combinedOutput, writeCommandOutput } from './command-failure.js';
 import { mcHome, workGatePath, workRoot } from './paths.js';
 import { repoFileSlug } from './repo-snapshot.js';
@@ -992,7 +993,10 @@ export async function runGate({
     const fileRed = wholeSuite && !sweep && !facts.pr && onRed ? (member) => {
       if (retry.files.includes(member.file) || announcedReds.has(member.file) || member.tests.some(timeoutCut)) return;
       announcedReds.add(member.file);
-      try { onRed({ ...member, commit: report.base.commit }); }
+      const { tap, ...red } = member;
+      const output_path = tap ? writeCommandOutput({ dir: commandOutputDir, name: `file-${createHash('sha256').update(member.file).digest('hex')}`,
+        command: member.file, exit: 1, stdout: tap }) : null;
+      try { onRed({ ...red, output_path, commit: report.base.commit }); }
       catch (error) { say(`early handoff of ${member.file} failed: ${error.message}`); }
     } : null;
     // Shared by suite, previous-red and own-test phases, without granting an
@@ -1337,9 +1341,11 @@ export async function runGate({
 
     // Gates follow the suite, never overlap its lanes (Martin, 2026-11-09).
     // The immutable base commit still reaches every command.
+    const suiteOutputDir = !facts.pr && (wholeSuite || sweep) ? commandOutputDir : null;
     const after = reused || greenFiles || (selection
-      ? await timed('suite', () => measureSelected({ tests: runTests, git: askGit, cwd: headDir, files: runFiles, flags, say, is, signal, onRed: fileRed }))
-      : await timed('suite', () => measure({ suite: runSuite, git: askGit, cwd: headDir, command: commandLine.run, say, is, onRed: fileRed })));
+      ? await timed('suite', () => measureSelected({ tests: runTests, git: askGit, cwd: headDir, files: runFiles, flags, say, is, signal, onRed: fileRed, outputDir: suiteOutputDir }))
+      : await timed('suite', () => measure({ suite: runSuite, git: askGit, cwd: headDir, command: commandLine.run, say, is, onRed: fileRed, outputDir: suiteOutputDir })));
+    if (suiteOutputDir) report.output_path = after.output_path ?? null;
     const selectedGates = !reused && runCommands?.length ? await runSelectedCommands({
       commands: runCommands, cwd: headDir, env, mode: gateMode, baseRef: report.base.commit || baseRef, say, timed, clock, shell: trackedCommand,
       docker: dockerIo, holderPid, dockerLabel, root, signal, outputDir: commandOutputDir,
@@ -1393,7 +1399,8 @@ export async function runGate({
       });
       for (const gate of failedGates) {
         const second = again.find((one) => one.name === gate.name);
-        gate.retry = second ? { ok: second.ok, exit_code: second.exit_code, duration_ms: second.duration_ms } : null;
+        gate.retry = second ? { ok: second.ok, exit_code: second.exit_code, duration_ms: second.duration_ms,
+          ...(second.failure ? { failure: second.failure, output_path: second.output_path } : {}) } : null;
       }
       failedGates = failedGates.filter((gate) => !gate.retry?.ok);
       if (!failedGates.length) {
@@ -1482,7 +1489,7 @@ export async function runGate({
       if (gateInterrupted(report.extra_gates.at(-1))) { queueGate(report.extra_gates.at(-1)); continue; }
       if (!head.ran) return finish('extra-gate', `${gate.name} could not be run at all — that is not an approval`);
       if (!head.ok) {
-        const stop = stopsHere('extra-gate', `${gate.name} failed (${trim(outcome.stderr) || `exit ${head.exit_code}`})`
+        const stop = stopsHere('extra-gate', `${gate.name} failed (${commandExplanation(report.extra_gates.at(-1)).message})`
           + (head.red?.length ? ` — ${head.red.length} red: ${nameSome(head.red)}` : ''));
         if (stop) return stop;
       }
@@ -1500,6 +1507,7 @@ export async function runGate({
         const ran = await timed('alone', () => measureSelected({
           tests: options => runTests({ ...options, flags: alonePlan.flags, plan: alonePlan, lanes: 1, env: { ...env, MC_TEST_LANES: '1' } }),
           git: askGit, cwd: headDir, files: [file], flags: alonePlan.flags, say, is, signal,
+          outputDir: suiteOutputDir, outputName: `alone-${createHash('sha256').update(file).digest('hex')}-${kills}`,
         }));
         const killed = Boolean(ran.result?.killed_files?.length);
         const row = { file, outcome: killed ? 'killed' : !ran.ok || ran.result.red.length ? 'failed' : 'passed', seconds: (clock() - from) / 1000, argv: ran.result?.batches?.[0]?.argv || argv };
@@ -1512,6 +1520,7 @@ export async function runGate({
         if (!ran.ok) return finish(ran.stalled ? 'stalled' : 'red', `${file}: ${ran.reason}`);
         recordTooSlow({ root: workRoot(env), repo: lane, where: timesOf.where, tests: measuredTests });
         if (ran.result.red.length) {
+          if (suiteOutputDir) for (const test of ran.result.red_tests || []) test.output_path = ran.output_path;
           const stop = await stopRed(ran.result, { alone: true, measuringAlone: true });
           if (stop) { report.candidate = { ...ran.result, tree: report.candidate.tree }; return stop; }
           // A full run goes on to the next file: its reds are gathered, in the
@@ -1541,7 +1550,8 @@ export async function runGate({
           cwd: headDir, env, mode: gateMode, baseRef: report.base.commit || baseRef, say, timed, clock, shell: trackedCommand,
           docker: dockerIo, holderPid, dockerLabel, root, signal, outputDir: commandOutputDir,
         });
-        report.alone.gates.push({ name, outcome: gateInterrupted(ran) ? 'unmeasured' : ran.ok ? 'passed' : 'failed', seconds: (clock() - from) / 1000 });
+        report.alone.gates.push({ name, outcome: gateInterrupted(ran) ? 'unmeasured' : ran.ok ? 'passed' : 'failed', seconds: (clock() - from) / 1000,
+          ...(!gateInterrupted(ran) && !ran.ok ? { measurement: { exit_code: ran.exit_code, failure: ran.failure, output_path: ran.output_path } } : {}) });
         progressed();
         if (gateInterrupted(ran)) {
           if (++kills >= 2) return finish('stalled', `${name} interrupted three times; load ${loadavg()[0]}`);
@@ -1673,20 +1683,26 @@ function scopeOf(report) {
  * the whole verdict, so an unfinished run stops the round rather than counting
  * as evidence.
  */
-async function measure({ suite, git, cwd, command, say, is, onRed = null }) {
+function retainedSuiteOutput(run, dir, command, name = 'suite') {
+  return dir && run.tap && (run.code !== 0 || !tapTotals(run.tap).finished || redNames(run.tap).length)
+    ? writeCommandOutput({ dir, name, command, exit: run.code, stdout: run.tap }) : null;
+}
+
+async function measure({ suite, git, cwd, command, say, is, onRed = null, outputDir = null }) {
   const at = await git(['rev-parse', 'HEAD'], { cwd });
   const run = await suite({ cwd, command, onLine: (line) => say(line), ...(onRed ? { onRed } : {}) });
-  if (run.aborted) return { ok: false, aborted: true, reason: 'was stopped before it finished' };
+  const output_path = retainedSuiteOutput(run, outputDir, command);
+  if (run.aborted) return { output_path, ok: false, aborted: true, reason: 'was stopped before it finished' };
   const totals = tapTotals(run.tap);
-  if (run.timedOut) return { ok: false, stalled: true, reason: `ran past ${Math.round(run.timeoutMs / 60_000)} min and was stopped — a test that never ends` };
+  if (run.timedOut) return { output_path, ok: false, stalled: true, reason: `ran past ${Math.round(run.timeoutMs / 60_000)} min and was stopped — a test that never ends` };
   const cut = unexplainedCuts(run, null, cwd);
-  if (cut.length) return { ok: false, cut, reason: cutReason(cut, run) };
+  if (cut.length) return { output_path, ok: false, cut, reason: cutReason(cut, run) };
   if (!totals.finished) {
-    return { ok: false, reason: 'never reached its own summary — the suite did not run to the end' };
+    return { output_path, ok: false, reason: 'never reached its own summary — the suite did not run to the end' };
   }
-  if (!totals.tests) return { ok: false, reason: 'reported no tests at all' };
+  if (!totals.tests) return { output_path, ok: false, reason: 'reported no tests at all' };
   return {
-    ok: true,
+    ok: true, output_path,
     result: {
       // The commit of the throwaway worktree the run happened in — for a pull
       // request that is its head with the base merged into it, which is a
@@ -2016,7 +2032,7 @@ async function runSelectedCommands({
       last.failure = commandFailure({ stdout: outcome.stdout, stderr: outcome.stderr, cwd });
       last.output_path = writeCommandOutput({ dir: outputDir, name: entry.packageScript, command: invocation, exit: last.exit_code, signal: last.signal, stdout: outcome.stdout, stderr: outcome.stderr });
     }
-    say(`command gate ${entry.packageScript}: ${unavailable ? 'unavailable on this machine, not counted red' : last.ok ? 'passed' : `FAILED (exit ${last.exit_code})`} in ${seconds(duration)}`);
+    say(`command gate ${entry.packageScript}: ${unavailable ? 'unavailable on this machine, not counted red' : last.ok ? 'passed' : `FAILED (exit ${last.exit_code})`} in ${seconds(duration)}${last.failure ? ` — ${commandExplanation(last).message}` : ''}`);
   }
   return results;
 }
@@ -2029,21 +2045,22 @@ async function runSelectedCommands({
  * matters more here than for a full suite: a selected list is short enough that
  * "no tests ran" is an easy accident and an expensive one.
  */
-async function measureSelected({ tests, git, cwd, files, flags, say, is, signal = null, onRed = null }) {
+async function measureSelected({ tests, git, cwd, files, flags, say, is, signal = null, onRed = null, outputDir = null, outputName = 'suite' }) {
   const at = await git(['rev-parse', 'HEAD'], { cwd });
   const commit = at?.status === 0 ? String(at.stdout || '').trim() : null;
   const run = await tests({ cwd, files, flags, signal, onLine: (line) => say(line), ...(onRed ? { onRed } : {}) });
-  if (run.aborted) return { ok: false, aborted: true, reason: 'was stopped before it finished' };
+  const output_path = retainedSuiteOutput(run, outputDir, 'selected test files', outputName);
+  if (run.aborted) return { output_path, ok: false, aborted: true, reason: 'was stopped before it finished' };
   const totals = tapTotals(run.tap);
-  if (run.timedOut) return { ok: false, stalled: true, reason: `ran past ${Math.round(run.timeoutMs / 60_000)} min and was stopped — a test that never ends` };
+  if (run.timedOut) return { output_path, ok: false, stalled: true, reason: `ran past ${Math.round(run.timeoutMs / 60_000)} min and was stopped — a test that never ends` };
   const cut = unexplainedCuts(run, files, cwd);
-  if (cut.length) return { ok: false, cut, reason: cutReason(cut, run) };
+  if (cut.length) return { output_path, ok: false, cut, reason: cutReason(cut, run) };
   if (!totals.finished) {
-    return { ok: false, reason: 'never reached its own summary — the selected files did not run to the end' };
+    return { output_path, ok: false, reason: 'never reached its own summary — the selected files did not run to the end' };
   }
-  if (!totals.tests) return { ok: false, reason: 'reported no tests at all' };
+  if (!totals.tests) return { output_path, ok: false, reason: 'reported no tests at all' };
   return {
-    ok: true,
+    ok: true, output_path,
     result: {
       commit, is, exit_code: run.code, totals, covered: files, red: redNames(run.tap), red_files: redFiles(run.tap, files), selected: files.length,
       red_tests: redTests(run.tap, files), batches: run.batches || [],
@@ -2102,7 +2119,7 @@ export function previousRedFiles({ root = mcHome(), repoPath, pr }) {
 /** What a round says of the command gates the selection chose that failed: each by name and exit code. */
 function failedGatesText(gates) {
   return `${gates.length} command gate${gates.length === 1 ? '' : 's'} the selection chose failed: `
-    + `${gates.map((gate) => `${gate.name} (exit ${gate.exit_code})${failureWords(gate.failure)}`).join(', ')}`;
+    + `${gates.map((gate) => `${gate.name} (exit ${gate.retry?.exit_code ?? gate.exit_code})${failureWords(gate.retry?.failure || gate.failure)}`).join(', ')}`;
 }
 
 /** A failed gate's failure in the reason: its red tests by name, or the spec reporter's first failing lines. */
@@ -2111,8 +2128,8 @@ function failureWords(failure) {
   if (failure.tests?.length) return ` — red: ${nameSome(failure.tests.map((test) => test.name))}${failure.tests[0].error?.length ? ` — ${failure.tests[0].error.join('; ')}` : ''}`;
   const named = (failure.spec || []).filter((line) => /^\s*✖ /u.test(line)).map((line) => line.trim().replace(/^✖ /u, ''));
   if (named.length) return ` — red: ${nameSome(named)}`;
-  const last = (failure.tail || []).map((line) => line.trim()).filter(Boolean).at(-1);
-  return last ? ` — said last: ${last}` : '';
+  const { message } = commandExplanation({ failure });
+  return ` — ${message}`;
 }
 
 /** At most `count` last lines of a text. */
@@ -2969,9 +2986,10 @@ function tapFileHandoff({ marker, cwd, files = null, beatFile, onRed, signal }) 
       const path = Buffer.from(line.slice(marker.length + 2), 'base64url').toString('utf8');
       const file = files ? files.find(file => path === file || path.endsWith(`/${file}`)) : relative(cwd, path);
       const red = file && completedAssertionRed(fileTap, file);
+      const tap = fileTap;
       fileTap = '';
       if (red && beatFile && !signal?.aborted) {
-        pending.set(path, red);
+        pending.set(path, { ...red, tap });
         // Usually the exit is already visible. If not, follow the heartbeat
         // without polling or waiting for the next (possibly slow) file's TAP.
         publish();

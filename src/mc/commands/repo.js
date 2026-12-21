@@ -462,7 +462,7 @@ export async function gate(opts, { stdout, stderr, ...deps }) {
     if (alone) {
       // The same record the runner's run writes, and the same hand-over of its
       // reds to main's repair: a full run typed by hand is not a quieter one.
-      const run = runOfReport(repoRef, report);
+      const run = runOfReport(repoRef, report, { root: historyRoot });
       recordNightlyRun(run, { root: historyRoot });
       try {
         repairFromRun(repoRef, report, run, {

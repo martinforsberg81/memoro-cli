@@ -1888,7 +1888,7 @@ describe('a repository that selects by diff', () => {
         const report = await fx.report({ shell: gates.run });
         assert.equal(report.ok, false);
         assert.equal(report.stopped_at, 'selected-gate');
-        assert.match(report.reason, /2 command gates the selection chose failed: sql:pr-ci \(exit 2\) — said last: contract broken, css:lint \(exit 2\) — said last: contract broken/u);
+        assert.match(report.reason, /2 command gates the selection chose failed: sql:pr-ci \(exit 2\) — contract broken, css:lint \(exit 2\) — contract broken/u);
         assert.deepEqual(report.extra_gates.map((gate) => gate.ok), [false, false]);
         // What failed is kept, not only the exit: the output's last lines, and the whole of it in a file.
         for (const gate of report.extra_gates) {
@@ -1937,7 +1937,7 @@ describe('a repository that selects by diff', () => {
         assert.equal(report.ok, false);
         assert.equal(report.stopped_at, 'red');
         assert.match(report.reason, /broken by the change/u);
-        assert.match(report.reason, /broken by the change.* — and 1 command gate the selection chose failed: css:lint \(exit 2\) — said last: contract broken$/u);
+        assert.match(report.reason, /broken by the change.* — and 1 command gate the selection chose failed: css:lint \(exit 2\) — contract broken$/u);
         assert.deepEqual(report.extra_gates.map((gate) => [gate.name, gate.ok]), [['sql:pr-ci', true], ['css:lint', false]]);
       } finally { fx.cleanup(); }
     });

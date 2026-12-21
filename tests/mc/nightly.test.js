@@ -36,6 +36,7 @@ import { requestMainRepair, readMainMends } from '../../src/mc/main-repair.js';
 import { addClaimGroup, awaitClaim, claimFullRun, liveClaims, releaseClaim } from '../../src/mc/full-run-claim.js';
 import { processAlive } from '../../src/mc/lease-owner.js';
 import { realLock } from '../../src/mc/runner-lock.js';
+import { commandFailure } from '../../src/mc/command-failure.js';
 import { runGate } from '../../src/mc/repo-gate.js';
 
 await preloadVerbs('test', 'repo');
@@ -119,20 +120,24 @@ describe('a full run', () => {
 
   it('a command-only full-run red stays red in history and queues main repair with retained diagnostics', async () => {
     const root = home();
-    const failure = { kind: 'output', tail: ['unbound token'] };
+    const drift = 'Operating budgets drifted from the baseline at source commit@f8aa569a11';
+    const failure = commandFailure({ stdout: ['> sql:budgets:check', '> node budgets.js', '', drift, 'statements: 4 → 6', '[INFO] nothing to do [object Object]'].join('\n') });
     try {
-      const { runs, repaired } = await pass(root, { repos: [REPOS[0]], round: () => ({
-        ...report({ verdict: 'red' }), stopped_at: 'selected-gate', reason: 'css:tokens:all failed',
-        extra_gates: [{ name: 'css:tokens:all', id: 'css-tokens-all', command: 'npm run css:tokens:all',
-          ok: false, exit_code: 1, failure, output_path: '/retained/full/css.log' }],
+      const repaired = [];
+      const outcome = await loggedTick({ root, repos: [REPOS[0]], head: () => SHA, repair: request => { repaired.push(request); return { created: ['mend-1'] }; }, round: () => ({
+        ...report({ verdict: 'red' }), stopped_at: 'selected-gate', reason: 'sql:budgets:check failed',
+        extra_gates: [{ name: 'sql:budgets:check', id: 'sql-budgets-check', command: 'npm run sql:budgets:check',
+          ok: false, exit_code: 1, failure, output_path: '/retained/full/budgets.log' }],
       }) });
-      assert.deepEqual(runs[0].red, ['command:css:tokens:all']);
+      const runs = await outcome.done;
+      assert.deepEqual(runs[0].red, ['command:sql:budgets:check']);
+      assert.match(readFileSync(nightlyLogPath(root), 'utf8'), new RegExp('command:sql:budgets:check — ' + drift));
       assert.equal(repaired.length, 1);
       assert.equal(repaired[0].base, SHA);
       assert.deepEqual(repaired[0].files, []);
-      assert.deepEqual(repaired[0].commands, [{ id: 'css-tokens-all', packageScript: 'css:tokens:all',
-        command: 'npm run css:tokens:all', exit_code: 1, failure, output_path: '/retained/full/css.log' }]);
-      assert.deepEqual(readNightlyHistory('/repos/memoro', { root }).runs.at(-1).red, ['command:css:tokens:all']);
+      assert.deepEqual(repaired[0].commands, [{ id: 'sql-budgets-check', packageScript: 'sql:budgets:check',
+        command: 'npm run sql:budgets:check', exit_code: 1, failure, output_path: '/retained/full/budgets.log' }]);
+      assert.deepEqual(readNightlyHistory('/repos/memoro', { root }).runs.at(-1).red, ['command:sql:budgets:check']);
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 
@@ -224,7 +229,7 @@ describe('a full run', () => {
       red.candidate.red_tests = [{ file: 'tests/mc/names.test.js', name: 'names', error: ['expected 1', 'got 2'] }];
       const { repaired, said } = await pass(root, { repos: [REPOS[1]], round: () => red });
       assert.deepEqual(repaired.map(({ contains, ...request }) => request), [{
-        repo: 'memoro-cli', base: SHA, files: ['tests/mc/names.test.js'],
+        repo: 'memoro-cli', base: SHA, files: ['tests/mc/names.test.js'], origin: 'full', output: null,
         tests: [{ file: 'tests/mc/names.test.js', name: 'names', error: ['expected 1', 'got 2'] }],
       }]);
       assert.equal(typeof repaired[0].contains, 'function');
@@ -238,7 +243,7 @@ describe('a full run', () => {
       stalled.stalled_files = ['tests/sw.test.js'];
       const { repaired, said } = await pass(hung, { repos: [REPOS[0]], round: () => stalled });
       assert.deepEqual(repaired.map(({ contains, ...request }) => request), [{
-        repo: 'memoro', base: SHA, files: ['tests/sw.test.js'],
+        repo: 'memoro', base: SHA, files: ['tests/sw.test.js'], origin: 'full', output: null, cuts: { 'tests/sw.test.js': 'no progress for 15 min' },
         tests: [{ file: 'tests/sw.test.js', name: null, error: ['never ended in the full run: no progress for 15 min'] }],
       }]);
       assert.equal(typeof repaired[0].contains, 'function');

@@ -196,7 +196,7 @@ const INLINE_ERROR = /^\s*error:\s*(.+?)\s*$/u;
  * `failureType`, and the lines of its `error` and `stack`. The walk `redFiles`
  * makes, kept whole.
  */
-function failingBlocks(tap) {
+function failingBlocks(tap, retainRaw = false) {
   const blocks = [];
   const path = [];
   let open = null;
@@ -208,6 +208,7 @@ function failingBlocks(tap) {
   let notes = [];
   const held = [];
   for (const line of String(tap ?? '').split('\n')) {
+    if (retainRaw && open && !SUBTEST.test(line) && !RESULT.test(line) && !/^\s*ok \d+ - /u.test(line)) open.raw.push(line);
     if (scalar) {
       const indent = /^\s*/u.exec(line)[0].length;
       if (!line.trim() || indent > scalar.indent) { scalar.lines.push(line.slice(scalar.indent + 2)); continue; }
@@ -234,7 +235,7 @@ function failingBlocks(tap) {
       const own = failed[2].trim();
       open = {
         name: [...path.slice(0, level), own].join(' › '), own, top: level ? path[0] : own,
-        locations: [], at: null, signal: null, type: null, failureType: null, error: [], stack: [], notes: notesOf,
+        locations: [], at: null, signal: null, type: null, failureType: null, error: [], stack: [], notes: notesOf, raw: [],
       };
       blocks.push(open);
       continue;
@@ -385,7 +386,7 @@ export function redTests(tap, files, { cwd = null } = {}) {
   const relative = (path) => (path && cwd && path.startsWith(`${cwd}/`) ? path.slice(cwd.length + 1) : path);
   const tests = [];
   const seen = new Set();
-  for (const block of failingBlocks(tap)) {
+  for (const block of failingBlocks(tap, true)) {
     if (block.failureType === 'cancelledByParent' || block.failureType === 'subtestsFailed') continue;
     if (seen.has(block.name)) continue;
     seen.add(block.name);
@@ -396,6 +397,7 @@ export function redTests(tap, files, { cwd = null } = {}) {
       error: errorLines(shownError(block)), detail: detailLines(shownError(block), block.stack),
       ...(block.stack.length ? { stack: block.stack.map((line) => line.trim()).filter(Boolean).slice(0, 20) } : {}),
       diagnostic: diagnosticOf(block.error),
+      tap_diagnostic: block.raw,
     });
   }
   return tests;

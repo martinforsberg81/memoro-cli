@@ -43,7 +43,7 @@ export function combinedOutput({ stdout, stderr }) {
 export function commandFailure({ stdout, stderr, cwd = null }) {
   const text = combinedOutput({ stdout, stderr });
   const lines = text.split('\n');
-  const tests = TAP.test(text) ? redTests(text, null, { cwd }) : [];
+  const tests = TAP.test(text) ? redTests(text, null, { cwd }).map(({ tap_diagnostic, ...test }) => test) : [];
   const start = lines.findIndex((line) => SPEC_FAILING.test(line));
   let spec = [];
   if (start >= 0) {

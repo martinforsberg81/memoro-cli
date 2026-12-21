@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { writeJsonAtomic } from './atomic-write.js';
+import { detailsOfRun, orderedRedDetails, redDetail, explainRed, redDetailLines } from './red-explanation.js';
 import { recordReleaseCut } from './deploys.js';
 
 export const RELEASE_CUTTING = true;
@@ -104,6 +105,7 @@ export function beginCut({ root, plan, full, holder, gate, reading, claimFiles =
   const measured = Boolean(full?.run) && (full.state === 'red' || full.state === 'stalled');
   const reds = measured ? releaseRedNames(full.run) : [];
   const record = {
+    red_details: measured ? full.red_details || detailsOfRun(full.run) : [],
     branch, cut: { sha, at }, head: sha, live: plan.live,
     state: measured ? 'red' : 'measuring', state_at: at,
     row: { started: at, sha }, holder, reds, repairs: [], merge_back: null,
@@ -137,8 +139,24 @@ export function settleCut(record, { root, env, path, git, admit, push = false, d
   return dryRun ? finish() : admit(finish);
 }
 
-export function releaseSummary({ branch, cut, head, state, reds, repairs, merge_back }) {
-  return { branch, cut, head, state, reds, repairs, merge_back };
+export function releaseDetails(record) {
+  if (!record.reds?.length || record.state === 'green') return [];
+  const rows = (record.red_details || []).filter(row => row.head === record.head);
+  if (rows.length) return orderedRedDetails(rows);
+  // A record from before explanations were introduced still reads honestly.
+  if (record.cut_run?.commit === record.head) return detailsOfRun(record.cut_run);
+  return orderedRedDetails(record.reds.map(member => redDetail(member, record.head,
+    record.sweep?.head === record.head && record.sweep.outcome === 'red' ? 'sweep' : 'full',
+    explainRed({ file: member, suite: record.suite_reds?.find(suite => `suite:${suite.name}` === member && suite.sha === record.head) }))));
+}
+
+export function releaseRedLines(record) {
+  return record.state === 'red' && !record.stop ? redDetailLines(releaseDetails(record)) : [];
+}
+
+export function releaseSummary(record) {
+  const { branch, cut, head, state, reds, repairs, merge_back } = record;
+  return { branch, cut, head, state, reds, red_details: releaseDetails(record), repairs, merge_back };
 }
 
 export function releaseOpenLine({ branch, cut, repairs }) {

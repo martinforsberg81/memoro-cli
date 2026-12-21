@@ -2942,7 +2942,7 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
       const historyRoot = mcHome(deps.env);
       if (release.sweep?.head === release.head && release.sweep.outcome === 'red') {
         repairReleaseRun(repo, release, { commit: release.head, red: release.sweep.reds },
-          { ...mendState(repo.name), historyRoot, say, report: release.sweep.report, now: deps.now });
+          { ...mendState(repo.name), historyRoot, say, report: release.sweep.report, now: deps.now, origin: 'sweep' });
         return;
       }
       const run = (release.head === release.cut.sha && release.cut_run)
