@@ -12,6 +12,10 @@
  * set to done once the directory has moved. The runner (`run.js`) supplies
  * its own file reads, lock and git, so a fixture drives all of it in memory.
  *
+ * A programme whose record names an open desk act (a production release, a purge, a migration the desk runs after the
+ * build) is not archived here either: every goal merged is not its End met (Martin, 2026-12-21, after french-levels was
+ * archived, and its chapter media tidied away, before its production release). It waits, the reason said once.
+ *
  * A programme without a record is never archived here: for it
  * `mc programs archive <programme>` stays a person's act.
  */
@@ -19,7 +23,7 @@ import { basename, join } from 'node:path';
 import { deskItemId } from './desk-items.js';
 import { archiveDirIn, parseGoal, GOAL_FILE, GOAL_LOG_FILE } from './goals.js';
 import { NAME_RE } from './plan-schema.js';
-import { changeProgrammeRecord, readRecord, setRecordState } from './programme-record.js';
+import { changeProgrammeRecord, openActsReason, readRecord, setRecordState } from './programme-record.js';
 import { repairGoalAdmission } from './repair-reconcile.js';
 
 export const ARCHIVE_SCHEMA = 'mc-archive-turn';
@@ -167,6 +171,8 @@ export function archiveDue({ programme, home, root, list, read, items = [], stat
   if (record.status === 'none') return { due: false, reason: 'no record', notice: null };
   if (record.status === 'invalid') return { due: false, reason: 'its record is invalid', notice: null };
   if (record.record.state !== 'ready') return { due: false, reason: `its record reads ${record.record.state}`, notice: null };
+  const waiting = openActsReason(record.record);
+  if (waiting) return { due: false, reason: waiting, notice: `${programme}: not archived — ${waiting}; mc programs act ${programme} done <n> --evidence "…" once it is run` };
   const repair = archiveAdmission(dir, { read, record: record.record });
   if (repair?.problems) return { due: false, reason: repair.problems[0], notice: null };
   if (liveGoals({ home, programme, list }).length) return { due: false, reason: 'it holds a live goal', notice: null };
@@ -345,6 +351,8 @@ export async function archiveOnOk({ programme, home, restrictedDir, proposalsTar
   if (liveGoals({ home, programme, list }).length) return { ok: false, reason: 'the programme holds a live goal' };
   const record = readRecord(dir, { read });
   if (record.status !== 'valid' || record.record.state !== 'ready') return { ok: false, reason: `its record does not read valid and ready (${record.status === 'valid' ? record.record.state : record.status})` };
+  const waiting = openActsReason(record.record);
+  if (waiting) return { ok: false, stale: true, reason: waiting };
   const repair = archiveAdmission(dir, { read, record: record.record });
   const revision = repair?.release?.revision;
   const currentRepair = () => {
@@ -361,6 +369,10 @@ export async function archiveOnOk({ programme, home, restrictedDir, proposalsTar
   const fence = () => {
     const problem = currentRepair();
     if (problem) return problem;
+    // A desk act declared while the archive ran keeps the directory where it is.
+    const now = readRecord(dir, { read });
+    const declared = now.status === 'valid' ? openActsReason(now.record) : null;
+    if (declared) return declared;
     if (liveGoals({ home, programme, list }).length) return 'a goal appeared in the programme';
     const held = list(restrictedDir).filter((entry) => !entry.startsWith('.'));
     return held.length ? `restricted data appeared (${held.join(', ')})` : null;

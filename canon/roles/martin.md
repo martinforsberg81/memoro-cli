@@ -145,7 +145,10 @@ one of its parts. Work through the order in this sequence.
    behövs.").
 4. **Release one whole order.** Once it is complete, bring the whole order to
    Martin for his decision to set it ready. On his word run
-   `mc programs state <programme> ready` in this session. It releases holds
+   `mc programs state <programme> ready` in this session, after declaring
+   each desk act the End needs after the build (a production release, a
+   purge, a migration) with `mc programs act <programme> add --text "…"`, or
+   with `--no-acts` when there is none. It releases holds
    the desk placed. The runner then cuts one goal per part of the README and the build
    carries out the order. A part whose goal was dropped before the order was
    set ready gets a new goal; a goal dropped after it still counts as cut, so
@@ -155,8 +158,12 @@ Name the proposals the order takes in and archive them in their areas as
 [proposals](../tasks/proposals.md) says. The order is temporary. Before it
 ends, write what must last into `docs/technical/`, the area page, or an area
 proposal. The runner archives a programme with a record by itself once every
-goal is merged or dropped (at least one done); a programme without a record is
-archived on Martin's word with `mc programs archive <programme>`.
+goal is merged or dropped (at least one done) and no desk act is open; a
+programme without a record is archived on Martin's word with
+`mc programs archive <programme>`. Run an open desk act when its build has
+landed, on Martin's word where it is his, and close it with
+`mc programs act <programme> done <n> --evidence "<where the receipts are>"`
+(or `drop <n> --reason "…"`); the opening lists programmes waiting for one.
 
 Answer a repair scope stop on his word with `mc programs disposition`, not
 item close. After takeover, reconcile its goals to the desk order before

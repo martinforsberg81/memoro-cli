@@ -394,12 +394,15 @@ E names only these classes:
 - `node_modules/`, `.wrangler/` and `shots/`.
 - Binary files (a NUL in the first 8,000 bytes), and files over 50 MiB.
 
-Unit records and ordinary text outside named trees stay. Design pictures
-under `designs/`, pictures and sound under any `evidence/` directory (a
-release's media may exist nowhere else, and the backup copies no binaries;
-Martin, 2026-12-21, after rule E removed French A1 and A2 chapter media
-before their production release), files excluded by name from backup, symlinks and unreadable
-entries stay; a named tree with a protected descendant is kept whole.
+Unit records and ordinary text outside named trees stay. Every loose file
+under any `evidence/` directory stays whatever it is (reason `evidence`):
+evidence may be the only source of a release, and the backup copies no
+binaries (Martin, 2026-12-21, after rule E removed French A1 and A2 chapter
+media before their production release). The rule is for loose files: a named
+tree under `evidence/` (a checkout, `node_modules/`, `.wrangler/`, `shots/`)
+still goes whole. Design pictures under `designs/`, files excluded by name from
+backup, symlinks and unreadable entries stay; a named tree with a protected
+descendant is kept whole.
 Occupied trees, nested Git checkouts inside a named tree, cross-filesystem
 entries and hard links inside a named tree also prevent recursive removal.
 Changed identities or missing safety evidence keep the target.

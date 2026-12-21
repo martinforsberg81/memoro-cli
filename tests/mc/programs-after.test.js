@@ -238,13 +238,13 @@ describe('an order gives what its parts wait for', () => {
     const a = area(DRAFT);
     try {
       writeFileSync(page(a), order('Closes: a.', 'Closes: b.', LINE, 'Closes: d.'));
-      const result = await call(['state', 'prog', 'ready'], desk(a));
+      const result = await call(['state', 'prog', 'ready', '--no-acts'], desk(a));
       assert.equal(result.code, 0, result.err);
       assert.deepEqual([recordOf(a.home).state, recordOf(a.home).phases], ['ready', { order: 'stated', after: { 2: [1], 3: [1], 4: [2, 3], 5: [4] } }]);
-      assert.deepEqual(Object.keys(recordOf(a.home)), ['schema', 'version', 'horizon', 'end', 'state', 'ready_at', 'created', 'created_by', 'phases'], 'every key in its place, with when it was set ready after the state');
+      assert.deepEqual(Object.keys(recordOf(a.home)), ['schema', 'version', 'horizon', 'end', 'state', 'ready_at', 'created', 'created_by', 'phases', 'acts'], 'every key in its place, with when it was set ready after the state');
       // A changed line is written by setting the order ready again.
       writeFileSync(page(a), order('Closes: a.', LINE, 'Closes: c.'));
-      assert.equal((await call(['state', 'prog', 'ready'], desk(a))).code, 0);
+      assert.equal((await call(['state', 'prog', 'ready', '--no-acts'], desk(a))).code, 0);
       assert.deepEqual(recordOf(a.home).phases, { order: 'stated', after: { 3: [1, 2], 4: [3] } });
       // The fixture's goals are in phases 1, 2 and 3: the verb states a dependency of theirs as it does on any stated programme.
       const stated = await call(['after', 'prog', '3', '1'], a.env);
@@ -265,19 +265,19 @@ describe('an order gives what its parts wait for', () => {
       putRecord(a.home, 'other', STATED);
       writeFileSync(join(a.home, 'other', 'README.md'), order('Closes: x.', 'Closes: y.'));
       writeFileSync(page(a), order('Closes: a.', 'Waits for `other` part 3.'));
-      const refused = await call(['state', 'prog', 'ready'], desk(a));
+      const refused = await call(['state', 'prog', 'ready', '--no-acts'], desk(a));
       assert.equal(refused.code, 1);
       assert.match(refused.err, /Part 2 waits for other part 3: other's README\.md has no Part 3/u);
       assert.equal(recordOf(a.home).state, 'draft', 'nothing is written');
       writeFileSync(page(a), order('Closes: a.', 'Waits for `nowhere`.'));
-      assert.match((await call(['state', 'prog', 'ready'], desk(a))).err, /there is no programme nowhere/u);
+      assert.match((await call(['state', 'prog', 'ready', '--no-acts'], desk(a))).err, /there is no programme nowhere/u);
       writeFileSync(page(a), order('Closes: a.', 'Waits for `other` parts 1 and 2.\nWaits for `other`.'));
-      assert.equal((await call(['state', 'prog', 'ready'], desk(a))).code, 0);
+      assert.equal((await call(['state', 'prog', 'ready', '--no-acts'], desk(a))).code, 0);
       assert.deepEqual(recordOf(a.home).phases, { order: 'stated', after: { 2: [1], 3: [2] }, outside: { 2: ['other', 'other#1', 'other#2'] } });
       const shown = await call(['show', 'prog'], a.env);
       assert.match(shown.out, /phase 2 after other, other part 1, other part 2/u);
       writeFileSync(page(a), order('Closes: a.', 'Closes: b.'));
-      assert.equal((await call(['state', 'prog', 'ready'], desk(a))).code, 0);
+      assert.equal((await call(['state', 'prog', 'ready', '--no-acts'], desk(a))).code, 0);
       assert.deepEqual(recordOf(a.home).phases, { order: 'stated', after: { 2: [1], 3: [2] } }, 'ready again with the line gone clears it');
     } finally { a.done(); }
   });
@@ -289,13 +289,13 @@ describe('an order gives what its parts wait for', () => {
       writeFileSync(page(a), order('Closes: a.', 'Closes: b.'));
       const goal = join(a.home, 'prog', 'goals', 'g1', 'GOAL.json');
       writeFileSync(goal, goalJson({ phase: 1, documents: [{ label: 'Part 2', path: page(a) }] }));
-      assert.equal((await call(['state', 'prog', 'ready'], desk(a))).code, 0);
+      assert.equal((await call(['state', 'prog', 'ready', '--no-acts'], desk(a))).code, 0);
       assert.deepEqual([recordOf(a.home).state, recordOf(a.home).phases], ['ready', { order: 'stated', after: { 3: [1] } }]);
       // Order goal-routes, Part 2: once that goal is dropped, setting the revised order ready leaves it out, so the
       // record states what the parts give and the cut can make their goals.
       writeFileSync(goal, goalJson({ phase: 1, stage: 'dropped', documents: [{ label: 'Part 2', path: page(a) }] }));
       writeFileSync(join(dirname(goal), 'LOG.md'), '## 2026-11-10T09:00Z · claude · dropped · ready · by martin\n\nDone: dropped\n');
-      assert.equal((await call(['state', 'prog', 'ready'], desk(a))).code, 0);
+      assert.equal((await call(['state', 'prog', 'ready', '--no-acts'], desk(a))).code, 0);
       assert.deepEqual(recordOf(a.home).phases, { order: 'stated', after: { 2: [1], 3: [2] } });
     } finally { a.done(); }
   });
@@ -304,13 +304,13 @@ describe('an order gives what its parts wait for', () => {
     const plain = area({ ...RECORD, version: 2, state: 'draft' });
     try {
       writeFileSync(page(plain), order('Closes: a.', 'Closes: b.'));
-      assert.equal((await call(['state', 'prog', 'ready'], desk(plain))).code, 0);
+      assert.equal((await call(['state', 'prog', 'ready', '--no-acts'], desk(plain))).code, 0);
       assert.deepEqual(recordOf(plain.home).phases, { order: 'stated', after: { 2: [1], 3: [2] } });
     } finally { plain.done(); }
     const a = area(DRAFT);
     try {
       writeFileSync(page(a), '# prog\n\nNo parts yet.\n');
-      assert.equal((await call(['state', 'prog', 'ready'], desk(a))).code, 0);
+      assert.equal((await call(['state', 'prog', 'ready', '--no-acts'], desk(a))).code, 0);
       assert.deepEqual([recordOf(a.home).state, recordOf(a.home).phases], ['ready', { order: 'stated' }]);
     } finally { a.done(); }
   });
@@ -330,7 +330,7 @@ describe('mc programs state ready refuses an order with a Documentation part', (
       try {
         writeFileSync(join(a.home, 'prog', 'README.md'), order('A', 'B', 'C', last));
         const before = snapshot(a.root);
-        const result = await call(['state', 'prog', 'ready'], desk(a));
+        const result = await call(['state', 'prog', 'ready', '--no-acts'], desk(a));
         assert.deepEqual([result.code, result.out, result.err], [1, '', 'mc: prog: Part 4 is named Documentation — the cut adds the documentation goal itself; name its pages under Order and remove the part\n']);
         assert.equal(recordOf(a.home).state, 'draft');
         assert.deepEqual(snapshot(a.root), before, 'the refusal writes nothing');
@@ -344,7 +344,7 @@ describe('mc programs state ready refuses an order with a Documentation part', (
     try {
       writeFileSync(join(a.home, 'prog', 'README.md'), '# prog\n\n## Parts\n\n### 1. The new notice\n\nCloses: a.\n\n```\n### not a heading\n```\n\n## Order\n\nIn turn.\n');
       const before = snapshot(a.root);
-      const result = await call(['state', 'prog', 'ready'], desk(a));
+      const result = await call(['state', 'prog', 'ready', '--no-acts'], desk(a));
       assert.deepEqual([result.code, result.out, result.err], [1, '', 'mc: prog: "### 1. The new notice" under ## Parts is not "### Part <n> — <name>" — the cut makes no goal for it; write the heading in that form\n']);
       assert.deepEqual(snapshot(a.root), before, 'the refusal writes nothing');
     } finally { a.done(); }
@@ -355,7 +355,7 @@ describe('mc programs state ready refuses an order with a Documentation part', (
       const a = area(DRAFT);
       try {
         writeFileSync(join(a.home, 'prog', 'README.md'), order(...names));
-        const result = await call(['state', 'prog', 'ready'], desk(a));
+        const result = await call(['state', 'prog', 'ready', '--no-acts'], desk(a));
         assert.deepEqual([result.code, result.err], [0, ''], names.join(', '));
         assert.equal(recordOf(a.home).state, 'ready');
       } finally { a.done(); }

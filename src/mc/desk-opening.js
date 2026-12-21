@@ -8,7 +8,7 @@
  * opening; the page calls the parts it shows (texts, acts, stuck, decided, not ready, cost) and never the changes,
  * the horizons or the archive, which cost half a second (docs/technical/mc-martin.md, Opening).
  */
-import { readFileSync } from 'node:fs';
+import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { martinDir, mcHome, programsHome } from './paths.js';
 import { itemDirectory, itemStore, listDeskItems, readGoalDeskItem, REPAIR_STOP_KIND } from './desk-items.js';
@@ -24,6 +24,8 @@ import { areaKeysOnDisk, areaKeysToName, areasHome, FALLBACK_AREAS } from './are
 import { programmeRoutes } from './helper-turn.js';
 import { signalsSince } from './signals-state.js';
 import { backupLate, readBackupStatus } from './backup-status.js';
+import { archivedGoals, liveGoals } from './archive-turn.js';
+import { openActs, readRecord, recordedProgrammes } from './programme-record.js';
 
 export const DAY_MS = 24 * 60 * 60 * 1000;
 const PASSES = ['desk-prepare', 'decision', 'learning', 'ask-reader', 'signals'];
@@ -236,6 +238,22 @@ export function buildPlacing({ env = process.env, home = programsHome(env), now 
 }
 
 /** The opening as data. Reads only; `last` is the previous opening's time, or null. */
+/**
+ * The programmes waiting for a desk act: a ready record with an open act, no live goal and at least one goal done — every
+ * goal merged, and the runner does not archive it until the desk has run the act and closed it (archive-turn.js).
+ */
+export function waitingForActs({ home = programsHome() } = {}) {
+  const list = (path) => { try { return readdirSync(path); } catch { return []; } };
+  const read = (path) => { try { return readFileSync(path, 'utf8'); } catch { return null; } };
+  return recordedProgrammes(home).flatMap((programme) => {
+    const found = readRecord(join(home, programme));
+    const open = found.status === 'valid' && found.record.state === 'ready' ? openActs(found.record) : [];
+    if (!open.length || liveGoals({ home, programme, list }).length) return [];
+    if (!archivedGoals({ home, programme, list, read }).done.length) return [];
+    return [{ programme, acts: open.map(({ n, text }) => ({ n, text })) }];
+  });
+}
+
 export function buildOpening({ env = process.env, home = programsHome(env), now = new Date(), last = null, since = openingSince({ env, last }), read = readDeskText } = {}) {
   const items = listDeskItems({ env });
   const all = programsGoals({ home });
@@ -250,11 +268,13 @@ export function buildOpening({ env = process.env, home = programsHome(env), now 
     return item?.state === 'for-martin' ? [{ id: item.id, reference: item.reference, reason: oneLine(question.reason) }] : [];
   });
   const backup = backupLate({ status: readBackupStatus({ env }), now });
+  const waitingActs = waitingForActs({ home });
   return {
     generated_at: now.toISOString(), last_opened: last, since,
     texts: openingTexts({ items, env, home, goals }), acts: openingActs({ items, env, home, goals }),
     ...(repairStops.length ? { repair_stops: repairStops } : {}),
     ...(reviewStops.length ? { review_stops: reviewStops } : {}),
+    ...(waitingActs.length ? { waiting_acts: waitingActs } : {}),
     ...(backup ? { backup } : {}),
     decided: openingDecided({ items, since, now, ledger: ledgerRows({ env, read }) }),
     not_ready: openingNotReady({ items, stuck, now }),

@@ -399,6 +399,16 @@ end with exit 1 and the lock's message. Sync runs in one hold. `mc martin` launc
 `mc martin brief [--json]` prints it; the read-only `mc martin get` remains
 unchanged.
 
+## Programmes waiting for a desk act
+
+The terminal desk opening and `mc martin brief` show **Programmes waiting for a
+desk act** when a programme's record is `ready`, names an open
+[desk act](mc-plan.md#desk-acts), holds no live goal and has at least one goal
+done: the build is over and the runner does not archive it until the desk has run
+the act and closed it. One line per open act names the programme, the act and
+`mc programs act <programme> done <n> --evidence "…"`. Read from the record
+(`waitingForActs`, `desk-opening.js`); the page adds no section.
+
 ## Repair scope stops
 
 The terminal desk opening and `mc martin brief` show

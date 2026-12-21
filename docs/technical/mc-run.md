@@ -1427,7 +1427,11 @@ Martin's at the desk ([mc-plan.md](mc-plan.md#archiving-a-programme)).
 `archiveDue` (`archive-turn.js`) is model-free and reads at every pick. A programme
 is due when all hold:
 
-- the record is valid and `ready`;
+- the record is valid and `ready`, and names no open desk act
+  ([mc-plan.md](mc-plan.md#desk-acts)): one that does is left in place, its
+  reason (`open desk act <n>: <text>`) said once as the turn's notice and
+  counted as no failure. The archive checks it again before it starts and at
+  its fence before the directory moves;
 - `goals/` holds no live goal (dot-entries and `goal_log.md` are archive metadata), and `goals/.archive/` holds at
   least one done goal: a programme whose goals were all dropped made nothing true
   and is never archived here;
