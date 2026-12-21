@@ -2808,14 +2808,17 @@ describe('(E) ended work with backed-up records', () => {
       [join(dir, 'node_modules'), 'node_modules'],
       [join(dir, '.wrangler'), '.wrangler'],
       [join(dir, 'shots'), 'shots'],
-      [join(dir, 'evidence', 'corpus.data'), 'binary'],
-      [join(dir, 'evidence', 'huge.txt'), 'over 50 MB'],
+      [join(dir, 'output', 'corpus.data'), 'binary'],
+      [join(dir, 'output', 'huge.txt'), 'over 50 MB'],
+      // A named rebuildable tree under evidence/ still goes whole: the evidence rule keeps loose files only.
+      [join(dir, 'evidence', 'app', 'node_modules'), 'node_modules'],
     ]);
     m.write(join(dir, 'node_modules', 'dep', 'index.js'));
     m.write(join(dir, '.wrangler', 'session.data'));
     m.write(join(dir, 'shots', 'playback.png'));
-    m.write(join(dir, 'evidence', 'corpus.data'), Buffer.from([255, 0, 9]));
-    const huge = join(dir, 'evidence', 'huge.txt');
+    m.write(join(dir, 'evidence', 'app', 'node_modules', 'dep', 'blob.bin'), '\0dep');
+    m.write(join(dir, 'output', 'corpus.data'), Buffer.from([255, 0, 9]));
+    const huge = join(dir, 'output', 'huge.txt');
     m.write(huge, 'not a small text record');
     // Real text beyond the limit; the over-size check is not just the NUL test.
     truncateSync(huge, 60 * 1024 * 1024);
@@ -2862,6 +2865,10 @@ describe('(E) ended work with backed-up records', () => {
     m.record(join(innerGoal, 'LOG.md'), 'inner new log\n', 'inner old log\n');
     m.write(join(innerGoal, 'kept.bin'), '\0');
     const expected = new Map([...residueFixture(m, archivedGoal, { goalUnit: true }), ...residueFixture(m, programme)]);
+    // Every loose file under evidence/ stays, whatever it is (Martin, 2026-12-21).
+    // (A file over 50 MB there is kept by the same check; none is made here, since every kept file is hashed below.)
+    const heldEvidence = [archivedGoal, programme].map((dir) => join(dir, 'evidence', 'corpus.data'));
+    for (const path of heldEvidence) m.write(path, Buffer.from([255, 0, 9]));
     residueFixture(m, liveGoal, { goalUnit: true });
     for (const unit of [legacy, project]) {
       const binary = join(unit, 'old.bin');
@@ -2878,7 +2885,8 @@ describe('(E) ended work with backed-up records', () => {
       }));
       m.write(join(dir, 'evidence', 'corpus.bin'), '\0frag');
       m.write(join(dir, 'evidence', 'description.txt'), 'text evidence\n');
-      if (target) expected.set(join(dir, 'evidence', 'corpus.bin'), 'binary');
+      m.write(join(dir, 'scratch.bin'), '\0frag');
+      if (target) { expected.set(join(dir, 'scratch.bin'), 'binary'); heldEvidence.push(join(dir, 'evidence', 'corpus.bin')); }
     }
     const excluded = join(programme, 'goals', '.archive', 'exploration-cost-budget', 'evidence', 'production-head-41d4fb9d60.json');
     m.record(join(dirname(dirname(excluded)), 'LOG.md'), 'archived\n');
@@ -2921,7 +2929,7 @@ describe('(E) ended work with backed-up records', () => {
     assert.ok(targets.every(({ kind }) => kind === 'ended'));
     for (const [path, why] of [
       [link, 'symbolic link'], [protectedTree, 'design picture'], [excluded, 'excluded by backup-scope'],
-      ...evidenceMedia.map((path) => [path, 'evidence media']),
+      ...[...evidenceMedia, ...heldEvidence].map((path) => [path, 'evidence']),
       [checkoutUnit, 'unit is itself a checkout'],
       [innerGoal, 'not yet in mc-state'], [youngPair[0], '14 days'], [livePair[0], 'live owner'],
       [unknownPair[0], 'owner unknown'], [openPair[0], 'open'], [activePair[0], 'finalized'], [sPair[0], 'rule S'],

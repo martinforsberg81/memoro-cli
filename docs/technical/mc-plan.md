@@ -34,7 +34,7 @@ proposal. The programme's ordinary desk path is unchanged.
 A programme may have a record, `PROGRAMME.json` directly in its directory
 (`src/mc/programme-record.js`): a bounded piece of work serving a horizon, or storage for small area work
 without one. A programme without the file is also bounded. Version 2 has the
-following keys; `area`, `phases` and `repair` are optional. Removed signing fields
+following keys; `area`, `phases`, `repair` and `acts` are optional. Removed signing fields
 and `legacy` remain readable on old records but are not written:
 
 | key | value |
@@ -50,6 +50,7 @@ and `legacy` remain readable on old records but are not written:
 | `created_by` | `person`, `martin`, `repair` or the historical `manager` |
 | `phases` | optional: `{"order": "stated"}` with, when a phase waits, `"after": {"3": [1, 2]}`, and when a phase waits for another programme, `"outside": {"2": ["other#4", "producer"]}`; `mc programs state <p> ready` writes both from the order's parts, keyed by part number |
 | `repair` | required for `created_by: "repair"`; absent for ordinary orders. Provenance for a functionality repair, with null horizon and no area-text order |
+| `acts` | optional: the desk acts after the build, `[]` when the order has none. Each is `{ "n", "text", "state", "added", "closed", "evidence", "reason" }`: `n` from 1 in order, `state` `open`, `done` (with `evidence`, where the receipts are) or `dropped` (with `reason`), `closed` the instant it stopped being open. Absent means the order has not said; a record that reads `done` cannot have an open act |
 
 `draft` means not finished; planning and build take nothing from it (`mc goal new`
 is refused, the order is not cut, no session starts on its goals).
@@ -187,7 +188,7 @@ write of the file (`programme-file`, [mc-hooks.md](mc-hooks.md)).
 
 ### Programme state and advisory reading
 
-`mc programs state <programme> draft|ready` is available only to interactive Martin:
+`mc programs state <programme> draft|ready [--no-acts]` is available only to interactive Martin:
 exactly `MC_ROLE=martin` and `MC_HEADLESS` not `1`. Every other caller exits 2
 before effects. For ordinary desk orders it sets `draft` or `ready` without
 condition on the directory or any reading, and on the document but for two:
@@ -210,6 +211,31 @@ entry `mc goal release` writes and a line `<programme>/<goal> released (held sin
 setting the order ready is Martin's word that its work goes on. Any other hold is kept and named,
 `<programme>/<goal> still held by <by> — mc goal release <programme>/<goal> frees it`. Setting
 `draft` releases nothing.
+
+### Desk acts
+
+Every goal merged is not always the End met. An order whose End needs a desk act
+after the build (a production release, a purge, a migration) declares it in the
+record before it is ready: `mc programs act <programme> add --text "<what the desk
+does>"` appends an open act and prints its number. Once it is run, `mc programs act
+<programme> done <n> --evidence "<where the receipts are>"` closes it; `drop <n>
+--reason "<why>"` closes it unrun. `mc programs act <programme>` lists them, and
+anyone may. Writing them is a person's or interactive Martin's, as `create` and
+`record` are (every other caller exits 2), and a missing `--text`, `--evidence` or
+`--reason` exits 2 before anything is read.
+
+`state ready` on a desk order whose record has no `acts` refuses (exit 1, record
+unchanged) and says why: an act declared before ready is one the programme cannot
+be archived before. `--no-acts` answers that the order has none and writes `"acts":
+[]`, so a later `ready` does not ask again; it is refused while an act is open.
+Repair-owned orders are not asked. While an act is open the runner does not archive
+the programme ([mc-run.md](mc-run.md#programme-archive-turn)), `mc programs archive`
+refuses it (exit 1, naming the acts and the two verbs) and no write sets its record
+`done`. `list` adds `acts open <k>` to the record cell, `show` prints the acts, and
+the desk opening names a ready programme with every goal merged and an act open
+under *Programmes waiting for a desk act*. Martin, 2026-12-21, after
+`french-levels` was archived with its production release still to run and its
+chapter media then tidied away: "Laga. Liknande saker får inte kunna hända igen."
 
 `mc programs review <programme>` is an in-session call, not a runner lane or scheduled turn.
 For desk orders the reading is advice: Martin's interactive session calls it when he wants, it writes its report
@@ -527,9 +553,11 @@ The catalog's first review candidate is read first whenever it can run; the auth
 role's on his word at the desk (no other session and no headless role may call
 it), and the only way to archive a programme without a record. The runner archives finished goals, and it archives
 the programme above them only when the programme has a valid record: once every
-goal is done or dropped, at least one is done and no restricted data is
-held, it calls the same `archiveProgramme` itself and sets the record's `state`
-to `done` ([mc-run.md](mc-run.md#programme-archive-turn)). `archiveProgramme`
+goal is done or dropped, at least one is done, no [desk act](#desk-acts) is open
+and no restricted data is held, it calls the same `archiveProgramme` itself and
+sets the record's `state` to `done` ([mc-run.md](mc-run.md#programme-archive-turn)).
+`mc programs archive` refuses a programme whose record names an open desk act
+before it touches anything. `archiveProgramme`
 (`src/mc/archive-programme.js`) refuses any goal not done or dropped and
 anything the release forecast of the programme directory's worktrees would keep, and any entry under
 `~/mc/restricted/<programme>/` without a README.md. It checks before changing

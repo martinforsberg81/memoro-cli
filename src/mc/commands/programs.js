@@ -5,7 +5,8 @@
  *   mc programs priority <programme>... --set <n>    prefer work within a stage
  *   mc programs create <programme> --end "…" [--horizon <slug> | --area <repo>/<id>] [--purpose "…"] [--from-proposal <path>]    a new programme with its record
  *   mc programs record <programme> --end "…" [--horizon <slug>]    the record of an existing one
- *   mc programs state <programme> draft|ready    set draft or ready (interactive Martin only); ready writes the order the parts give into the record and releases the desk's holds on its unfinished goals
+ *   mc programs state <programme> draft|ready [--no-acts]    set draft or ready (interactive Martin only); ready writes the order the parts give into the record and releases the desk's holds on its unfinished goals; ready asks for the desk acts first
+ *   mc programs act <programme> [add --text "…" | done <n> --evidence "…" | drop <n> --reason "…"]    the desk acts after the build that hold the archive
  *   mc programs review <programme>    one independent advisory reading of the current document
  *   mc programs after <programme> <phase> <phase>… | --none    what a phase of a stated programme waits for
  *   mc programs show <programme> [--json]    one programme's record
@@ -33,7 +34,7 @@ import { defaultRepos } from '../brief-collect.js';
 import { runDocsMerge } from '../docs-merge.js';
 import { setProgrammePriorities, validPriority } from '../programme-priority.js';
 import {
-  AREA_RE, RECORD_FILE, changePhases, changeProgrammeRecord, createProgramme, cycleOf, newRecord, readRecord, recordPage, recordPageTemplate, recordView, setRecordState, writeRecord,
+  AREA_RE, RECORD_FILE, actLine, changeActs, changePhases, changeProgrammeRecord, createProgramme, cycleOf, newRecord, openActs, openActsReason, readRecord, recordPage, recordPageTemplate, recordView, setRecordState, writeRecord,
 } from '../programme-record.js';
 import { GOAL_FILE, HOLD_FILE, appendEntry, listDirsOf, logStamp, parseGoal, programsGoals, readHold, readTextOrNull } from '../goals.js';
 import { NAME_RE } from '../plan-schema.js';
@@ -68,7 +69,9 @@ export const ROUTES = {
   ) },
   create: { strictValues: ['--end', '--horizon', '--area', '--purpose', '--from-proposal'], check: (scanned) => writeCheck('create', scanned) },
   record: { strictValues: ['--end', '--horizon'], check: (scanned) => writeCheck('record', scanned) },
-  state: { check: ({ positional }) => stateCheck(positional) },
+  state: { booleans: ['--no-acts'], check: ({ positional, flags }) => stateCheck(positional)
+    ?? (flags['no-acts'] && positional[1] !== 'ready' ? '--no-acts goes with ready' : null) },
+  act: { strictValues: ['--text', '--evidence', '--reason'], check: (scanned) => actCheck(scanned) },
   review: { check: ({ positional }) => programmeNameCheck('review', positional) },
   release: { check: ({ positional }) => programmeNameCheck('release', positional) },
   'repair-stop': { strictValues: ['--title', '--summary', '--item'], check: ({ positional, flags }) => programmeNameCheck('repair-stop', positional)
@@ -88,13 +91,29 @@ export const ROUTES = {
   '*': { booleans: ['--json'], check: ({ positional }) => `mc programs has no ${positional[0]}` },
 };
 
-const VERBS = ['list', 'priority', 'create', 'record', 'state', 'after', 'show', 'review', 'release', 'repair-stop', 'disposition', 'archive'];
+const VERBS = ['list', 'priority', 'create', 'record', 'state', 'act', 'after', 'show', 'review', 'release', 'repair-stop', 'disposition', 'archive'];
 
 function stateCheck(positional) {
   if (positional.length !== 2) return 'mc programs state needs <programme> draft|ready';
   const [name, target] = positional;
   if (!NAME_RE.test(name)) return `"${name}" is not a programme name: lower-case letters, digits and hyphens, at most 64, starting with a letter or digit`;
   if (target !== 'draft' && target !== 'ready') return 'mc programs state needs draft or ready';
+  return null;
+}
+
+const ACT_USAGE = 'use mc programs act <programme> [add --text "<what the desk does>" | done <n> --evidence "<where the receipts are>" | drop <n> --reason "<why>"]';
+
+/** What `act` refuses after the scan: a malformed call, an option missing or one that does not belong to the subverb. */
+function actCheck({ positional, flags }) {
+  const [name, sub, number, ...rest] = positional;
+  if (name === undefined || !NAME_RE.test(name) || rest.length) return ACT_USAGE;
+  const given = ['text', 'evidence', 'reason'].filter((flag) => flags[flag] !== null);
+  const wants = { add: 'text', done: 'evidence', drop: 'reason' }[sub];
+  if (sub === undefined) return given.length ? ACT_USAGE : null;
+  if (!wants) return `mc programs act has no ${sub} — ${ACT_USAGE}`;
+  if (sub === 'add' ? number !== undefined : !/^[1-9]\d{0,5}$/u.test(number ?? '')) return ACT_USAGE;
+  if (given.some((flag) => flag !== wants)) return `mc programs act ${sub} takes --${wants} only`;
+  if (!actLine(flags[wants]?.trim() ?? '')) return `mc programs act ${sub} needs --${wants} "<one line>"${sub === 'done' ? ' — where the receipts of the act are' : sub === 'drop' ? ' — why it is not done' : ''}`;
   return null;
 }
 
@@ -188,6 +207,7 @@ export async function run(argv, deps = {}) {
   }
   if (verb === 'create' || verb === 'record') return writeVerb(verb, scanned, { ...deps, env, stdout, stderr });
   if (verb === 'state') return stateVerb(scanned, { ...deps, env, stdout, stderr });
+  if (verb === 'act') return actVerb(scanned, { ...deps, env, stdout, stderr });
   if (verb === 'review') return reviewVerb(scanned, { ...deps, env, stdout, stderr });
   if (verb === 'release') return releaseVerb(scanned, { ...deps, env, stdout, stderr });
   if (verb === 'repair-stop') return stopVerb(scanned, { ...deps, env, stdout, stderr });
@@ -252,7 +272,8 @@ function recordCell(record, name) {
   if (record.problems) return 'record invalid';
   if (record.repair && record.state === 'Martin') return `${name} · Martin`;
   if (record.needs_review) return `${name} · ready (needs review)`;
-  return `record ${record.state} · ${record.horizon ? `horizon ${record.horizon}` : 'no horizon'}`;
+  const open = openActs(record).length;
+  return `record ${record.state} · ${record.horizon ? `horizon ${record.horizon}` : 'no horizon'}${open ? ` · acts open ${open}` : ''}`;
 }
 
 /** The cells of one programme's line, in the page's words. */
@@ -400,7 +421,7 @@ function writeVerb(verb, { positional, flags }, { env, stdout, stderr, read, can
 }
 
 /** `state`: sets a programme's state to draft or ready. Interactive Martin only. */
-function stateVerb({ positional }, { env, stdout, stderr, lock, now = new Date() }) {
+function stateVerb({ positional, flags = {} }, { env, stdout, stderr, lock, now = new Date() }) {
   if (env.MC_ROLE !== 'martin' || env.MC_HEADLESS === '1') {
     stderr.write('mc: only Martin at the desk sets a programme state — mc martin opens the desk\n');
     return 2;
@@ -437,7 +458,9 @@ function stateVerb({ positional }, { env, stdout, stderr, lock, now = new Date()
     }
     const outcome = found?.repair?.desk
       ? setDeskRepairState(dir, targetState, env, { lock })
-      : setRecordState(dir, targetState, { root: workRoot(env), lock, now: at, ...(given ? { after: given.after, outside: given.outside } : {}) });
+      : setRecordState(dir, targetState, { root: workRoot(env), lock, now: at, ...(given ? { after: given.after, outside: given.outside } : {}),
+        // A desk order answers whether a desk act follows its build before it is ready; a repair-owned one is released by its own verbs.
+        ...(found && !found.repair ? { acts: true, noActs: Boolean(flags['no-acts']) } : {}) });
     if (!outcome.ok) {
       for (const problem of outcome.problems.length ? outcome.problems : [`${name} has no valid record — mc programs show ${name}`]) stderr.write(`mc: ${problem}\n`);
       return 1;
@@ -516,7 +539,7 @@ function showVerb({ positional, flags }, { env, stdout, stderr }) {
     stderr.write(`mc: ${name} has an invalid record (${join(dir, RECORD_FILE)}):\n${found.problems.map((text) => `  ${text}\n`).join('')}`);
     return 1;
   }
-  const { horizon, end, state, ready_at: readyAt, created, created_by: by, phases, area } = found.record;
+  const { horizon, end, state, ready_at: readyAt, created, created_by: by, phases, area, acts } = found.record;
   const ready = readyAt ? `  ready at ${readyAt.slice(0, 10)} ${readyAt.slice(11, 16)}Z\n` : '';
   stdout.write(`${name}\n  horizon  ${horizon ?? 'none'}\n${area ? `  area     ${area}\n` : ''}  end      ${end}\n  state    ${state}\n${ready}  created  ${created} by ${by}\n`);
   if (phases) {
@@ -524,6 +547,46 @@ function showVerb({ positional, flags }, { env, stdout, stderr }) {
     for (const [phase, waits] of Object.entries(phases.after ?? {})) stdout.write(`  phase ${phase} after ${phaseWords(waits)}\n`);
     for (const [phase, refs] of Object.entries(phases.outside ?? {})) stdout.write(`  phase ${phase} after ${refs.map((ref) => ref.replace('#', ' part ')).join(', ')}\n`);
   }
+  if (acts) stdout.write(acts.length ? `  desk acts:\n${actLines(acts)}` : '  desk acts: none after the build\n');
+  return 0;
+}
+
+/** One line per desk act, as `show` and `act` print them. */
+function actLines(acts) {
+  return acts.map((act) => `  ${act.n}. ${act.state.padEnd(7)} ${act.text}${act.state === 'done' ? ` — evidence: ${act.evidence}` : act.state === 'dropped' ? ` — dropped: ${act.reason}` : ''}\n`).join('');
+}
+
+/**
+ * `act`: the desk acts of an order, what the desk does after the build (a production release, a purge, a migration).
+ * The runner does not archive a programme while one is open. Written by a person or interactive Martin, as the record is;
+ * listed by anyone.
+ */
+function actVerb({ positional: [name, sub, number], flags }, { env, stdout, stderr, lock, now = new Date() }) {
+  const dir = join(programsHome(env), name);
+  const refuse = (text, code = 1) => { stderr.write(`mc: ${text}\n`); return code; };
+  if (sub !== undefined) {
+    const writer = recordWriter(env);
+    if (writer.refusal) return refuse(writer.refusal.replace('create a programme or write a record', 'declare or close a desk act'), 2);
+  }
+  if (!existsSync(dir)) return refuse(`no programme ${name} — ${dir} does not exist`);
+  if (sub === undefined) {
+    const found = readRecord(dir);
+    if (found.status === 'none') return refuse(`${name} has no record, so it has no desk acts`);
+    if (found.status === 'invalid') return refuse(`${name} has an invalid record — mc programs show ${name} says what is wrong`);
+    const { acts } = found.record;
+    stdout.write(acts === undefined ? `${name}: no desk act declared — mc programs act ${name} add --text "…" declares one\n`
+      : acts.length ? `${name}: desk acts\n${actLines(acts)}` : `${name}: no desk act after the build\n`);
+    return 0;
+  }
+  const change = sub === 'add' ? { add: flags.text.trim() }
+    : sub === 'done' ? { done: Number(number), evidence: flags.evidence.trim() }
+      : { drop: Number(number), reason: flags.reason.trim() };
+  let outcome;
+  try { outcome = changeActs(dir, change, { root: workRoot(env), lock, now }); } catch (error) { return refuse(`could not change ${name}'s desk acts: ${error.message}`); }
+  if (!outcome.ok) return refuse(outcome.status === 'none' ? `${name} has no record — mc programs record ${name} --end "…" gives it one` : outcome.problems.join('; ') || outcome.status);
+  const { act } = outcome;
+  stdout.write(sub === 'add' ? `${act.n}\n` : `mc: ${name} · desk act ${act.n} ${act.state}\n`);
+  if (sub !== 'add' && !openActs(outcome.record).length) wakeRunner(workRoot(env));
   return 0;
 }
 
@@ -603,6 +666,12 @@ function archiveVerb({ positional: [programme] }, deps) {
   if (!ARCHIVE_NAME.test(programme)) { stderr.write(`mc: not a valid programme name: ${programme}\n`); return 1; }
   if (reservedRoleName(programme)) { stderr.write(`mc: ${reservedRoleHint(programme)}\n`); return 1; }
   const programmeDir = join(programsHome(env), programme);
+  const waiting = openActs(readRecord(programmeDir).record);
+  if (waiting.length) {
+    stderr.write(`mc: ${programme} is not archived — nothing was touched: ${openActsReason({ acts: waiting })}\n`);
+    stderr.write(`mc: run the act, then mc programs act ${programme} done <n> --evidence "<where the receipts are>", or mc programs act ${programme} drop <n> --reason "<why>"\n`);
+    return 1;
+  }
   const repair = repairReleaseState(programmeDir, readRecord(programmeDir).record);
   const repairRefusal = repair?.problems?.[0] ?? (repair ? 'repair orders use ordinary runner archival after current write-back' : null);
   if (repairRefusal) { stderr.write(`mc: ${repairRefusal}\n`); return 1; }

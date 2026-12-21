@@ -541,6 +541,7 @@ function renderLaunchSnapshot(data) {
     ...(data.backup ? [backupDeskLine(data.backup)] : []),
     ...(data.repair_stops?.length ? ['', ...renderRepairStops(data.repair_stops)] : []),
     ...(data.review_stops?.length ? ['', ...renderReviewStops(data.review_stops)] : []),
+    ...(data.waiting_acts?.length ? ['', ...renderWaitingActs(data.waiting_acts)] : []),
     ...(first ? [`First: ${oneLine(first.text ?? first.reference).slice(0, 160)} (mc martin item ${first.id}).`] : []),
     `Since ${data.since}: ${plural(decisions, 'decision')}, ${plural(data.horizons?.reached.length ?? 0, 'horizon')} reached, ${plural(data.changes.landed.length, 'lesson')} landed.`,
     ...(data.signals || []).map(signalsLine),
@@ -558,6 +559,12 @@ function renderRepairStops(items) {
     if (item.link) out.push('', `${item.link.kind === 'text' ? 'Textändring' : 'Åtgärd'}: item ${item.link.id}`);
   }
   return out;
+}
+
+/** Programmes whose goals are all merged and that wait for a desk act before the runner archives them. */
+function renderWaitingActs(programmes) {
+  return ['## Programmes waiting for a desk act', '', ...programmes.flatMap(({ programme, acts }) => acts.map(act =>
+    `- ${programme} act ${act.n}: ${act.text} (mc programs act ${programme} done ${act.n} --evidence "…" once it is run)`))];
 }
 
 function renderReviewStops(items) {
@@ -587,6 +594,7 @@ export function renderOpening(data) {
   });
   if (data.repair_stops?.length) out.push('', ...renderRepairStops(data.repair_stops));
   if (data.review_stops?.length) out.push('', ...renderReviewStops(data.review_stops));
+  if (data.waiting_acts?.length) out.push('', ...renderWaitingActs(data.waiting_acts));
   out.push('', '## Decided without you');
   if (!data.decided.programmes.length) out.push('', 'Nothing was decided without you in this interval.');
   for (const group of data.decided.programmes) {

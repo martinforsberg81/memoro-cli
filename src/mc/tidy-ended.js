@@ -64,24 +64,25 @@ function directoryClass(root, path, names) {
   return SKIPPED_DIRECTORIES.includes(name) ? name : null;
 }
 
-// Pictures and sound held as evidence can be a release's only source (a
-// shared chapter's media), and the backup does not copy binaries.
-const EVIDENCE_MEDIA_EXTENSIONS = Object.freeze([...PICTURE_EXTENSIONS, 'wav', 'mp3', 'm4a', 'ogg', 'opus', 'flac', 'aac']);
-
 function protectedFile(root, path) {
   const rel = relative(root, path);
   if (excludedFile('mc', rel)) return 'excluded by backup-scope';
   const folders = rel.split(sep).slice(0, -1);
   const extension = basename(path).split('.').pop().toLowerCase();
   if (folders.includes('designs') && PICTURE_EXTENSIONS.includes(extension)) return 'design picture';
-  if (folders.includes('evidence') && EVIDENCE_MEDIA_EXTENSIONS.includes(extension)) return 'evidence media';
   return null;
 }
 
-/** The positive file classes shared with ended design work. */
+/**
+ * The positive file classes shared with ended design work. A loose file under any `evidence/` directory stays whatever
+ * it is: evidence can be a release's only source (a shared chapter's media), and the backup copies no binaries (Martin,
+ * 2026-12-21). It is a rule for loose files only: a named rebuildable tree under `evidence/` (a checkout,
+ * `node_modules/`, `.wrangler/`, `shots/`) never reaches here and still goes whole (`treeIdentity`).
+ */
 export function endedFileClass(root, path, stat) {
   const keep = protectedFile(root, path);
   if (keep) return { keep };
+  if (relative(root, path).split(sep).slice(0, -1).includes('evidence')) return { keep: 'evidence' };
   const binary = isBackupBinary(path);
   if (stat.size > SIZE_LIMIT_BYTES) return { residue: 'over 50 MB' };
   return binary ? { residue: 'binary' } : { keep: 'text record' };

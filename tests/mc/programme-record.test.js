@@ -211,20 +211,20 @@ describe('mc programs create and state', () => {
 
       // 2. Headless or other callers cannot set state ready
       for (const env of [{ MC_ROLE: 'martin', MC_HEADLESS: '1' }, { MC_ROLE: 'manager' }, {}]) {
-        const res = await call(['state', 'alpha', 'ready'], { ...a.env, ...env });
+        const res = await call(['state', 'alpha', 'ready', '--no-acts'], { ...a.env, ...env });
         assert.equal(res.code, 2);
         assert.match(res.err, /only Martin at the desk sets a programme state/u);
         assert.equal(recordOf(a.home, 'alpha').state, 'draft');
       }
 
       // 3. Interactive Martin sets state ready
-      const readyRes = await call(['state', 'alpha', 'ready'], { ...a.env, MC_ROLE: 'martin' });
+      const readyRes = await call(['state', 'alpha', 'ready', '--no-acts'], { ...a.env, MC_ROLE: 'martin' });
       assert.equal(readyRes.code, 0);
       assert.match(readyRes.out, /mc: alpha · state ready/u);
       assert.equal(recordOf(a.home, 'alpha').state, 'ready');
       // Order goal-routes, Part 2: ready writes when it was set ready, to the second, after the state.
       assert.equal(recordOf(a.home, 'alpha').ready_at, '2026-11-14T10:20:30Z');
-      assert.deepEqual(Object.keys(recordOf(a.home, 'alpha')), ['schema', 'version', 'horizon', 'end', 'state', 'ready_at', 'created', 'created_by', 'phases']);
+      assert.deepEqual(Object.keys(recordOf(a.home, 'alpha')), ['schema', 'version', 'horizon', 'end', 'state', 'ready_at', 'created', 'created_by', 'phases', 'acts']);
 
       // 4. Goal creation succeeds now that state is ready
       const readyGoal = await callGoal();
@@ -263,7 +263,7 @@ describe('mc programs create and state', () => {
       put('other', {}, { ...desk, by: 'manager' });
       put('finished', { stage: 'done', status: 'done' }, desk);
       put('free', {}, null);
-      const res = await call(['state', 'alpha', 'ready'], { ...a.env, MC_ROLE: 'martin' });
+      const res = await call(['state', 'alpha', 'ready', '--no-acts'], { ...a.env, MC_ROLE: 'martin' });
       assert.equal(res.code, 0, res.err);
       for (const name of ['desk-held', 'waits-martin']) {
         assert.equal(existsSync(join(goals, name, '.hold.json')), false, name);
@@ -294,7 +294,7 @@ describe('mc programs create and state', () => {
       const cut = () => cutParts({ programme: 'alpha', home: a.home, list: listDirsOf, read: readTextOrNull, write,
         repositories: () => ({ repos: [{ repo: 'memoro-cli' }] }), now: new Date('2026-11-24T19:06:00Z') });
 
-      const first = await call(['state', 'alpha', 'ready'], martin, at('2026-11-24T19:05:33Z'));
+      const first = await call(['state', 'alpha', 'ready', '--no-acts'], martin, at('2026-11-24T19:05:33Z'));
       assert.equal(first.code, 0, first.err);
       assert.equal(first.out, 'mc: alpha · state ready\n', 'from draft the line stays as it is');
       assert.deepEqual(cut().map(({ name }) => name), ['one', 'two', 'alpha-documentation']);
@@ -304,7 +304,7 @@ describe('mc programs create and state', () => {
       writeFileSync(join(one, 'LOG.md'), `${readFileSync(join(one, 'LOG.md'), 'utf8')}\n\n## 2026-11-25T08:00Z · claude · dropped · ready · by martin\n\nDone: dropped: not wanted\n`);
       writeFileSync(join(dir, RECORD_FILE), JSON.stringify({ ...recordOf(a.home, 'alpha'), phases: { order: 'stated', after: { 2: [1] } } }));
 
-      const again = await call(['state', 'alpha', 'ready'], martin, at('2026-11-25T09:00:00Z'));
+      const again = await call(['state', 'alpha', 'ready', '--no-acts'], martin, at('2026-11-25T09:00:00Z'));
       assert.equal(again.code, 0, again.err);
       assert.equal(again.out, 'mc: alpha · state ready\n  already ready since 2026-11-24T19:05:33Z — its dependencies are rewritten; a dropped goal stays dropped (set it draft, then ready, to cut its part again)\n');
       assert.equal(recordOf(a.home, 'alpha').ready_at, '2026-11-24T19:05:33Z', 'ready again keeps when it was set ready');
@@ -313,7 +313,7 @@ describe('mc programs create and state', () => {
 
       // Draft, then ready: a later ready_at, no second line, and the part whose goal was dropped before it is cut again.
       assert.equal((await call(['state', 'alpha', 'draft'], martin, at('2026-11-25T09:10:00Z'))).code, 0);
-      const ready = await call(['state', 'alpha', 'ready'], martin, at('2026-11-25T09:20:00Z'));
+      const ready = await call(['state', 'alpha', 'ready', '--no-acts'], martin, at('2026-11-25T09:20:00Z'));
       assert.equal(ready.out, 'mc: alpha · state ready\n');
       assert.equal(recordOf(a.home, 'alpha').ready_at, '2026-11-25T09:20:00Z');
       assert.deepEqual(cut(), [{ name: 'one-2', part: 1 }]);
@@ -340,7 +340,7 @@ describe('mc programs create and state', () => {
         };
         const draft = await callGoal('first');
         assert.deepEqual([draft.code, /mc: alpha is draft — mc programs show alpha/u.test(draft.err)], [1, true], `${label}: goal new refused while draft`);
-        const ready = await call(['state', 'alpha', 'ready'], { ...a.env, MC_ROLE: 'martin' });
+        const ready = await call(['state', 'alpha', 'ready', '--no-acts'], { ...a.env, MC_ROLE: 'martin' });
         assert.equal(ready.code, 0, `${label}: ${ready.err}`);
         assert.equal(recordOf(a.home, 'alpha').state, 'ready', label);
         const made = await callGoal('first');
@@ -401,7 +401,7 @@ describe('mc programs record and show', () => {
       assert.deepEqual(json, { name: 'alpha', record: { horizon: 'mc-autonomy', end: 'Alpha done.', state: 'draft', created: '2026-11-14T10:20:30Z', created_by: 'person', phases: { order: 'stated' } } });
       assert.doesNotMatch(text.out, /ready at/u, 'a record never set ready has no line for it');
       // Set ready: the line after state, to the minute, and the key in the JSON.
-      assert.equal((await call(['state', 'alpha', 'ready'], { ...a.env, MC_ROLE: 'martin' })).code, 0);
+      assert.equal((await call(['state', 'alpha', 'ready', '--no-acts'], { ...a.env, MC_ROLE: 'martin' })).code, 0);
       assert.match((await call(['show', 'alpha'], a.env)).out, /\n {2}state {4}ready\n {2}ready at 2026-11-14 10:20Z\n {2}created /u);
       assert.deepEqual(Object.entries(JSON.parse((await call(['show', 'alpha', '--json'], a.env)).out).record).slice(2, 4), [['state', 'ready'], ['ready_at', '2026-11-14T10:20:30Z']]);
       mkdirSync(join(a.home, 'plain'));
@@ -977,7 +977,7 @@ describe('internal repair order drafting', () => {
       assert.equal(err.filter(text => /repair programme internal-repair needs review/u.test(text)).length, 2);
       assert.deepEqual(readdirSync(join(dir, 'goals')), []);
       assert.equal((await call(['create', 'desk-repair', '--end', 'Update the text.', '--area', 'memoro-cli/operations', '--from-proposal', ordinary], desk, AREA_DEPS)).code, 0);
-      assert.equal((await call(['state', 'desk-repair', 'ready'], desk)).code, 0);
+      assert.equal((await call(['state', 'desk-repair', 'ready', '--no-acts'], desk)).code, 0);
       assert.equal(recordOf(a.home, 'desk-repair').state, 'ready');
       assert.ok(existsSync(archivedProposal(ordinary)));
       assert.equal((await direct(a, 'proposal', ordinary)).out, 'mc: source already ordered in desk-repair\n');

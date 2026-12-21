@@ -27,6 +27,12 @@ export const RECORD_VERSION = 2;
 export const RECORD_STATES = Object.freeze(['draft', 'ready', 'Martin', 'done']);
 export const RECORD_AUTHORS = Object.freeze(['person', 'martin', 'manager', 'repair']);
 const V1_KEYS = Object.freeze(['schema', 'version', 'horizon', 'area', 'end', 'state', 'ready_at', 'created', 'created_by', 'phases']);
+/** The states of a desk act: what the desk does after the build, declared in the record (`mc programs act`). */
+export const ACT_STATES = Object.freeze(['open', 'done', 'dropped']);
+const ACT_KEYS = Object.freeze(['n', 'text', 'state', 'added', 'closed', 'evidence', 'reason']);
+/** A line of an act: trimmed, one line, not too long. */
+export const actLine = (value, max = 800) => typeof value === 'string' && Boolean(value.trim()) && value.trim() === value
+  && value.length <= max && !/\p{Cc}/u.test(value);
 const DIGEST = /^[a-f0-9]{64}$/u;
 const REVISION = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/u;
 const partNumber = value => Number.isSafeInteger(value) && value >= 1;
@@ -152,6 +158,7 @@ export function normalized(record) {
     created_by: record.created_by,
     ...(record.phases ? { phases: record.phases } : {}),
     ...(record.repair ? { repair: record.repair } : {}),
+    ...(record.acts ? { acts: record.acts } : {}),
   };
   return out;
 }
@@ -226,7 +233,7 @@ export function validateRecord(value) {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return ['the record must be a JSON object'];
   const problems = [];
   for (const key of Object.keys(value)) {
-    if (!V1_KEYS.includes(key) && (value.version === 1 || !(key === 'repair' || REMOVED_KEY.test(key)))) problems.push(`${key}: unknown key`);
+    if (!V1_KEYS.includes(key) && (value.version === 1 || !(key === 'repair' || key === 'acts' || REMOVED_KEY.test(key)))) problems.push(`${key}: unknown key`);
   }
   if (value.schema !== RECORD_SCHEMA) problems.push(`schema: must be "${RECORD_SCHEMA}"`);
   if (value.version !== 1 && value.version !== RECORD_VERSION) problems.push(`version: must be 1 or ${RECORD_VERSION}`);
@@ -253,7 +260,46 @@ export function validateRecord(value) {
   if (value.repair?.stop && (value.state === 'Martin' ? value.repair.stop_item !== value.repair.stop.id
     : value.repair.stop_item !== undefined || !value.repair.disposition)) problems.push('repair stop and programme state disagree');
   if (value.phases !== undefined) problems.push(...phasesProblems(value.phases));
+  if (value.acts !== undefined) problems.push(...actsProblems(value.acts));
+  const open = openActs(value);
+  if (value.state === 'done' && open.length) problems.push(`state: done while desk act ${open.map((act) => act.n).join(', ')} is open — it is done or dropped first`);
   return problems;
+}
+
+/** The problems of `acts`: a list of desk acts numbered from 1 in order, each open, done with evidence or dropped with a reason. */
+function actsProblems(acts) {
+  if (!Array.isArray(acts)) return ['acts: a list of desk acts, [] when the order has none'];
+  const problems = [];
+  acts.forEach((act, at) => {
+    const name = `acts[${at}]`;
+    if (act === null || typeof act !== 'object' || Array.isArray(act)) { problems.push(`${name}: an object`); return; }
+    const keys = Object.keys(act);
+    if (keys.length !== ACT_KEYS.length || !ACT_KEYS.every((key) => keys.includes(key))) problems.push(`${name}: exactly the keys ${ACT_KEYS.join(', ')}`);
+    if (act.n !== at + 1) problems.push(`${name}.n: ${at + 1}, the acts numbered from 1 in order`);
+    if (!actLine(act.text)) problems.push(`${name}.text: one line saying what the desk does`);
+    if (!ACT_STATES.includes(act.state)) problems.push(`${name}.state: one of ${ACT_STATES.join(', ')}`);
+    if (!isInstant(act.added)) problems.push(`${name}.added: an ISO instant in UTC to the second`);
+    if (act.state === 'open' ? act.closed !== null : !isInstant(act.closed)) problems.push(`${name}.closed: null while open, else the instant it was closed`);
+    if (act.state === 'done' ? !actLine(act.evidence) : act.evidence !== null) problems.push(`${name}.evidence: where the receipts are when done, else null`);
+    if (act.state === 'dropped' ? !actLine(act.reason) : act.reason !== null) problems.push(`${name}.reason: why when dropped, else null`);
+  });
+  return problems;
+}
+
+/** The record's open desk acts; none when it has no `acts`. */
+export function openActs(record) {
+  return Array.isArray(record?.acts) ? record.acts.filter((act) => act && act.state === 'open') : [];
+}
+
+/** The reason a record with an open desk act is not archived: `open desk act 2: <text>`, or null. */
+export function openActsReason(record) {
+  const open = openActs(record);
+  return open.length ? open.map((act) => `open desk act ${act.n}: ${act.text}`).join('; ') : null;
+}
+
+/** Why `mc programs state <programme> ready` is refused on a record that has never answered whether a desk act follows the build. */
+export function actsQuestion(programme) {
+  return `${programme} has declared no desk act — an order whose End needs a desk act after the build (a production release, a purge, a migration) declares it with mc programs act ${programme} add --text "…" before ready, so the programme cannot be archived before it runs; an order with none is set ready with --no-acts`;
 }
 
 /** A new record, the keys in their order; `stated` opts the programme's phases in (`mc programs create`). */
@@ -304,6 +350,7 @@ export function recordView(read) {
       created_by: createdBy,
       ...(read.record.phases ? { phases: read.record.phases } : {}),
       ...(read.record.repair ? { repair: read.record.repair } : {}),
+      ...(read.record.acts ? { acts: read.record.acts } : {}),
     };
   }
   return read.status === 'invalid' ? { problems: read.problems } : null;
@@ -376,8 +423,13 @@ export function setRecordState(dir, state, options = {}) {
   return changeProgrammeRecord(dir, (record) => {
     const refusal = repairDraftRefusal(record, basename(dir));
     if (refusal) return { problems: [refusal] };
+    if (state === 'done' && openActs(record).length) return { problems: [`${basename(dir)} is not set done — ${openActsReason(record)}`] };
+    // `options.acts`: ready asks whether a desk act follows the build (`mc programs state`); `noActs` answers none.
+    if (state === 'ready' && options.acts && record.acts === undefined && !options.noActs) return { problems: [actsQuestion(basename(dir))] };
+    if (state === 'ready' && options.noActs && openActs(record).length) return { problems: [`${basename(dir)} has an open desk act — --no-acts says it has none; mc programs act ${basename(dir)} drop <n> --reason "…" drops one`] };
     const setReady = state === 'ready' && record.state !== 'ready';
     return normalized({ ...record, state, ...(setReady ? { ready_at: instant(options.now ?? new Date()) } : {}),
+      ...(state === 'ready' && options.noActs && record.acts === undefined ? { acts: [] } : {}),
       ...(options.after ? { phases: { order: PHASES_ORDER, after: options.after, ...(options.outside ? { outside: options.outside } : {}) } } : {}) });
   }, options, 'programme-state');
 }
@@ -442,4 +494,32 @@ export function recordPage(template, { name, end, horizon, area = null, purpose 
   else if (said) page = withSection(page, 'What it is for', said);
   if (proposal) page = leadSection(page, 'Where things are', `Ordered from the proposal \`${proposal}\`.`);
   return page.endsWith('\n') ? page : `${page}\n`;
+}
+
+/**
+ * A desk act declared or closed (`mc programs act`): `change` is `{ add: text }`, `{ done: n, evidence }` or
+ * `{ drop: n, reason }`. Under the strict lock on a fresh read, validated and written whole like every other change.
+ * A record that is done takes no act. Returns `changeProgrammeRecord`'s answer, with `act`, the act added or closed.
+ */
+export function changeActs(dir, change, options = {}) {
+  let act = null;
+  const outcome = changeProgrammeRecord(dir, (record) => {
+    const name = basename(dir);
+    if (record.state === 'done') return { problems: [`${name} is done — its desk acts are no longer changed`] };
+    const acts = record.acts ?? [];
+    const at = instant(options.now ?? new Date());
+    if (change.add !== undefined) {
+      act = { n: acts.length + 1, text: change.add, state: 'open', added: at, closed: null, evidence: null, reason: null };
+      return { ...record, acts: [...acts, act] };
+    }
+    const n = change.done ?? change.drop;
+    const found = acts.find((one) => one.n === n);
+    if (!found) return { problems: [`${name} has no desk act ${n} — mc programs act ${name} lists them`] };
+    if (found.state !== 'open') return { problems: [`${name} desk act ${n} is ${found.state} already`] };
+    act = change.done !== undefined
+      ? { ...found, state: 'done', closed: at, evidence: change.evidence }
+      : { ...found, state: 'dropped', closed: at, reason: change.reason };
+    return { ...record, acts: acts.map((one) => (one.n === n ? act : one)) };
+  }, options, 'programme-acts');
+  return outcome.ok ? { ...outcome, act } : outcome;
 }

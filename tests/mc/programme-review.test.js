@@ -486,7 +486,7 @@ for (const edit of ['binding design', 'shared End', 'interrupted cut', 'interrup
       });
       const takeover = await f.call(['disposition', 'p', 'takeover', '--reason', 'Keep the settled order.'], { identity: f.martin });
       assert.equal(takeover.code, 0, takeover.err);
-      const ready = () => f.call(['state', 'p', 'ready'], { identity: f.martin });
+      const ready = () => f.call(['state', 'p', 'ready', '--no-acts'], { identity: f.martin });
       const obsolete = await ready();
       assert.equal(obsolete.code, 1);
       assert.match(obsolete.err, /earlier cut never reconciled/u);
@@ -911,7 +911,7 @@ for (const [action, confirmation, lateLanding] of [
           assert.match(release.err, /needs review/u);
         } else {
           assert.equal(record().repair.desk, true);
-          const ready = () => f.call(['state', 'p', 'ready'], { identity: f.martin });
+          const ready = () => f.call(['state', 'p', 'ready', '--no-acts'], { identity: f.martin });
           const premature = await ready();
           assert.match(premature.err, /released part changed/u);
           assert.equal(record().state, 'draft');
