@@ -8,6 +8,7 @@ import { dequeue, mergesPath, parseQueue } from './merge-queue.js';
 import { realLock } from './runner-lock.js';
 import { mcHome, workRoot } from './paths.js';
 import { mainRedPath } from './selector-miss.js';
+import { explainRed, explanationOf, mergeRedDetails, redDetail } from './red-explanation.js';
 import { canRepairRelease, openRelease, writeRelease } from './deploy-release.js';
 
 /** Final states: a later red of the file is a new entry, and the entry's worktree is the runner's to remove. */
@@ -64,6 +65,8 @@ export function shapeMainRedTest(test) {
     error: (test.error || []).slice(0, 12),
     ...(test.detail?.length ? { detail: test.detail.slice(0, 40) } : {}),
     ...(test.stack?.length ? { stack: test.stack.slice(0, 20) } : {}),
+    ...(test.tap_diagnostic ? { tap_diagnostic: test.tap_diagnostic } : {}),
+    ...(test.output_path !== undefined ? { output_path: test.output_path } : {}),
   };
 }
 
@@ -73,9 +76,10 @@ export function shapeMainRedTest(test) {
  */
 export const suiteMemberKey = (name) => `suite:${name}`;
 
-export function requestMainRepair({ repo, base, files, tests = [], commands = [], checks = [], suites = [], pr = null, finder = null, withMembers = false, contains = null, now = () => new Date(), release = null, releaseStarted = null, early = false, root = workRoot(), ...options }) {
+export function requestMainRepair({ repo, base, files, tests = [], commands = [], checks = [], suites = [], pr = null, finder = null, withMembers = false, contains = null, now = () => new Date(), release = null, releaseStarted = null, early = false, origin = 'full', output = null, cuts = {}, firstReds = {}, root = workRoot(), ...options }) {
   const state = { ...options, root };
   try {
+    const measuredHead = base;
     const red = [...new Set(files || [])].filter(Boolean).sort();
     let members = [...red.map(file => ({ file })), ...commands.map(command => ({
       file: `command:${command.packageScript}`, command,
@@ -100,25 +104,34 @@ export function requestMainRepair({ repo, base, files, tests = [], commands = []
       }
       const names = [...new Set(members.map(({ file }) => file))];
       if (!release && names.every((file) => claimed.has(file))) return { skipped: `all reds are claimed by ${active.branch}` };
-      if (release) {
-        const measuring = early && active.activity?.kind === 'measurement' && active.activity.head === active.head;
-        const nextState = measuring ? active.state : 'red';
-        const reds = [...new Set([...(active.reds || []), ...names])];
-        if (active.state !== nextState || reds.length !== active.reds.length || names.some((file) => !claimed.has(file))) {
-          writeRelease(state.root, { ...active, state: nextState, state_at: active.state === nextState ? active.state_at : now().toISOString(),
-            reds, claimed_reds: [...new Set([...claimed, ...names])] }, state.write);
-        }
-      }
       const created = []; const open = []; const finished = []; const stale = []; const staleMembers = [];
       const memberResults = [];
       const sameTarget = (entry) => release
         ? entry.release_branch === release && entry.release_started === active.row.started
         : !entry.release_branch;
+      const details = [];
       for (const { file, command, check, suite } of members) {
+        const failed = tests.filter(test => test.file === file);
+        const explanation = explainRed({ file, tests: failed, command, check, suite, cut: cuts[file], output, first_red: firstReds[file] });
+        const raw = failed[0]?.tap_diagnostic;
+        // The mend target may have advanced while this run went on. Preserve
+        // the measured head in the cause rather than claiming it ran the new tree.
+        if (measuredHead !== base) explanation.measured_head = measuredHead;
         // A check member is once-only on its key in any state: a finished one is returned, never made again.
         const pending = entries.find((entry) => sameTarget(entry) && entry.file === file &&
           (check || !FINISHED.includes(entry.state) || (release && entry.base === base)));
         if (pending) {
+          if (firstReds[file] && (!pending.first_red || (pending.first_red.kind !== 'at' && firstReds[file].kind === 'at'))) {
+            pending.first_red = firstReds[file];
+          }
+          pending.explanation = explanationOf(pending);
+          if (pending.explanation.message === 'no diagnostic recorded' && explanation.message !== 'no diagnostic recorded') {
+            pending.explanation = { ...explanation, ...(pending.first_red ? { first_red: pending.first_red } : {}) };
+            if (raw) pending.tap_diagnostic = raw;
+            pending.output_path = explanation.output;
+            if (cuts[file]) pending.cut = cuts[file];
+          }
+          details.push(redDetail(file, base, origin, { ...explanation, ...(pending.first_red ? { first_red: pending.first_red } : {}) }));
           const done = FINISHED.includes(pending.state);
           (done ? finished : open).push(pending.id);
           memberResults.push({ file, id: pending.id, status: done ? 'finished' : 'open' });
@@ -129,6 +142,7 @@ export function requestMainRepair({ repo, base, files, tests = [], commands = []
           let includesRepair = null;
           try { includesRepair = contains(latest.landed_commit, base); } catch { /* unknown ancestry opens a fresh entry */ }
           if (includesRepair === false) {
+            details.push(redDetail(file, base, origin, explanation));
             stale.push(latest.id);
             staleMembers.push({ id: latest.id, file, landed_commit: latest.landed_commit, pr: latest.pr });
             memberResults.push({ file, id: latest.id, status: 'finished' });
@@ -136,7 +150,9 @@ export function requestMainRepair({ repo, base, files, tests = [], commands = []
           }
         }
         const id = randomUUID();
-        entries.push({ id, file, tests: tests.filter((test) => test.file === file), base,
+        entries.push({ id, file, tests: failed.map(({ tap_diagnostic, output_path, ...test }) => test), base,
+          origin, explanation, output_path: explanation.output, ...(raw ? { tap_diagnostic: raw } : {}),
+          ...(cuts[file] ? { cut: cuts[file] } : {}), ...(firstReds[file] ? { first_red: firstReds[file] } : {}),
           ...(release ? { release_branch: release, release_started: active.row.started } : {}),
           ...(command ? { command } : {}),
           ...(suite ? { suite: { name: suite.name, exit: suite.exit ?? null, verdict: [...(suite.verdict || [])], output_path: suite.output_path || null, sha: suite.sha || null } } : {}),
@@ -144,8 +160,20 @@ export function requestMainRepair({ repo, base, files, tests = [], commands = []
             ...(check.output_path ? { output_path: check.output_path } : {}) } } : {}),
           finder: check?.finder || finder || (pr ? `round of ${repo}#${pr}` : 'the full run'),
           state: 'queued', failures: 0, created: now().toISOString() });
+        details.push(redDetail(file, base, origin, explanation));
         created.push(id);
         memberResults.push({ file, id, status: 'created' });
+      }
+      if (release) {
+        const measuring = early && active.activity?.kind === 'measurement' && active.activity.head === active.head;
+        const nextState = measuring ? active.state : 'red';
+        const reds = [...new Set([...(active.reds || []), ...names])];
+        const previousDetails = (active.red_details || []).filter(row => !tests.some(test => test.file && test.file !== row.member &&
+          (test.name === row.member || test.name?.startsWith(row.member + ' › '))));
+        const red_details = mergeRedDetails(previousDetails, details);
+        if (active.state !== nextState || JSON.stringify(red_details) !== JSON.stringify(active.red_details) ||
+            reds.length !== active.reds.length || names.some(file => !claimed.has(file))) writeRelease(state.root, { ...active, state: nextState, state_at: active.state === nextState ? active.state_at : now().toISOString(),
+          reds, red_details, claimed_reds: [...new Set([...claimed, ...names])] }, state.write);
       }
       // `finished`: check members already made and since landed or dropped (a check member is once-only, in any state).
       return { created, open, ...(checks.length || release ? { finished } : {}), stale, ...(stale.length ? { stale_members: staleMembers } : {}),
@@ -162,6 +190,21 @@ export function attributeMainRepair({ repo, id, firstRed, ...state }) {
     // A repeat may have less evidence than the report that opened this entry.
     // Keep an existing exact attribution; a later exact one can improve a range.
     if (!entry.first_red || (entry.first_red.kind !== 'at' && firstRed.kind === 'at')) entry.first_red = firstRed;
+    entry.explanation = explanationOf(entry);
+    if (repo === 'memoro') {
+      const active = openRelease(state.root || workRoot(), state.read);
+      if (active?.head === entry.base && active.red_details?.some(row => row.member === entry.file && row.head === entry.base)) {
+        const first_red = entry.first_red;
+        const improve = old => !old || (old.kind !== 'at' && first_red.kind === 'at');
+        for (const related of entries) if (belongsToRelease(related, active) && related.base === active.head && related.file === entry.file && improve(related.first_red)) {
+          related.first_red = first_red;
+          related.explanation = explanationOf(related);
+        }
+        const red_details = active.red_details.map(row => row.member === entry.file && improve(row.explanation.first_red)
+          ? { ...row, explanation: { ...row.explanation, first_red } } : row);
+        writeRelease(state.root || workRoot(), { ...active, red_details }, state.write);
+      }
+    }
     return true;
   });
 }
@@ -216,7 +259,7 @@ export function answerMainMend({ repo, pr, landed, reason, commit = null, baseBr
       writeRelease(state.root, { ...release, head: commit, state: 'measuring', state_at: now().toISOString(),
         previous_reds: [...new Set([...(release.previous_reds || []), ...(release.reds || []),
           ...entries.filter(entry => belongsToRelease(entry, release) && entry.base === release.head).map(entry => entry.file)])],
-        sweep: null, reds: [], repairs: [...release.repairs, Number(pr)] }, state.write);
+        sweep: null, reds: [], red_details: [], repairs: [...release.repairs, Number(pr)] }, state.write);
     }
     for (const entry of answered) {
       if (landed && (!entry.release_branch || baseBranch === entry.release_branch)) { entry.state = 'landed'; if (commit) entry.landed_commit = commit; }

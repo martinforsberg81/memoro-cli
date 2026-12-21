@@ -65,6 +65,7 @@
  * chore pass every few minutes, a line per pass would push the measurements
  * out of the history.
  */
+import { randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -74,6 +75,7 @@ import { declaresSweep } from './repo-gate-table.js';
 import { run as gitRun, tryGit } from './git.js';
 import { mcHome, workRoot } from './paths.js';
 import { appendNightlyLog, nightlyLogPath } from './nightly.js';
+import { commandCutsOf, detailsOfReport, failedCommandsOf, readRedReport } from './red-explanation.js';
 import { attributeMainRepair, requestMainRepair, shapeMainRedTest } from './main-repair.js';
 import { openRelease, releaseRef } from './deploy-release.js';
 import { FULL_RUN_FAULTS, requestDeployRepair } from './deploy-repair.js';
@@ -199,22 +201,28 @@ export function fullRunDue(repo, { root = mcHome(), head = remoteHead, clock = (
   return { due: true, sha, why };
 }
 
-/** The command gates of a round that failed and did not pass alone, as the repair names them. */
-function failedCommandsOf(report) {
-  return (report.extra_gates || []).filter(gate => !gate.ok && !gate.retry?.ok && !gate.unavailable
-    && !(report.alone?.gates || []).some(alone => alone.name === gate.name && alone.outcome === 'passed'))
-    .map(gate => ({ id: gate.id || gate.name, packageScript: gate.name, command: gate.command,
-      exit_code: gate.exit_code, failure: gate.failure, output_path: gate.output_path }));
-}
-
 /**
  * One round's report as the run the history stores: what was measured, on which
  * commit, what was red. Shared by the runner's full run and `mc test <repo> --full`, so
  * both write the same record.
  */
-export function runOfReport(repo, report, { startedAt = Date.now(), clock = () => Date.now() } = {}) {
+export function runOfReport(repo, report, { startedAt = Date.now(), clock = () => Date.now(), root = mcHome() } = {}) {
   const failedCommands = failedCommandsOf(report);
   const testReds = report.candidate?.red;
+  // Keep the names-only history small. A reference to the exact round's
+  // retained evidence lets a deferred delivery (or a cut) use the diagnostic
+  // even when a main mend has not been made yet.
+  const commit = report.base?.commit || report.candidate?.commit || null;
+  let redReport = null;
+  if (failedCommands.length || report.candidate?.red?.length || report.cut_files?.length || report.stalled_files?.length) {
+    try {
+      redReport = join(root, 'gate-output', `red-${randomUUID()}.json`);
+      const candidate = report.candidate && { red_files: report.candidate.red_files, red_tests: report.candidate.red_tests?.map(shapeMainRedTest) };
+      writeJsonAtomic(redReport, { commit, red_details: detailsOfReport(report, commit), candidate, extra_gates: failedCommands.map(command => ({ ...command, name: command.packageScript, ok: false })), command_cuts: commandCutsOf(report),
+        cut_files: report.cut_files, stalled_files: report.stalled_files, stopped_at: report.stopped_at,
+        reason: report.reason, output_path: report.output_path }, { mode: 0o600 });
+    } catch { redReport = null; }
+  }
   const incomplete = report.stopped_at === 'stalled' || report.cut_files?.length;
   return {
     repo: repo.name,
@@ -225,10 +233,11 @@ export function runOfReport(repo, report, { startedAt = Date.now(), clock = () =
     // default branch as `origin` fetched it, so this is the `main` the
     // answer is about — and without it a red set names no tree and cannot
     // be compared with the next run's.
-    commit: report.base?.commit || report.candidate?.commit || null,
+    commit,
     verdict: report.verdict,
     stopped_at: report.stopped_at,
     reason: report.reason,
+    ...(redReport ? { red_report: redReport } : {}),
     // The files a run never finished, for the deploy's repair of the stop (`repairFromStop`).
     ...(report.cut_files?.length ? { cut_files: [...report.cut_files] } : {}),
     ...(report.stalled_files?.length ? { stalled_files: [...report.stalled_files] } : {}),
@@ -314,7 +323,7 @@ export async function fullRun(repo, {
  */
 export function repairFromRun(repo, report, run, {
   repair = requestMainRepair, say = () => {}, git = (cwd, args) => spawnSync('git', args, { cwd, encoding: 'utf8' }),
-  repairFullRun = null, env = process.env, deferMainRepair = false,
+  repairFullRun = null, env = process.env, deferMainRepair = false, origin = 'full',
 } = {}) {
   const failedCommands = failedCommandsOf(report);
   // What was asked of main's repair, for a caller that needs to say which: `{ asked, members }` per request.
@@ -328,7 +337,8 @@ export function repairFromRun(repo, report, run, {
   const files = [...new Set([...(report.candidate?.red_files || []), ...redTests.map((test) => test.file)].filter(Boolean))].sort();
   if (!deferMainRepair && repair && Array.isArray(run.red) && run.commit && (files.length || failedCommands.length)) {
     const tests = redTests.map(shapeMainRedTest);
-    const asked = repair({ repo: repo.name, base: run.commit, files, tests,
+    const asked = repair({ repo: repo.name, base: run.commit, files, tests, origin, output: report.output_path ?? null,
+      ...(failedCommands.length ? { cuts: commandCutsOf(report) } : {}),
       contains: (commit, base) => {
         try { const result = git(repo.path, ['merge-base', '--is-ancestor', commit, base]); return result?.status === 0 ? true : result?.status === 1 ? false : null; }
         catch { return null; }
@@ -355,6 +365,7 @@ export function repairFromRun(repo, report, run, {
   if (!deferMainRepair && repair && run.commit && hung.length) {
     const error = [cut.length ? `did not finish in the full run: ${report.reason || 'output cut'}` : `never ended in the full run: ${report.reason || 'stalled'}`];
     const asked = repair({ repo: repo.name, base: run.commit, files: hung, tests: hung.map((file) => ({ file, name: null, error })),
+      origin, output: report.output_path ?? null, cuts: Object.fromEntries(hung.map(file => [file, report.reason || (cut.length ? 'output cut' : 'stalled')])),
       contains: (commit, base) => {
         try { const result = git(repo.path, ['merge-base', '--is-ancestor', commit, base]); return result?.status === 0 ? true : result?.status === 1 ? false : null; }
         catch { return null; }
@@ -398,7 +409,7 @@ export function repairFromRun(repo, report, run, {
  * whether a mend that holds the red made the request unnecessary.
  */
 export function repairFromStop(repo, full, {
-  root = mcHome(), repair = requestMainRepair, say = () => {}, git, record = mainRecord, report: measured = null, release = null,
+  root = mcHome(), repair = requestMainRepair, say = () => {}, git, record = mainRecord, report: measured = null, release = null, origin = 'full',
 } = {}) {
   const run = full?.run;
   const none = { created: [], open: [], members: [], held: false };
@@ -412,7 +423,7 @@ export function repairFromStop(repo, full, {
   const files = evidence?.files?.length ? evidence.files : release
     ? names.filter((name) => /^(?!command:)[^\s›]+\.(?:test|spec)\.[cm]?[jt]sx?$/u.test(name))
     : [];
-  const report = measured || {
+  const report = measured || readRedReport(run) || {
     stopped_at: run.cut_files?.length ? 'suite' : full.state === 'stalled' ? 'stalled' : null, reason: run.reason,
     candidate: { red_files: files, red_tests: evidence?.tests || [] },
     extra_gates: commands.map((name) => ({ name, id: name, ok: false, command: null, exit_code: null, failure: `red in the full run of ${run.commit.slice(0, 7)}`, output_path: full.output || null })),
@@ -420,12 +431,13 @@ export function repairFromStop(repo, full, {
     cut_files: run.cut_files || [],
   };
   const requests = [];
-  const asks = repairFromRun(repo, report, { ...run, red: names }, { repair: (request) => { const asked = repair(request); requests.push(asked); return asked; }, say, ...(git ? { git } : {}) });
+  const asks = repairFromRun(repo, report, { ...run, red: names }, { repair: (request) => { const asked = repair(request); requests.push(asked); return asked; }, say, origin, ...(git ? { git } : {}) });
   let members = asks.flatMap((ask) => ask.members);
   if (!members.length) {
     // Nothing to name: the fallback is the run itself, once per commit.
     const key = `full-run:${run.commit}`;
     const asked = repair({ repo: repo.name, base: run.commit,
+      ...(full.state === 'stalled' ? { cuts: { [key]: run.reason || 'did not finish' } } : {}),
       checks: [{ key, part: 'full run', why: names.length ? `red: ${names.slice(0, 20).join(', ')}` : `a ${full.state} full run that names nothing`, sha: run.commit, started: run.at || run.started_at || '', verdict: (full.output ? `whole output: ${full.output}` : ''), taken_back: false, output_path: full.output || null, finder: 'the deploy gate' }] });
     requests.push(asked);
     members = [key];
@@ -440,16 +452,17 @@ export function repairFromStop(repo, full, {
 
 /** The cut uses its recorded stop; later heads use the named full run. */
 export function repairReleaseRun(repo, release, run, {
-  historyRoot = mcHome(), root = workRoot(), repair = requestMainRepair, say = () => {}, report = null, early = false, followHead = false, ...state
+  historyRoot = mcHome(), root = workRoot(), repair = requestMainRepair, say = () => {}, report = null, early = false, followHead = false, origin = 'full', ...state
 } = {}) {
   if (!run?.commit || (!followHead && run.commit !== release.head)) return null;
   const verdict = run.red?.length ? 'red'
     : run.stopped_at === 'stalled' || run.stalled_files?.length || run.cut_files?.length ? 'stalled' : null;
   if (!verdict) return null;
   const asked = repairFromStop(repo, { state: verdict, run, output: nightlyLogPath(historyRoot) }, {
-    root: historyRoot, report, release: release.branch,
+    root: historyRoot, report, release: release.branch, origin,
     repair: (request) => {
-      const result = repair({ ...state, ...request, root, release: release.branch, ...(followHead ? { releaseStarted: release.row.started } : {}), early });
+      const firstReds = Object.fromEntries((release.red_details || []).filter(row => row.head === run.commit && row.explanation.first_red).map(row => [row.member, row.explanation.first_red]));
+      const result = repair({ ...state, ...request, firstReds, root, release: release.branch, ...(followHead ? { releaseStarted: release.row.started } : {}), early, origin });
       if (result?.skipped && result.skipped !== 'no matching release head taking repairs') {
         say(`${release.branch}: release mend not queued — ${result.skipped}`);
       }
@@ -467,7 +480,7 @@ export function earlyHandoffs(repo, { root = mcHome(), env = process.env, say = 
   const observed = new Map();
   const deliver = (member, early) => {
     const { file, tests, commit } = member;
-    const report = { candidate: { red_files: [file], red_tests: tests } };
+    const report = { candidate: { red_files: [file], red_tests: tests }, output_path: member.output_path };
     const run = { commit, red: [file] };
     const options = { repair, say: early ? () => {} : say };
     let created, open;
@@ -550,7 +563,7 @@ async function measure(repo, {
   // A deliberately cut preparation leaves neither a partial verdict for the
   // next deploy to reuse nor a repair request from this half of the gate.
   if (preparation && signal?.aborted) return null;
-  const run = runOfReport(repo, report, { startedAt, clock });
+  const run = runOfReport(repo, report, { startedAt, clock, root });
   if (ref) run.ref = ref;
   // The history the page reads. It is written here rather than by the round,
   // because `mc test --full` typed by a person can be asked about a pull
@@ -558,6 +571,7 @@ async function measure(repo, {
   // "since when" a sentence about that branch (`nightly-history.js`).
   recordNightlyRun(run, { root });
   say(line(run));
+  for (const row of detailsOfReport(report, run.commit)) say(`${repo.name}: ${row.member} — ${row.explanation.message}`);
 
   if (!ref) repairFromRun(repo, report, run, { repair, say, repairFullRun, env, deferMainRepair });
   else if (repo.name === 'memoro' && ref.startsWith('origin/release/')) {
@@ -831,7 +845,7 @@ export async function releaseSweep(repo, release, {
     const result = sweepResult(report);
     if (result.red.length) return { head: sha, outcome: 'red', reds: result.red, report: {
       candidate: { red_files: (report.candidate?.red_files || []).filter(file => result.red.includes(file)), red_tests: (report.candidate?.red_tests || []).filter(test => result.red.includes(test.file)) },
-      extra_gates: report.extra_gates, cut_files: report.cut_files, stalled_files: report.stalled_files, stopped_at: report.stopped_at, reason: report.reason,
+      extra_gates: report.extra_gates, alone: report.alone, output_path: report.output_path, cut_files: report.cut_files, stalled_files: report.stalled_files, stopped_at: report.stopped_at, reason: report.reason,
     } };
     if (result.complete && report.ok) return { head: sha, outcome: 'green' };
     return { head: sha, outcome: 'not-run', reason: report.reason || 'not completely measured' };
@@ -846,10 +860,14 @@ export async function releaseSweep(repo, release, {
 function pendingRepair(report, result, previous, history) {
   const files = result.files.filter(file => result.red.includes(file));
   const commands = result.commands.filter(command => result.red.includes(`command:${command.packageScript}`));
-  const tests = (report.candidate?.red_tests || []).filter(test => result.red.includes(test.file)).map(shapeMainRedTest);
+  const tests = (report.candidate?.red_tests || []).filter(test => result.red.includes(test.file)).map(test => shapeMainRedTest({ ...test, output_path: Object.hasOwn(test, 'output_path') ? test.output_path : report.output_path ?? null }));
+  const cuts = { ...previous?.cuts };
+  for (const member of result.red) delete cuts[member];
+  Object.assign(cuts, commandCutsOf(report));
   for (const file of files) {
-    if (!tests.some(test => test.file === file) && [...(report.cut_files || []), ...(report.stalled_files || [])].includes(file)) {
-      tests.push({ file, name: null, error: [report.reason || 'did not finish in the sweep'] });
+    if ([...(report.cut_files || []), ...(report.stalled_files || [])].includes(file)) {
+      cuts[file] = report.reason || 'did not finish in the sweep';
+      if (!tests.some(test => test.file === file)) tests.push({ file, name: null, error: [cuts[file]], output_path: report.output_path ?? null });
     }
   }
   const green = { ...previous?.green };
@@ -863,7 +881,7 @@ function pendingRepair(report, result, previous, history) {
     commands: [...(previous?.commands || []).filter(command => !result.red.includes(`command:${command.packageScript}`)), ...commands],
     tests: [...(previous?.tests || []).filter(test => !result.red.includes(test.file)), ...tests],
     incomplete: [...(previous?.incomplete || []).filter(member => !result.red.includes(member)), ...(!result.complete ? result.red : [])],
-    green,
+    green, cuts,
   };
 }
 
@@ -996,7 +1014,7 @@ export async function sweepRun(repo, {
       // One request preserves the existing mixed main/release-red rule. Its
       // receipt maps each member to its existing or newly created entry.
       const asked = repair({ repo: repo.name, root: workRoot(env), base: sha, finder: `the sweep of ${shortSha(sha)}`,
-        withMembers: true, files: delivery.files, commands: delivery.commands, tests: delivery.tests,
+        withMembers: true, files: delivery.files, commands: delivery.commands, tests: delivery.tests, origin: 'sweep', cuts: delivery.cuts,
         contains: (commit, base) => {
           const result = git(repo.path, ['merge-base', '--is-ancestor', commit, base]);
           return result?.status === 0 ? true : result?.status === 1 ? false : null;
@@ -1026,6 +1044,8 @@ export async function sweepRun(repo, {
     else if (row.outcome === 'red') tell(`red  main ${shortSha(sha)} — ${row.red.length} red: ${row.red.join(', ')} — main-red mend queued: ${queued || 'none'}; ${counts}${replay}`);
     else if (row.outcome === 'green') tell(`green  main ${shortSha(sha)} — ${counts}${replay}${mend}`);
     else tell(`not run  main ${shortSha(sha)} — ${report.reason || 'not completely measured'}; ${counts}${replay}${mend}`);
+
+    for (const row of detailsOfReport(report, sha, 'sweep')) tell(`${row.member} — ${row.explanation.message}`);
 
     // The durable delivery precedes attribution. A failed attribution never
     // rolls delivery back or opens a separate entry.

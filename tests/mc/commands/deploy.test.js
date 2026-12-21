@@ -25,7 +25,7 @@ import {
 } from '../../../src/mc/commands/deploy.js';
 import { beforePath, readBeforeFile, statePath, takeBeforeReading } from '../../../src/mc/deploy-check.js';
 import { classifyStop, readDeployMends, requestDeployRepair, retryVerdict } from '../../../src/mc/deploy-repair.js';
-import { readMainMends, requestMainRepair } from '../../../src/mc/main-repair.js';
+import { answerMainMend, readMainMends, requestMainRepair, updateMainMends } from '../../../src/mc/main-repair.js';
 import { createDiskPressure } from '../../../src/mc/disk-pressure.js';
 import { exerciseApp, gateSet, measureGate, pickCommit } from '../../../src/mc/deploy-gate.js';
 import { admit, refusalText } from '../../../src/mc/dev-servers.js';
@@ -33,7 +33,8 @@ import { devPoolPath, disownReservation } from '../../../src/mc/dev-reservations
 import { readRelease, releaseBranch, releaseStateLine, writeRelease } from '../../../src/mc/deploy-release.js';
 import { addClaimGroup, claimFullRun, releaseClaim } from '../../../src/mc/full-run-claim.js';
 import { readNightlyHistory, recordNightlyRun } from '../../../src/mc/nightly-history.js';
-import { fullRun } from '../../../src/mc/nightly-loop.js';
+import { fullRun, runOfReport } from '../../../src/mc/nightly-loop.js';
+import { commandFailure } from '../../../src/mc/command-failure.js';
 import { git as fixtureGit, makeTempRepo } from '../_helpers/git-fixture.js';
 import { tryGit } from '../../../src/mc/git.js';
 import {
@@ -3145,12 +3146,18 @@ describe('mc deploy — the reading says which commit ships, how far behind main
   });
 
   it('(b) an older green commit with a red tip: how far behind and every red name', async () => {
-    const plan = await planOf({ runs: [redRun(TIP), greenRun(MID)] });
+    const drift = 'Operating budgets drifted from the baseline';
+    const measured = runOfReport({ name: 'memoro', path: PATH }, { base: { commit: TIP },
+      candidate: { red: ['tests/lib/money.test.js'], red_files: ['tests/lib/money.test.js'] },
+      extra_gates: [{ name: 'lint', ok: false, exit_code: 1, failure: commandFailure({ stdout: drift + '\n[INFO] done' }) }] }, { root: work });
+    const plan = await planOf({ runs: [measured, greenRun(MID)] });
     assert.deepEqual(planLines(plan), [
       `mc: would deploy memoro ${MID} — the change that would ship`,
       ...READING_HEAD,
       'mc: 2 commits would ship',
       'mc: 1 commit behind main\'s tip 1a2b3c4 — its full run is RED (2): tests/lib/money.test.js, command:lint',
+      'mc:   command:lint (exit 1) — Operating budgets drifted from the baseline — output none',
+      'mc:   tests/lib/money.test.js — no diagnostic recorded — output none',
       NIGHTLY,
     ]);
   });
@@ -5458,6 +5465,8 @@ describe('mc deploy — cutting a measured release', () => {
     const short = f.tip.slice(0, 7);
     assert.equal(f.output.out.stdout, [
       `mc: main's tip ${short} is RED (2), and nothing after live ${f.live.slice(0, 7)} is green`,
+      'mc:   command:sql:budgets:check — no diagnostic recorded — output none',
+      'mc:   tests/lib/money.test.js — no diagnostic recorded — output none',
       `mc: cut ${f.branch} at main's tip — 2 commits would ship`,
       'mc: the release is repaired, measured and shipped by itself; mc deploy --follow watches it',
       'mc: this release can be taken back — nothing in it is one the provider cannot roll back',
@@ -5469,13 +5478,15 @@ describe('mc deploy — cutting a measured release', () => {
     assert.equal(second.out.stdout, [
       `mc: ${f.branch} is open — cut 2026-11-23 01:10, 0 repairs landed`,
       `mc: full run of ${short} (the release head): RED (2): ${reds.join(', ')} — a repair is on its way`,
+      'mc:   command:sql:budgets:check — no diagnostic recorded — output none',
+      'mc:   tests/lib/money.test.js — no diagnostic recorded — output none',
       'mc: it ships by itself when it is green; mc deploy --follow watches it',
       '',
     ].join('\n'));
     const dry = io();
     assert.equal(await run(['--dry-run', '--json'], { ...f.d, ...dry }), 0);
     assert.deepEqual(JSON.parse(dry.out.stdout), { release: {
-      branch: f.branch, cut: { sha: f.tip, at }, head: f.tip, state: 'red', reds, repairs: [], merge_back: null,
+      branch: f.branch, cut: { sha: f.tip, at }, head: f.tip, state: 'red', reds, red_details: reds.map(member => ({ member, head: f.tip, origin: 'full', explanation: { message: 'no diagnostic recorded', output: null } })), repairs: [], merge_back: null,
     } });
     assert.deepEqual(readDeploys(f.env), [row]);
     assert.deepEqual(f.remoteReleases(), [`${f.tip}\trefs/heads/${f.branch}`]);
@@ -5836,6 +5847,73 @@ describe('mc deploy — cutting a measured release', () => {
     ]);
   });
 
+  it('follows a changed explanation at the same head and state, orders five causes, and keeps all in JSON', async () => {
+    const removed = join(work, 'removed.log');
+    const members = ['tests/z.test.js', 'command:bbb', 'tests/a.test.js', 'command:aaa', 'tests/sweep.test.js', 'command:sweep', 'tests/b.test.js'];
+    const first = { branch: releaseBranch(SHA), cut: { sha: SHA, at }, head: SHA, state: 'red',
+      state_at: at, row: { started: at, sha: SHA }, reds: members, repairs: [], merge_back: null,
+      red_details: members.map(member => ({ member, head: SHA, origin: member.includes('sweep') ? 'sweep' : 'full',
+        explanation: { message: 'original cause', output: member === 'command:sweep' ? removed : null } })),
+    };
+    writeRelease(work, first);
+    const order = ['command:sweep', 'tests/sweep.test.js', 'command:aaa', 'command:bbb', 'tests/a.test.js', 'tests/b.test.js', 'tests/z.test.js'];
+    const json = io();
+    assert.equal(await run(['--json', '--dry-run'], deps({ ...json, releaseCutting: true })), 0);
+    const result = JSON.parse(json.out.stdout).release;
+    assert.deepEqual(result.reds, members);
+    assert.deepEqual(result.red_details, order.map(member => first.red_details.find(row => row.member === member)));
+    const changed = { ...first, red_details: first.red_details.map(row => row.member === 'tests/sweep.test.js'
+      ? { ...row, explanation: { message: 'new measured cause', output: null } } : row) };
+    const watch = io();
+    const states = [changed, { ...changed, closed: 'dropped' }];
+    assert.equal(await run(['--follow'], deps({ ...watch, releaseCutting: true, signals: new EventEmitter(), alive: () => false,
+      sleep: async () => writeRelease(work, states.shift()) })), 1);
+    const lines = watch.out.stdout.trimEnd().split('\n');
+    assert.equal(lines.filter(line => line.includes('RED (7)')).length, 2);
+    const causeLines = lines.filter(line => line.startsWith('mc:   '));
+    assert.deepEqual(causeLines, [
+      `mc:   command:sweep — original cause — output ${removed} (removed)`,
+      'mc:   tests/sweep.test.js — original cause — output none',
+      'mc:   command:aaa — original cause — output none',
+      'mc:   command:bbb — original cause — output none',
+      'mc:   tests/a.test.js — original cause — output none',
+      'mc:   … and 2 more: mc deploy --json',
+      `mc:   command:sweep — original cause — output ${removed} (removed)`,
+      'mc:   tests/sweep.test.js — new measured cause — output none',
+      'mc:   command:aaa — original cause — output none',
+      'mc:   command:bbb — original cause — output none',
+      'mc:   tests/a.test.js — original cause — output none',
+      'mc:   … and 2 more: mc deploy --json',
+    ]);
+  });
+
+  it('replaces details after a landed mend advances the release, then clears them on a green measurement', async (t) => {
+    const f = releaseFixture(t);
+    f.record(f.tip, { red: reds });
+    const d = { ...f.d, mainRepair: requestMainRepair };
+    assert.equal(await run([], d), 0);
+    const before = readRelease(f.root);
+    assert.deepEqual(before.red_details.map(row => [row.member, row.head]), reds.map(member => [member, f.tip]));
+    const head = repairCommit(f);
+    const state = { root: f.root, repo: 'memoro' };
+    updateMainMends(state, entries => entries.forEach(entry => Object.assign(entry, { state: 'published', pr: 123 })));
+    answerMainMend({ ...state, pr: 123, landed: true, commit: head, baseBranch: f.branch });
+    const advanced = readRelease(f.root);
+    assert.equal(advanced.head, head);
+    assert.deepEqual(advanced.red_details, []);
+    assert.deepEqual(advanced.claimed_reds, before.claimed_reds);
+    const next = 'tests/next.test.js';
+    requestMainRepair({ ...state, base: head, release: f.branch, files: [next], tests: [{ file: next, name: 'new assertion', error: ['new cause'] }] });
+    assert.deepEqual(readRelease(f.root).red_details.map(row => [row.member, row.head, row.explanation.message]), [[next, head, 'new cause']]);
+    const fake = gateFake({ head, served: head, runs: [fullRunOf(head)] });
+    const shipped = await attemptRelease(readRelease(f.root), { ...d, path: f.dir, root: f.root, retry: true,
+      gate: fake.gate, suites: { ...fake.suites, git: tryGit } });
+    assert.equal(shipped.result, 'deployed');
+    assert.deepEqual(readRelease(f.root).red_details, []);
+    assert.deepEqual(readRelease(f.root).reds, []);
+    assert.deepEqual(readRelease(f.root).claimed_reds, [...before.claimed_reds, next]);
+  });
+
   it('follows release changes and the deployer log, with the exit of the watch only', async () => {
     const first = { branch: releaseBranch(SHA), cut: { sha: SHA, at }, head: SHA, state: 'red',
       state_at: at, row: { started: at, sha: SHA }, reds, repairs: [], merge_back: null };
@@ -5857,6 +5935,8 @@ describe('mc deploy — cutting a measured release', () => {
       assert.deepEqual(out.out.stdout.trimEnd().split('\n'), [
         'mc: release/1a2b3c4 is open — cut 2026-11-23 01:10, 0 repairs landed',
         'mc: full run of 1a2b3c4 (the release head): RED (2): command:sql:budgets:check, tests/lib/money.test.js — a repair is on its way',
+      'mc:   command:sql:budgets:check — no diagnostic recorded — output none',
+      'mc:   tests/lib/money.test.js — no diagnostic recorded — output none',
         'mc: full run of 9f8e7d6 (the release head): measuring since 2026-11-23 01:10',
         'mc: full run of 9f8e7d6 (the release head): green — the suites run against a local server of it',
         'mc: deploying 9f8e7d6 since 2026-11-23 01:10',
@@ -5940,6 +6020,8 @@ describe('mc deploy — cutting a measured release', () => {
     assert.equal(after.state, 'red');
     assert.equal(after.stop, null, 'the resolved prior technical stop must be cleared when entering red');
     assert.deepEqual(after.reds, ['suite:write-smoke']);
+    assert.equal(after.red_details[0].explanation.message, 'wrote a calendar export token failed — status 403');
+    assert.equal(after.red_details[0].head, head);
     assert.deepEqual(
       readMainMends({ root: f.root, repo: 'memoro' }).map(({ state, file, base, release_branch }) => [state, file, base, release_branch]),
       [['queued', 'suite:write-smoke', head, f.branch]],

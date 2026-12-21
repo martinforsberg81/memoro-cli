@@ -1,14 +1,16 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { attributeMainRepair, answerMainMend, mainMendPrompt, publishMainMend, readMainMends, requestMainRepair, shapeMainRedTest, updateMainMends } from '../../src/mc/main-repair.js';
 import { readRelease, releaseBranch, writeRelease } from '../../src/mc/deploy-release.js';
-import { repairReleaseRun } from '../../src/mc/nightly-loop.js';
+import { repairFromRun, repairReleaseRun, runOfReport } from '../../src/mc/nightly-loop.js';
 import { mainRedPath } from '../../src/mc/selector-miss.js';
 import { redTests } from '../../src/mc/tap-red.js';
+import { commandFailure, writeCommandOutput } from '../../src/mc/command-failure.js';
+import { explanationOf, redDetailLines } from '../../src/mc/red-explanation.js';
 
 function stateWith(entries = []) {
   let state = structuredClone(entries);
@@ -113,6 +115,7 @@ describe('main-red repair evidence', () => {
     const first = requestMainRepair({ ...state, base: 'reported-base', files: [], suites: [suite] });
     assert.equal(first.created.length, 1);
     assert.deepEqual(state.entries()[0].suite, suite);
+    assert.deepEqual(state.entries()[0].explanation, { message: suite.verdict[0], output: suite.output_path });
     assert.equal(state.entries()[0].file, 'suite:msr-performance');
     assert.equal(state.entries()[0].state, 'queued');
 
@@ -207,4 +210,98 @@ it('enriches only the delivered entry with first_red without opening a new mend'
   assert.equal(attributeMainRepair({ ...state, id: 'gone', firstRed }), false);
   assert.deepEqual(state.entries().map(row => [row.id, row.first_red]), [['prior-id', undefined], [created[0], firstRed]]);
   assert.equal(state.entries()[1].finder, 'the sweep of swept-t');
+  assert.deepEqual(state.entries()[1].explanation.first_red, firstRed);
+});
+
+describe('the explanation comes from the measuring round', () => {
+  const drift = 'Operating budgets drifted from the baseline at source commit@f8aa569a11';
+  const stdout = ['> memoro@0.0.0 sql:budgets:check', '> node budgets.js', '', '[DEBUG] measuring',
+    drift, 'statements: 4 → 6', '[WARN] another message', '[INFO] nothing to do [object Object]'].join('\n');
+
+  it('keeps the first non-log line and detail of a command tail; a failed output write is null', (t) => {
+    const dir = mkdtempSync(join(tmpdir(), 'mc-red-output-'));
+    t.after(() => rmSync(dir, { recursive: true, force: true }));
+    const command = 'npm run sql:budgets:check';
+    const failure = commandFailure({ stdout });
+    const output_path = writeCommandOutput({ dir, name: 'budgets', command, exit: 1, stdout });
+    assert.match(readFileSync(output_path, 'utf8'), /nothing to do \[object Object\]/u);
+    const state = stateWith();
+    const gate = { id: 'sql-budgets-check', packageScript: 'sql:budgets:check', command, exit_code: 1, failure, output_path };
+    requestMainRepair({ ...state, base: 'measured', commands: [gate] });
+    assert.deepEqual(state.entries()[0].explanation, {
+      id: gate.id, exit_code: 1, message: drift, detail: [drift, 'statements: 4 → 6'], output: output_path,
+    });
+    const blocked = join(dir, 'not-a-directory');
+    writeFileSync(blocked, 'file');
+    const absent = writeCommandOutput({ dir: blocked, name: 'budgets', command, exit: 1, stdout });
+    assert.equal(absent, null);
+    requestMainRepair({ ...state, base: 'measured', commands: [{ ...gate, id: 'other', packageScript: 'other', output_path: absent }] });
+    assert.equal(state.entries()[1].explanation.output, null);
+    assert.equal(state.entries()[1].explanation.message, drift);
+  });
+
+  it('retains the first real TAP diagnostic, assertion location, values and number of further failures without changing the mend prompt', () => {
+    const file = 'tests/architecture/shell-line.test.js';
+    const tap = ['TAP version 13',
+      '# Subtest: shell line',
+      'not ok 1 - shell line', '  ---', "  type: 'test'",
+      "  location: '/repo/" + file + ":3:1'", "  failureType: 'testCodeFailure'",
+      '  error: |-', '    Expected values to be strictly equal:', '    13 !== 12',
+      '  expected: 12', '  actual: 13', '  stack: |-',
+      '    TestContext.<anonymous> (file:///repo/' + file + ':41:2)', '  ...',
+      '# Subtest: another assertion', 'not ok 2 - another assertion', '  ---',
+      "  location: '/repo/" + file + ":52:1'", "  error: 'second failure'", '  ...',
+      '1..2', '# tests 2', '# fail 2'].join('\n');
+    const state = stateWith();
+    const parsed = redTests(tap, [file], { cwd: '/repo' });
+    requestMainRepair({ ...state, base: 'measured', files: [file], tests: parsed.map(shapeMainRedTest), output: '/retained/tap.log' });
+    const entry = state.entries()[0];
+    assert.deepEqual(entry.explanation, {
+      file, line: 41, name: 'shell line', message: 'Expected values to be strictly equal:',
+      expected: '12', actual: '13', more: 1, output: '/retained/tap.log',
+    });
+    assert.deepEqual(entry.tap_diagnostic, tap.split('\n').slice(3, 15));
+    const { explanation, ...raw } = entry;
+    assert.deepEqual(explanationOf(raw), explanation, 'the original block can rebuild the explanation');
+    assert.match(redDetailLines([{ member: file, head: 'measured', origin: 'full', explanation }])[0], /:41 — shell line — Expected values to be strictly equal: — expected 12, actual 13 \(\+1 more failing\)/u);
+    const prompt = mainMendPrompt({ repo: 'memoro-cli', branch: 'mend/main', worktree: '/work', entries: [entry] });
+    assert.doesNotMatch(prompt, /tap_diagnostic|no diagnostic recorded|more failing/u);
+  });
+
+  it('uses the round’s cut reason and does not invent a diagnostic for a historic red', () => {
+    const state = stateWith();
+    const file = 'tests/cut.test.js';
+    const report = { stopped_at: 'suite', cut_files: [file], reason: 'output cut before the file summary' };
+    repairFromRun({ name: state.repo, path: '/repo' }, report, { commit: 'measured', red: null }, {
+      repair: request => requestMainRepair({ ...request, ...state }),
+    });
+    assert.deepEqual(state.entries()[0].explanation, { message: report.reason, cut: true, output: null });
+    requestMainRepair({ ...state, base: 'historic', files: ['tests/legacy.test.js'] });
+    assert.deepEqual(state.entries()[1].explanation, { message: 'no diagnostic recorded', output: null });
+    const check = { key: 'check:writing@start', part: 'writing', why: 'write probe failed', verdict: '/retained/verdict.json' };
+    requestMainRepair({ ...state, base: 'measured', checks: [check] });
+    assert.deepEqual(state.entries()[2].explanation, { message: check.why, output: check.verdict });
+  });
+
+  it('replays the exact retained command report for a release cut without another measurement', (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'mc-red-cut-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const repo = { name: 'memoro', path: '/repo' };
+    const base = 'abcdef1234567';
+    const at = '2026-12-20T01:10:00.000Z';
+    const branch = releaseBranch(base);
+    const command = 'sql:budgets:check';
+    const member = `command:${command}`;
+    const run = runOfReport(repo, { base: { commit: base }, candidate: { red: [] },
+      extra_gates: [{ name: command, ok: false, exit_code: 1, failure: commandFailure({ stdout }), output_path: null }] }, { root });
+    writeRelease(root, { branch, cut: { sha: base, at }, row: { started: at, sha: base }, head: base,
+      state: 'red', reds: [member], claimed_reds: [member], repairs: [], cut_run: run });
+    repairReleaseRun(repo, readRelease(root), run, { root, historyRoot: root });
+    const [entry] = readMainMends({ root, repo: repo.name });
+    assert.equal(entry.explanation.message, drift);
+    assert.deepEqual(readRelease(root).red_details, [{ member, head: base, origin: 'full', explanation: entry.explanation }]);
+    const firstRed = { kind: 'at', commit: '123456789ab', pr: 91, range: null };
+    attributeMainRepair({ root, repo: repo.name, id: entry.id, firstRed });
+    assert.deepEqual(readRelease(root).red_details[0].explanation.first_red, firstRed);
+  });
 });

@@ -104,7 +104,7 @@ import { branchNamed, openBranchPr, pinNote } from '../deploy-branch.js';
 import { deployProgress } from '../deploy-progress.js';
 import {
   beginCut, cutTipOnMain, openRelease, readClosedRelease, readRelease, releaseHolder as releaseAuthority, releaseRedNames, releaseRef,
-  releaseCutLines, releaseOpenLine, releaseShippedLines, releaseStateLine, releaseSummary, releaseWaitLine, sameRelease, settleCut, RELEASE_CUTTING,
+  releaseCutLines, releaseOpenLine, releaseDetails, releaseRedLines, releaseShippedLines, releaseStateLine, releaseSummary, releaseWaitLine, sameRelease, settleCut, RELEASE_CUTTING,
 } from '../deploy-release.js';
 import { changeRelease, ensureMergeBack, finishReleaseRow, settleReleaseReturn } from '../release-return.js';
 import { awaitClaim, claimsOf, liveClaims, overlaps, recordedGroupState } from '../full-run-claim.js';
@@ -114,10 +114,11 @@ import {
 import {
   deployWorktreePath, ensureReleaseWorktree, isOwnWorktree, leftoverStamps, placeWorktree, STAMP_FILES, strayLines, strayPaths, takeHolder, worktreeState,
 } from '../deploy-worktree.js';
-import { fullRunVerdict, gateRecord, measureGate, pickCommit, reds, suiteLines, suiteWords, withMendsNow } from '../deploy-gate.js';
+import { fullRunVerdict, gateRecord, measureGate, redDetailsForRun, pickCommit, reds, suiteLines, suiteWords, withMendsNow } from '../deploy-gate.js';
 import { outputRoot, settleOutputs } from '../gate-output.js';
 import { endReleaseMends, FINISHED as MAIN_FINISHED, readMainMends, requestMainRepair } from '../main-repair.js';
 import { repairFromStop, repairReleaseRun } from '../nightly-loop.js';
+import { detailsOfRun, explainRed, mergeRedDetails, redDetail, redDetailLines } from '../red-explanation.js';
 import { mainRecord } from '../selector-miss.js';
 import {
   archivePreparationStop, preparationDetails, preparationLogPath, preparationServes, preparationState, patchPreparation, readPreparation, recordLogPath, STAGE_WORDS,
@@ -523,6 +524,7 @@ export async function deployPlan({
     tip, green: found.pick, older, passed: found.passed,
     tip_state: tipVerdict.state, tip_run: tipVerdict.run,
     tip_red: tipVerdict.run?.red || [],
+    red_details: redDetailsForRun(tipVerdict.run, { root: workRoot(env) }),
     behind: older ? count(found.pick, tip) : 0,
   };
 
@@ -652,7 +654,7 @@ function pickLines(plan) {
   const tip = short(plan.tip);
   if (pick.older && plan.sha === pick.green) {
     const behind = pick.behind === null ? 'behind' : `${commits(pick.behind)} behind`;
-    return [`mc: ${behind} main's tip ${tip} — ${passedOverWhy(pick)}`];
+    return [`mc: ${behind} main's tip ${tip} — ${passedOverWhy(pick)}`, ...redDetailLines(pick.red_details || [])];
   }
   if (pick.older) {
     return [`mc: --accept-red ships main's tip ${tip}; without it ${short(pick.green)}, ${pick.behind === null ? 'behind' : `${commits(pick.behind)} behind`} the tip, would ship`];
@@ -811,7 +813,7 @@ function refusalOf({ full, exercise, plan }) {
 /** The gate as --json says it. */
 function gateSummary(gate) {
   return {
-    full_run: { state: gate.full.state, commit: gate.full.commit, run: gate.full.run, mends: gate.full.mends, output: gate.full.output || null },
+    full_run: { state: gate.full.state, commit: gate.full.commit, run: gate.full.run, mends: gate.full.mends, output: gate.full.output || null, red_details: gate.full.red_details || detailsOfRun(gate.full.run, gate.full.mends) },
     suites: gate.exercise ? { commit: gate.exercise.commit, error: gate.exercise.error, results: gate.exercise.suites } : null,
     refused: Boolean(gate.refusal),
     accepted_red: gate.accepted || null,
@@ -832,7 +834,7 @@ function reportOpenRelease(release, { stdout, opts, root }) {
   const stopped = releasePreparationStop(root, release);
   if (opts.json) stdout.write(`${JSON.stringify({ release: releaseSummary(release), ...(stopped ? { preparation_stop: stopped } : {}) }, null, 2)}\n`);
   else {
-    stdout.write(`${releaseOpenLine(release)}\n${releaseStateLine(release)}\n`);
+    stdout.write([releaseOpenLine(release), releaseStateLine(release), ...releaseRedLines(release)].join('\n') + '\n');
     stdout.write(stopped ? `mc: ${stopped}; mc deploy starts a new one\n`
       : release.stop?.retry
         ? 'mc: the automatic retry stopped; mc deploy --accept-red "<reason>" ships it or mc deploy --drop-release "<reason>" drops it\n'
@@ -1030,8 +1032,11 @@ export async function attemptRelease(release, deps) {
       }));
       const fullReds = suites.length ? [] : releaseRedNames(gate.full.run);
       const nextReds = suites.length ? suites.map(({ name }) => `suite:${name}`) : fullReds;
+      const red_details = suites.length ? suites.map(suite => redDetail(`suite:${suite.name}`, release.head, 'full', explainRed({ suite })))
+        : gate.full.red_details || detailsOfRun(gate.full.run, gate.full.mends);
       const red = changeRelease(release, deps, (r) => owns(r) ? {
-        ...r, state: 'red', state_at: now(), activity: null, stop: null, suite_reds: suites, reds: nextReds,
+        ...r, state: 'red', state_at: now(), activity: null, stop: null, suite_reds: suites, reds: [...new Set([...(r.reds || []), ...nextReds])],
+        red_details: mergeRedDetails(r.red_details, red_details),
         claimed_reds: [...new Set([...r.claimed_reds, ...nextReds])],
       } : null);
       if (red) {
@@ -1042,7 +1047,7 @@ export async function attemptRelease(release, deps) {
     }
     // A cached green preparation must close mend admission too, before the
     // exact-head check and starting the deployer.
-    if (!acceptRed && !changeRelease(release, deps, r => owns(r) ? { ...r, state: 'green', state_at: r.state === 'green' ? r.state_at : now(), reds: [] } : null)) return { result: 'superseded' };
+    if (!acceptRed && !changeRelease(release, deps, r => owns(r) ? { ...r, state: 'green', state_at: r.state === 'green' ? r.state_at : now(), reds: [], red_details: [] } : null)) return { result: 'superseded' };
     if (git(path, ['fetch', 'origin', release.branch, '--quiet']) === null || !verification()) return stop(`could not confirm ${release.branch} at ${short(release.head)}`, 'prepare');
     let refused;
     let started;
@@ -1205,10 +1210,10 @@ export async function run(argv, deps = {}) {
       const after = fullRunVerdict(history(), base.tip);
       observed = { state: after.state, run: after.run, commit: base.tip };
       if (after.state === 'green') {
-        base.pick = { ...base.pick, green: base.tip, older: false, tip_state: 'green', tip_run: after.run, tip_red: [], behind: 0 };
+        base.pick = { ...base.pick, green: base.tip, older: false, tip_state: 'green', tip_run: after.run, tip_red: [], red_details: [], behind: 0 };
         cutPossible = false;
       } else {
-        base.pick = { ...base.pick, tip_state: after.state, tip_run: after.run, tip_red: after.run?.red || [] };
+        base.pick = { ...base.pick, tip_state: after.state, tip_run: after.run, tip_red: after.run?.red || [], red_details: redDetailsForRun(after.run, { root }) };
       }
     }
   }
@@ -1251,7 +1256,10 @@ export async function run(argv, deps = {}) {
   const sayCut = (full, release = null, { includeReading = true, mainTip = null } = {}) => {
     if (opts.json) stdout.write(`${JSON.stringify({ ...plan, dry_run: opts.dryRun, release: release ? releaseSummary(release) : null, ...(opts.dryRun ? { would_cut: true } : {}) }, null, 2)}\n`);
     else {
-      for (const line of releaseCutLines(plan, full, { ...opts, mainTip })) say(line);
+      const [first, ...rest] = releaseCutLines(plan, full, { ...opts, mainTip });
+      say(first);
+      for (const line of redDetailLines(release ? releaseDetails(release) : redDetailsForRun(full.run, { root }))) say(line);
+      for (const line of rest) say(line);
       if (includeReading) for (const line of takeBackLines(plan.take_back)) say(line);
     }
     return 0;
@@ -1387,6 +1395,7 @@ export async function run(argv, deps = {}) {
       }).pick;
       if (green || (verdict.state !== 'none' && !isRed(verdict))) return { replan: true };
       const measured = isRed(verdict) ? { ...full, ...verdict, commit: plan.tip } : { state: 'none', run: null, commit: plan.tip };
+      measured.red_details = redDetailsForRun(measured.run, { root });
       const intent = beginCut({ root, plan, full: measured, holder: holder.name,
         claimFiles: isRed(verdict) ? mainRecord(historyRoot, REPO, plan.tip)?.files : [],
         gate: gateRecord({ full: measured }), reading, now: () => new Date(deps.clock?.() ?? Date.now()) });
@@ -2452,9 +2461,11 @@ async function followRelease(first, { root, stdout, deps, opts }) {
       }
       if (!release || release.drop_reason || (release.closed && release.closed !== 'merged')) return 1;
       const line = release.state === 'deployed' && release.row_finished ? releaseShippedLines(release).join('\n') : releaseStateLine(release);
-      if (line !== previous) {
-        stdout.write(`${opts.json ? JSON.stringify({ release: releaseSummary(release) }) : line}\n`);
-        previous = line;
+      const details = releaseDetails(release);
+      const key = JSON.stringify([line, details]);
+      if (key !== previous) {
+        stdout.write(`${opts.json ? JSON.stringify({ release: releaseSummary(release) }) : [line, ...releaseRedLines(release)].join('\n')}\n`);
+        previous = key;
       }
       if (release.closed === 'merged') return 0;
       const { log, pid } = release.deployer || {};

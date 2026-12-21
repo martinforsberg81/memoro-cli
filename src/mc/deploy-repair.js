@@ -194,7 +194,7 @@ export function answerDeployMend({ repo, pr, landed, reason, commit = null, base
           continue;
         }
         if (!release.repairs.includes(Number(pr))) writeRelease(root, {
-          ...release, head: commit, repairs: [...release.repairs, Number(pr)], state: 'measuring', state_at: now().toISOString(), previous_reds: [...new Set([...(release.previous_reds || []), ...(release.reds || [])])], sweep: null, reds: [],
+          ...release, head: commit, repairs: [...release.repairs, Number(pr)], state: 'measuring', state_at: now().toISOString(), previous_reds: [...new Set([...(release.previous_reds || []), ...(release.reds || [])])], sweep: null, reds: [], red_details: [],
         }, state.write);
       }
       if (landed) Object.assign(entry.prs.find((item) => item.repo === repo && item.number === Number(pr)), { state: 'landed', ...(commit ? { merge: commit } : {}) });

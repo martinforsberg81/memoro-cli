@@ -32,6 +32,7 @@ import { deployWorktreePath, ensureReleaseWorktree, placeWorktree, strayLines, t
 import { setTimeout as delay } from 'node:timers/promises';
 import { KEPT_HOLD_SECONDS, mainIdleSecondsOf, stopServer, waitingLine } from './dev-servers.js';
 import { slotCapOf } from './dev-reservations.js';
+import { detailsOfRun, redDetailLines } from './red-explanation.js';
 import { verdictOf } from './gate-output.js';
 import { run as runGit } from './git.js';
 import { readMainMends } from './main-repair.js';
@@ -71,6 +72,7 @@ function normalized(run) {
     reason: run?.reason || null,
     tests: run?.tests ?? null,
     red: measured ? [...run.red] : null,
+    ...(run?.red_report ? { red_report: run.red_report } : {}),
     measured,
     // Who held the checkout of a run that could not start: the deploy mend names them.
     ...(Array.isArray(run?.holders) && run.holders.length ? { holders: run.holders } : {}),
@@ -146,10 +148,16 @@ export function pickCommit({ chain = [], live = null, runs = [], descends = () =
  * whose repair is already in main, which a newer run no longer sees, and
  * `dropped` one a person gave up on; neither is counted as holding the red.
  */
-export function mendsFor(commit, { root = workRoot(), read = readMainMends } = {}) {
-  let entries = [];
-  try { entries = read({ root, repo: REPO }); } catch { entries = []; }
-  return entries.filter((entry) => entry.base === commit);
+function readMendEntries({ root = workRoot(), read = readMainMends } = {}) {
+  try { return read({ root, repo: REPO }); } catch { return []; }
+}
+
+export function mendsFor(commit, options) {
+  return readMendEntries(options).filter(entry => entry.base === commit);
+}
+
+export function redDetailsForRun(run, options) {
+  return detailsOfRun(run, readMendEntries(options));
 }
 
 function mendWords(entries) {
@@ -222,7 +230,8 @@ export async function measureFull({
     : [];
   // The whole of a full run's output stays where the nightly keeps it.
   const output = state === 'red' || state === 'stalled' || state === 'unmeasured' ? nightlyLogPath(root) : null;
-  return { state, run, commit, mends, started, output, lines: fullRunLines({ state, run, sha, mends, started, output }) };
+  const red_details = state === 'red' || state === 'stalled' ? redDetailsForRun(run, { root: mendRoot, read: deps.readMends || readMainMends }) : [];
+  return { state, run, commit, mends, started, output, red_details, lines: fullRunLines({ state, run, sha, mends, started, output, red_details }) };
 }
 
 /**
@@ -233,7 +242,8 @@ export async function measureFull({
 export function withMendsNow(full, { env = process.env, deps = {} } = {}) {
   if (!full || (full.state !== 'red' && full.state !== 'stalled')) return full;
   const mends = mendsFor(full.commit, { root: deps.mendRoot || workRoot(env), read: deps.readMends || readMainMends });
-  return { ...full, mends, lines: fullRunLines({ state: full.state, run: full.run, sha: full.commit, mends, started: full.started, output: full.output }) };
+  const red_details = redDetailsForRun(full.run, { root: deps.mendRoot || workRoot(env), read: deps.readMends || readMainMends });
+  return { ...full, mends, red_details, lines: fullRunLines({ state: full.state, run: full.run, sha: full.commit, mends, started: full.started, output: full.output, red_details }) };
 }
 
 /**
@@ -265,7 +275,7 @@ export async function measureGate({
 }
 
 /** What the reading says about the full run. */
-export function fullRunLines({ state, run, sha, mends = [], started = false, output = null }) {
+export function fullRunLines({ state, run, sha, mends = [], started = false, output = null, red_details = detailsOfRun(run, mends) }) {
   const where = `${short(sha)}`;
   const of = run ? `${when(run.at)}${minutes(run.duration_ms) ? `, took ${minutes(run.duration_ms)}` : ''}` : '';
   const tests = run?.tests != null ? `${run.tests} tests, ` : '';
@@ -281,6 +291,7 @@ export function fullRunLines({ state, run, sha, mends = [], started = false, out
         `mc: full run — ${where} measured whole: RED, ${run.red.length} red, ${of}`,
         ...(files.length ? [`mc:   red files and commands: ${files.join(', ')}`] : []),
         `mc:   red tests: ${names}`,
+        ...redDetailLines(red_details),
         `mc:   ${mend || 'no main-red mend holds it — the deploy that refuses on this run queues one'}`,
         ...(output ? [`mc:   whole output: ${output}`] : []),
       ];
@@ -288,6 +299,7 @@ export function fullRunLines({ state, run, sha, mends = [], started = false, out
     case 'stalled':
       return [
         `mc: full run — ${where} STALLED: ${run.reason || 'a test never ended'}, ${of}`,
+        ...redDetailLines(red_details),
         ...(mends.length ? [`mc:   red files and commands: ${mends.map((entry) => entry.file).join(', ')}`] : []),
         `mc:   ${mend || 'no main-red mend holds it — the deploy that refuses on this run queues one'}`,
         ...(output ? [`mc:   whole output: ${output}`] : []),
