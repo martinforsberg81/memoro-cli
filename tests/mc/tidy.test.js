@@ -2887,6 +2887,11 @@ describe('(E) ended work with backed-up records', () => {
     symlinkSync(liveGoal, link);
     const protectedTree = join(programme, 'nested', 'shots');
     m.write(join(protectedTree, 'designs', 'kept.png'), '\0');
+    const evidenceMedia = [
+      join(programme, 'evidence', 'media', 'fr-a2-01', 'scene-1-narration-cast.wav'),
+      join(programme, 'evidence', 'media', 'fr-a2-01', 'scene-1.png'),
+    ];
+    for (const path of evidenceMedia) m.write(path, '\0RIFF');
     const checkoutUnit = join(m.roots.ended_archive, 'programs', 'checkout-unit');
     m.record(join(checkoutUnit, 'README.md'), 'archive record\n');
     m.write(join(checkoutUnit, '.git', 'HEAD'), 'ref: refs/heads/main\n');
@@ -2916,6 +2921,7 @@ describe('(E) ended work with backed-up records', () => {
     assert.ok(targets.every(({ kind }) => kind === 'ended'));
     for (const [path, why] of [
       [link, 'symbolic link'], [protectedTree, 'design picture'], [excluded, 'excluded by backup-scope'],
+      ...evidenceMedia.map((path) => [path, 'evidence media']),
       [checkoutUnit, 'unit is itself a checkout'],
       [innerGoal, 'not yet in mc-state'], [youngPair[0], '14 days'], [livePair[0], 'live owner'],
       [unknownPair[0], 'owner unknown'], [openPair[0], 'open'], [activePair[0], 'finalized'], [sPair[0], 'rule S'],

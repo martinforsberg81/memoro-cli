@@ -64,11 +64,17 @@ function directoryClass(root, path, names) {
   return SKIPPED_DIRECTORIES.includes(name) ? name : null;
 }
 
+// Pictures and sound held as evidence can be a release's only source (a
+// shared chapter's media), and the backup does not copy binaries.
+const EVIDENCE_MEDIA_EXTENSIONS = Object.freeze([...PICTURE_EXTENSIONS, 'wav', 'mp3', 'm4a', 'ogg', 'opus', 'flac', 'aac']);
+
 function protectedFile(root, path) {
   const rel = relative(root, path);
   if (excludedFile('mc', rel)) return 'excluded by backup-scope';
-  if (rel.split(sep).slice(0, -1).includes('designs') &&
-      PICTURE_EXTENSIONS.includes(basename(path).split('.').pop().toLowerCase())) return 'design picture';
+  const folders = rel.split(sep).slice(0, -1);
+  const extension = basename(path).split('.').pop().toLowerCase();
+  if (folders.includes('designs') && PICTURE_EXTENSIONS.includes(extension)) return 'design picture';
+  if (folders.includes('evidence') && EVIDENCE_MEDIA_EXTENSIONS.includes(extension)) return 'evidence media';
   return null;
 }
 
