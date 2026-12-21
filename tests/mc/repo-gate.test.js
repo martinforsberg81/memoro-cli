@@ -2886,12 +2886,13 @@ describe('a repository that selects by diff', () => {
         });
         assert.equal(report.stopped_at, 'red');
         assert.deepEqual(report.candidate.red_files, [own]);
-        assert.deepEqual(report.candidate.red_tests.map(({ diagnostic, detail, stack, ...test }) => test), [
+        assert.deepEqual(report.candidate.red_tests.map(({ diagnostic, detail, stack, tap_diagnostic, ...test }) => test), [
           { file: own, name: 's › a', own: 'a', at: `${own}:12:12`, error: ['Expected values to be strictly equal:', '1 !== 2'] },
           { file: own, name: 's › b', own: 'b', at: `${own}:22:12`, error: ['boom'] },
         ], 'the leaves, not the suite failing because of them');
         // The whole error and its stack are kept beside the display lines.
         assert.deepEqual(report.candidate.red_tests[1].detail, ['boom', `  TestContext.<anonymous> (file:///somewhere/candidate/${own}:22:12)`, '  Test.runInAsyncScope (node:async_hooks:214:14)']);
+        assert.deepEqual(report.candidate.red_tests[0].tap_diagnostic, block(1, 'a', 10, ['Expected values to be strictly equal:', '', '1 !== 2', '']).slice(2));
         const [a, b] = report.candidate.red_tests.map((test) => test.diagnostic);
         assert.match(a, /^[0-9a-f]{64}$/u, 'each red test carries its whole diagnostic');
         assert.notEqual(a, b);

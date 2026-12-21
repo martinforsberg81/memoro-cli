@@ -118,7 +118,7 @@ import { fullRunVerdict, gateRecord, measureGate, redDetailsForRun, pickCommit, 
 import { outputRoot, settleOutputs } from '../gate-output.js';
 import { endReleaseMends, FINISHED as MAIN_FINISHED, readMainMends, requestMainRepair } from '../main-repair.js';
 import { repairFromStop, repairReleaseRun } from '../nightly-loop.js';
-import { detailsOfRun, explainRed, redDetail, redDetailLines } from '../red-explanation.js';
+import { detailsOfRun, explainRed, mergeRedDetails, redDetail, redDetailLines } from '../red-explanation.js';
 import { mainRecord } from '../selector-miss.js';
 import {
   archivePreparationStop, preparationDetails, preparationLogPath, preparationServes, preparationState, patchPreparation, readPreparation, recordLogPath, STAGE_WORDS,
@@ -1035,7 +1035,8 @@ export async function attemptRelease(release, deps) {
       const red_details = suites.length ? suites.map(suite => redDetail(`suite:${suite.name}`, release.head, 'full', explainRed({ suite })))
         : gate.full.red_details || detailsOfRun(gate.full.run, gate.full.mends);
       const red = changeRelease(release, deps, (r) => owns(r) ? {
-        ...r, state: 'red', state_at: now(), activity: null, stop: null, suite_reds: suites, reds: nextReds, red_details,
+        ...r, state: 'red', state_at: now(), activity: null, stop: null, suite_reds: suites, reds: [...new Set([...(r.reds || []), ...nextReds])],
+        red_details: mergeRedDetails(r.red_details, red_details),
         claimed_reds: [...new Set([...r.claimed_reds, ...nextReds])],
       } : null);
       if (red) {

@@ -208,10 +208,13 @@ function failingBlocks(tap, retainRaw = false) {
   let notes = [];
   const held = [];
   for (const line of String(tap ?? '').split('\n')) {
-    if (retainRaw && open && !SUBTEST.test(line) && !RESULT.test(line) && !/^\s*ok \d+ - /u.test(line)) open.raw.push(line);
     if (scalar) {
       const indent = /^\s*/u.exec(line)[0].length;
-      if (!line.trim() || indent > scalar.indent) { scalar.lines.push(line.slice(scalar.indent + 2)); continue; }
+      if (!line.trim() || indent > scalar.indent) {
+        if (retainRaw) open.raw.push(line);
+        scalar.lines.push(line.slice(scalar.indent + 2));
+        continue;
+      }
       scalar = null;
     }
     if (COMMENT.test(line) && !TOTAL.test(line)) { notes.push(line.slice(2)); continue; }
@@ -242,6 +245,7 @@ function failingBlocks(tap, retainRaw = false) {
     }
     if (/^\s*ok \d+ - /u.test(line)) { open = null; notes = []; continue; }
     if (!open) continue;
+    if (retainRaw) open.raw.push(line);
     if (BLOCK_END.test(line)) { open = null; continue; }
     const multi = SCALAR.exec(line);
     if (multi) { scalar = { indent: multi[1].length, lines: open[multi[2]] }; continue; }

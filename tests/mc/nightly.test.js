@@ -1303,7 +1303,8 @@ describe('the partial sweep after each landing', () => {
       ok: !red.length, base: { commit: sha }, verdict: red.length ? 'red' : 'green',
       sweep: { members, left_out: [], complete: true },
       candidate: { red: files, red_files: files, red_tests: files.map(file => ({ file, name: 'bad', error: ['bad'] })) },
-      extra_gates: members.includes(COMMAND) ? [{ name: 'test:audit', id: 'audit', ok: !red.includes(COMMAND), exit_code: red.includes(COMMAND) ? 1 : 0 }] : [],
+      extra_gates: members.includes(COMMAND) ? [{ name: 'test:audit', id: 'audit', ok: !red.includes(COMMAND), exit_code: red.includes(COMMAND) ? 1 : 0,
+        ...(red.includes(COMMAND) ? { failure: commandFailure({ stdout: 'Operating budgets drifted from the baseline\n[INFO] done [object Object]' }) } : {}) }] : [],
     };
   }
   function fx(t, reds = () => []) {
@@ -1375,6 +1376,8 @@ describe('the partial sweep after each landing', () => {
       [COMMAND, { kind: 'at', commit: D, pr: null, range: null }],
     ]);
     assert.ok(f.events.some(event => event[0] === 'say' && event[1].endsWith('command:test:audit first red at ddddddd')));
+    assert.match(readFileSync(join(f.root, 'nightly', 'sweep.log'), 'utf8'), /command:test:audit — Operating budgets drifted from the baseline/u);
+    assert.equal(f.entries().find(row => row.file === COMMAND).explanation.message, 'Operating budgets drifted from the baseline');
     assert.deepEqual(f.rows().at(-1).red, MEMBERS);
   });
 

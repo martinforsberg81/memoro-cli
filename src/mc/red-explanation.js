@@ -4,13 +4,14 @@ import { existsSync, readFileSync } from 'node:fs';
 const NO_DIAGNOSTIC = 'no diagnostic recorded';
 const oneLine = value => String(value ?? '').replace(/\s+/gu, ' ').trim();
 const firstLine = lines => (lines || []).map(oneLine).find(Boolean);
+const testOutput = (test, output) => test && Object.hasOwn(test, 'output_path') ? test.output_path : output ?? null;
 
 /** The retained tail is already bounded by command-failure.js. npm's echo
  * and application log chatter are not the cause of the failure. */
 export function commandExplanation(command) {
   const failure = command.failure;
   const detail = (failure?.tail || []).map(line => line.trim())
-    .filter(line => line && !line.startsWith('> ') && !/^\[(INFO|DEBUG|WARN)\]/u.test(line)).slice(0, 20);
+    .filter(line => line && line !== '--- stderr ---' && !line.startsWith('> ') && !/^\[(INFO|DEBUG|WARN)\]/u.test(line)).slice(0, 20);
   const message = detail[0] || firstLine(failure?.tests?.[0]?.error)
     || failure?.spec?.map(line => line.trim()).find(line => line.startsWith('✖ '))
     || (typeof failure === 'string' && !failure.startsWith('red in the full run of ') ? failure : NO_DIAGNOSTIC);
@@ -40,7 +41,7 @@ function diagnosticValue(block, key) {
 
 export function explainRed({ file, tests = [], command, suite, check, cut, output, first_red }) {
   let explanation;
-  if (cut) explanation = { message: cut, cut: true, output: command?.output_path ?? tests[0]?.output_path ?? check?.output_path ?? output ?? null };
+  if (cut) explanation = { message: cut, cut: true, output: command ? command.output_path ?? null : testOutput(tests[0], check?.output_path ?? output) };
   else if (command) explanation = commandExplanation(command);
   else if (suite || check) {
     const verdict = (suite || check).verdict;
@@ -55,7 +56,7 @@ export function explainRed({ file, tests = [], command, suite, check, cut, outpu
       message: firstLine(test?.error) || NO_DIAGNOSTIC,
       ...(raw ? Object.fromEntries(['expected', 'actual'].map(key => [key, diagnosticValue(raw, key)]).filter(([, value]) => value !== undefined)) : {}),
       ...(more.length ? { more: more.length } : {}),
-      output: test?.output_path ?? output ?? null,
+      output: testOutput(test, output),
     };
   }
   return { ...explanation, ...(first_red ? { first_red } : {}) };
@@ -121,11 +122,13 @@ export function failedCommandsOf(report) {
 }
 
 export function commandCutsOf(report) {
+  if (report.command_cuts) return report.command_cuts;
   const cuts = {};
   for (const gate of report.extra_gates || []) {
     const alone = report.alone?.gates?.findLast(one => one.name === gate.name);
-    if (alone?.outcome === 'passed' || alone?.outcome === 'failed' || gate.retry?.ok || gate.retry?.failure) continue;
-    if (alone?.outcome === 'unmeasured' || gate.ran === false || gate.signal || gate.exit_code === 124) {
+    if (alone?.outcome === 'passed' || alone?.outcome === 'failed' || gate.retry?.ok) continue;
+    const measured = gate.retry || gate;
+    if (alone?.outcome === 'unmeasured' || measured.ran === false || measured.signal || measured.exit_code === 124) {
       cuts[`command:${gate.name}`] = report.reason || 'did not finish';
     }
   }
@@ -150,7 +153,7 @@ export function detailsOfReport(report, head, origin = 'full') {
 export function detailsOfRun(run, mends = [], origin = 'full') {
   if (!run) return [];
   const report = readRedReport(run);
-  const rows = report?.red_details || (report ? detailsOfReport(report, run.commit, origin) : []);
+  const rows = Array.isArray(report?.red_details) ? report.red_details : report ? detailsOfReport(report, run.commit, origin) : [];
   const named = new Set([...(run.red || []), ...(run.cut_files || []), ...(run.stalled_files || [])]);
   for (const entry of mends) {
     const existing = rows.find(row => row.member === entry.file);
@@ -171,7 +174,7 @@ export function detailsOfRun(run, mends = [], origin = 'full') {
     // When the report gave file members, its assertion names (including TAP
     // parents) are already represented. Legacy rows may only have a name.
     if (rows.some(row => row.member === name) || (report && !name.startsWith('command:') &&
-        (report.candidate?.red_tests || []).some(test => test.file && (test.name === name || test.name.startsWith(name + ' › ') || test.file === name || name.endsWith('/' + test.file))))) continue;
+        (report.candidate?.red_tests || []).some(test => test.file && (test.name === name || test.name?.startsWith(name + ' › ') || test.file === name || name.endsWith('/' + test.file))))) continue;
     if (mends.some(entry => entry.base === run.commit && entry.tests?.some(test => test.name === name || test.name?.startsWith(name + ' › ')))) continue;
     const cut = [...(run.cut_files || []), ...(run.stalled_files || [])].includes(name);
     rows.push(redDetail(name, run.commit, origin, explainRed({ file: name, cut: cut ? run.reason || 'did not finish' : null })));

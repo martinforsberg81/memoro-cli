@@ -218,7 +218,7 @@ export function runOfReport(repo, report, { startedAt = Date.now(), clock = () =
     try {
       redReport = join(root, 'gate-output', `red-${randomUUID()}.json`);
       const candidate = report.candidate && { red_files: report.candidate.red_files, red_tests: report.candidate.red_tests?.map(shapeMainRedTest) };
-      writeJsonAtomic(redReport, { commit, red_details: detailsOfReport(report, commit), candidate, extra_gates: report.extra_gates, alone: report.alone,
+      writeJsonAtomic(redReport, { commit, red_details: detailsOfReport(report, commit), candidate, extra_gates: failedCommands.map(command => ({ ...command, name: command.packageScript, ok: false })), command_cuts: commandCutsOf(report),
         cut_files: report.cut_files, stalled_files: report.stalled_files, stopped_at: report.stopped_at,
         reason: report.reason, output_path: report.output_path }, { mode: 0o600 });
     } catch { redReport = null; }
@@ -860,7 +860,7 @@ export async function releaseSweep(repo, release, {
 function pendingRepair(report, result, previous, history) {
   const files = result.files.filter(file => result.red.includes(file));
   const commands = result.commands.filter(command => result.red.includes(`command:${command.packageScript}`));
-  const tests = (report.candidate?.red_tests || []).filter(test => result.red.includes(test.file)).map(test => shapeMainRedTest({ ...test, output_path: test.output_path ?? report.output_path ?? null }));
+  const tests = (report.candidate?.red_tests || []).filter(test => result.red.includes(test.file)).map(test => shapeMainRedTest({ ...test, output_path: Object.hasOwn(test, 'output_path') ? test.output_path : report.output_path ?? null }));
   const cuts = { ...previous?.cuts };
   for (const member of result.red) delete cuts[member];
   Object.assign(cuts, commandCutsOf(report));

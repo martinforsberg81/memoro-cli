@@ -151,7 +151,7 @@ export function releaseDetails(record) {
 }
 
 export function releaseRedLines(record) {
-  return record.state === 'red' && !record.stop ? redDetailLines(releaseDetails(record)) : [];
+  return record.state === 'red' && (!record.stop || record.stop.code === 'stopped') ? redDetailLines(releaseDetails(record)) : [];
 }
 
 export function releaseSummary(record) {

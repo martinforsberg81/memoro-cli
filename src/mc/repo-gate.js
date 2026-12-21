@@ -1489,7 +1489,7 @@ export async function runGate({
       if (gateInterrupted(report.extra_gates.at(-1))) { queueGate(report.extra_gates.at(-1)); continue; }
       if (!head.ran) return finish('extra-gate', `${gate.name} could not be run at all — that is not an approval`);
       if (!head.ok) {
-        const stop = stopsHere('extra-gate', `${gate.name} failed (${commandExplanation(report.extra_gates.at(-1)).message})`
+        const stop = stopsHere('extra-gate', `${gate.name} failed (exit ${head.exit_code}) — ${commandExplanation(report.extra_gates.at(-1)).message}`
           + (head.red?.length ? ` — ${head.red.length} red: ${nameSome(head.red)}` : ''));
         if (stop) return stop;
       }
