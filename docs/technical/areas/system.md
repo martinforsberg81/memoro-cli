@@ -62,8 +62,8 @@ On main now:
   reported for development, not a reason to stop.
 - [Gate receipts](../mc-gate-evidence.md#resuming-on-unchanged-content) can carry eligible passes forward after an interruption on unchanged inputs. A run with a caller-supplied code loader is [diagnostic](../mc-gate-evidence.md#diagnostic-runs-with-caller-supplied-loaders): it neither reuses passes nor supplies landing evidence.
 - The runner's archive turn and `mc programs archive <programme>` share one
-  writer. For a ready programme with at least one done goal and no live goals,
-  the runner can archive without a second write-back reading or an
+  writer. For a ready programme with at least one done goal, no live goals and
+  no open desk act, the runner can archive without a second write-back reading or an
   archive-reader session. The overview and `mc programs list` show a
   programme's archive status and attention reason, and read live programme
   membership only from `~/mc/programs/` and live goals: a repository's
@@ -89,8 +89,25 @@ On main now:
   rollup from a measured zero.
 - [`mc me`](../mc-admin.md#mc-me--the-owners-diagnostics) reads and repairs
   only the account it is signed in as, on production, through memoro's owner
-  diagnostics door; it refuses any flag that names an account. The helper
-  reads AI-provider error counts through the admin-token route, not Wrangler.
+  diagnostics door; it refuses any flag that names an account.
+- The helper reads production's [error and failure
+  counts](../mc-helper.md#failure-counts) through admin-token routes, not
+  Wrangler, and reads no product or usage analytics. Each collect also writes
+  [categorised signals](../mc-helper.md#daily-signals) per repository, with
+  computed trends and a fixed rule for what is critical.
+- A bounded [signals pass](../mc-martin.md#signals-pass), weekly and on a
+  critical signal, files area proposals from those signals. It orders no work
+  and changes no code; the runner delivers the faults it marks in existing
+  functionality through the repair entrance.
+- A memoro main tip that lands is [swept](../mc-merge.md#the-sweep-after-every-landing):
+  a small, fast part of the suite runs beside the full run and hands its reds to
+  a main-red mend, and so does a test file [as soon as it ends
+  red](../mc-merge.md#a-red-file-is-handed-over-when-it-ends) in a whole-suite
+  run. A red carries [its cause](../mc-merge.md#the-cause-of-a-red), which
+  `mc deploy` shows for a release.
+- An order whose end needs an act after the build declares a [desk
+  act](../mc-plan.md#desk-acts); while one is open the programme is neither
+  archived nor marked done, and `state ready` asks for the acts first.
 - The skill's `SKILL.md` has every image a session makes generated with
   [`mc image`](../mc-image.md), never by calling Codex, an image API or
   another tool directly.
@@ -111,7 +128,8 @@ On main now:
   goals, programmes and horizons once mc-state holds their records; landed
   local branches, and ended ones unchanged for 14 days after they are
   [archived in mc-state](../mc-backup.md#archived-branches); and finished
-  desk, curation and Claude-job checkouts. A manual `mc tidy --apply` or a
+  desk, curation and Claude-job checkouts. Loose files under an `evidence/`
+  directory are kept. A manual `mc tidy --apply` or a
   disk-pressure pass does not run these three. GitHub deletes a merged pull
   request's head branch ([merged head branches](../mc-merge.md#merged-head-branches)).
 - A part of an order can wait for another programme, or for parts of its
@@ -167,6 +185,14 @@ On main now:
 - The `~/mc` layout: programmes, archive, the areas' proposals, horizons, runner state and the desk's items, as [mc-layout.md](../mc-layout.md) describes it.
 - `~/mc/martin/lessons/` — [lesson evidence](../mc-martin.md#lessons-and-the-learning-pass)
   used by the separate area-learning pass.
+- `~/mc/runner/log/intake/<date>/` — the helper's
+  [categorised signals](../mc-helper.md#daily-signals) and archived digests.
+- `~/mc/martin/signals/` and `~/mc/runner/signals.json` — the
+  [signals pass](../mc-martin.md#signals-pass)'s accounts and durable start and
+  repair-delivery records.
+- `~/.memoro/mc/nightly/<repo>-sweep.json` — the
+  [sweep's history](../mc-merge.md#the-sweep-after-every-landing), separate from
+  full-run history.
 - `~/mc/runner/deploy-release.json` and `~/mc/runner/deploy-releases/` — the [active and closed release records](../mc-deploy.md#cut-and-record), separate from the deploy-attempt ledger.
 - The [tailnet file server](../mc-server.md#files-on-the-tailnet) exposes the desk's designs,
   design work, horizons, items and lessons beside programme files, not the
