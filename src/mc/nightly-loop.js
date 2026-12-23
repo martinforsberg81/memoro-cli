@@ -260,6 +260,7 @@ export async function fullRun(repo, {
   root = mcHome(), env = process.env, say = () => {}, narrate = say, earlySay = say, round = scheduledRound,
   clock = () => Date.now(), signal = null, repair = requestMainRepair, repairFullRun = requestDeployRepair,
   sha = null, ref = null, claims = {}, handover = null, onMeasuring = null, deploy = false, deferMainRepair = false, preparation = null,
+  pin = false,
 } = {}) {
   // One full run of a tree at a time, whoever starts it (`full-run-claim.js`):
   // a run already measuring this main — a deploy's, a hand-typed `--full`, the
@@ -275,7 +276,7 @@ export async function fullRun(repo, {
       // its claim, which stays live while one of them does (`full-run-claim.js`).
       const onSpawn = (pgid) => addClaimGroup(taken.claim, pgid, { root, ...claims });
       try {
-        return await measure(repo, { root, env, say, narrate, earlySay, round, clock, signal, repair, repairFullRun, ref, sha, pinSha: deploy || Boolean(ref), deferMainRepair, onSpawn, preparation });
+        return await measure(repo, { root, env, say, narrate, earlySay, round, clock, signal, repair, repairFullRun, ref, sha, pinSha: pin || deploy || Boolean(ref), deferMainRepair, onSpawn, preparation });
       } finally {
         releaseClaim(taken.claim, { root, ...claims });
       }
