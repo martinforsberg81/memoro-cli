@@ -143,6 +143,7 @@ import { mcHome, workRoot } from '../paths.js';
 import { realLock } from '../runner-lock.js';
 import { wakeRunner } from '../run-control.js';
 import { currentHolder } from '../repo-lease.js';
+import { removeShippedChecks } from '../release-checks.js';
 import { ghCommand } from './publish.js';
 import { run as mergeRun } from './merge.js';
 import { scanArgs } from './flags.js';
@@ -1191,7 +1192,7 @@ export async function attemptRelease(release, deps) {
         return null;
       }
       const job = { key, sha: release.head, worktree, path, own: true, holder: holder.name, root, release, retry, acceptRed: Boolean(acceptRed), json,
-        ...(rehearsal ? { rehearsed: true, ...(rehearsal.pins ? { pins: rehearsal.pins } : {}) } : {}) };
+        ...(rehearsal ? { rehearsed: true, ...(rehearsal.pins ? { pins: rehearsal.pins } : {}), ...(rehearsal.green ? { checks: rehearsal.green } : {}) } : {}) };
       const deployer = (deps.startDeployer || startDeployerDefault)(job, deps);
       if (!deployer.pid) {
         refused = { why: `the deployer could not be started (${deployer.error || 'no pid'})`, code: 'start' };
@@ -1715,7 +1716,7 @@ export async function run(argv, deps = {}) {
     const job = {
       key, sha: plan.sha, worktree: source.worktree, own, holder: holder.name, json: opts.json, root,
       ...(deps.retry ? { retry: true } : {}), ...(opts.acceptRed ? { acceptRed: true } : {}),
-      ...(rehearsal ? { rehearsed: true, ...(rehearsal.pins ? { pins: rehearsal.pins } : {}) } : {}),
+      ...(rehearsal ? { rehearsed: true, ...(rehearsal.pins ? { pins: rehearsal.pins } : {}), ...(rehearsal.green ? { checks: rehearsal.green } : {}) } : {}),
     };
     const deployer = startDeployer(job, { ...deps, stdout, stderr, env });
     // The one line the verb says about the start (nobody is asked): under the
@@ -2192,6 +2193,7 @@ async function shipJob(job, deps = {}) {
         } else stderr.write(`mc: ${published.branch} shipped; the runner will finish opening its return to main\n`);
       }
       await keepStagingBookmarks(job, { deps, env, git, sha: shipping, stdout, stderr });
+      await removeReleaseChecks(job, { deps, env, git, sha: shipping, stdout, stderr });
       return 0;
     }
     // A branch the script made is landed through a pull request, whatever the
@@ -2234,7 +2236,10 @@ async function shipJob(job, deps = {}) {
       const retried = said.retries ? ` (after ${retryCount(said.retries)})` : '';
       stdout.write(`mc: deployed — build ${said.live_build} · ${short(said.live_commit)} verified live${retried}\n`);
     }
-    if (ok) await keepStagingBookmarks(job, { deps, env, git, sha: shipping, stdout, stderr });
+    if (ok) {
+      await keepStagingBookmarks(job, { deps, env, git, sha: shipping, stdout, stderr });
+      await removeReleaseChecks(job, { deps, env, git, sha: shipping, stdout, stderr });
+    }
     return result.code;
   } catch (error) {
     // A throw is not a deploy that finished: the row would otherwise stay
@@ -2273,6 +2278,16 @@ async function keepStagingBookmarks(job, { deps, env, git, sha, stdout, stderr }
   } finally {
     try { await ops?.close?.(); } catch (error) { stderr.write(`mc: ${error.message}\n`); }
   }
+}
+
+/** The release checks a shipped rehearsal stood green on leave main through a pull request (`release-checks.js`). */
+async function removeReleaseChecks(job, { deps, env, git, sha, stdout, stderr }) {
+  const out = job.json ? stderr : stdout;
+  await removeShippedChecks({
+    root: job.root, worktree: job.worktree, sha, green: job.checks, repo: REPO, env, git,
+    gh: deps.gh || ((args) => ghCommand(args, job.worktree)), merge: deps.merge || mergeRun,
+    stdout: out, stderr, now: deps.clock, lock: deps.lock,
+  });
 }
 
 /* ------------------------------------------------------------ preparation */

@@ -45,6 +45,8 @@ Keep the findings for the chosen technical solution in the programme's evidence 
   Verify the setup now where possible. The build checks the finished behaviour in its own environment. Use only the cheapest model that serves the instruction ([test strategy](references/test-strategy.md)). Record device-only checks as not run, with the reason; they are never gates (Martin, 2026-11-20).
 - **Not in this part.** The nearest thing someone would expect and does not get.
 
+A part may also name one release check for the rehearsal: what is tried on staging and what counts as good. Name one only when the change depends on something neither the ordinary tests nor the standing checks can show, such as how a model or Cloudflare takes it; none is the ordinary case. The part's goal writes it as a file under memoro's `tests/release-checks/`, in the form of a standing check and with the goal's name (`scripts/lib/release-checks.mjs` states the form). It leaves the tree once it has shipped. What only real data shows is no rehearsal check: it is a follow-up after the deploy.
+
 ## What is Martin's
 Under Decided, give each choice that shapes the order one line with its source: Martin's own decisions with his name and date, technical choices to the desk with the evidence that settled them. Attribution is not a request for sign-off. Show any interpretation of his words about the user experience as an image or text there and bring it to him in the conversation; technical uncertainty the desk investigates and settles ([asking-martin](asking-martin.md)).
 Before offering readiness, give every part an agreed outcome and design, a chosen solution supported by completed investigations, and the acceptance procedure above. This includes behaviour-only changes and repairs.

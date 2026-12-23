@@ -11,7 +11,8 @@
  *   restore(bookmarks) / bookmarks()
  *   deploy(sha, { pinsOut }) → { ok } | { ok: false, provider, step, reason, migration }
  *   migrate(sha, migrations) / rebuild(sha)
- *   check({ known })   → { state: 'green' | 'red' | 'could-not-run', reason }
+ *   check({ known, skip }) → { state: 'green' | 'red' | 'could-not-run', reason, green }
+ *                        (`skip` and `green` are release check files, `release-checks.js`)
  *   close()
  *
  * `migrations` is `{ <database>: [<name>, …] }`, the names applied there.
@@ -146,7 +147,7 @@ export async function startingPoint({ ops, live, bookmarks, say = () => {}, now 
 
 const red = (step, reason, extra = {}) => ({ state: RED, step, reason, ...extra });
 
-async function attempt({ ops, sha, live, record, say, now, pinsOut }) {
+async function attempt({ ops, sha, live, record, say, now, pinsOut, skip }) {
   await startingPoint({ ops, live, bookmarks: record.bookmarks, say, now });
   const deployed = await ops.deploy(sha, { pinsOut });
   if (!deployed.ok) {
@@ -160,10 +161,10 @@ async function attempt({ ops, sha, live, record, say, now, pinsOut }) {
   if (missing.length) return red('database', `not applied on staging: ${missing.join(', ')}`);
   // Turned on before the checks, also after a rehearsal that died while it was paused.
   await ops.resume();
-  const checked = await ops.check({ known: record.known_schedule_errors.map(({ name }) => name) });
+  const checked = await ops.check({ known: record.known_schedule_errors.map(({ name }) => name), skip });
   if (checked.state === COULD_NOT_RUN) throw new CouldNot(checked.reason);
   if (checked.state !== GREEN) return red('checks', checked.reason);
-  return { state: GREEN };
+  return { state: GREEN, ...(checked.green?.length ? { green: checked.green } : {}) };
 }
 
 /**
@@ -171,7 +172,7 @@ async function attempt({ ops, sha, live, record, say, now, pinsOut }) {
  * provider is tried once more. One rehearsal runs at a time.
  */
 export async function rehearse({
-  ops, root, sha, live, say = () => {}, pinsOut = null, now = () => Date.now(),
+  ops, root, sha, live, say = () => {}, pinsOut = null, skip = [], now = () => Date.now(),
   alive = processAlive, pid = process.pid, lock,
 }) {
   const began = now();
@@ -193,7 +194,7 @@ export async function rehearse({
   try {
     for (let tries = 1; ; tries += 1) {
       try {
-        result = await attempt({ ops, sha, live, record, say, now, pinsOut });
+        result = await attempt({ ops, sha, live, record, say, now, pinsOut, skip });
         break;
       } catch (error) {
         const reason = error?.message || String(error);

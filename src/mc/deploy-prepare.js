@@ -54,7 +54,9 @@ import { outputDir } from './gate-output.js';
 import { processAlive } from './lease-owner.js';
 import { readLinuxIdentity } from './linux-runner-service.js';
 import { realLock } from './runner-lock.js';
+import { tryGit } from './git.js';
 import { rehearse } from './rehearsal.js';
+import { recordedGreen } from './release-checks.js';
 
 export const PREPARATION_SCHEMA = 'mc-deploy-prepare';
 
@@ -359,7 +361,8 @@ export async function prepare(job, {
       });
       // The rehearsal's deploy writes its container images here, for production's deploy to read.
       mkdirSync(dir, { recursive: true });
-      measured.rehearsal = await rehearse({ ops, root: job.root, sha: job.sha, live: job.live, say, pinsOut: join(dir, 'rehearsal-pins.json') });
+      const skip = recordedGreen({ root: job.root, sha: job.sha, path: job.path, git: deps.git || tryGit });
+      measured.rehearsal = await rehearse({ ops, root: job.root, sha: job.sha, live: job.live, say, skip, pinsOut: join(dir, 'rehearsal-pins.json') });
       if (stopped()) return 1;
     }
     patch({ stage: 'done', ended: now().toISOString(), result: measured });
