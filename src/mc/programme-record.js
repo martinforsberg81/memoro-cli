@@ -13,7 +13,7 @@
 import { linkSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { CONDITION_KEYS, conditionProblems, lastDayProblem, waitProblem } from './act-conditions.js';
+import { CONDITION_KEYS, OUTCOME_KEYS, actNames, closeAct, conditionProblems, isDay, lastDayProblem, waitProblem } from './act-conditions.js';
 import { writeFileAtomic } from './atomic-write.js';
 import { canonRoot } from './canon.js';
 import { RESERVED_ACTS } from './jev.js';
@@ -30,7 +30,7 @@ export const RECORD_AUTHORS = Object.freeze(['person', 'martin', 'manager', 'rep
 const V1_KEYS = Object.freeze(['schema', 'version', 'horizon', 'area', 'end', 'state', 'ready_at', 'created', 'created_by', 'phases']);
 /** The states of a desk act: what the desk does after the build, declared in the record (`mc programs act`). */
 export const ACT_STATES = Object.freeze(['open', 'done', 'dropped']);
-/** The keys every act has; `CONDITION_KEYS` (act-conditions.js) are the optional ones. */
+/** The keys every act has; `CONDITION_KEYS` and `OUTCOME_KEYS` (act-conditions.js) are the optional ones. */
 const ACT_KEYS = Object.freeze(['n', 'text', 'state', 'added', 'closed', 'evidence', 'reason']);
 /** A line of an act: trimmed, one line, not too long. */
 export const actLine = (value, max = 800) => typeof value === 'string' && Boolean(value.trim()) && value.trim() === value
@@ -276,10 +276,11 @@ function actsProblems(acts) {
     const name = `acts[${at}]`;
     if (act === null || typeof act !== 'object' || Array.isArray(act)) { problems.push(`${name}: an object`); return; }
     const keys = Object.keys(act);
-    if (!ACT_KEYS.every((key) => keys.includes(key)) || keys.some((key) => !ACT_KEYS.includes(key) && !CONDITION_KEYS.includes(key))) {
-      problems.push(`${name}: the keys ${ACT_KEYS.join(', ')}, and of ${CONDITION_KEYS.join(', ')} those it carries`);
+    if (!ACT_KEYS.every((key) => keys.includes(key)) || keys.some((key) => ![...ACT_KEYS, ...CONDITION_KEYS, ...OUTCOME_KEYS].includes(key))) {
+      problems.push(`${name}: the keys ${ACT_KEYS.join(', ')}, and of ${[...CONDITION_KEYS, ...OUTCOME_KEYS].join(', ')} those it carries`);
     }
     problems.push(...conditionProblems(name, act, acts));
+    problems.push(...outcomeProblems(name, act));
     if (act.good !== undefined && !actLine(act.good)) problems.push(`${name}.good: one line saying what result counts as good`);
     if (act.n !== at + 1) problems.push(`${name}.n: ${at + 1}, the acts numbered from 1 in order`);
     if (!actLine(act.text)) problems.push(`${name}.text: one line saying what the desk does`);
@@ -289,6 +290,20 @@ function actsProblems(acts) {
     if (act.state === 'done' ? !actLine(act.evidence) : act.evidence !== null) problems.push(`${name}.evidence: where the receipts are when done, else null`);
     if (act.state === 'dropped' ? !actLine(act.reason) : act.reason !== null) problems.push(`${name}.reason: why when dropped, else null`);
   });
+  return problems;
+}
+
+/** The problems of the keys closing an act writes. */
+function outcomeProblems(name, act) {
+  const problems = [];
+  const { outcome, to, unclear } = act;
+  if (outcome !== undefined && !(act.state === 'done' && ['holds', 'fails'].includes(outcome))) problems.push(`${name}.outcome: holds or fails, of a done act`);
+  if (outcome === 'fails' ? !actLine(to) : to !== undefined) problems.push(`${name}.to: where a failed result went, with outcome fails only`);
+  if (unclear !== undefined && !(unclear && typeof unclear === 'object' && !Array.isArray(unclear)
+    && Object.keys(unclear).every((key) => ['at', 'evidence', 'again'].includes(key))
+    && isInstant(unclear.at) && actLine(unclear.evidence) && (unclear.again === undefined || isDay(unclear.again)))) {
+    problems.push(`${name}.unclear: at, the instant, evidence, one line, and again, the day it is due while open`);
+  }
   return problems;
 }
 
@@ -513,18 +528,27 @@ function withConditions(act, given = {}) {
     if (value === undefined || (key === 'days' && value === 0) || (key === 'after' && !value.length)) continue;
     out[key] = key === 'after' ? [...new Set(value)] : value;
   }
+  for (const key of OUTCOME_KEYS) if (act[key] !== undefined) out[key] = act[key];
+  // What it waits for or its days said anew says when it is due: the day an unclear result gave no longer does.
+  if (out.unclear && (given.after || given.days !== undefined)) {
+    const { again, ...looked } = out.unclear;
+    out.unclear = looked;
+  }
   return out;
 }
 
 /**
  * A desk act declared, changed or closed (`mc programs act`): `change` is `{ add: text, when }`, `{ set: n, when }`,
- * `{ done: n, evidence }` or `{ drop: n, reason }`, `when` the condition keys given. Under the strict lock on a fresh
- * read, validated and written whole like every other change. A wait that cannot hold, and a last day before the due
- * day, are refused when the conditions they rest on are given. A record that is done takes no act. Returns
- * `changeProgrammeRecord`'s answer, with `act`, the act added, changed or closed.
+ * `{ done: n, evidence, outcome, to, again, latest }` (`closeAct`, act-conditions.js) or `{ drop: n, reason }`, `when`
+ * the condition keys given. Under the strict lock on a fresh read, validated and written whole like every other
+ * change. A wait that cannot hold, and a last day before the due day, are refused when the conditions they rest on
+ * are given, and dropping an act an open one waits for is refused. A record that is done takes no act. Returns
+ * `changeProgrammeRecord`'s answer, with `act`, the act added, changed or closed, and `usage` when the call lacked
+ * something. `options.dueSince(act)` is the due day the act has at the desk, or null.
  */
 export function changeActs(dir, change, options = {}) {
   let act = null;
+  let usage = false;
   const outcome = changeProgrammeRecord(dir, (record) => {
     const name = basename(dir);
     if (record.state === 'done') return { problems: [`${name} is done — its desk acts are no longer changed`] };
@@ -545,9 +569,20 @@ export function changeActs(dir, change, options = {}) {
     if (!found) return { problems: [`${name} has no desk act ${n} — mc programs act ${name} lists them`] };
     if (found.state !== 'open') return { problems: [`${name} desk act ${n} is ${found.state} already`] };
     if (change.set !== undefined) act = withConditions(found, change.when);
-    else if (change.done !== undefined) act = { ...found, state: 'done', closed: at, evidence: change.evidence };
-    else act = { ...found, state: 'dropped', closed: at, reason: change.reason };
+    else if (change.done !== undefined) {
+      const { done, ...given } = change;
+      const closed = closeAct(found, { ...given, acts, at, dueSince: options.dueSince?.(found) ?? null, command: `mc programs act ${name}` });
+      if (closed.problem) { usage = Boolean(closed.usage); return { problems: [closed.problem] }; }
+      act = closed.act;
+    } else {
+      const waiting = openActs(record).filter((one) => one.after?.includes(`act:${n}`)).map((one) => one.n);
+      if (waiting.length) {
+        const them = waiting.length === 1 ? actNames(waiting) : 'them';
+        return { problems: [`${actNames(waiting)} ${waiting.length === 1 ? 'waits' : 'wait'} for act ${n} — change or drop ${them} first`] };
+      }
+      act = { ...found, state: 'dropped', closed: at, reason: change.reason };
+    }
     return (change.set !== undefined && refused()) || { ...record, acts: acts.map((one) => (one.n === n ? act : one)) };
   }, options, 'programme-acts');
-  return outcome.ok ? { ...outcome, act } : outcome;
+  return outcome.ok ? { ...outcome, act } : { ...outcome, usage };
 }

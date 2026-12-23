@@ -16,6 +16,7 @@ import { decisionEligible } from '../../src/mc/desk-decision.js';
 import { repairSnapshot } from '../../src/mc/repair-manifest.js';
 import { DEPLOYS_HEADER, deploysPath, tsvRow } from '../../src/mc/deploys.js';
 import { dueFollowUps, followUpRound } from '../../src/mc/follow-ups.js';
+import { run as programs } from '../../src/mc/commands/programs.js';
 
 const roots=[]; after(()=>roots.forEach(x=>rmSync(x,{recursive:true,force:true})));
 function fixture() { const root=mkdtempSync(join(tmpdir(),'mc-desk-items-')); roots.push(root); const env={MC_WORK_ROOT:join(root,'mc'),MC_HOME:join(root,'mc-home')}; const home=join(env.MC_WORK_ROOT,'programs'); mkdirSync(join(env.MC_WORK_ROOT,'runner','projects'),{recursive:true}); mkdirSync(join(home,'alpha','goals','one'),{recursive:true}); return {root,env,home,dir:join(home,'alpha','goals','one')}; }
@@ -826,4 +827,66 @@ test('without memoro pull requests a follow-up counts from the build; deploy:par
   f.round('2026-12-14');
   assert.deepEqual(f.open(), [[1, '2026-12-12'], [3, '2026-12-14'], [4, '2026-12-09']]);
   assert.deepEqual(f.asked, []);
+});
+
+/** `mc programs act levels …` on a follow fixture, as the desk calls it on `day`. */
+async function actOn(f, day, ...argv) {
+  let out = '';
+  let err = '';
+  const code = await programs(['act', 'levels', ...argv], {
+    env: { ...f.env, MC_ROLE: 'martin' }, now: new Date(`${day}T13:00:00Z`),
+    stdout: { write: (text) => { out += text; } }, stderr: { write: (text) => { err += text; } },
+  });
+  return { code, out, err };
+}
+
+test('a failed act stops the one that waits for it: never due, named in the opening, until set or drop', async () => {
+  const f = followFixture([followAct(1, { good: 'Ten answers.' }), followAct(2, { after: ['act:1'] }), followAct(3, { after: ['act:2'] })]);
+  f.goal('one');
+  f.round('2026-12-10');
+  assert.deepEqual(f.open(), [[1, '2026-12-09']]);
+  mkdirSync(join(f.home, 'repair'));
+  assert.deepEqual(await actOn(f, '2026-12-14', 'done', '1', '--evidence', 'read.md', '--outcome', 'fails', '--to', 'repair'), {
+    code: 0, err: '',
+    out: 'mc: levels · desk act 1 done · fails\nmc: act 2 is stopped, it waits for act 1 — mc programs act levels set 2 or drop 2\n',
+  });
+  f.round('2026-12-20');
+  assert.deepEqual(f.items().map((item) => [item.act, item.state]), [[1, 'closed']], 'a stopped act is never due');
+
+  const opening = () => buildOpening({ env: f.env, home: f.home, now: new Date('2026-12-20T12:00:00Z') });
+  const line = 'levels act 2, stopped since 2026-12-14: act 1 failed';
+  assert.deepEqual(opening().stopped_follow_ups.map((item) => item.line), [line], 'act 3 only waits');
+  assert.ok(renderOpening(opening()).includes(`## Follow-ups that are stopped (1)\n- ${line}`));
+  const listed = (await actOn(f, '2026-12-20')).out;
+  assert.match(listed, /1 · done · waits for the build — Follow-up 1 — good: Ten answers\. — fails, to repair — evidence: read\.md\n/u);
+  assert.match(listed, /\n {2}2 · open · stopped: act 1 failed — Follow-up 2\n/u);
+  assert.equal((await actOn(f, '2026-12-20', 'done', '2', '--evidence', 'x')).err, 'mc: act 2 is stopped, it waits for act 1 — mc programs act levels set 2 or drop 2\n');
+
+  await actOn(f, '2026-12-20', 'set', '2', '--after', '2026-12-21');
+  f.round('2026-12-21');
+  assert.deepEqual([f.open(), opening().stopped_follow_ups], [[[2, '2026-12-21']], undefined]);
+  await actOn(f, '2026-12-21', 'set', '2', '--after', 'act:1');
+  syncDeskItems({ env: f.env, home: f.home, now: () => new Date('2026-12-21T14:00:00Z') });
+  assert.equal(f.items().find((item) => item.act === 2).outcome.summary, 'Desk act 2 is stopped.');
+});
+
+test('an unclear act leaves the desk and opens again on its new day, and is unclear only once', async () => {
+  const f = followFixture([followAct(1, { days: 2, latest: '20d', good: 'No errors.' })]);
+  f.goal('one');
+  f.round('2026-12-12');
+  assert.deepEqual(f.open(), [[1, '2026-12-11']]);
+  const [{ id }] = f.items();
+  const unclear = (day, again) => actOn(f, day, 'done', '1', '--evidence', 'too few answers', '--outcome', 'unclear', '--again', again);
+  assert.equal((await unclear('2026-12-12', '2026-12-30')).err, 'mc: 2026-12-30 is after the last day 2026-12-29 — give an earlier day or a new --latest\n');
+  assert.equal((await unclear('2026-12-12', '2026-12-20')).out, 'mc: levels · desk act 1 open · again 2026-12-20\n');
+
+  syncDeskItems({ env: f.env, home: f.home, now: () => new Date('2026-12-12T14:00:00Z') });
+  assert.deepEqual([f.items()[0].state, f.items()[0].outcome.summary], ['closed', 'Desk act 1 is due again 2026-12-20.']);
+  f.round('2026-12-19');
+  assert.deepEqual(f.open(), []);
+  f.round('2026-12-20');
+  assert.deepEqual([f.open(), f.items()[0].latest, f.items()[0].id], [[[1, '2026-12-20']], '2026-12-29', id]);
+  syncDeskItems({ env: f.env, home: f.home, now: () => new Date('2026-12-20T14:00:00Z') });
+  assert.deepEqual(f.open(), [[1, '2026-12-20']], 'the new day keeps it open');
+  assert.equal((await unclear('2026-12-20', '2026-12-25')).err, 'mc: act 1 was unclear once already — close it as holds or fails, or drop it with a reason\n');
 });

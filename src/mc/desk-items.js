@@ -2,6 +2,7 @@
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { stoppedBy } from './act-conditions.js';
 import { writeJsonAtomic } from './atomic-write.js';
 import { collectMartinQueue, currentQuestion, reviewRepairStop } from './martin-collect.js';
 import { mainMendPath, readMainMends } from './main-repair.js';
@@ -27,7 +28,8 @@ export const repairStopReference = programme => `repair-stop:${programme}`;
 export const FOLLOW_UP_KIND = 'follow-up';
 
 /**
- * Why a follow-up item's act no longer holds it open, or null: the act is closed or its programme is no longer ready.
+ * Why a follow-up item's act no longer holds it open, or null: the act is closed, stopped or due again on a later day,
+ * or its programme is no longer ready.
  * A record that cannot be read says neither, and keeps the item.
  */
 export function followUpClosedBy(item, { home, read = readText, exists = existsSync }) {
@@ -35,8 +37,11 @@ export function followUpClosedBy(item, { home, read = readText, exists = existsS
   if (!exists(dir)) return 'The programme directory is gone.';
   const found = readRecord(dir, { read });
   if (found.status !== 'valid') return null;
-  if (openActs(found.record).some((act) => act.n === item.act)) return found.record.state === 'ready' ? null : 'The programme is not ready.';
-  return `Desk act ${item.act} is closed.`;
+  const act = openActs(found.record).find((one) => one.n === item.act);
+  if (!act) return `Desk act ${item.act} is closed.`;
+  if (stoppedBy(act, found.record.acts).length) return `Desk act ${item.act} is stopped.`;
+  if (act.unclear?.again && item.due_since < act.unclear.again) return `Desk act ${item.act} is due again ${act.unclear.again}.`;
+  return found.record.state === 'ready' ? null : 'The programme is not ready.';
 }
 
 /** The programme record is authoritative: either write can be retried by sync. */

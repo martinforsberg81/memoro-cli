@@ -6,9 +6,18 @@
  * the build to finish. `days` are whole days after the last of them; `latest` is the last day the act is of use, a day
  * or `<n>d` counted from the same moment as `days`. Nothing here acts when a condition is met: this module reads the
  * forms, refuses what cannot hold and words them.
+ *
+ * An act is closed with what was found (`closeAct`): `outcome` `holds` or `fails`, with `to` naming where a failed
+ * result went. `unclear` keeps it open and writes `unclear`: when, what was found and the day `again`, its new due day;
+ * it is accepted once per act. An open act that waits for a failed one is stopped (`stoppedBy`): it does not become
+ * due until what it waits for is changed, or it is dropped.
  */
 
 export const CONDITION_KEYS = Object.freeze(['after', 'days', 'latest', 'good']);
+/** The optional keys closing an act writes. */
+export const OUTCOME_KEYS = Object.freeze(['outcome', 'to', 'unclear']);
+/** What `done --outcome` takes; `unclear` is no closed state. */
+export const OUTCOMES = Object.freeze(['holds', 'fails', 'unclear']);
 
 const AFTER_RE = /^(?:deploy(?::part-[1-9]\d{0,5})?|act:[1-9]\d{0,5}|\d{4}-\d\d-\d\d)$/u;
 const RELATIVE_RE = /^(0|[1-9]\d{0,3})d$/u;
@@ -30,6 +39,16 @@ export const isLatest = (value) => typeof value === 'string' && (RELATIVE_RE.tes
 const actRef = (value) => (value.startsWith('act:') ? Number(value.slice(4)) : null);
 const actRefs = (act) => (Array.isArray(act?.after) ? act.after.filter(isAfter).map(actRef).filter((n) => n !== null) : []);
 export const addDays = (day, days) => new Date(Date.parse(`${day}T00:00:00Z`) + days * DAY_MS).toISOString().slice(0, 10);
+const closedDay = (act) => String(act.closed).slice(0, 10);
+
+/** The acts an open `act` waits for that were closed as failed. */
+export function stoppedBy(act, acts) {
+  if (act?.state !== 'open') return [];
+  return actRefs(act).filter((n) => acts.some((other) => other?.n === n && other.outcome === 'fails'));
+}
+
+/** `act 2`, `act 2 and act 3`. */
+export const actNames = (numbers) => list(numbers.map((n) => `act ${n}`));
 
 /** Whether act `from` is, or waits through other acts for, act `to`. */
 function reaches(acts, from, to, seen = new Set()) {
@@ -56,6 +75,9 @@ export function waitProblem(programme, act, acts) {
 export function lastDayProblem(act, acts, today) {
   if (act.latest === undefined) return null;
   const days = act.days ?? 0;
+  const again = act.unclear?.again;
+  const last = again ? lastDayOf(act.latest, act, acts) : null;
+  if (last) return last >= again ? null : `the last day ${last} is before the due day ${again} — give a later --latest`;
   const relative = RELATIVE_RE.exec(act.latest);
   if (relative) {
     return Number(relative[1]) >= days ? null
@@ -71,6 +93,48 @@ export function lastDayProblem(act, acts, today) {
   if (!after.length || moments.length < after.length) moments.push(today);
   const due = addDays(moments.sort().at(-1), days);
   return act.latest >= due ? null : `the last day ${act.latest} is before the due day ${due} — give a later --latest`;
+}
+
+/**
+ * The day the last day `latest` of `act` falls on, or null when nothing here knows it. `<n>d` counts from the moment
+ * `days` does: `dueSince` is the due day the act has at the desk, `days` after that moment; without it the moment is
+ * known only when every condition is a day or a closed act.
+ */
+export function lastDayOf(latest, act, acts, dueSince = null) {
+  if (isDay(latest)) return latest;
+  const relative = Number(RELATIVE_RE.exec(latest)[1]);
+  if (dueSince) return addDays(dueSince, relative - (act.days ?? 0));
+  const moments = (act.after ?? []).map((value) => {
+    if (isDay(value)) return value;
+    const found = acts.find((other) => other?.n === actRef(value));
+    return found?.closed ? closedDay(found) : null;
+  });
+  if (!moments.length || !moments.every(Boolean)) return null;
+  return addDays(moments.sort().at(-1), relative);
+}
+
+/**
+ * The open `act` closed, or looked at again, at the instant `at`: `{ act }`, or `{ problem }` with `usage` when the
+ * call itself lacks something. `command` is how its acts are changed, `dueSince` as in `lastDayOf`. Where a failed
+ * result went (`to`) is checked by the caller.
+ */
+export function closeAct(act, { acts, at, evidence, outcome, to, again, latest, dueSince = null, command }) {
+  const { n } = act;
+  const failed = stoppedBy(act, acts);
+  if (failed.length) return { problem: `act ${n} is stopped, it waits for ${actNames(failed)} — ${command} set ${n} or drop ${n}` };
+  if (outcome === undefined && act.good !== undefined) return { problem: `say what was found — add --outcome ${OUTCOMES.join('|')}`, usage: true };
+  if (outcome !== 'unclear') {
+    return { act: { ...act, state: 'done', closed: at, evidence, ...(outcome === undefined ? {} : { outcome }), ...(outcome === 'fails' ? { to } : {}) } };
+  }
+  if (act.unclear) return { problem: `act ${n} was unclear once already — close it as holds or fails, or drop it with a reason` };
+  if (again <= at.slice(0, 10)) return { problem: `${again} is not after today — give a later --again` };
+  const wanted = latest ?? act.latest;
+  if (wanted !== undefined) {
+    const last = lastDayOf(wanted, act, acts, dueSince);
+    if (!last) return { problem: `the last day of act ${n} (day ${RELATIVE_RE.exec(wanted)[1]}) is not known yet — give --latest <YYYY-MM-DD>` };
+    if (again > last) return { problem: `${again} is after the last day ${last} — give an earlier day or a new --latest` };
+  }
+  return { act: { ...act, ...(latest === undefined ? {} : { latest }), unclear: { at, evidence, again } } };
 }
 
 /** The problems of the condition keys of one act of the record; `name` is where it stands. */
@@ -105,11 +169,13 @@ function conditionWords(value, counting) {
 
 /** When an act is due and until when, in words; null for an act that carries none of the condition keys. */
 export function whenWords(act) {
-  if (!CONDITION_KEYS.some((key) => act[key] !== undefined)) return null;
+  const again = act.state === 'open' ? act.unclear?.again : undefined;
+  if (!again && !CONDITION_KEYS.some((key) => act[key] !== undefined)) return null;
   const after = act.after ?? [];
   const counting = act.days !== undefined;
   const waits = after.length ? list(after.map((value) => conditionWords(value, counting))) : 'the build';
-  const due = counting ? `due ${act.days} ${act.days === 1 ? 'day' : 'days'} after ${waits}` : `waits for ${waits}`;
+  const due = again ? `again ${again}`
+    : counting ? `due ${act.days} ${act.days === 1 ? 'day' : 'days'} after ${waits}` : `waits for ${waits}`;
   if (act.latest === undefined) return due;
   const relative = RELATIVE_RE.exec(act.latest);
   return `${due}, at the latest ${relative ? `day ${relative[1]}` : act.latest}`;

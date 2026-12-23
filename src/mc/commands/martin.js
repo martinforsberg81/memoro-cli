@@ -198,7 +198,7 @@ function item(argv, deps) {
     const refuse = (message) => { code = refused(fresh, verb, stderr, message); return null; };
     // A follow-up is a desk act shown: the act is closed in the programme record, and the sync closes the item.
     if (fresh.kind === FOLLOW_UP_KIND) {
-      stderr.write(`mc: a follow-up is closed where it is declared — mc programs act ${fresh.programme} done ${fresh.act} --evidence "…"\n`);
+      stderr.write(`mc: a follow-up is closed where it is declared — mc programs act ${fresh.programme} done ${fresh.act} --evidence "…"${fresh.good ? ' --outcome holds|fails|unclear' : ''}\n`);
       code = 2;
       return null;
     }
@@ -544,11 +544,13 @@ function renderLaunchSnapshot(data) {
   return [
     `Martin's desk, opened ${data.generated_at}.`,
     `Waiting: ${[plural(data.texts.length, 'proposed text change'), plural(data.acts.length, 'reserved act'),
-      ...(data.follow_ups?.length ? [plural(data.follow_ups.length, 'follow-up')] : [])].join(', ')}.`,
+      ...(data.follow_ups?.length ? [plural(data.follow_ups.length, 'follow-up')] : []),
+      ...(data.stopped_follow_ups?.length ? [plural(data.stopped_follow_ups.length, 'stopped follow-up')] : [])].join(', ')}.`,
     ...(data.backup ? [backupDeskLine(data.backup)] : []),
     ...(data.repair_stops?.length ? ['', ...renderRepairStops(data.repair_stops)] : []),
     ...(data.review_stops?.length ? ['', ...renderReviewStops(data.review_stops)] : []),
     ...(data.follow_ups?.length ? ['', ...renderFollowUps(data.follow_ups)] : []),
+    ...(data.stopped_follow_ups?.length ? ['', ...renderStoppedFollowUps(data.stopped_follow_ups)] : []),
     ...(first ? [`First: ${oneLine(first.text ?? first.reference).slice(0, 160)} (mc martin item ${first.id}).`] : []),
     `Since ${data.since}: ${plural(decisions, 'decision')}, ${plural(data.horizons?.reached.length ?? 0, 'horizon')} reached, ${plural(data.changes.landed.length, 'lesson')} landed.`,
     ...(data.signals || []).map(signalsLine),
@@ -571,6 +573,10 @@ function renderRepairStops(items) {
 /** The follow-ups that are due, soonest last day first; each line is the one the page shows too. */
 function renderFollowUps(items) {
   return [`## Follow-ups that are due (${items.length})`, ...items.map((item) => `- ${item.line}`)];
+}
+
+function renderStoppedFollowUps(items) {
+  return [`## Follow-ups that are stopped (${items.length})`, ...items.map((item) => `- ${item.line}`)];
 }
 
 function renderReviewStops(items) {
@@ -601,6 +607,7 @@ export function renderOpening(data) {
   if (data.repair_stops?.length) out.push('', ...renderRepairStops(data.repair_stops));
   if (data.review_stops?.length) out.push('', ...renderReviewStops(data.review_stops));
   if (data.follow_ups?.length) out.push('', ...renderFollowUps(data.follow_ups));
+  if (data.stopped_follow_ups?.length) out.push('', ...renderStoppedFollowUps(data.stopped_follow_ups));
   out.push('', '## Decided without you');
   if (!data.decided.programmes.length) out.push('', 'Nothing was decided without you in this interval.');
   for (const group of data.decided.programmes) {
