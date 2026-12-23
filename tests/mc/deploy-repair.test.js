@@ -51,6 +51,7 @@ describe('classifyStop: what a technical stop is', () => {
     ['a tip that was taken back, or comes before one (taken-back)', { outcome: 'refused', code: 'taken-back' }, false],
     ['a preparation replaced by a newer one (replaced)', { outcome: 'refused', code: 'replaced' }, false],
     ['a preparation a person stopped, mc deploy --stop-preparation (stopped)', { outcome: 'refused', code: 'stopped' }, false],
+    ['a rehearsal that could not run, or a migration whose repair has not landed (rehearsal)', { outcome: 'refused', code: 'rehearsal' }, false],
     ['a tip nobody measured (unmeasured)', { outcome: 'refused', code: 'unmeasured' }, false],
     ['a red gate suite (red)', { outcome: 'refused', code: 'red' }, false],
     ['a full run that could not start for a reason of mc\'s own (full-run)', { outcome: 'refused', code: 'full-run' }, true],

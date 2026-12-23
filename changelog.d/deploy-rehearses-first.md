@@ -6,6 +6,8 @@ section: Added
   rehearsal goes on to production, with the container images it built. A red
   one goes to the same repair as a red suite, and `--accept-red` does not cover
   it; a red migration drops an open release and queues `rehearsal:<migration>`
-  on main. New: `mc deploy --rehearse` (the first green one makes the rehearsal
-  bind), `--without-rehearsal "<reason>"` (a person's, past a rehearsal that
-  could not run) and `--known-schedule-error "<schedule>: <task>" --reason`.
+  on main, and no deploy ships or cuts a release until that has landed. New:
+  `mc deploy --rehearse` (ships nothing and cuts no release; the first green one
+  makes the rehearsal bind), `--without-rehearsal "<reason>"` (a person's, past
+  a rehearsal that could not run) and
+  `--known-schedule-error "<schedule>: <task>" --reason`.
