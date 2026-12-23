@@ -159,7 +159,9 @@ export async function run(argv, deps = {}) {
   if (route === 'act') {
     const [action] = scanned.positional;
     const body = { ...split.params, ...(scanned.flags.apply ? { apply: true, reason: scanned.flags.reason.trim() } : {}) };
-    const answer = await call(`${CATALOGUE}/actions/${encodeURIComponent(action)}`, { method: 'POST', body });
+    // Production works while mc waits; hanging up early can cut the work short.
+    const timeoutMs = scanned.flags.apply ? 120_000 : 20_000;
+    const answer = await call(`${CATALOGUE}/actions/${encodeURIComponent(action)}`, { method: 'POST', body, timeoutMs });
     if (!answer.ok) return said(answer, { kind: action }, io);
     return acted(action, answer.body, io);
   }
@@ -211,7 +213,7 @@ async function storedToken(deps) {
  * One request to production — never a worktree-configurable URL, never a
  * redirect followed. `{ ok, status, body }`; status 0 when it did not arrive.
  */
-async function request(path, { method = 'GET', token = null, body = null, query = {} } = {}, deps = {}) {
+async function request(path, { method = 'GET', token = null, body = null, query = {}, timeoutMs = 20_000 } = {}, deps = {}) {
   const url = new URL(path, ME_PROD_URL);
   for (const [name, value] of Object.entries(query)) url.searchParams.set(name, String(value));
   const headers = { Accept: 'application/json' };
@@ -224,7 +226,7 @@ async function request(path, { method = 'GET', token = null, body = null, query 
       headers,
       ...(body ? { body: JSON.stringify(body) } : {}),
       redirect: 'error',
-      signal: AbortSignal.timeout(20_000),
+      signal: AbortSignal.timeout(timeoutMs),
     });
   } catch {
     return { ok: false, status: 0, body: {} };

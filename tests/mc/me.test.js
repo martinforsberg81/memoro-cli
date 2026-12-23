@@ -7,7 +7,7 @@
  * production's answers, with its exit code.
  */
 import assert from 'node:assert/strict';
-import { describe, it } from 'node:test';
+import { describe, it, mock } from 'node:test';
 
 import { readable, run, usage } from '../../src/mc/commands/me.js';
 import { commandUsage } from '../../src/mc/command-help.js';
@@ -298,6 +298,15 @@ describe('mc me: reads, logs, debug and actions', () => {
       ['POST', '/api/me/diagnostics/actions/chat.reset', { thread: 't1' }]);
     assert.equal(result.stdout, 'plan:\n  - delete thread t1\ncounts:\n  threads: 1\n');
     assert.equal(result.stderr, 'mc: chat.reset was a dry run, nothing changed — mc me act chat.reset --apply --reason "<why>"\n');
+  });
+
+  it('an apply waits 120 seconds for its answer, a dry run 20', async (t) => {
+    const timeout = mock.method(AbortSignal, 'timeout');
+    t.after(() => timeout.mock.restore());
+    const answer = () => Response.json({ ok: true, dryRun: false, result: {}, counts: {} });
+    await me(['act', 'chat.reset'], { answer });
+    await me(['act', 'chat.reset', '--apply', '--reason', 'why'], { answer });
+    assert.deepEqual(timeout.mock.calls.map((call) => call.arguments[0]), [20_000, 120_000]);
   });
 
   it('--apply --reason sends both and prints what was done', async () => {
