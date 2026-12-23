@@ -14,7 +14,7 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { addDays, isDay, stoppedBy } from './act-conditions.js';
+import { actNames, addDays, isDay, stoppedBy } from './act-conditions.js';
 import { writeJsonAtomic } from './atomic-write.js';
 import { DEPLOYED, deploysPath, isTakeBackRow, parseDeploys } from './deploys.js';
 import { FOLLOW_UP_KIND, deskItemId, followUpClosedBy, itemStore, readDeskItem } from './desk-items.js';
@@ -78,7 +78,7 @@ export function stoppedFollowUps(home, { read = readTextOrNull } = {}) {
       if (!failed.length) continue;
       const since = found.record.acts.filter((one) => failed.includes(one.n)).map((one) => dayOf(one.closed)).sort()[0];
       out.push({ programme, act: act.n, failed, since,
-        line: `${programme} act ${act.n}, stopped since ${since}: act ${failed.join(' and ')} failed` });
+        line: `${programme} act ${act.n}, stopped since ${since}: ${actNames(failed)} failed` });
     }
   }
   return out.sort((a, b) => a.since.localeCompare(b.since) || a.programme.localeCompare(b.programme) || a.act - b.act);

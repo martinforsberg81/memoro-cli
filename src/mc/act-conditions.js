@@ -76,7 +76,8 @@ export function lastDayProblem(act, acts, today) {
   if (act.latest === undefined) return null;
   const days = act.days ?? 0;
   const again = act.unclear?.again;
-  if (again && isDay(act.latest)) return act.latest >= again ? null : `the last day ${act.latest} is before the due day ${again} — give a later --latest`;
+  const last = again ? lastDayOf(act.latest, act, acts) : null;
+  if (last) return last >= again ? null : `the last day ${last} is before the due day ${again} — give a later --latest`;
   const relative = RELATIVE_RE.exec(act.latest);
   if (relative) {
     return Number(relative[1]) >= days ? null

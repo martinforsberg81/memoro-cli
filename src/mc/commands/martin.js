@@ -198,7 +198,7 @@ function item(argv, deps) {
     const refuse = (message) => { code = refused(fresh, verb, stderr, message); return null; };
     // A follow-up is a desk act shown: the act is closed in the programme record, and the sync closes the item.
     if (fresh.kind === FOLLOW_UP_KIND) {
-      stderr.write(`mc: a follow-up is closed where it is declared — mc programs act ${fresh.programme} done ${fresh.act} --evidence "…"\n`);
+      stderr.write(`mc: a follow-up is closed where it is declared — mc programs act ${fresh.programme} done ${fresh.act} --evidence "…"${fresh.good ? ' --outcome holds|fails|unclear' : ''}\n`);
       code = 2;
       return null;
     }
