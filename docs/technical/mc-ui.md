@@ -180,7 +180,7 @@ What waits for Martin, read and not synced. `readPageDesk` (`page-desk.js`) is
 `desk` in `mc --json`; `deskLines` draws the panel from that data alone and
 draws none when the data has no `desk`. The heading reads `DESK`, then
 `<n> waiting for you` (`Nothing waits for you.` with nothing), with `d  mc martin`
-at its right.
+at its right. `<n>` counts the waiting texts, acts and due follow-ups.
 
 The rows are the waiting texts, then the waiting acts, at most 5, then
 `+n more — d opens the desk`. A text row starts `text`, then the text it changes
@@ -192,6 +192,10 @@ waited — minutes under an hour, hours under two days, then days — and
 `clip` and `width`: the brief gives way first, then the name. Wide (CJK) and
 combining characters are measured as every other row measures them, which is the
 recorded residual risk.
+
+Then every due follow-up, one line each, outside the five: the line and the order
+of the desk's opening ([mc-martin.md](mc-martin.md#follow-ups)), clipped to the
+frame with the last day ahead of the text. A stopped follow-up is not drawn.
 
 Three rows always follow, wrapped rather than clipped: what was decided without
 Martin since the last opening (asks settled in the jev ledger and how many went
@@ -212,7 +216,9 @@ stuck items in Not ready.
 
 `desk` in `--json`: `since`, `last_opened`, `waiting`, `texts` and `acts` (each
 `id`, `kind`, `reference`, `sort`, `source_at`, `waited_minutes`, `blocks`,
-`brief_line`, and for a text also `text` and `goal`), `decided` (`since`,
+`brief_line`, and for a text also `text` and `goal`), `follow_ups` (each `id`,
+`programme` for a programme's, `act`, `due_since`, `latest`, `late`, `line`;
+`waiting` includes them), `decided` (`since`,
 `asks`, `against`, `closed_for_you`, `unreadable_lines`, `error`), `not_ready`
 (`count`, `oldest_age_hours`, `failed`, `stuck`), `cost` (`day`, `today`,
 `ceiling`, `error`) and `error`.
@@ -495,6 +501,7 @@ A stopped runner has the same nearby warning with its restart command.
 | production | `runner/log/deploys.tsv`, `runner/version.json` | deploy, helper |
 | container runtime | mc home's `docker/state.json` | Docker verbs and runner |
 | DESK: waiting texts, acts, not ready and stuck | the desk item store (`martin/items`, `.store.json`) and each item's `brief.md` | the desk's sync, under the runner lock; the page only reads |
+| DESK: due follow-ups | the desk item store (kind `follow-up`) | the runner's follow-up round and the desk's sync |
 | DESK: cost today and ceiling | the desk's rows in `runner/log/runs.tsv`, `runner/desk.json` | runner and desk; `mc martin ceiling` |
 | DESK: since | `~/mc/martin/last-open.json` | `mc martin`, after a launch |
 | DESK: asks decided without Martin | the jev ledger, `decisions.jsonl` in mc home | jev |

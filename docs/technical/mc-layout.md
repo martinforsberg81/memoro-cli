@@ -28,9 +28,10 @@ not a migration. `src/mc/commands/layout.js` and `src/mc/paths.js` supply it.
 ~/mc/runner/
   deps/<name>/<repo>/               dependency-update worktrees
   log/  merges.json  register.lock  runner and merger records
+  follow-ups.json                    what the follow-up round keeps between rounds
   programme-turn/<programme>.json   the failures and items of a programme's cut into goals
 ~/mc/martin/items/<id>/              durable Martin desk records (outside programmes)
-~/mc/martin/horizons/<slug>/        the horizons the desk holds, each with its playback
+~/mc/martin/horizons/<slug>/        the horizons the desk holds: playback and follow-ups
 ~/mc/archive/programs/              programmes archived by the person
 ```
 

@@ -562,6 +562,9 @@ launch is missing and says `could not locate the codex binary`.
 - **`current-<repo>.json`**, with `-<lane>` for additional lanes, exists while
   a session is in flight. It carries kind, goal, tool/model/effort, worktree,
   pid, start time and check-ins. Removal is paired in a finally.
+- **`follow-ups.json`** keeps what the follow-up round has learnt: the merge
+  commit and time of each merged pull request it waited for, and the problems it
+  has already said.
 - **GOAL.json and LOG.md** hold the goal state and runner entries. The runner
   never writes its goal text, contract, boundaries or criteria.
 - **Session logs** share a stem under runner/log: `.jsonl` is the stream,
@@ -1078,6 +1081,22 @@ limit. Each start writes `kind: learning` in `runs.tsv`; scheduled quota
 endings pause the runner. Dispositions, publication authority and desk figures
 are in [mc-martin.md](mc-martin.md#lessons-and-the-learning-pass).
 
+**Follow-ups** (`followUpRound`, `follow-ups.js`, no model). Each chores round,
+right after it has asked GitHub, works out which open desk acts of ready
+programmes and open horizons are due
+([mc-plan.md](mc-plan.md#when-a-follow-up-is-due)) and opens, updates or closes
+their desk items ([mc-martin.md](mc-martin.md#follow-ups)). For a deploy
+condition it reads the deploy record
+([mc-deploy.md](mc-deploy.md#who-reads-the-record)), asks GitHub for the merge
+commit of each memoro pull request waited for (a merged answer is kept) and asks
+git which live commit holds it. The items are written under one hold of the
+runner lock, on records read again there: an act that changed meanwhile waits for
+the next round. The log says `follow-ups: <owner> act <n> is due — at the desk`
+or `… left the desk — <why>`. What could not be read is said once for as long as
+it lasts and read again next round; a failure of the whole step is one
+`follow-ups: not worked out — …` line and never fails the pass. The round runs no
+follow-up.
+
 **Release continuation** (`runRelease`) runs beside sessions and merge rounds.
 The chore pass advances an open [typed release](mc-deploy.md#the-release-branch)
 before asking which repositories need a full run of main. It starts no
@@ -1428,7 +1447,8 @@ Martin's at the desk ([mc-plan.md](mc-plan.md#archiving-a-programme)).
 is due when all hold:
 
 - the record is valid and `ready`, and names no open desk act
-  ([mc-plan.md](mc-plan.md#desk-acts)): one that does is left in place, its
+  ([mc-plan.md](mc-plan.md#desk-acts)), whether it is due, stopped or to be looked
+  at again later: one that does is left in place, its
   reason (`open desk act <n>: <text>`) said once as the turn's notice and
   counted as no failure. The archive checks it again before it starts and at
   its fence before the directory moves;

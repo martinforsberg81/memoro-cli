@@ -1497,7 +1497,8 @@ without `--dry-run`. Taking production back is a person's act or the runner's.
 
 ## Who reads the record
 
-Three readers, and they agree because they read the same row.
+Four readers. The first three agree because they read the same row; the fourth
+reads the whole history.
 
 - **The page** — the DEPLOY frame in MERGE & DEPLOY, drawn by `deployLines` in
   [`src/mc/page-operations.js`](../../src/mc/page-operations.js) from `productionSection`
@@ -1515,6 +1516,16 @@ Three readers, and they agree because they read the same row.
   beside `/api/version`'s build time, and the age is the fresher of the two.
   (It read `/admin/deploy/logs` beside the row until memoro removed that route
   and the GitHub webhook behind it, 2026-10-03.) See [`mc-helper.md`](mc-helper.md).
+- **The follow-up round** — `followUpRound` in
+  [`src/mc/follow-ups.js`](../../src/mc/follow-ups.js) asks when some merged
+  memoro pull requests went live: the `ended` of the first `deployed` row, ended
+  at or after the last of those merges, whose live commit (`live_commit`, else
+  `sha`) holds all their merge commits. A release that was taken back, and every
+  release after it that was live until then, does not count; the next release
+  that carries the commits does. A record without the `started`, `ended`,
+  `outcome` and `live_commit` columns cannot be read and makes nothing due; an
+  absent file is no release. See
+  [`mc-plan.md`](mc-plan.md#when-a-follow-up-is-due).
 
 ### Why `/api/version` is cached, and by whom
 
