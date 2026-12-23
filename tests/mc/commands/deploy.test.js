@@ -54,7 +54,7 @@ import { realLock } from '../../../src/mc/runner-lock.js';
 import { runSuites } from '../../../src/mc/test-environment.js';
 import { whyCell } from '../../../src/mc/take-back.js';
 import { bindRehearsal, readRehearsal, startingPoint, updateRehearsal } from '../../../src/mc/rehearsal.js';
-import { readStagingDeploy } from '../../../src/mc/rehearsal-staging.js';
+import { readChecks, readStagingDeploy } from '../../../src/mc/rehearsal-staging.js';
 
 const SHA = '1a2b3c4d5e6f70819293a4b5c6d7e8f900112233';
 const LIVE = '9f8e7d6c5b4a39281706f5e4d3c2b1a099887766';
@@ -6382,5 +6382,153 @@ describe('mc deploy — the rehearsal before production', () => {
     const person = await rehearsed(['--without-rehearsal', 'the provider is down'], world);
     assert.deepEqual([person.code, person.started.length, world.deploys.length], [0, 1, tried], person.out.stderr);
     assert.deepEqual([person.row.rehearsal, person.row.rehearsal_why], ['skipped', 'the provider is down']);
+  });
+});
+
+// A release's own checks: the rehearsal's green files leave main once their
+// release has shipped. The repository is the model's, the check file made up.
+describe('mc deploy — a release brings one check of its own', () => {
+  const CROP = 'tests/release-checks/photo-crop.mjs';
+
+  /** A memoro whose main carries release checks, a fake staging that runs what mc does not skip, and a fake forge. */
+  function fixture(t, { files = [CROP] } = {}) {
+    const fx = makeTempRepo({ name: 'release-check' });
+    t.after(fx.cleanup);
+    const env = { ...process.env, MC_HOME: fx.mcHome, MC_WORK_ROOT: work, MC_HEADLESS: '' };
+    const state = { live: fixtureGit(fx.dir, 'rev-parse HEAD'), verdict: 'green', unrun: [], ran: [], prs: [], forgeDown: false };
+    const commit = (name, body = `// ${name}\n`) => {
+      mkdirSync(join(fx.dir, dirname(name)), { recursive: true });
+      writeFileSync(join(fx.dir, name), body);
+      fixtureGit(fx.dir, `add ${name}`);
+      fixtureGit(fx.dir, 'commit -qm change');
+      fixtureGit(fx.dir, 'push -q origin main');
+    };
+    for (const file of files) commit(file);
+    const world = stagingWorld();
+    const ops = () => ({
+      ...world.ops(),
+      check: async ({ skip }) => {
+        const run = fixtureGit(fx.dir, 'ls-files tests/release-checks').split('\n').filter((file) => file && !skip.includes(file));
+        state.ran.push(run);
+        if (state.verdict === 'red') return { state: 'red', reason: 'this release: photo crop' };
+        const green = state.verdict === 'green' ? run.filter((file) => !state.unrun.includes(file)) : [];
+        return { state: 'green', ...(green.length ? { green } : {}) };
+      },
+    });
+    const gh = (args) => {
+      if (state.forgeDown) return { ok: false, text: 'the forge does not answer' };
+      const head = args[args.indexOf('--head') + 1];
+      if (args[1] === 'list') return { ok: true, stdout: JSON.stringify(state.prs.filter((pr) => pr.head === head)) };
+      const pr = { head, state: 'OPEN', url: `https://forge.invalid/memoro/pull/${17201 + state.prs.length}` };
+      state.prs.push(pr);
+      return { ok: true, stdout: pr.url };
+    };
+    let change = 0;
+    const ship = async () => {
+      change += 1;
+      commit(`src/change-${change}.js`);
+      const sha = fixtureGit(fx.dir, 'rev-parse HEAD');
+      const fake = { runs: [fullRunOf(sha)], head: sha, served: sha, origin: sha };
+      const result = await rehearsed([], world, {
+        env, repos: [{ name: 'memoro', path: fx.dir }], git: tryGit, stagingOps: ops, gh, merge: async () => 0,
+        fetchVersion: async () => ({ commit: state.live, build: 812 }), nightly: nightlyOn(sha),
+        gate: gateFake(fake).gate, suites: gateFake(fake).suites,
+      });
+      if (result.code === 0) state.live = sha;
+      return { ...result, sha };
+    };
+    bindRehearsal(work, state.live);
+    world.staging.commit = state.live;
+    /** What each removal branch takes out of main. */
+    const removes = () => fixtureGit(fx.dir, 'ls-remote --heads origin').split('\n').map((line) => line.split('refs/heads/')[1])
+      .filter((branch) => branch?.startsWith('release-checks/')).map((branch) => {
+        fixtureGit(fx.dir, `fetch -q origin ${branch}`);
+        const changed = (filter) => fixtureGit(fx.dir, `diff --name-only ${filter} origin/main...FETCH_HEAD`).split('\n').filter(Boolean);
+        // Every path the branch changes is one it deletes.
+        assert.deepEqual(changed(''), changed('--diff-filter=D'));
+        return changed('');
+      });
+    return { fx, state, commit, ship, removes };
+  }
+
+  it('red stops the release, and nothing is recorded or removed', async (t) => {
+    const f = fixture(t);
+    f.state.verdict = 'red';
+    const stopped = await f.ship();
+    assert.notEqual(stopped.code, 0);
+    assert.deepEqual([f.state.ran, stopped.spawned.length, f.state.prs.length, f.removes()], [[[CROP]], 0, 0, []]);
+    assert.equal(readRehearsal(work).release_checks, undefined);
+  });
+
+  it('green ships it and opens one removal naming that file alone; until it lands it is not run again', async (t) => {
+    const other = 'tests/release-checks/other.mjs';
+    const f = fixture(t, { files: [CROP, other] });
+    f.state.unrun = [other];
+    const first = await f.ship();
+    assert.equal(first.code, 0, first.out.stderr);
+    assert.match(first.out.stdout, new RegExp(`mc: 1 release check was green and shipped with ${first.sha.slice(0, 7)} — its removal is opened as memoro#17201`, 'u'));
+    assert.deepEqual(f.removes(), [[CROP]]);
+
+    const second = await f.ship();
+    assert.equal(second.code, 0, second.out.stderr);
+    assert.deepEqual([f.state.ran.at(-1), f.state.prs.length, f.removes()], [[other], 1, [[CROP]]]);
+    assert.match(second.out.stdout, /1 release check shipped green and is still in main — its removal is opened as memoro#17201/u);
+  });
+
+  it('a removal that could not be opened, or was closed, is opened by the next shipped release', async (t) => {
+    const f = fixture(t);
+    f.state.forgeDown = true;
+    const first = await f.ship();
+    assert.equal(first.code, 0, first.out.stderr);
+    assert.match(first.out.stderr, /its removal was not opened \(.*\); the next shipped release opens it/u);
+    assert.equal(f.state.prs.length, 0);
+
+    f.state.forgeDown = false;
+    assert.equal((await f.ship()).code, 0);
+    assert.deepEqual([f.state.ran.at(-1), f.state.prs.length, f.removes()], [[], 1, [[CROP]]]);
+
+    f.state.prs[0].state = 'CLOSED';
+    assert.equal((await f.ship()).code, 0);
+    assert.deepEqual(f.state.prs.map((pr) => pr.state), ['CLOSED', 'OPEN']);
+    assert.notEqual(f.state.prs[1].head, f.state.prs[0].head);
+  });
+
+  it('a check that did not run is never removed, and an open removal takes a later one in', async (t) => {
+    const f = fixture(t);
+    f.state.verdict = 'not run';
+    assert.equal((await f.ship()).code, 0);
+    assert.deepEqual([f.state.prs.length, f.removes()], [0, []]);
+
+    f.state.verdict = 'green';
+    assert.equal((await f.ship()).code, 0);
+    const later = 'tests/release-checks/later.mjs';
+    f.commit(later);
+    assert.equal((await f.ship()).code, 0);
+    assert.deepEqual([f.state.ran.at(-1), f.state.prs.length], [[later], 1]);
+    assert.deepEqual(f.removes(), [[later, CROP]]);
+  });
+
+  it('a changed file is another check: it runs again', async (t) => {
+    const f = fixture(t);
+    assert.equal((await f.ship()).code, 0);
+    f.commit(CROP, '// changed\n');
+    f.state.verdict = 'not run';
+    assert.equal((await f.ship()).code, 0);
+    assert.deepEqual(f.state.ran.at(-1), [CROP]);
+  });
+
+  it('a commit with no such file ships as before', async (t) => {
+    const f = fixture(t, { files: [] });
+    const done = await f.ship();
+    assert.equal(done.code, 0, done.out.stderr);
+    assert.doesNotMatch(done.out.stdout + done.out.stderr, /release check/u);
+    assert.deepEqual([f.state.ran, f.state.prs.length, f.removes(), readRehearsal(work).release_checks], [[[]], 0, [], undefined]);
+  });
+
+  it('the checks\' output names the green files, and only files under tests/release-checks', () => {
+    const out = ['✔ this release: crop (a/b) — ok', `green release check: ${CROP}`, 'green release check: src/index.js',
+      'green release check: tests/release-checks/../../x.mjs', 'verdict: rehearsal checks ok'].join('\n');
+    assert.deepEqual(readChecks({ status: 0, out }), { state: 'green', green: [CROP] });
+    assert.deepEqual(readChecks({ status: 0, out: 'verdict: rehearsal checks ok' }), { state: 'green' });
   });
 });

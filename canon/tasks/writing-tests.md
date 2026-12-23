@@ -9,6 +9,8 @@ covers risk selection, levels, evidence and retirement; authority is in roles.
 
 ## What runs where
 What a merge checks, the change's own test scope and the full run are in the publish-and-merge skill.
+Files in memoro's `tests/release-checks/` ([writing a programme document](writing-a-programme-document.md))
+run in the deploy's rehearsal only. They are no suite to grow: each leaves once shipped.
 ## Admission and evidence
 For each addition or change, name the concrete fault and consequence, the gap
 in existing protection, the cheapest credible test level, fault-sensitive

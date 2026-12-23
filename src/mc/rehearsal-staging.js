@@ -54,9 +54,16 @@ export function readStagingDeploy({ status, out }) {
   return { ok: false, provider, step, reason, migration };
 }
 
-/** The verdict lines of `rehearsal-checks`, as one reason. */
+/**
+ * The verdict lines of `rehearsal-checks`, as one reason; green, with the
+ * release check files it names as green. Only a file under
+ * `tests/release-checks/` is taken: what is named here is removed once shipped.
+ */
 export function readChecks({ status, out }) {
-  if (status === 0) return { state: 'green' };
+  if (status === 0) {
+    const green = plain(out).split('\n').map((line) => /^green release check: (tests\/release-checks\/[\w.-]+\.mjs)$/u.exec(line.trim())?.[1]).filter(Boolean);
+    return { state: 'green', ...(green.length ? { green } : {}) };
+  }
   const verdicts = plain(out).split('\n').map((line) => /^verdict: (.+?) (failed|could not run) — (.+)$/u.exec(line.trim())).filter(Boolean);
   const words = (kind) => verdicts.filter((found) => found[2] === kind).map((found) => `${found[1]} (${found[3]})`).join(', ');
   if (status === 1 && words('failed')) return { state: 'red', reason: words('failed') };
@@ -125,9 +132,11 @@ export function stagingOps({
       });
       return readStagingDeploy(result);
     },
-    async check({ known = [] } = {}) {
+    async check({ known = [], skip = [] } = {}) {
       await place(sha);
-      return readChecks(await exec('node', [SCRIPT, 'check'], { REHEARSAL_KNOWN_SCHEDULE_ERRORS: JSON.stringify(known) }));
+      return readChecks(await exec('node', [SCRIPT, 'check'], {
+        REHEARSAL_KNOWN_SCHEDULE_ERRORS: JSON.stringify(known), REHEARSAL_GREEN_CHECKS: JSON.stringify(skip),
+      }));
     },
     async close() {
       if (!release) return;
