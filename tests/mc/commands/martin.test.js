@@ -22,6 +22,7 @@ import { lessonsDir, renderLesson } from '../../../src/mc/desk-lessons.js';
 import { goalJson, goalJsonV2 } from '../_helpers/goal-file.js';
 import { DEPLOYS_HEADER, tsvRow as deployRow } from '../../../src/mc/deploys.js';
 import { endDesk } from '../../../src/mc/take-back-run.js';
+import { deskLines, readPageDesk } from '../../../src/mc/page-desk.js';
 
 const roots = [];
 after(() => roots.forEach((root) => rmSync(root, { recursive: true, force: true })));
@@ -1401,5 +1402,63 @@ describe('the signals desk', () => {
       open: async spec => { prompts.push(spec.prompt); return { ok: true, code: 0 }; } }), 0, opening.out.stderr);
     assert.match(prompts[0], /Since .*landed\.\nSignals: weekly pass 2026-11-14 — 2 signals read, 1 repair released, 2 proposals filed, 1 repair failed/u);
 
+  });
+});
+
+describe('follow-ups that are due, at the desk', () => {
+  const followUp = (d, programme, act, { latest = null, due_since = '2026-11-10', state = 'for-martin', ...rest } = {}) => {
+    mkdirSync(join(d.home, programme), { recursive: true }); // an item whose programme directory is gone is closed by the sync
+    return d.put({
+      kind: 'follow-up', reference: `follow-up:${programme}#${act}`, source_at: '2026-11-01T00:00:00Z', state, sort: 'follow-up',
+      programme, act, text: `Read the log of ${programme}`, good: null, due_since, latest, page: join(d.home, programme, 'README.md'), ...rest,
+    });
+  };
+
+  it('are counted in the first line, listed soonest last day first, shown on the page in the same words and never stuck or not ready', async () => {
+    const d = openingStore();
+    followUp(d, 'no-last-day', 1);
+    followUp(d, 'soon', 2, { latest: '2026-11-16' });
+    followUp(d, 'late', 1, { latest: '2026-11-13' });
+    followUp(d, 'withdrawn', 1, { state: 'closed', outcome: { by: 'source', at: '2026-11-14T09:00:00.000Z', summary: 'Desk act 1 is not due.' } });
+    const lines = [
+      'late act 1, due since 2026-11-10, last day 2026-11-13 has passed: Read the log of late',
+      'soon act 2, due since 2026-11-10, last day 2026-11-16, 2 days left: Read the log of soon',
+      'no-last-day act 1, due since 2026-11-10: Read the log of no-last-day',
+    ];
+    const text = io();
+    assert.equal(await run(['brief'], { ...text, env: d.env, home: d.home, now: () => new Date(NOW) }), 0, text.out.stderr);
+    assert.ok(text.out.stdout.includes(`## Follow-ups that are due (3)\n${lines.map((line) => `- ${line}`).join('\n')}\n`), text.out.stdout);
+    assert.doesNotMatch(text.out.stdout, /Stuck after|follow-up:/u);
+    let prompt = '';
+    await launch(d, NOW, { open: async (options) => { prompt = options.prompt; return { ok: true, code: 0 }; } });
+    assert.match(prompt, /\nWaiting: 3 proposed text changes, 1 reserved act, 3 follow-ups\.\n/u);
+
+    const desk = readPageDesk({ env: d.env, home: d.home, now: new Date(NOW) });
+    assert.deepEqual([desk.error, desk.waiting, desk.not_ready.stuck, desk.follow_ups.map((item) => item.line)], [null, 7, 0, lines]);
+    const drawn = [];
+    deskLines(drawn, (value) => value, 160, desk);
+    for (const line of lines) assert.ok(drawn.some((row) => row.trim() === line), drawn.join('\n'));
+  });
+
+  it('cannot be closed as an item: the refusal names the verb, and closing the act closes it', async () => {
+    const d = openingStore();
+    mkdirSync(join(d.home, 'gamma'), { recursive: true }); // the record the follow-up is declared in
+    const act = { n: 1, text: 'Read the log of gamma', state: 'open', added: '2026-11-01T00:00:00Z', closed: null, evidence: null, reason: null };
+    const record = (acts) => writeFileSync(join(d.home, 'gamma', 'PROGRAMME.json'), JSON.stringify({ schema: 'mc-programme', version: 2, horizon: null, end: 'Served.', state: 'ready', created: '2026-11-01T00:00:00Z', created_by: 'person', acts }));
+    record([act]);
+    const item = followUp(d, 'gamma', 1);
+    const path = join(itemDirectory(item, d.env), 'item.json');
+    const before = readFileSync(path, 'utf8');
+    const close = io();
+    assert.equal(await run(['item', item.id, 'close', '--by', 'martin', '--summary', 'Read.'], { ...close, env: d.env, home: d.home }), 2);
+    assert.equal(close.out.stderr, 'mc: a follow-up is closed where it is declared — mc programs act gamma done 1 --evidence "…"\n');
+    assert.equal(readFileSync(path, 'utf8'), before);
+
+    record([{ ...act, state: 'done', closed: '2026-11-14T11:00:00Z', evidence: 'read' }]);
+    const text = io();
+    assert.equal(await run(['brief'], { ...text, env: d.env, home: d.home, now: () => new Date(NOW) }), 0, text.out.stderr);
+    assert.doesNotMatch(text.out.stdout, /Follow-ups that are due/u);
+    const closed = JSON.parse(readFileSync(path, 'utf8'));
+    assert.deepEqual([closed.state, closed.outcome.by, closed.outcome.summary], ['closed', 'source', 'Desk act 1 is closed.']);
   });
 });

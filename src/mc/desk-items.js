@@ -11,7 +11,7 @@ import { archivedProgramsHome, mcHome, martinDir, programsHome, workRoot } from 
 import { ledgerPath, rowAnswer } from './jev.js';
 import { realLock } from './runner-lock.js';
 import { cuttable, cutProblems, readTurnState, turnStatePath } from './programme-turn.js';
-import { readRecord } from './programme-record.js';
+import { openActs, readRecord } from './programme-record.js';
 import { archiveStatePath, liveGoals, pendingDestination, readArchiveState } from './archive-turn.js';
 import { readHorizonState } from './manager-pulse.js';
 
@@ -23,6 +23,21 @@ export function deskItemId(kind, reference, sourceAt) {
 export function itemStore(env = process.env) { return join(martinDir(env), 'items'); }
 export const REPAIR_STOP_KIND = 'repair-stop';
 export const repairStopReference = programme => `repair-stop:${programme}`;
+/** A due desk act at the desk (follow-ups.js); it is closed where the act is declared, never on the item. */
+export const FOLLOW_UP_KIND = 'follow-up';
+
+/**
+ * Why a follow-up item's act no longer holds it open, or null: the act is closed or its programme is no longer ready.
+ * A record that cannot be read says neither, and keeps the item.
+ */
+export function followUpClosedBy(item, { home, read = readText, exists = existsSync }) {
+  const dir = join(home, item.programme);
+  if (!exists(dir)) return 'The programme directory is gone.';
+  const found = readRecord(dir, { read });
+  if (found.status !== 'valid') return null;
+  if (openActs(found.record).some((act) => act.n === item.act)) return found.record.state === 'ready' ? null : 'The programme is not ready.';
+  return `Desk act ${item.act} is closed.`;
+}
 
 /** The programme record is authoritative: either write can be retried by sync. */
 function projectRepairStop({ programme, record, env, existing, write = writeJsonAtomic }) {
@@ -161,7 +176,7 @@ function syncHeld({ env, home = programsHome(env), root = workRoot(env), mc = mc
     write(join(dir, id, 'item.json'), item); existing.set(id, item);
   }
   for (const item of existing.values()) {
-    if (!open(item) || !['goal', 'main-red', 'programme', 'manager', 'archive'].includes(item.kind)) continue;
+    if (!open(item) || !['goal', 'main-red', 'programme', 'manager', 'archive', FOLLOW_UP_KIND].includes(item.kind)) continue;
     let summary = null;
     if (item.kind === 'goal') {
       const [programme, goal] = item.reference.split('/'); const gd = join(home, programme, 'goals', goal);
@@ -218,6 +233,9 @@ function syncHeld({ env, home = programsHome(env), root = workRoot(env), mc = mc
       }
       if (!exists(join(home, programme))) { if (!pendingDestination(turn, { read })) summary = 'The programme directory is gone.'; }
       else if (liveGoals({ home, programme, list }).length) summary = 'The programme now holds a live goal.';
+    } else if (item.kind === FOLLOW_UP_KIND) {
+      // Whether the act is still due is the runner's round's to say (follow-ups.js): here only a closed act closes it.
+      summary = followUpClosedBy(item, { home, read, exists });
     } else if (item.kind === 'manager') {
       // A manager item was opened by the manager's horizon turn, which is removed: nothing starts that turn again,
       // so the item closes by source.
@@ -237,6 +255,7 @@ function syncHeld({ env, home = programsHome(env), root = workRoot(env), mc = mc
 /** Recover the original label from source history, without extending item.json. */
 export function deskItemQuestion(item, { env = process.env, home = programsHome(env), root = workRoot(env), read = readText } = {}) {
   if (item.kind === REPAIR_STOP_KIND) return firstLine(item.title);
+  if (item.kind === FOLLOW_UP_KIND) return firstLine(item.text);
   if (item.kind === 'goal') {
     const [programme, goal] = item.reference.split('/');
     const log = parseLog(read(join(home, programme, 'goals', goal, LOG_FILE)) || '');

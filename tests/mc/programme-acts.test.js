@@ -12,7 +12,6 @@ import { describe, it } from 'node:test';
 
 import { listingText, run as programs } from '../../src/mc/commands/programs.js';
 import { archiveDue, archiveOnOk } from '../../src/mc/archive-turn.js';
-import { waitingForActs } from '../../src/mc/desk-opening.js';
 import { renderGoal } from '../../src/mc/goals.js';
 import { RECORD_FILE, newRecord, openActs, readRecord, setRecordState, validateRecord, writeRecord } from '../../src/mc/programme-record.js';
 
@@ -334,21 +333,5 @@ describe('the archive turn waits for open desk acts', () => {
       return 1;
     });
     assert.equal(reason, 'open desk act 1: Release level 1 to production');
-  });
-});
-
-describe('the desk opening names programmes waiting for a desk act', () => {
-  it('lists a ready programme with every goal merged and an open act, and no other', () => {
-    const a = area();
-    try {
-      const goal = renderGoal({ stage: 'done', status: 'ready', repos: ['memoro-cli'], title: 'G', goal: ['g'], success_criteria: [{ met: true, criterion: 'x', check: 'y' }] });
-      mkdirSync(join(a.dir, 'goals', '.archive', 'built'), { recursive: true });
-      writeFileSync(join(a.dir, 'goals', '.archive', 'built', 'GOAL.json'), goal);
-      writeFileSync(join(a.dir, RECORD_FILE), JSON.stringify({ ...recordOf(a.dir), state: 'ready', acts: [act(1)] }));
-      assert.deepEqual(waitingForActs({ home: a.home }), [{ programme: 'levels', acts: [{ n: 1, text: 'Release level 1 to production' }] }]);
-      mkdirSync(join(a.dir, 'goals', 'live'));
-      writeFileSync(join(a.dir, 'goals', 'live', 'GOAL.json'), goal);
-      assert.deepEqual(waitingForActs({ home: a.home }), [], 'a live goal: the build is not over');
-    } finally { a.done(); }
   });
 });

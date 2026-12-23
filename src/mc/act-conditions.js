@@ -29,7 +29,7 @@ export const isLatest = (value) => typeof value === 'string' && (RELATIVE_RE.tes
 /** The act number of `act:<n>`, or null. */
 const actRef = (value) => (value.startsWith('act:') ? Number(value.slice(4)) : null);
 const actRefs = (act) => (Array.isArray(act?.after) ? act.after.filter(isAfter).map(actRef).filter((n) => n !== null) : []);
-const addDays = (day, days) => new Date(Date.parse(`${day}T00:00:00Z`) + days * DAY_MS).toISOString().slice(0, 10);
+export const addDays = (day, days) => new Date(Date.parse(`${day}T00:00:00Z`) + days * DAY_MS).toISOString().slice(0, 10);
 
 /** Whether act `from` is, or waits through other acts for, act `to`. */
 function reaches(acts, from, to, seen = new Set()) {

@@ -112,6 +112,7 @@ import { takeBackTick } from './take-back-run.js';
 import { pickWork } from './lane-pick.js';
 import { deskBudget } from './desk-budget.js';
 import { itemDirectory, listDeskItems, readDeskItem, syncDeskItems } from './desk-items.js';
+import { followUpRound } from './follow-ups.js';
 import { decisionEligible, decisionFailure, decisionPrompt, decisionUnfinished } from './desk-decision.js';
 import { currentQuestion, reviewRepairStop } from './martin-collect.js';
 import { readHorizon } from './desk-horizons.js';
@@ -1174,6 +1175,20 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
   }
 
   /* ------------------------------------------------------------- archiving */
+
+  /**
+   * Which follow-ups are due, and the desk items that follow from it (follow-ups.js), with no model. A repository
+   * GitHub could not be asked for in this pass (`prsFailed`) is not asked about merge commits either. A failure is
+   * said and costs the pass nothing: the next round tries again.
+   */
+  function followUpsDue(prsFailed) {
+    try {
+      (deps.followUpRound || followUpRound)({
+        env: deps.env || process.env, root, repos, git: deps.git, gh: deps.gh, githubHeld: prsFailed, now: deps.now,
+        read: deps.read, exists: deps.exists, list: deps.list, lock, writeState: writeJson, say,
+      });
+    } catch (error) { say(`follow-ups: not worked out — ${error?.message || error}`); }
+  }
 
   /**
    * Every finished goal is archived at the pass, a dropped one by
@@ -4140,7 +4155,9 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
     catch (error) { say(`martin items: sync failed — ${error?.message || error}`); }
     await runSignals();
     await runLearning();
-    askGithub();
+    const { prsFailed } = askGithub();
+    // Which follow-ups are due is read off the deploy record and the merge commits the fetch just brought.
+    followUpsDue(prsFailed);
     // `askGithub()` has just fetched every repository, mc's own checkout among
     // them, so origin/main is as fresh as it gets without another fetch.
     noticeNewCode();
