@@ -39,7 +39,7 @@
  * (main moved) goes on to the end — its full run is written to the history
  * like any other — but no longer writes the record.
  */
-import { readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { basename, join } from 'node:path';
 
 import { writeJsonAtomic } from './atomic-write.js';
@@ -357,6 +357,8 @@ export async function prepare(job, {
         sha: job.sha, branch: release?.branch || null, source: job.path, env, say, signal,
         onSpawn: signal ? (pgid) => recordLocalGroup(job, pgid, lock) : null,
       });
+      // The rehearsal's deploy writes its container images here, for production's deploy to read.
+      mkdirSync(dir, { recursive: true });
       measured.rehearsal = await rehearse({ ops, root: job.root, sha: job.sha, live: job.live, say, pinsOut: join(dir, 'rehearsal-pins.json') });
       if (stopped()) return 1;
     }
