@@ -118,8 +118,9 @@ forgets it here; production has no route by which a token revokes itself, so
 it is revoked under the account's devices.
 
 **Production only.** Every request goes to `https://meetmemoro.app` with
-redirects refused and a 20-second timeout; no environment or worktree
-setting changes the destination.
+redirects refused and a 20-second timeout, or 120 seconds for
+`mc me act … --apply`, whose work runs while mc waits; no environment or
+worktree setting changes the destination.
 
 **No account.** Before any request, mc refuses a flag that names an account
 (`--userId`, `--user_id`, `--uid`, `--user`, `--targetUserId`, `--email`,
