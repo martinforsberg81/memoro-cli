@@ -8,7 +8,8 @@ deploy cut. The verb is not a deploy tool. memoro's own
 `npm run deploy` — `scripts/deploy.mjs`, ending in
 *Verify live version* — is the deploy, and this verb
 reimplements no part of it, passes it no flag it does not already take, and does
-not edit it.
+not edit it. The same script deploys the commit to staging first
+([The rehearsal](#the-rehearsal)).
 
 What the verb adds is everything around the script:
 
@@ -19,6 +20,8 @@ What the verb adds is everything around the script:
 - **the gate**, so the commit that ships is one that was measured whole and
   exercised: a completed full run of exactly that commit, and the app's own
   suites run against a local server of it (below);
+- **the rehearsal**, so the commit that ships has first been deployed whole to
+  staging and checked there ([The rehearsal](#the-rehearsal));
 - **no question, and no terminal needed** — typing `mc deploy` is the decision
   (Martin, 2026-11-15: *"without me and without a question; whoever types
   deploy wants it"*): once the reading is printed and the gate has passed the
@@ -45,6 +48,9 @@ since removed ([`mc-helper.md`](mc-helper.md) § *the deploy section*).
 ```
 mc deploy [--dry-run] [--json]
 mc deploy --accept-red "<reason>"
+mc deploy --rehearse
+mc deploy --without-rehearsal "<reason>"
+mc deploy --known-schedule-error "<schedule>: <task>" --reason "<why>"
 mc deploy --follow
 mc deploy --stop-preparation "<reason>"
 mc deploy --drop-release "<reason>"
@@ -160,7 +166,9 @@ main tip needs to be cut, see [The release branch](#the-release-branch).
    always. The script's own remote step (`ensureUpToDateWithOrigin`) would
    otherwise fast-forward the worktree to the remote main and ship a commit that
    was neither the pick nor measured; with the variable it checks the tree and
-   branch and leaves the commit alone. Its output is in the deployer's log as it happens.
+   branch and leaves the commit alone. A release branch adds `MEMORO_DEPLOY_BRANCH`,
+   and a rehearsed commit adds `MEMORO_DEPLOY_PINS_IN`, the file of container images
+   the rehearsal built ([The rehearsal](#the-rehearsal)). Its output is in the deployer's log as it happens.
    Its stdin is closed: a wrangler that wants a login stops with its own words
    in the log — `wrangler login` at a terminal, then `mc deploy` again.
 11. **The branch, when the script made one.** Whenever `deploy.mjs` changed a
@@ -391,7 +399,8 @@ nothing was deployed`) and shipping waits for the new head's green.
 **The pre-sweep.** A head that a landed repair has produced is not given the
 whole suite at once when the repository [declares a sweep](mc-merge.md#the-sweep-after-every-landing)
 at that sha: the preparation first runs the sweep (stage `sweep`, state
-`sweeping`; the stages are `starting`, `sweep`, `full-run`, `suites`, `done`),
+`sweeping`; the stages are `starting`, `sweep`, `full-run`, `suites`,
+`rehearsal`, `done`),
 in its own checkout `<work root>/gate/<slug>/sweep-release` with its own claim
 kind `sweep-release`. Its members are the sweep's and the files and gates of
 the earlier heads' reds (`previous_reds`) that the full plan still has, by
@@ -578,6 +587,12 @@ under [The release branch](#the-release-branch).
 | situation | code | what happens |
 |---|---|---|
 | a positional argument, or a bad flag | 2 | usage; nothing read |
+| `--without-rehearsal` with a blank reason or with `--rehearse`; either of the two with `--dry-run`, `--follow`, `--drop-release` or `--stop-preparation`; `--known-schedule-error` without `--reason` or with any other flag | 2 | usage; nothing read |
+| **the rehearsal is red** | 1 | names the step and the reason; refused row with the rehearsal's cells; a red that is not a migration queues the main-red member `suite:rehearsal`, a migration drops an open release and queues `rehearsal:<migration>` ([The rehearsal](#the-rehearsal)) |
+| **the rehearsal could not run** | 1 | names why and the two ways on; code `rehearsal`, not technical; refused row (an open release stops and stays open) |
+| `--without-rehearsal` where no rehearsal has been could-not-run, the last was red, or that one was of a commit this one does not come after | 1 | says which; code `rehearsal`; nothing is deployed |
+| the repair of a migration that failed in a rehearsal has not landed | 1 | *"the next deploy waits until the repair of migration `<m>` (rehearsal:`<m>`) has landed"*; code `rehearsal` |
+| `--rehearse` while a release is open or being cut | 1 | the release ships by itself and `--rehearse` ships nothing; nothing was rehearsed |
 | `--dry-run` | 0 | the reading, and it stops there — no row, no deployer |
 | no checkout of `memoro` on this machine | 1 | says so; this verb deploys that repository and no other |
 | the checkout has no `origin/main` | 1 | says so |
@@ -621,7 +636,9 @@ mc's own — code `full-run`). These are not: a usage error, `--dry-run`, the he
 in progress, a pick that would move production backwards, no green commit with a red or unmeasured tip, a red gate suite or a red or stalled full run (a run that names `cut_files`, files it never finished, is read as stalled) (code `red`: a measured red is
 memoro's and goes to the main-red mend, below; `red` stays outside the classification so a refusal on it starts no deploy retry), a
 replaced or deliberately stopped preparation, and `main` dirty or ahead of `origin/main` in a worktree that is not mc's own (it may be somebody's). A
-stop nobody has classified is technical. Only a technical stop queues a deploy repair ([A stop that is repaired](#a-stop-that-is-repaired)); a `red` stop queues
+stop nobody has classified is technical. The code `rehearsal` (a rehearsal that could not run, a migration's repair that has
+not landed, a refused `--without-rehearsal`) is not technical either: the fault is at the provider or already with a repair,
+and the next typed deploy tries again. Only a technical stop queues a deploy repair ([A stop that is repaired](#a-stop-that-is-repaired)); a `red` stop queues
 the main-red mend's members instead ([A red is queued, once per stop](#a-red-is-queued-once-per-stop)), and a deploy refused on a red is
 not started again by the runner: when the repair has landed, the next typed deploy picks the newest green commit through
 the same pick and gate.
@@ -643,7 +660,7 @@ is the preparer for the recorded sha and start. It writes `ended`,
 completion cannot overwrite that stop; an existing watcher can still read it
 if a newer preparation replaces the active record.
 
-SIGTERM and SIGHUP abort the preparer's full run and local exercise. The stop
+SIGTERM and SIGHUP abort the preparer's full run, local exercise and rehearsal. The stop
 waits up to 60 seconds for the preparer and its recorded full-run and local
 suite or server groups to end. It then kills remaining processes only where
 their identities still match, and checks that they ended. An unverified live
@@ -716,9 +733,11 @@ detached process ([`src/mc/deploy-prepare-run.js`](../../src/mc/deploy-prepare-r
 [`src/mc/deploy-prepare.js`](../../src/mc/deploy-prepare.js), started with
 `startDetached` like the deployer) and recorded in
 `~/mc/runner/deploy-prepare.json` (`{ sha, pid, started, stage, log,
-accept_red, ended, result, reason, error, output_dir }`; `output_dir` names
-the directory for whole suite and command output when present). `stage` is
-`starting`, `full-run`, `suites` or `done`. The terminal and the page's deploy
+accept_red, ended, result, reason, error, output_dir }`, with `rehearse` and
+`live` when the preparation rehearses and `rehearse_only` for `--rehearse`;
+`output_dir` names the directory for whole suite and command output when
+present). `stage` is `starting`, `sweep` (a release head), `full-run`, `suites`,
+`rehearsal` or `done`. The terminal and the page's deploy
 panel only watch it: ^C, a closed SSH session or a restarted page stops
 the watching, not the work. The record is found again from disk.
 
@@ -744,6 +763,7 @@ two terminals cannot both start one (`prepareStage`):
 | its process gone before it ended | *"interrupted at `<stage>`"*, and a new one |
 | stopped by a person | *"the preparation of `<sha>` was stopped: `<reason>`"*, and a new one when asked and its preparer and local groups have let go |
 | done without suites and `--accept-red` given, whether found done or joined while running | prepares again, once: the suites are what a red needs |
+| done, and the deploy rehearses | the finished rehearsal is reused only when it was green, of this commit, with production where it then was; otherwise the commit is prepared and rehearsed again |
 
 **A measuring preparation is never silent (2026-11-14).** The full run is tens of
 minutes and the suites more; a watcher that sees nothing for that long cannot tell
@@ -985,7 +1005,8 @@ a line of its own; then, with no refusal, the admission and the deployer.
 **The red, accepted.** `--accept-red "<reason>"` is the only way past a red
 full run or a failed suite. The reason is required (a blank one is a usage
 error, exit 2); the deployer's line names the reason and the row keeps it;
-and the reading lists every red and failed suite. A `red` or `stalled` run
+and the reading lists every red and failed suite. It does not cover a red
+[rehearsal](#the-rehearsal). A `red` or `stalled` run
 without the flag refuses before the suites run; with the flag, and in
 `--dry-run`, the suites run too so that the whole reading is in front of
 whoever decides. `unmeasured` and `moved` are not red: they are not accepted.
@@ -999,8 +1020,105 @@ whose hook has no such rule.
 
 **What it never does.** It never refuses or delays a merge — it runs in this
 verb and in the runner's full run only — and it reimplements nothing of `deploy.mjs`;
-the one thing it hands the script is `MEMORO_DEPLOY_SKIP_REMOTE_PREFLIGHT=1`
-(step 10) — an environment variable, not a new flag. The record keeps the verdicts (below).
+what it hands the script is environment variables, never a new flag:
+`MEMORO_DEPLOY_SKIP_REMOTE_PREFLIGHT=1` (step 10) and the ones named under
+[The rehearsal](#the-rehearsal). The record keeps the verdicts (below).
+
+## The rehearsal
+
+A commit the gate admits is deployed whole to staging and checked there before
+production is touched. Staging is memoro's own environment, with its own Workers,
+data and made-up accounts, and memoro says what it is
+([staging-setup.md](https://github.com/martinforsberg81/memoro/blob/main/docs/technical/staging-setup.md));
+mc only calls memoro's scripts
+([`src/mc/rehearsal.js`](../../src/mc/rehearsal.js) decides,
+[`src/mc/rehearsal-staging.js`](../../src/mc/rehearsal-staging.js) runs them in
+mc's deploy worktree).
+
+**When it binds.** `mc deploy --rehearse` measures the commit like a deploy,
+rehearses it and ships nothing. The first green one puts the rehearsal in use, and
+from then on every deploy rehearses first. Until then a deploy says
+`mc: staging is not in use yet — mc deploy --rehearse makes the first one` and
+ships as before. `--rehearse` cannot run while a release is open or being cut.
+
+**Where it sits.** It is the preparation's stage `rehearsal`, after the suites, so
+a closed terminal does not stop it; only a commit the gate admits is rehearsed,
+so `--accept-red` covers the reds of the full run and the suites and none of the
+rehearsal's. A release branch's head is rehearsed like a pick from `main`. A
+take-back is not rehearsed. One rehearsal runs at a time.
+
+**What it does**, in order:
+
+1. **Staging is put where production stands:** the live commit with the live
+   migrations applied. It is left as it is when it already stands there.
+   Otherwise, when bookmarks younger than 29 days exist, its queues are paused and
+   purged, its databases restored to them, the live commit deployed and the
+   migrations brought to production's list; when that is not enough, staging is
+   removed, made again and given the live commit. Production is only read, for
+   the names of its applied migrations. An unknown live commit, or one without
+   `scripts/staging/rehearsal.mjs`, is *could not run*.
+2. **The commit is deployed** with `npm run deploy` under
+   `MEMORO_DEPLOY_TARGET=staging`. The deploy writes the container images it
+   built to the file named by `MEMORO_DEPLOY_PINS_OUT`.
+3. **Staging is read:** it must answer the commit, and every migration production
+   has must be applied.
+4. **The queues are resumed** and memoro's rehearsal checks run against staging
+   (`rehearsal.mjs check`), told the desk's known schedule errors and the release
+   checks already recorded green.
+
+**The verdict** is `green`, `red` or `could-not-run`. A fault at a provider —
+including a container registry that takes no push and an address nobody answers —
+is *could not run* and is tried once more before the deploy says so. A network
+fault inside the dependency install or a `docker build` reads as red.
+
+```
+mc: rehearsal of 1a2b3c4 green in 14 min — deploying to production
+mc: rehearsal of 1a2b3c4 could not run: <reason> — production unchanged; mc deploy tries again, mc deploy --without-rehearsal "<reason>" goes past it
+mc: rehearsal of 1a2b3c4 red: <check or step> — production unchanged, a repair is on its way
+mc: rehearsal of 1a2b3c4 red: migration <m> (<reason>) — production unchanged, the release is dropped and a repair is queued on main
+```
+
+**Red** ships nothing and nothing goes past it. It is repaired as a red suite
+named `rehearsal`: the main-red mend's member `suite:rehearsal`, or the release
+mend for a release head. A **migration** that failed cannot be repaired on a
+release branch: mc drops an open release, queues the main-red repair
+`rehearsal:<migration>`, and the next deploy waits — also under `--accept-red` —
+until that repair has landed or been dropped. A repair that could not be queued
+holds the deploy too.
+
+**Could not run** ships nothing. A typed `mc deploy` tries again, also for an open
+release. `mc deploy --without-rehearsal "<reason>"` goes past it, only after a
+rehearsal of that commit (or one it comes after) was recorded could-not-run; the
+reason goes on the record.
+
+**Known schedule errors.** `mc deploy --known-schedule-error "<schedule>: <task>"
+--reason "<why>"` puts one scheduled task on the desk's list; the rehearsal no
+longer goes red on it. An unattended session is refused this, `--rehearse` and
+`--without-rehearsal` as it is refused a deploy.
+
+**The images.** When a rehearsed commit ships, the deployer hands the pins file to
+production's deploy as `MEMORO_DEPLOY_PINS_IN`, which takes the images built from
+the same inputs instead of building them again.
+
+**Afterwards.** When the commit of the last green rehearsal has shipped, mc keeps
+bookmarks of staging's databases, which is what step 1 restores to. Keeping them
+is never more than a warning.
+
+**Release checks** are files under memoro's `tests/release-checks/`, run only in a
+rehearsal, each for the one release it arrives with
+([`src/mc/release-checks.js`](../../src/mc/release-checks.js)). Those green in the
+rehearsal of a release that then shipped are recorded and not run again, and mc
+opens one pull request from a branch `release-checks/<sha>-<time>` that removes
+them, queued for the merger. A file that has changed since is a new check. The
+removal changes neither the deploy's outcome nor its exit code; one that could not
+be opened is opened by the next release that ships.
+
+**The record.** `<mc work root>/runner/rehearsal.json` holds whether the rehearsal
+is in use, the known schedule errors, staging's bookmarks, the last rehearsal, a
+migration's block, the one running, and the release checks already green. A file
+that cannot be read is not overwritten. The row in `deploys.tsv` carries the
+verdict ([The record](#the-record)), and the deploy panel shows the same words as
+the terminal.
 
 ## No lease, and one deploy at a time
 
@@ -1191,6 +1309,9 @@ rows are appended whole and read back by the column names in the file's header.
 | `takes_back_why` | on a take-back row, what asked for it: the runner's — the release's `check_why` — or the verb's, `typed: <reason>`, with `(despite the reading)` when `--despite` was given |
 | `output_path` | where the whole output of what failed is — the full run's file and each failed suite's, joined by commas; empty when no path was recorded and on every row written before the column (2026-11-16) |
 | `release_branch` | the branch on the cut and deployer rows of a branch release; empty for the main path |
+| `rehearsal` | `green`, `red`, `could-not-run`, or `skipped` when `--without-rehearsal` went past one; empty on a deploy that did not rehearse |
+| `rehearsal_min` | the minutes the rehearsal took |
+| `rehearsal_why` | what was red, what could not run, or the reason typed to `--without-rehearsal` |
 
 Two properties are the point of it:
 
@@ -1202,7 +1323,7 @@ Two properties are the point of it:
   it; the page draws a `running` row older than an hour in yellow, which is where
   a person looks.
 - **A rewrite is atomic and matches cells by name.** The current header ends
-  in `output_path` and `release_branch`. On the next write, a recognized
+  in `release_branch` and the three rehearsal columns. On the next write, a recognized
   older header is upgraded by leaving the new cells empty in existing rows.
   An unrecognized header is kept as it is: fields it has no room for are
   dropped rather than shifting any cells. A reader of a rewrite sees the
@@ -1553,7 +1674,9 @@ The boundary is a rule, not a judgement call:
 - **mc does not deploy.** No step of `scripts/deploy.mjs` is reimplemented here,
   no flag is invented for it, and it is not edited from this repository. mc
   passes settings the script already reads. If a preflight mc wants is missing
-  there, that is a memoro pull request made on its own terms.
+  there, that is a memoro pull request made on its own terms. Staging is the
+  same: what it is, how it is deployed, emptied and checked is memoro's, and mc
+  calls `scripts/staging/rehearsal.mjs` and `npm run deploy`.
 - **mc places the measured commit before it runs the script.** `deploy.mjs`
   keeps its own clean-tree and branch preflight. It expects `main` unless
   `MEMORO_DEPLOY_BRANCH` names a release branch. Its remote step,
@@ -1609,6 +1732,8 @@ behind, `env` already points it at a throwaway directory, and a faked writer
 would only prove that the fake was called. One test
 starts a real `npm run deploy` against a `package.json` whose script only prints,
 and asserts both the echo and the capture.
+The rehearsal and the release checks' removal are tested there too, with
+staging's operations faked (`stagingOps`), so no test reaches a deployed staging.
 The gate has one test per case in the same file, its boundaries — the history,
 the full run, the mends, the servers and the suites — on `deps` too: a green run
 reaches the deployer, asked nothing; an older commit, a red run and a stalled run each refuse; no
