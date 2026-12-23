@@ -102,6 +102,137 @@ describe('mc programs act', () => {
   });
 });
 
+describe('what a desk act waits for', () => {
+  const textOf = (dir) => readFileSync(join(dir, RECORD_FILE), 'utf8');
+  const conditions = ({ after, days, latest, good }) => JSON.parse(JSON.stringify({ after, days, latest, good }));
+
+  it('stores and prints each condition, two together, the last day and what counts as good', async () => {
+    const a = area();
+    try {
+      const martin = { ...a.env, MC_ROLE: 'martin' };
+      const add = (text, ...flags) => call(['act', 'levels', 'add', '--text', text, ...flags], martin);
+      for (const [text, ...flags] of [
+        ['Release French A1'],
+        ['Read chat.personality', '--after', 'deploy', '--days', '2', '--latest', '13d', '--good', 'ten answers each'],
+        ['Release French B2', '--after', 'deploy:part-2', '--after', 'act:2'],
+        ['Read the marks', '--after', '2026-12-28', '--latest', '2027-01-05'],
+        ['Purge', '--days', '1'],
+        ['Measure', '--good', 'below 2 %'],
+        ['Run again', '--after', 'act:1', '--after', 'act:1', '--after', 'deploy:part-1', '--days', '3'],
+      ]) assert.equal((await add(text, ...flags)).code, 0, text);
+      assert.deepEqual(recordOf(a.dir).acts.map(conditions), [
+        {},
+        { after: ['deploy'], days: 2, latest: '13d', good: 'ten answers each' },
+        { after: ['deploy:part-2', 'act:2'] },
+        { after: ['2026-12-28'], latest: '2027-01-05' },
+        { days: 1 },
+        { good: 'below 2 %' },
+        { after: ['act:1', 'deploy:part-1'], days: 3 },
+      ]);
+      assert.equal((await call(['act', 'levels'], a.env)).out, [
+        'levels: desk acts',
+        '  1. open    Release French A1',
+        '  2 · open · due 2 days after the deploy, at the latest day 13 — Read chat.personality — good: ten answers each',
+        '  3 · open · waits for part 2 to be deployed and act 2 — Release French B2',
+        '  4 · open · waits for 2026-12-28, at the latest 2027-01-05 — Read the marks',
+        '  5 · open · due 1 day after the build — Purge',
+        '  6 · open · waits for the build — Measure — good: below 2 %',
+        '  7 · open · due 3 days after act 1 and the deploy of part 1 — Run again',
+        '',
+      ].join('\n'));
+    } finally { a.done(); }
+  });
+
+  it('set changes what is given on an open act, keeps the rest, and is refused on a closed one', async () => {
+    const a = area();
+    try {
+      const martin = { ...a.env, MC_ROLE: 'martin' };
+      await call(['act', 'levels', 'add', '--text', 'Release French A1'], martin);
+      const set = (...flags) => call(['act', 'levels', 'set', '1', ...flags], martin);
+      assert.deepEqual(await set('--after', 'deploy', '--days', '2', '--good', 'ten answers'), { code: 0, out: 'mc: levels · desk act 1 set\n', err: '' });
+      assert.equal((await set('--latest', '13d')).code, 0);
+      assert.deepEqual(conditions(recordOf(a.dir).acts[0]), { after: ['deploy'], days: 2, latest: '13d', good: 'ten answers' });
+      assert.equal((await set('--after', 'deploy:part-1', '--days', '0')).code, 0);
+      assert.deepEqual(conditions(recordOf(a.dir).acts[0]), { after: ['deploy:part-1'], latest: '13d', good: 'ten answers' });
+      assert.equal(recordOf(a.dir).acts[0].text, 'Release French A1');
+
+      await call(['act', 'levels', 'done', '1', '--evidence', 'x'], martin);
+      const before = textOf(a.dir);
+      const closed = await set('--good', 'other');
+      assert.deepEqual([closed.code, closed.err], [1, 'mc: levels desk act 1 is done already\n']);
+      assert.equal(textOf(a.dir), before);
+    } finally { a.done(); }
+  });
+
+  it('refuses a cycle, an unknown act, a last day before the due day and a malformed flag, writing nothing', async () => {
+    const a = area();
+    try {
+      const martin = { ...a.env, MC_ROLE: 'martin' };
+      await call(['act', 'levels', 'add', '--text', 'One'], martin);
+      await call(['act', 'levels', 'add', '--text', 'Two', '--after', 'act:1'], martin);
+      await call(['act', 'levels', 'add', '--text', 'Three', '--after', 'act:2', '--days', '2'], martin);
+      const before = textOf(a.dir);
+      const refusedWith = async (argv, code, err) => {
+        const res = await call(['act', 'levels', ...argv], martin);
+        assert.equal(res.code, code, `${argv.join(' ')}: ${res.err}`);
+        if (typeof err === 'string') assert.equal(res.err, `mc: ${err}\n`);
+        else assert.match(res.err, err);
+        assert.equal(textOf(a.dir), before, argv.join(' '));
+      };
+      await refusedWith(['add', '--text', 'Four', '--after', 'act:5'], 1, 'act 4 cannot wait for act 5 — levels has no desk act 5');
+      await refusedWith(['set', '3', '--after', 'act:5'], 1, 'act 3 cannot wait for act 5 — levels has no desk act 5');
+      await refusedWith(['add', '--text', 'Four', '--after', 'act:4'], 1, 'act 4 cannot wait for itself — name an act that does not wait for it');
+      await refusedWith(['set', '2', '--after', 'act:3'], 1, 'act 2 cannot wait for itself through act 3 — name an act that does not wait for it');
+      await refusedWith(['set', '1', '--after', 'deploy', '--after', 'act:3'], 1, 'act 1 cannot wait for itself through act 3 — name an act that does not wait for it');
+      await refusedWith(['add', '--text', 'Four', '--after', '2026-12-24', '--days', '2', '--latest', '2026-12-24'], 1, 'the last day 2026-12-24 is before the due day 2026-12-26 — give a later --latest');
+      // A condition not known to be met is met today (2026-12-21) at the earliest.
+      await refusedWith(['add', '--text', 'Four', '--after', 'deploy', '--days', '5', '--latest', '2026-12-25'], 1, 'the last day 2026-12-25 is before the due day 2026-12-26 — give a later --latest');
+      await refusedWith(['add', '--text', 'Four', '--latest', '2026-12-20'], 1, 'the last day 2026-12-20 is before the due day 2026-12-21 — give a later --latest');
+      await refusedWith(['add', '--text', 'Four', '--days', '3', '--latest', '2d'], 1, 'the last day (day 2) is before the due day (day 3) — give a later --latest');
+      await refusedWith(['set', '3', '--latest', '1d'], 1, 'the last day (day 1) is before the due day (day 2) — give a later --latest');
+      for (const [flags, err] of [
+        [['--after', 'deploy:part-0'], /--after takes deploy/u],
+        [['--after', 'the-deploy'], /--after takes deploy/u],
+        [['--after', '2026-02-30'], /--after takes deploy/u],
+        [['--days', 'two'], /--days takes a whole number of days/u],
+        [['--latest', '13'], /--latest takes <n>d or <YYYY-MM-DD>/u],
+        [['--good', '  '], /--good needs/u],
+        [['--text', 'new text'], /set takes --after, --days, --latest, --good/u],
+        [[], /set needs at least one of/u],
+      ]) await refusedWith(['set', '3', ...flags], 2, err);
+      await refusedWith(['done', '1', '--evidence', 'x', '--after', 'deploy'], 2, /done takes --evidence only/u);
+      await refusedWith(['--days', '2'], 2, /use mc programs act/u);
+      for (const env of [{ MC_ROLE: 'martin', MC_HEADLESS: '1' }, { MC_GOAL: 'levels/a' }]) {
+        assert.equal((await call(['act', 'levels', 'set', '1', '--days', '2'], { ...a.env, ...env })).code, 2, JSON.stringify(env));
+      }
+      assert.equal(textOf(a.dir), before);
+    } finally { a.done(); }
+  });
+
+  it('counts the due day from the day a done act was closed', async () => {
+    const a = area();
+    try {
+      writeFileSync(join(a.dir, RECORD_FILE), JSON.stringify({ ...recordOf(a.dir), acts: [act(1, { state: 'done', closed: '2026-12-03T10:00:00Z', evidence: 'x' })] }));
+      const martin = { ...a.env, MC_ROLE: 'martin' };
+      const add = (latest) => call(['act', 'levels', 'add', '--text', 'Two', '--after', 'act:1', '--days', '3', '--latest', latest], martin);
+      assert.equal((await add('2026-12-05')).err, 'mc: the last day 2026-12-05 is before the due day 2026-12-06 — give a later --latest\n');
+      assert.equal((await add('2026-12-06')).code, 0);
+    } finally { a.done(); }
+  });
+
+  it('reads an act recorded without any of them as before', async () => {
+    const a = area();
+    try {
+      const acts = [act(1), act(2, { state: 'done', closed: '2026-12-03T10:00:00Z', evidence: 'x' }), act(3, { state: 'dropped', closed: '2026-12-03T10:00:00Z', reason: 'y' })];
+      writeFileSync(join(a.dir, RECORD_FILE), JSON.stringify({ ...recordOf(a.dir), acts }));
+      const before = textOf(a.dir);
+      assert.equal((await call(['act', 'levels'], a.env)).out, 'levels: desk acts\n  1. open    Release level 1 to production\n  2. done    Release level 2 to production — evidence: x\n  3. dropped Release level 3 to production — dropped: y\n');
+      assert.deepEqual(readRecord(a.dir).record.acts, acts);
+      assert.equal(textOf(a.dir), before);
+    } finally { a.done(); }
+  });
+});
+
 describe('mc programs state ready asks for the desk acts', () => {
   it('refuses a record that has declared none, and takes one act or --no-acts, which is written as an empty list', async () => {
     const a = area();

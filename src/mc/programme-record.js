@@ -13,6 +13,7 @@
 import { linkSync, mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { CONDITION_KEYS, conditionProblems, lastDayProblem, waitProblem } from './act-conditions.js';
 import { writeFileAtomic } from './atomic-write.js';
 import { canonRoot } from './canon.js';
 import { RESERVED_ACTS } from './jev.js';
@@ -29,6 +30,7 @@ export const RECORD_AUTHORS = Object.freeze(['person', 'martin', 'manager', 'rep
 const V1_KEYS = Object.freeze(['schema', 'version', 'horizon', 'area', 'end', 'state', 'ready_at', 'created', 'created_by', 'phases']);
 /** The states of a desk act: what the desk does after the build, declared in the record (`mc programs act`). */
 export const ACT_STATES = Object.freeze(['open', 'done', 'dropped']);
+/** The keys every act has; `CONDITION_KEYS` (act-conditions.js) are the optional ones. */
 const ACT_KEYS = Object.freeze(['n', 'text', 'state', 'added', 'closed', 'evidence', 'reason']);
 /** A line of an act: trimmed, one line, not too long. */
 export const actLine = (value, max = 800) => typeof value === 'string' && Boolean(value.trim()) && value.trim() === value
@@ -274,7 +276,11 @@ function actsProblems(acts) {
     const name = `acts[${at}]`;
     if (act === null || typeof act !== 'object' || Array.isArray(act)) { problems.push(`${name}: an object`); return; }
     const keys = Object.keys(act);
-    if (keys.length !== ACT_KEYS.length || !ACT_KEYS.every((key) => keys.includes(key))) problems.push(`${name}: exactly the keys ${ACT_KEYS.join(', ')}`);
+    if (!ACT_KEYS.every((key) => keys.includes(key)) || keys.some((key) => !ACT_KEYS.includes(key) && !CONDITION_KEYS.includes(key))) {
+      problems.push(`${name}: the keys ${ACT_KEYS.join(', ')}, and of ${CONDITION_KEYS.join(', ')} those it carries`);
+    }
+    problems.push(...conditionProblems(name, act, acts));
+    if (act.good !== undefined && !actLine(act.good)) problems.push(`${name}.good: one line saying what result counts as good`);
     if (act.n !== at + 1) problems.push(`${name}.n: ${at + 1}, the acts numbered from 1 in order`);
     if (!actLine(act.text)) problems.push(`${name}.text: one line saying what the desk does`);
     if (!ACT_STATES.includes(act.state)) problems.push(`${name}.state: one of ${ACT_STATES.join(', ')}`);
@@ -497,9 +503,25 @@ export function recordPage(template, { name, end, horizon, area = null, purpose 
 }
 
 /**
- * A desk act declared or closed (`mc programs act`): `change` is `{ add: text }`, `{ done: n, evidence }` or
- * `{ drop: n, reason }`. Under the strict lock on a fresh read, validated and written whole like every other change.
- * A record that is done takes no act. Returns `changeProgrammeRecord`'s answer, with `act`, the act added or closed.
+ * `act` with the conditions `given` in place of its own, the keys in their order. A given key replaces what the act had
+ * (`after` the whole list), `days: 0` takes the days away, and a key not given stays.
+ */
+function withConditions(act, given = {}) {
+  const out = Object.fromEntries(ACT_KEYS.map((key) => [key, act[key]]));
+  for (const key of CONDITION_KEYS) {
+    const value = given[key] ?? act[key];
+    if (value === undefined || (key === 'days' && value === 0) || (key === 'after' && !value.length)) continue;
+    out[key] = key === 'after' ? [...new Set(value)] : value;
+  }
+  return out;
+}
+
+/**
+ * A desk act declared, changed or closed (`mc programs act`): `change` is `{ add: text, when }`, `{ set: n, when }`,
+ * `{ done: n, evidence }` or `{ drop: n, reason }`, `when` the condition keys given. Under the strict lock on a fresh
+ * read, validated and written whole like every other change. A wait that cannot hold, and a last day before the due
+ * day, are refused when the conditions they rest on are given. A record that is done takes no act. Returns
+ * `changeProgrammeRecord`'s answer, with `act`, the act added, changed or closed.
  */
 export function changeActs(dir, change, options = {}) {
   let act = null;
@@ -508,18 +530,24 @@ export function changeActs(dir, change, options = {}) {
     if (record.state === 'done') return { problems: [`${name} is done — its desk acts are no longer changed`] };
     const acts = record.acts ?? [];
     const at = instant(options.now ?? new Date());
+    const refused = () => {
+      const { after, days, latest } = change.when;
+      const problem = waitProblem(name, act, acts)
+        ?? (after || days !== undefined || latest ? lastDayProblem(act, acts, at.slice(0, 10)) : null);
+      return problem ? { problems: [problem] } : null;
+    };
     if (change.add !== undefined) {
-      act = { n: acts.length + 1, text: change.add, state: 'open', added: at, closed: null, evidence: null, reason: null };
-      return { ...record, acts: [...acts, act] };
+      act = withConditions({ n: acts.length + 1, text: change.add, state: 'open', added: at, closed: null, evidence: null, reason: null }, change.when);
+      return refused() ?? { ...record, acts: [...acts, act] };
     }
-    const n = change.done ?? change.drop;
+    const n = change.set ?? change.done ?? change.drop;
     const found = acts.find((one) => one.n === n);
     if (!found) return { problems: [`${name} has no desk act ${n} — mc programs act ${name} lists them`] };
     if (found.state !== 'open') return { problems: [`${name} desk act ${n} is ${found.state} already`] };
-    act = change.done !== undefined
-      ? { ...found, state: 'done', closed: at, evidence: change.evidence }
-      : { ...found, state: 'dropped', closed: at, reason: change.reason };
-    return { ...record, acts: acts.map((one) => (one.n === n ? act : one)) };
+    if (change.set !== undefined) act = withConditions(found, change.when);
+    else if (change.done !== undefined) act = { ...found, state: 'done', closed: at, evidence: change.evidence };
+    else act = { ...found, state: 'dropped', closed: at, reason: change.reason };
+    return (change.set !== undefined && refused()) || { ...record, acts: acts.map((one) => (one.n === n ? act : one)) };
   }, options, 'programme-acts');
   return outcome.ok ? { ...outcome, act } : outcome;
 }
