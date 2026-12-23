@@ -4,6 +4,8 @@ import { existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { stoppedBy } from './act-conditions.js';
 import { writeJsonAtomic } from './atomic-write.js';
+import { horizonsDir, readHorizons } from './desk-horizons.js';
+import { readHorizonActs } from './horizon-acts.js';
 import { collectMartinQueue, currentQuestion, reviewRepairStop } from './martin-collect.js';
 import { mainMendPath, readMainMends } from './main-repair.js';
 import { archiveDirIn, entryHeadings, listDirsOf, parseGoal, parseLog, GOAL_FILE, LOG_FILE, waitsOnPerson } from './goals.js';
@@ -27,21 +29,34 @@ export const repairStopReference = programme => `repair-stop:${programme}`;
 /** A due desk act at the desk (follow-ups.js); it is closed where the act is declared, never on the item. */
 export const FOLLOW_UP_KIND = 'follow-up';
 
+/** Why `acts` as they read now no longer hold the item of one of them open, or null. */
+function actClosedBy(item, acts) {
+  const act = openActs({ acts }).find((one) => one.n === item.act);
+  if (!act) return `Desk act ${item.act} is closed.`;
+  if (stoppedBy(act, acts).length) return `Desk act ${item.act} is stopped.`;
+  if (act.unclear?.again && item.due_since < act.unclear.again) return `Desk act ${item.act} is due again ${act.unclear.again}.`;
+  return null;
+}
+
 /**
  * Why a follow-up item's act no longer holds it open, or null: the act is closed, stopped or due again on a later day,
- * or its programme is no longer ready.
+ * or its programme is no longer ready, or its horizon no longer open.
  * A record that cannot be read says neither, and keeps the item.
  */
-export function followUpClosedBy(item, { home, read = readText, exists = existsSync }) {
+export function followUpClosedBy(item, { env = process.env, home, read = readText, exists = existsSync }) {
+  if (item.horizon) {
+    const { horizons, unreadable } = readHorizons({ env });
+    if (unreadable.includes(item.horizon)) return null;
+    const record = horizons.find((one) => one.slug === item.horizon);
+    if (record?.state !== 'open') return 'The horizon is not open.';
+    const held = readHorizonActs(join(horizonsDir(env), item.horizon), { read, exists });
+    return held.status === 'valid' ? actClosedBy(item, held.acts) : null;
+  }
   const dir = join(home, item.programme);
   if (!exists(dir)) return 'The programme directory is gone.';
   const found = readRecord(dir, { read });
   if (found.status !== 'valid') return null;
-  const act = openActs(found.record).find((one) => one.n === item.act);
-  if (!act) return `Desk act ${item.act} is closed.`;
-  if (stoppedBy(act, found.record.acts).length) return `Desk act ${item.act} is stopped.`;
-  if (act.unclear?.again && item.due_since < act.unclear.again) return `Desk act ${item.act} is due again ${act.unclear.again}.`;
-  return found.record.state === 'ready' ? null : 'The programme is not ready.';
+  return actClosedBy(item, found.record.acts) ?? (found.record.state === 'ready' ? null : 'The programme is not ready.');
 }
 
 /** The programme record is authoritative: either write can be retried by sync. */
@@ -240,7 +255,7 @@ function syncHeld({ env, home = programsHome(env), root = workRoot(env), mc = mc
       else if (liveGoals({ home, programme, list }).length) summary = 'The programme now holds a live goal.';
     } else if (item.kind === FOLLOW_UP_KIND) {
       // Whether the act is still due is the runner's round's to say (follow-ups.js): here only a closed act closes it.
-      summary = followUpClosedBy(item, { home, read, exists });
+      summary = followUpClosedBy(item, { env, home, read, exists });
     } else if (item.kind === 'manager') {
       // A manager item was opened by the manager's horizon turn, which is removed: nothing starts that turn again,
       // so the item closes by source.

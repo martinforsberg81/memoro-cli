@@ -252,7 +252,7 @@ export function buildOpening({ env = process.env, home = programsHome(env), now 
   });
   const backup = backupLate({ status: readBackupStatus({ env }), now });
   const followUps = dueFollowUps(items, now);
-  const stopped = stoppedFollowUps(home);
+  const stopped = stoppedFollowUps(home, { env });
   return {
     generated_at: now.toISOString(), last_opened: last, since,
     texts: openingTexts({ items, env, home, goals }), acts: openingActs({ items, env, home, goals }),
