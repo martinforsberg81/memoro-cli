@@ -549,6 +549,12 @@ export function streamSession({ bin, args, cwd, env, unsetEnv = [], prompt = nul
   });
 }
 
+/**
+ * A headless turn the runner starts beside its lanes (intake, signals,
+ * learning) is a session too: it starts behind the whole test (session-priority.js).
+ */
+const turnBehind = (options) => headlessTurn({ ...options, onSpawn: lowerPriority });
+
 export function realDeps(env = process.env) {
   return {
     env,
