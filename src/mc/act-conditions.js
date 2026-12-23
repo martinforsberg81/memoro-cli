@@ -7,6 +7,9 @@
  * or `<n>d` counted from the same moment as `days`. Nothing here acts when a condition is met: this module reads the
  * forms, refuses what cannot hold and words them.
  *
+ * A horizon's act (`mc martin horizon act`, horizon-acts.js) has no build of its own, so it always says what it waits
+ * for, and its deploy condition names the programmes that must be out: `deploy:<programme>[,<programme>]`.
+ *
  * An act is closed with what was found (`closeAct`): `outcome` `holds` or `fails`, with `to` naming where a failed
  * result went. `unclear` keeps it open and writes `unclear`: when, what was found and the day `again`, its new due day;
  * it is accepted once per act. An open act that waits for a failed one is stopped (`stoppedBy`): it does not become
@@ -20,6 +23,7 @@ export const OUTCOME_KEYS = Object.freeze(['outcome', 'to', 'unclear']);
 export const OUTCOMES = Object.freeze(['holds', 'fails', 'unclear']);
 
 const AFTER_RE = /^(?:deploy(?::part-[1-9]\d{0,5})?|act:[1-9]\d{0,5}|\d{4}-\d\d-\d\d)$/u;
+const HORIZON_DEPLOY_RE = /^deploy:([a-z0-9][a-z0-9-]{0,63}(?:,[a-z0-9][a-z0-9-]{0,63})*)$/u;
 const RELATIVE_RE = /^(0|[1-9]\d{0,3})d$/u;
 const DAY_RE = /^\d{4}-\d\d-\d\d$/u;
 const DAY_MS = 86_400_000;
@@ -32,6 +36,13 @@ export function isDay(value) {
 }
 
 export const isAfter = (value) => typeof value === 'string' && AFTER_RE.test(value) && (!DAY_RE.test(value) || isDay(value));
+/** The programmes `deploy:<programme>[,<programme>]` of a horizon's act names, none twice, or null for another value. */
+export function deployedProgrammes(value) {
+  const names = HORIZON_DEPLOY_RE.exec(value)?.[1].split(',');
+  return names && new Set(names).size === names.length ? names : null;
+}
+/** A condition of a horizon's act: a day, `act:<n>` or `deploy:<programme>[,<programme>]`. */
+export const isHorizonAfter = (value) => (typeof value === 'string' && value.startsWith('deploy') ? deployedProgrammes(value) !== null : isAfter(value));
 export const isDays = (value) => Number.isSafeInteger(value) && value >= 1 && value <= 9999;
 export const isLatest = (value) => typeof value === 'string' && (RELATIVE_RE.test(value) || isDay(value));
 
@@ -137,13 +148,13 @@ export function closeAct(act, { acts, at, evidence, outcome, to, again, latest, 
   return { act: { ...act, ...(latest === undefined ? {} : { latest }), unclear: { at, evidence, again } } };
 }
 
-/** The problems of the condition keys of one act of the record; `name` is where it stands. */
-export function conditionProblems(name, act, acts) {
+/** The problems of the condition keys of one act of the record; `name` is where it stands, `takes` what `after` lists. */
+export function conditionProblems(name, act, acts, { takes = isAfter, forms = 'deploy, deploy:part-<n>, <YYYY-MM-DD> or act:<n>' } = {}) {
   const problems = [];
   const { after, days, latest } = act;
   if (after !== undefined) {
-    if (!Array.isArray(after) || !after.length || !after.every(isAfter) || new Set(after).size !== after.length) {
-      problems.push(`${name}.after: what it waits for, deploy, deploy:part-<n>, <YYYY-MM-DD> or act:<n>, none twice, at least one`);
+    if (!Array.isArray(after) || !after.length || !after.every(takes) || new Set(after).size !== after.length) {
+      problems.push(`${name}.after: what it waits for, ${forms}, none twice, at least one`);
     } else {
       const waits = waitProblem('the record', act, acts);
       if (waits) problems.push(`${name}.after: ${waits}`);
@@ -158,7 +169,9 @@ export function conditionProblems(name, act, acts) {
 const list = (words) => (words.length < 2 ? words.join('') : `${words.slice(0, -1).join(', ')} and ${words.at(-1)}`);
 
 /** One condition as it follows `waits for`, or `<n> days after`. */
-function conditionWords(value, counting) {
+function conditionWords(value, counting, horizon) {
+  const names = horizon ? deployedProgrammes(value) : null;
+  if (names) return counting ? `the deploy of ${list(names)}` : `${list(names)} to be deployed`;
   if (value === 'deploy') return 'the deploy';
   if (value.startsWith('deploy:part-')) {
     const part = value.slice('deploy:part-'.length);
@@ -168,12 +181,12 @@ function conditionWords(value, counting) {
 }
 
 /** When an act is due and until when, in words; null for an act that carries none of the condition keys. */
-export function whenWords(act) {
+export function whenWords(act, { horizon = false } = {}) {
   const again = act.state === 'open' ? act.unclear?.again : undefined;
   if (!again && !CONDITION_KEYS.some((key) => act[key] !== undefined)) return null;
   const after = act.after ?? [];
   const counting = act.days !== undefined;
-  const waits = after.length ? list(after.map((value) => conditionWords(value, counting))) : 'the build';
+  const waits = after.length ? list(after.map((value) => conditionWords(value, counting, horizon))) : 'the build';
   const due = again ? `again ${again}`
     : counting ? `due ${act.days} ${act.days === 1 ? 'day' : 'days'} after ${waits}` : `waits for ${waits}`;
   if (act.latest === undefined) return due;

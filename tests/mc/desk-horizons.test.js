@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { after, describe, it } from 'node:test';
 import { run as martin, usage } from '../../src/mc/commands/martin.js';
 import { writeJsonAtomic } from '../../src/mc/atomic-write.js';
+import { archivedProgramsHome } from '../../src/mc/paths.js';
 
 const roots = [];
 after(() => roots.forEach((root) => rmSync(root, { recursive: true, force: true })));
@@ -348,5 +349,53 @@ describe('every write is one read-modify-write under the strict lock (criterion 
   it('(e) reads take no lock', async () => {
     const h = await held(); const lock = () => { throw new Error('the runner lock is held by pid 4242 — try again'); };
     for (const argv of [['horizons'], ['horizons', '--json'], ['horizon', 'show', 'open-one']]) { const r = await call(h, argv, { lock }); assert.equal(r.code, 0, argv.join(' ')); assert.ok(r.stdout.includes('open-one')); }
+  });
+});
+
+describe('a horizon holds a follow-up', () => {
+  const act = (h, argv, opts) => call(h, ['horizon', 'act', 'alpha-one', ...argv], opts);
+  const file = (h) => join(h.dir, 'alpha-one', 'acts.json');
+  const unsaid = "mc: a horizon's follow-up says what it waits for — add --after <date>|act:<n>|deploy:<programme>\n";
+
+  it('is declared, changed, listed and closed beside horizon.json; a wait that names no programme that was ever there is refused', async () => {
+    const h = home(); ok(await set(h, 'alpha-one'));
+    mkdirSync(join(archivedProgramsHome(h.env), 'old-course-2'), { recursive: true });
+    const before = tree(h.root);
+    for (const [argv, code, said] of [
+      [['add', '--text', 'Read it'], 2, unsaid],
+      [['add', '--text', 'Read it', '--after', 'deploy'], 2, unsaid],
+      [['add', '--text', 'Read it', '--after', 'deploy:old-course,french-b9'], 1, 'mc: no programme french-b9, live or archived — mc programs list\n'],
+    ]) assert.deepEqual(await act(h, argv), { code, stdout: '', stderr: said }, argv.join(' '));
+    refused(await act(h, ['add', '--text', 'Read it', '--after', 'deploy:old-course'], { role: 'build-session:goal', headless: true }), 'a build session writes none');
+    assert.deepEqual(tree(h.root), before);
+
+    assert.equal(ok(await act(h, ['add', '--text', 'Read it', '--after', 'deploy:old-course'])).stdout, '1\n');
+    assert.equal(ok(await act(h, ['add', '--text', 'Then tell', '--after', 'act:1'], { role: null })).stdout, '2\n');
+    assert.deepEqual(await act(h, ['set', '1', '--after', 'deploy']), { code: 2, stdout: '', stderr: unsaid });
+    assert.equal(ok(await act(h, ['set', '1', '--days', '2'])).stdout, 'mc: horizon alpha-one · desk act 1 set\n');
+    assert.equal(ok(await act(h, [], { role: 'work', headless: true })).stdout,
+      'horizon alpha-one: desk acts\n  1 · open · due 2 days after the deploy of old-course — Read it\n  2 · open · waits for act 1 — Then tell\n');
+    assert.equal(ok(await act(h, ['done', '1', '--evidence', 'read.md'])).stdout, 'mc: horizon alpha-one · desk act 1 done\n');
+    assert.equal(ok(await act(h, ['drop', '2', '--reason', 'told already'])).stdout, 'mc: horizon alpha-one · desk act 2 dropped\n');
+    const stored = JSON.parse(readFileSync(file(h), 'utf8'));
+    assert.deepEqual([stored.schema, stored.version, stored.acts.map((one) => [one.n, one.state, one.after, one.evidence, one.reason])],
+      ['mc-horizon-acts', 1, [[1, 'done', ['deploy:old-course'], 'read.md', null], [2, 'dropped', ['act:1'], null, 'told already']]]);
+  });
+
+  it('is neither reached nor dropped while a follow-up is open, and takes none once it is not open', async () => {
+    const h = home(); ok(await set(h, 'alpha-one'));
+    ok(await act(h, ['add', '--text', 'Read it', '--after', '2026-12-01']));
+    const before = tree(h.root);
+    const reached = () => call(h, ['horizon', 'reached', 'alpha-one', '--file', '-'], { stdin: 'Done.\n' });
+    const open = { code: 1, stdout: '', stderr: 'mc: horizon alpha-one has an open follow-up 1 — close or drop it first\n' };
+    assert.deepEqual(await reached(), open);
+    assert.deepEqual(await call(h, ['horizon', 'drop', 'alpha-one', '--reason', 'r']), open);
+    assert.deepEqual(tree(h.root), before);
+    ok(await act(h, ['drop', '1', '--reason', 'not needed']));
+    ok(await reached());
+    const after = tree(h.root);
+    assert.deepEqual(await act(h, ['add', '--text', 'More', '--after', '2026-12-01']),
+      { code: 1, stdout: '', stderr: 'mc: horizon alpha-one is reached — its desk acts are no longer changed\n' });
+    assert.deepEqual(tree(h.root), after);
   });
 });

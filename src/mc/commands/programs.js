@@ -22,7 +22,8 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve, sep } from 'node:path';
 import { areasHome } from '../area-proposals.js';
-import { CONDITION_KEYS, OUTCOMES, actNames, isAfter, isDay, isLatest, stoppedBy, whenWords } from '../act-conditions.js';
+import { isAfter } from '../act-conditions.js';
+import { ACT_FLAGS, actAnswer, actChange, actCheck, actLines, actUsage } from '../act-verb.js';
 import { followUpDueSince } from '../follow-ups.js';
 import { planAreaName, programsHome, workRoot } from '../paths.js';
 import { wakeRunner } from '../run-control.js';
@@ -73,7 +74,7 @@ export const ROUTES = {
   record: { strictValues: ['--end', '--horizon'], check: (scanned) => writeCheck('record', scanned) },
   state: { booleans: ['--no-acts'], check: ({ positional, flags }) => stateCheck(positional)
     ?? (flags['no-acts'] && positional[1] !== 'ready' ? '--no-acts goes with ready' : null) },
-  act: { strictValues: ['--text', '--evidence', '--reason', '--days', '--latest', '--good', '--outcome', '--to', '--again'], repeatable: ['--after'], check: (scanned) => actCheck(scanned) },
+  act: { ...ACT_FLAGS, check: programmeActCheck },
   review: { check: ({ positional }) => programmeNameCheck('review', positional) },
   release: { check: ({ positional }) => programmeNameCheck('release', positional) },
   'repair-stop': { strictValues: ['--title', '--summary', '--item'], check: ({ positional, flags }) => programmeNameCheck('repair-stop', positional)
@@ -103,46 +104,18 @@ function stateCheck(positional) {
   return null;
 }
 
-const ACT_USAGE = 'use mc programs act <programme> [add --text "<what the desk does>" | set <n> | done <n> --evidence "<where the receipts are>" [--outcome holds|fails|unclear] | drop <n> --reason "<why>"] — done --outcome fails takes --to <proposal or programme>, unclear --again <YYYY-MM-DD> and may take --latest; add and set take --after deploy|deploy:part-<n>|<YYYY-MM-DD>|act:<n> (more than once), --days <n>, --latest <n>d|<YYYY-MM-DD> and --good "<what result counts as good>"';
-const CONDITION_FLAGS = CONDITION_KEYS.map((key) => `--${key}`);
+const ACT_KIND = {
+  verb: 'mc programs act',
+  usage: actUsage('mc programs act <programme>', 'deploy|deploy:part-<n>|<YYYY-MM-DD>|act:<n>'),
+  isAfter,
+  forms: 'deploy, deploy:part-<n>, <YYYY-MM-DD> or act:<n>',
+};
 
-/** What the condition flags of `add` and `set` refuse: a form that is not one. */
-function conditionFlagsCheck({ after, days, latest, good }) {
-  const wrong = after.find((value) => !isAfter(value));
-  if (wrong !== undefined) return `--after takes deploy, deploy:part-<n>, <YYYY-MM-DD> or act:<n>, not "${wrong}"`;
-  if (days !== null && !(/^\d{1,4}$/u.test(days))) return `--days takes a whole number of days, not "${days}"`;
-  if (latest !== null && !isLatest(latest)) return `--latest takes <n>d or <YYYY-MM-DD>, not "${latest}"`;
-  if (good !== null && !actLine(good.trim())) return '--good needs "<one line>" — what result counts as good';
-  return null;
-}
-
-/** What `done` refuses in what was found: each flag belongs to one outcome, and that outcome needs it. */
-function outcomeFlagsCheck({ outcome, to, again, latest }) {
-  if (outcome !== null && !OUTCOMES.includes(outcome)) return `--outcome takes ${OUTCOMES.join(', ')}, not "${outcome}"`;
-  if (to !== null && outcome !== 'fails') return '--to goes with --outcome fails';
-  if ((again !== null || latest !== null) && outcome !== 'unclear') return '--again and --latest go with --outcome unclear';
-  if (outcome === 'fails' && !to?.trim()) return 'a result that fails needs somewhere to go — add --to <proposal or programme>';
-  if (outcome === 'unclear' && again === null) return 'an unclear result needs a day to look again — add --again <YYYY-MM-DD>';
-  if (again !== null && !isDay(again)) return `--again takes <YYYY-MM-DD>, not "${again}"`;
-  if (latest !== null && !isLatest(latest)) return `--latest takes <n>d or <YYYY-MM-DD>, not "${latest}"`;
-  return null;
-}
-
-/** What `act` refuses after the scan: a malformed call, an option missing or one that does not belong to the subverb. */
-function actCheck({ positional, flags }) {
+/** What `act` refuses after the scan: a programme name that is none, then what `actCheck` (act-verb.js) refuses. */
+function programmeActCheck({ positional, flags }) {
   const [name, sub, number, ...rest] = positional;
-  if (name === undefined || !NAME_RE.test(name) || rest.length) return ACT_USAGE;
-  const conditions = CONDITION_KEYS.filter((flag) => (flag === 'after' ? flags.after.length : flags[flag] !== null));
-  const given = [...['text', 'evidence', 'reason', 'outcome', 'to', 'again'].filter((flag) => flags[flag] !== null), ...conditions];
-  if (sub === undefined) return given.length ? ACT_USAGE : null;
-  const takes = { add: ['text', ...CONDITION_KEYS], set: CONDITION_KEYS, done: ['evidence', 'outcome', 'to', 'again', 'latest'], drop: ['reason'] }[sub];
-  if (!takes) return `mc programs act has no ${sub} — ${ACT_USAGE}`;
-  if (sub === 'add' ? number !== undefined : !/^[1-9]\d{0,5}$/u.test(number ?? '')) return ACT_USAGE;
-  if (given.some((flag) => !takes.includes(flag))) return `mc programs act ${sub} takes ${sub === 'drop' ? '--reason only' : takes.map((flag) => `--${flag}`).join(', ')}`;
-  if (sub === 'set') return conditions.length ? conditionFlagsCheck(flags) : `mc programs act set needs at least one of ${CONDITION_FLAGS.join(', ')}`;
-  const wants = takes[0];
-  if (!actLine(flags[wants]?.trim() ?? '')) return `mc programs act ${sub} needs --${wants} "<one line>"${sub === 'done' ? ' — where the receipts of the act are' : sub === 'drop' ? ' — why it is not done' : ''}`;
-  return sub === 'add' ? conditionFlagsCheck(flags) : sub === 'done' ? outcomeFlagsCheck(flags) : null;
+  if (name === undefined || !NAME_RE.test(name) || rest.length) return ACT_KIND.usage;
+  return actCheck({ sub, number, flags }, ACT_KIND);
 }
 
 function programmeNameCheck(verb, positional) {
@@ -355,7 +328,7 @@ function proposalIn(given, { env, flag = '--from-proposal' }) {
  * Where `--to` says a failed result goes: the name of a programme that exists, or the real path of an area's proposal
  * (`proposalIn`), or why it is neither.
  */
-function findingTarget(given, { env }) {
+export function findingTarget(given, { env }) {
   if (NAME_RE.test(given)) {
     try { if (statSync(join(programsHome(env), given)).isDirectory()) return { to: given }; } catch { /* not a programme */ }
   }
@@ -592,23 +565,6 @@ function showVerb({ positional, flags }, { env, stdout, stderr }) {
 }
 
 /**
- * One line per desk act, as `show` and `act` print them. An act that says what it waits for, by when or what is good
- * has that before its text; one that says none of it reads as it always did. A stopped act has what stopped it there.
- */
-function actLines(acts) {
-  return acts.map((act) => {
-    const failed = stoppedBy(act, acts);
-    const when = failed.length ? `stopped: ${actNames(failed)} failed` : whenWords(act);
-    const head = when ? `${act.n} · ${act.state} · ${when} — ` : `${act.n}. ${act.state.padEnd(7)} `;
-    const good = act.good === undefined ? '' : ` — good: ${act.good}`;
-    const looked = act.unclear ? ` — unclear ${act.unclear.at.slice(0, 10)}: ${act.unclear.evidence}` : '';
-    const found = act.outcome === undefined ? '' : ` — ${act.outcome}${act.to === undefined ? '' : `, to ${act.to}`}`;
-    const closed = act.state === 'done' ? `${found} — evidence: ${act.evidence}` : act.state === 'dropped' ? ` — dropped: ${act.reason}` : '';
-    return `  ${head}${act.text}${good}${looked}${closed}\n`;
-  }).join('');
-}
-
-/**
  * `act`: the desk acts of an order, what the desk does after the build (a production release, a purge, a migration).
  * The runner does not archive a programme while one is open. Written by a person or interactive Martin, as the record is;
  * listed by anyone.
@@ -630,19 +586,7 @@ function actVerb({ positional: [name, sub, number], flags }, { env, stdout, stde
       : acts.length ? `${name}: desk acts\n${actLines(acts)}` : `${name}: no desk act after the build\n`);
     return 0;
   }
-  const when = {
-    ...(flags.after.length ? { after: flags.after } : {}),
-    ...(flags.days === null ? {} : { days: Number(flags.days) }),
-    ...(flags.latest === null ? {} : { latest: flags.latest }),
-    ...(flags.good === null ? {} : { good: flags.good.trim() }),
-  };
-  const change = sub === 'add' ? { add: flags.text.trim(), when }
-    : sub === 'set' ? { set: Number(number), when }
-      : sub === 'done' ? {
-        done: Number(number), evidence: flags.evidence.trim(), outcome: flags.outcome ?? undefined,
-        again: flags.again ?? undefined, latest: flags.latest ?? undefined,
-      }
-        : { drop: Number(number), reason: flags.reason.trim() };
+  const change = actChange(sub, number, flags);
   if (sub === 'done' && flags.to !== null) {
     const target = findingTarget(flags.to.trim(), { env });
     if (target.error) return refuse(target.error);
@@ -652,16 +596,7 @@ function actVerb({ positional: [name, sub, number], flags }, { env, stdout, stde
   let outcome;
   try { outcome = changeActs(dir, change, { root: workRoot(env), lock, now, dueSince }); } catch (error) { return refuse(`could not change ${name}'s desk acts: ${error.message}`); }
   if (!outcome.ok) return refuse(outcome.status === 'none' ? `${name} has no record — mc programs record ${name} --end "…" gives it one` : outcome.problems.join('; ') || outcome.status, outcome.usage ? 2 : 1);
-  const { act } = outcome;
-  const said = sub === 'set' ? 'set'
-    : flags.outcome === 'unclear' ? `open · again ${act.unclear.again}`
-      : `${act.state}${act.outcome === undefined ? '' : ` · ${act.outcome}`}`;
-  stdout.write(sub === 'add' ? `${act.n}\n` : `mc: ${name} · desk act ${act.n} ${said}\n`);
-  if (act.outcome === 'fails') {
-    for (const waiting of openActs(outcome.record).filter((one) => stoppedBy(one, outcome.record.acts).includes(act.n))) {
-      stdout.write(`mc: act ${waiting.n} is stopped, it waits for act ${act.n} — mc programs act ${name} set ${waiting.n} or drop ${waiting.n}\n`);
-    }
-  }
+  stdout.write(actAnswer({ sub, flags, act: outcome.act, acts: outcome.record.acts, name, command: `mc programs act ${name}` }));
   if (sub !== 'add' && !openActs(outcome.record).length) wakeRunner(workRoot(env));
   return 0;
 }

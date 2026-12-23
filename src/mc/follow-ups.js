@@ -1,8 +1,8 @@
 /**
  * When a follow-up is due it is an item at the desk (docs/technical/mc-plan.md, *Desk acts*).
  *
- * A follow-up is an open desk act of a ready programme. The runner's chores round works out which are due, with no
- * model, and keeps one desk item of kind `follow-up` for each that is: opened when the act becomes due, withdrawn
+ * A follow-up is an open desk act of a ready programme, or of an open horizon (horizon-acts.js). The runner's chores
+ * round works out which are due, with no model, and keeps one desk item of kind `follow-up` for each that is: opened when the act becomes due, withdrawn
  * when it is no longer due, opened again when it is due again, closed when the act is closed. Nothing is run here:
  * the desk does the follow-up in Martin's session. An act looked at again (`unclear`) is due on its `again` day; one
  * that waits for a failed act is stopped, never due, and named in the opening.
@@ -14,11 +14,13 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { actNames, addDays, isDay, stoppedBy } from './act-conditions.js';
+import { actNames, addDays, deployedProgrammes, isDay, stoppedBy } from './act-conditions.js';
 import { writeJsonAtomic } from './atomic-write.js';
 import { DEPLOYED, deploysPath, isTakeBackRow, parseDeploys } from './deploys.js';
+import { horizonsDir, readHorizons } from './desk-horizons.js';
 import { FOLLOW_UP_KIND, deskItemId, followUpClosedBy, itemStore, readDeskItem } from './desk-items.js';
-import { FINISHED, GOALS_DIR, GOAL_FILE, LOG_FILE, archiveDirIn, listDirsOf, parseGoal, parseLog, readTextOrNull } from './goals.js';
+import { ARCHIVE_DIR, FINISHED, GOALS_DIR, GOAL_FILE, LOG_FILE, listDirsOf, parseGoal, parseLog, readTextOrNull } from './goals.js';
+import { programmeHome, readHorizonActs } from './horizon-acts.js';
 import { programsHome, workRoot } from './paths.js';
 import { NAME_RE } from './plan-schema.js';
 import { openActs, readRecord, recordedProgrammes } from './programme-record.js';
@@ -33,7 +35,11 @@ const RELATIVE_RE = /^(\d+)d$/u;
 const NEAR_DAYS = 3;
 
 export const followUpsStatePath = (root) => join(root, 'runner', 'follow-ups.json');
-export const followUpReference = (programme, n) => `follow-up:${programme}#${n}`;
+/** Whose act it is, as the reference has it: a programme's name, or `horizon:<slug>`. */
+export const followUpReference = (owner, n) => `follow-up:${owner}#${n}`;
+const referenceOwner = ({ programme, horizon }) => (horizon ? `horizon:${horizon}` : programme);
+/** Whose act it is, as a line says it. */
+const ownerWords = ({ programme, horizon }) => (horizon ? `horizon ${horizon}` : programme);
 
 const dayOf = (instant) => String(instant).slice(0, 10);
 const daysBetween = (from, to) => Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000);
@@ -52,42 +58,52 @@ export function dueFollowUps(items, now = new Date()) {
   return items.filter((item) => item.kind === FOLLOW_UP_KIND && item.state === 'for-martin')
     .sort((a, b) => String(a.latest ?? '9999').localeCompare(String(b.latest ?? '9999'))
       || String(a.due_since).localeCompare(String(b.due_since))
-      || String(a.programme).localeCompare(String(b.programme)) || a.act - b.act)
+      || ownerWords(a).localeCompare(ownerWords(b)) || a.act - b.act)
     .map((item) => ({
-      id: item.id, programme: item.programme, act: item.act, text: item.text, good: item.good,
+      id: item.id, programme: item.programme, horizon: item.horizon, act: item.act, text: item.text, good: item.good,
       due_since: item.due_since, latest: item.latest, page: item.page,
       late: Boolean(item.latest && item.latest < today),
-      line: `${item.programme} act ${item.act}, due since ${item.due_since}${lastDayWords(item.latest, today)}: ${String(item.text).replace(/\s+/gu, ' ')}`,
+      line: `${ownerWords(item)} act ${item.act}, due since ${item.due_since}${lastDayWords(item.latest, today)}: ${String(item.text).replace(/\s+/gu, ' ')}`,
     }));
 }
 
 /** The due day the open item of `act` has at the desk, or null when the act has none there. */
-export function followUpDueSince({ env = process.env, programme, act }) {
-  const item = readDeskItem(deskItemId(FOLLOW_UP_KIND, followUpReference(programme, act.n), act.added), { env });
+export function followUpDueSince({ env = process.env, programme, horizon, act }) {
+  const item = readDeskItem(deskItemId(FOLLOW_UP_KIND, followUpReference(referenceOwner({ programme, horizon }), act.n), act.added), { env });
   return item && item.state !== 'closed' ? item.due_since ?? null : null;
 }
 
-/** The open acts that wait for a failed one, in every programme under `home`, the longest stopped first. */
-export function stoppedFollowUps(home, { read = readTextOrNull } = {}) {
-  const out = [];
-  for (const programme of recordedProgrammes(home)) {
-    const found = readRecord(join(home, programme), { read });
-    if (found.status !== 'valid') continue;
-    for (const act of openActs(found.record)) {
-      const failed = stoppedBy(act, found.record.acts);
-      if (!failed.length) continue;
-      const since = found.record.acts.filter((one) => failed.includes(one.n)).map((one) => dayOf(one.closed)).sort()[0];
-      out.push({ programme, act: act.n, failed, since,
-        line: `${programme} act ${act.n}, stopped since ${since}: ${actNames(failed)} failed` });
-    }
-  }
-  return out.sort((a, b) => a.since.localeCompare(b.since) || a.programme.localeCompare(b.programme) || a.act - b.act);
+/** Each open horizon with its acts, `acts` null when they cannot be read. */
+function horizonActs({ env, read, exists }) {
+  return readHorizons({ env, state: 'open' }).horizons.map(({ slug }) => {
+    const held = readHorizonActs(join(horizonsDir(env), slug), { read, exists });
+    return { horizon: slug, acts: held.status === 'valid' ? held.acts : null };
+  });
 }
 
-/** The goals of `programme`, live and archived, or the problem that keeps them from being read. */
-function programmeGoals({ home, programme, list, read, exists }) {
+/** The open acts that wait for a failed one, in every programme under `home` and every open horizon, the longest stopped first. */
+export function stoppedFollowUps(home, { env = process.env, read = readTextOrNull, exists = existsSync } = {}) {
+  const owners = recordedProgrammes(home).map((programme) => {
+    const found = readRecord(join(home, programme), { read });
+    return { programme, acts: found.status === 'valid' ? found.record.acts : null };
+  });
+  const out = [];
+  for (const { acts, ...owner } of [...owners, ...horizonActs({ env, read, exists })]) {
+    for (const act of openActs({ acts })) {
+      const failed = stoppedBy(act, acts);
+      if (!failed.length) continue;
+      const since = acts.filter((one) => failed.includes(one.n)).map((one) => dayOf(one.closed)).sort()[0];
+      out.push({ ...owner, act: act.n, failed, since,
+        line: `${ownerWords(owner)} act ${act.n}, stopped since ${since}: ${actNames(failed)} failed` });
+    }
+  }
+  return out.sort((a, b) => a.since.localeCompare(b.since) || ownerWords(a).localeCompare(ownerWords(b)) || a.act - b.act);
+}
+
+/** The goals of the programme in `at`, live and archived, or the problem that keeps them from being read. */
+function programmeGoals({ at, programme, list, read, exists }) {
   const goals = [];
-  for (const dir of [join(home, programme, GOALS_DIR), archiveDirIn(home, programme)]) {
+  for (const dir of [join(at, GOALS_DIR), join(at, GOALS_DIR, ARCHIVE_DIR)]) {
     for (const name of list(dir).filter((entry) => !entry.startsWith('.')).sort()) {
       const file = join(dir, name, GOAL_FILE);
       if (!exists(file)) continue;
@@ -158,7 +174,7 @@ function deployRows({ env, read, exists }) {
 
 /**
  * Whether one open act is due on `today`: `{ due: true, since, latest }`, `{ due: false }`, or `{ unknown }`.
- * `deployed(part)` and `built()` answer when the deploy of the programme (or of one part) and its build were met:
+ * `deployed(condition)` and `built()` answer when what a deploy condition names, and the build, were met:
  * null for not yet, `{ day }`, or `{ unknown }`.
  */
 function judge(act, { acts, today, deployed, built }) {
@@ -176,7 +192,7 @@ function judge(act, { acts, today, deployed, built }) {
       const other = acts.find((one) => one.n === Number(value.slice(4)));
       if (!other?.closed || other.outcome === 'fails') return { due: false };
       met.push(dayOf(other.closed));
-    } else if (!take(deployed(value === 'deploy' ? null : Number(value.slice('deploy:part-'.length))))) return { due: false };
+    } else if (!take(deployed(value))) return { due: false };
   }
   if (!after.length && !take(built())) return { due: false };
   const last = met.sort().at(-1);
@@ -250,17 +266,47 @@ export function followUpRound({
     return unsure ? { unknown: `follow-ups: ${programme}${part === null ? '' : ` part ${part}`}: the ${DEPLOYED_REPO} repository cannot tell whether a release carries ${prs.map((pr) => `#${pr}`).join(', ')}` } : null;
   };
 
+  /** The goals of the programme in `at`, read once a round. */
+  const readGoals = new Map();
+  const goalsIn = (programme, at) => {
+    if (!readGoals.has(at)) readGoals.set(at, programmeGoals({ at, programme, list, read, exists }));
+    return readGoals.get(at);
+  };
+  const finished = (covered) => covered.length > 0 && covered.every((goal) => FINISHED.includes(goal.stage));
+  // The documentation goal writes the pages down: what a follow-up looks at is not waiting for it.
+  const builtOf = (goals, part = null) => goals.filter((goal) => goal.documentation !== true && (part === null || goal.part === part));
+
+  /** When every programme in `names` was out, live or archived: the last of their days; null while one is not. */
+  const allOut = (names) => {
+    const outs = names.map((name) => {
+      const place = programmeHome(name, { env, home, list, exists });
+      if (!place) return { unknown: `follow-ups: no programme ${name}, live or archived — nothing that waits for it is opened` };
+      const { goals, problem } = goalsIn(name, place.dir);
+      if (problem) return { unknown: problem };
+      const covered = builtOf(goals);
+      if (finished(covered)) return releaseOf(name, null, covered);
+      return place.archived ? { unknown: `follow-ups: ${name} is archived without a finished goal for all it built — it is never out` } : null;
+    });
+    if (outs.includes(null)) return null;
+    return outs.find((answer) => answer.unknown) ?? { day: outs.map((answer) => answer.day).sort().at(-1) };
+  };
+
   const verdicts = [];
+  const judgeAll = (owner, acts, deployed, built) => {
+    for (const act of openActs({ acts })) {
+      const verdict = judge(act, { acts, today, deployed, built });
+      if (verdict.unknown) problems.add(verdict.unknown);
+      else verdicts.push({ ...owner, act, ...verdict });
+    }
+  };
   for (const programme of list(home).filter((name) => NAME_RE.test(name)).sort()) {
     const found = readRecord(join(home, programme), { read });
     if (found.status !== 'valid' || found.record.state !== 'ready' || !openActs(found.record).length) continue;
-    let goals;
-    const theGoals = () => (goals ??= programmeGoals({ home, programme, list, read, exists }));
-    const finished = (covered) => covered.length > 0 && covered.every((goal) => FINISHED.includes(goal.stage));
-    const deployed = (part) => {
+    const theGoals = () => goalsIn(programme, join(home, programme));
+    const deployed = (condition) => {
       if (theGoals().problem) return { unknown: theGoals().problem };
-      // The documentation goal writes the pages down: what a follow-up looks at is not waiting for it.
-      const covered = theGoals().goals.filter((goal) => goal.documentation !== true && (part === null || goal.part === part));
+      const part = condition === 'deploy' ? null : Number(condition.slice('deploy:part-'.length));
+      const covered = builtOf(theGoals().goals, part);
       return finished(covered) ? releaseOf(programme, part, covered) : null;
     };
     const built = () => {
@@ -268,15 +314,16 @@ export function followUpRound({
       const all = theGoals().goals;
       return finished(all) && all.some((goal) => goal.stage === 'done') ? endOfBuild(programme, all, read) : null;
     };
-    for (const act of openActs(found.record)) {
-      const verdict = judge(act, { acts: found.record.acts, today, deployed, built });
-      if (verdict.unknown) problems.add(verdict.unknown);
-      else verdicts.push({ programme, act, ...verdict });
-    }
+    judgeAll({ programme }, found.record.acts, deployed, built);
+  }
+  // A horizon's act says what it waits for, so the build of none is asked for.
+  for (const { horizon, acts } of horizonActs({ env, read, exists })) {
+    if (acts === null) problems.add(`follow-ups: horizon ${horizon}: its desk acts cannot be read`);
+    else judgeAll({ horizon }, acts, (condition) => allOut(deployedProgrammes(condition)), () => null);
   }
 
   const changes = lock(root, () => settle({ env, home, verdicts, now, read, exists, list, write }), { strict: true, name: 'follow-ups' });
-  for (const { item, change, why } of changes) say(`follow-ups: ${item.programme} act ${item.act} ${change}${why ? ` — ${why}` : ''}`);
+  for (const { item, change, why } of changes) say(`follow-ups: ${ownerWords(item)} act ${item.act} ${change}${why ? ` — ${why}` : ''}`);
 
   const said = new Set(state.said ?? []);
   for (const problem of problems) if (!said.has(problem)) say(problem);
@@ -303,19 +350,30 @@ function settle({ env, home, verdicts, now, read, exists, list, write }) {
   };
   const close = (item, summary) => put({ ...item, state: 'closed', outcome: { by: 'source', at: now().toISOString(), summary } }, 'left the desk', summary);
 
-  for (const { programme, act, due, since, latest } of verdicts) {
-    // The record as it reads inside the lock: an act closed or changed while GitHub was asked is left to the next round.
-    const found = readRecord(join(home, programme), { read });
-    const held = found.status === 'valid' && found.record.state === 'ready' ? openActs(found.record).find((one) => one.n === act.n) : null;
+  /** The open act `n` of `owner` as it reads now, or null when the owner holds no follow-up any more. */
+  const heldAct = ({ programme, horizon }, n) => {
+    let acts = null;
+    if (horizon) acts = horizonActs({ env, read, exists }).find((one) => one.horizon === horizon)?.acts;
+    else {
+      const found = readRecord(join(home, programme), { read });
+      if (found.status === 'valid' && found.record.state === 'ready') acts = found.record.acts;
+    }
+    return openActs({ acts }).find((one) => one.n === n) ?? null;
+  };
+  for (const { programme, horizon, act, due, since, latest } of verdicts) {
+    // What is declared as it reads inside the lock: an act closed or changed while GitHub was asked is left to the next round.
+    const held = heldAct({ programme, horizon }, act.n);
     if (!held || JSON.stringify(held) !== JSON.stringify(act)) continue;
-    const reference = followUpReference(programme, act.n);
+    const reference = followUpReference(referenceOwner({ programme, horizon }), act.n);
     const id = deskItemId(FOLLOW_UP_KIND, reference, act.added);
     const prior = items.get(id);
     if (!due) {
       if (prior && prior.state !== 'closed') close(prior, `Desk act ${act.n} is not due.`);
       continue;
     }
-    const facts = { programme, act: act.n, text: act.text, good: act.good ?? null, due_since: since, latest, page: join(home, programme, 'README.md') };
+    const owner = horizon ? { horizon } : { programme };
+    const page = horizon ? join(horizonsDir(env), horizon, 'playback.md') : join(home, programme, 'README.md');
+    const facts = { ...owner, act: act.n, text: act.text, good: act.good ?? null, due_since: since, latest, page };
     if (!prior || prior.state === 'closed') {
       put({
         schema: 'mc-desk-item', version: 1, id, kind: FOLLOW_UP_KIND, reference, source_at: act.added, opened_at: now().toISOString(),
@@ -326,7 +384,7 @@ function settle({ env, home, verdicts, now, read, exists, list, write }) {
 
   for (const item of [...items.values()]) {
     if (item.state === 'closed') continue;
-    const summary = followUpClosedBy(item, { home, read, exists });
+    const summary = followUpClosedBy(item, { env, home, read, exists });
     if (summary) close(item, summary);
   }
   return changes;

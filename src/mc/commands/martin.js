@@ -24,6 +24,11 @@ import { isGoalRef, programsGoals } from '../goals.js';
 import { writeJsonAtomic } from '../atomic-write.js';
 import { HORIZON_STATES, PLAYBACK_PARTS, horizonsDir, parsePlaybackInput, planDrop, planMove, planReached, planReopen, planSet, readHorizon, readHorizons, renderHorizons, updateDeskHorizons, validSlug } from '../desk-horizons.js';
 import { isTextSort, proposeText, textForm, textName } from '../desk-texts.js';
+import { isHorizonAfter } from '../act-conditions.js';
+import { ACT_FLAGS, actAnswer, actChange, actCheck, actLines, actUsage } from '../act-verb.js';
+import { HORIZON_AFTER_FORMS, changeHorizonActs, openHorizonActProblem, readHorizonActs } from '../horizon-acts.js';
+import { followUpDueSince } from '../follow-ups.js';
+import { findingTarget, recordWriter } from './programs.js';
 import { DAY_MS, buildOpening, lastOpenPath, oneLine, readLastOpen } from '../desk-opening.js';
 import { backupDeskLine } from '../backup-status.js';
 import { addLesson, briefLesson, briefOptions, carryLesson, dismissLesson, lessonRefusal, listLessons, parseLessonInput, recordAnswerDiffers, renderChanges, LESSON_STATES } from '../desk-lessons.js';
@@ -33,6 +38,17 @@ import { LEARNING_STATES, lessonLandedAt, projectedLessonState } from '../lesson
 export { buildOpening, lastOpenPath, readLastOpen };
 
 export function usage() { return commandUsage('martin'); }
+
+/** How `horizon act` says the words of a desk act (act-verb.js). */
+const HORIZON_ACT_KIND = {
+  verb: 'mc martin horizon act',
+  usage: actUsage('mc martin horizon act <slug>', 'deploy:<programme>[,<programme>]|<YYYY-MM-DD>|act:<n>'),
+  isAfter: isHorizonAfter,
+  forms: HORIZON_AFTER_FORMS,
+  // A horizon has no build of its own, so a follow-up of it always says what it waits for.
+  missing: (sub, { after }) => ((sub === 'add' && !after.length) || after.some((value) => value === 'deploy' || value === 'deploy:')
+    ? "a horizon's follow-up says what it waits for — add --after <date>|act:<n>|deploy:<programme>" : null),
+};
 
 export const ROUTES = {
   '': { booleans: ['--local', '--new', '--resume', '--bg'], strictValues: ['--model'], toolSugar: true, check: ({ flags, positional }) => {
@@ -60,6 +76,8 @@ export const ROUTES = {
   lesson: { strictValues: ['--kind', '--item', '--programme', '--place', '--file', '--goal', '--reason', '--text'], check: ({ positional }) => positional.length > 2 ? `unknown argument ${positional[2]}` : null },
   lessons: { booleans: ['--json'], strictValues: ['--state'], check: ({ positional }) => positional.length ? `unknown argument ${positional[0]}` : null },
   horizon: { booleans: ['--json'], strictValues: ['--title', '--file', '--position', '--reason'], check: ({ positional }) => positional.length > 2 ? `unknown argument ${positional[2]}` : null },
+  'horizon act': { ...ACT_FLAGS, check: ({ flags, positional: [slug, sub, number, ...rest] }) => (
+    slug === undefined || !validSlug(slug) || rest.length ? HORIZON_ACT_KIND.usage : actCheck({ sub, number, flags }, HORIZON_ACT_KIND)) },
   horizons: { booleans: ['--json'], strictValues: ['--state'], check: ({ positional }) => positional.length ? `unknown argument ${positional[0]}` : null },
   item: { booleans: ['--no-option'], strictValues: ['--sort','--reversible','--by','--summary','--summary-file','--recommend','--chose','--text'], check: ({ positional }) => positional.length < 1 ? 'mc martin item expects <id>' : positional.length > 2 ? `unknown argument ${positional[2]}` : null },
 };
@@ -87,6 +105,7 @@ export async function run(argv, deps = {}) {
   if (argv[0] === 'propose') return propose(argv.slice(1), deps);
   if (argv[0] === 'lesson') return lesson(argv.slice(1), deps);
   if (argv[0] === 'lessons') return lessons(argv.slice(1), deps);
+  if (argv[0] === 'horizon' && argv[1] === 'act') return horizonAct(argv.slice(2), deps);
   if (argv[0] === 'horizon') return horizon(argv.slice(1), deps);
   if (argv[0] === 'horizons') return horizons(argv.slice(1), deps);
   if (argv[0] === 'get') return get(argv.slice(1), deps);
@@ -198,7 +217,8 @@ function item(argv, deps) {
     const refuse = (message) => { code = refused(fresh, verb, stderr, message); return null; };
     // A follow-up is a desk act shown: the act is closed in the programme record, and the sync closes the item.
     if (fresh.kind === FOLLOW_UP_KIND) {
-      stderr.write(`mc: a follow-up is closed where it is declared — mc programs act ${fresh.programme} done ${fresh.act} --evidence "…"${fresh.good ? ' --outcome holds|fails|unclear' : ''}\n`);
+      const command = fresh.horizon ? `mc martin horizon act ${fresh.horizon}` : `mc programs act ${fresh.programme}`;
+      stderr.write(`mc: a follow-up is closed where it is declared — ${command} done ${fresh.act} --evidence "…"${fresh.good ? ' --outcome holds|fails|unclear' : ''}\n`);
       code = 2;
       return null;
     }
@@ -378,7 +398,7 @@ function lessons(argv, deps) {
 // ---- Horizons -----------------------------------------------------------------------
 
 const HORIZON_VERBS = ['set', 'show', 'move', 'reached', 'reopen', 'drop'];
-const HORIZON_USAGE = 'mc: usage: mc martin horizon set <slug> --title <t> --file <path|-> [--position n] | show <slug> [--json] | move <slug> --position n | reached <slug> --file <path|-> | reopen <slug> --reason <t> [--position n] | drop <slug> --reason <t>\n';
+const HORIZON_USAGE = 'mc: usage: mc martin horizon set <slug> --title <t> --file <path|-> [--position n] | show <slug> [--json] | move <slug> --position n | reached <slug> --file <path|-> | reopen <slug> --reason <t> [--position n] | drop <slug> --reason <t> | act <slug> [add|set|done|drop]\n';
 
 /** Who may write a horizon: the interactive desk or a person; `reached` also the unattended manager. Null when the caller may. */
 function horizonRefusal(verb, role, env) {
@@ -456,10 +476,58 @@ function horizon(argv, deps) {
     if (!reasonOf()) return fail('horizon drop needs --reason <text>');
     plan = (held) => planDrop(held, { slug, reason: reasonOf(), by: role, now });
   }
+  if (verb === 'reached' || verb === 'drop') {
+    // A horizon with a follow-up open is neither reached nor dropped: judged inside the hold that would write it.
+    const decide = plan;
+    plan = (held) => {
+      const next = decide(held);
+      const open = next.error ? null : openHorizonActProblem(slug, { env });
+      return open ? { error: open, open: true } : next;
+    };
+  }
   let done;
   try { done = updateDeskHorizons(plan, { env, ...(deps.lock ? { lock: deps.lock } : {}) }); } catch (error) { stderr.write(`mc: ${error.message}\n`); return 1; }
-  if (done.error) return fail(done.error);
+  if (done.error) { fail(done.error); return done.open ? 1 : 2; }
   stdout.write(`${slug} · ${verb === 'reached' ? 'reached' : verb === 'drop' ? 'dropped' : `open · ${done.position}`}\n`);
+  return 0;
+}
+
+/**
+ * `horizon act <slug>`: the follow-ups of a horizon, in the words of `mc programs act`. Written by a person or the
+ * interactive desk, as a programme's are; listed by anyone.
+ */
+function horizonAct(argv, deps) {
+  const stdout = deps.stdout || process.stdout, stderr = deps.stderr || process.stderr;
+  const env = deps.env || process.env;
+  const refuse = (message, code = 1) => { stderr.write(`mc: ${message}\n`); return code; };
+  const route = ROUTES['horizon act'];
+  const parsed = scanArgs(argv, route);
+  const error = parsed.error || route.check(parsed);
+  if (error) return refuse(error, 2);
+  const { flags, positional: [slug, sub, number] } = parsed;
+  const command = `mc martin horizon act ${slug}`;
+  if (sub === undefined) {
+    if (!readHorizon(slug, { env })) return refuse(`unknown horizon ${slug}`);
+    const held = readHorizonActs(join(horizonsDir(env), slug));
+    if (held.status !== 'valid') return refuse(`horizon ${slug} has desk acts that cannot be read; they are left as they are`);
+    stdout.write(held.acts.length ? `horizon ${slug}: desk acts\n${actLines(held.acts, { horizon: true })}`
+      : `horizon ${slug}: no desk act declared — ${command} add --text "…" --after <date> declares one\n`);
+    return 0;
+  }
+  const writer = recordWriter(env);
+  if (writer.refusal) return refuse(writer.refusal.replace('create a programme or write a record', 'declare or close a desk act'), 2);
+  const change = actChange(sub, number, flags);
+  if (sub === 'done' && flags.to !== null) {
+    const target = findingTarget(flags.to.trim(), { env });
+    if (target.error) return refuse(target.error);
+    change.to = target.to;
+  }
+  const dueSince = (act) => followUpDueSince({ env, horizon: slug, act });
+  let outcome;
+  try { outcome = changeHorizonActs(slug, change, { env, lock: deps.lock, now: (deps.now || (() => new Date()))(), dueSince }); }
+  catch (failure) { return refuse(`could not change the desk acts of horizon ${slug}: ${failure.message}`); }
+  if (outcome.error) return refuse(outcome.error, outcome.usage ? 2 : 1);
+  stdout.write(actAnswer({ sub, flags, act: outcome.act, acts: outcome.acts, name: `horizon ${slug}`, command }));
   return 0;
 }
 
