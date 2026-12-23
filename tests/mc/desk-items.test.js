@@ -851,7 +851,7 @@ test('a failed act stops the one that waits for it: never due, named in the open
     out: 'mc: levels · desk act 1 done · fails\nmc: act 2 is stopped, it waits for act 1 — mc programs act levels set 2 or drop 2\n',
   });
   f.round('2026-12-20');
-  assert.deepEqual(f.open(), []);
+  assert.deepEqual(f.items().map((item) => [item.act, item.state]), [[1, 'closed']], 'a stopped act is never due');
 
   const opening = () => buildOpening({ env: f.env, home: f.home, now: new Date('2026-12-20T12:00:00Z') });
   const line = 'levels act 2, stopped since 2026-12-14: act 1 failed';
