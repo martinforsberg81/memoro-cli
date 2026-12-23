@@ -858,7 +858,7 @@ export const COMMAND_USAGE = Object.freeze({
     "        mc martin horizon drop <slug> --reason <text>\n",
     "        mc martin horizon act <slug>   its follow-ups: desk acts for what hangs on more than one programme, or outlives its own\n",
     "        mc martin horizon act <slug> add --text <text> --after deploy:<programme>[,<programme>]|act:<n>|<date> [--days <n>] [--latest <n>d|<date>] [--good <text>]   declare one; prints its number\n",
-    "        mc martin horizon act <slug> set <n> --after … | --days <n> | --latest <n>d|<date> | --good <text>   change an open one; takes one or more of these\n",
+    "        mc martin horizon act <slug> set <n> --after deploy:<programme>[,<programme>]|act:<n>|<date> | --days <n> | --latest <n>d|<date> | --good <text>   change an open one; takes one or more of these\n",
     "        mc martin horizon act <slug> done <n> --evidence <where> [--outcome holds]   the act is run; where its receipts are and that the result holds\n",
     "        mc martin horizon act <slug> done <n> --evidence <where> --outcome fails --to <proposal|programme>   closed, with where the finding goes\n",
     "        mc martin horizon act <slug> done <n> --evidence <where> --outcome unclear --again <date> [--latest <n>d|<date>]   stays open, due again that day; once per act\n",
