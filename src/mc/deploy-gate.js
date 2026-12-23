@@ -849,7 +849,7 @@ export function reds({ full, exercise }) {
  * accepted. An exercise that never began, or a full run never asked, leaves the
  * cell empty — which says it was not measured, not that it passed.
  */
-export function gateRecord({ full = null, exercise = null, accepted = '' }) {
+export function gateRecord({ full = null, exercise = null, accepted = '', rehearsal = null, without = '' }) {
   const paths = [
     ...(full && (full.state === 'red' || full.state === 'stalled') && full.output ? [full.output] : []),
     ...(exercise?.suites || []).filter((suite) => suite.state === 'red' || suite.state === 'cannot-run').map((suite) => suite.output_path),
@@ -861,5 +861,9 @@ export function gateRecord({ full = null, exercise = null, accepted = '' }) {
     accepted_red: accepted || '',
     // Where the whole output of what failed is: the full run's log and each failed suite's file.
     output_path: paths.join(','),
+    ...(rehearsal ? { rehearsal: rehearsal.state, rehearsal_min: String(rehearsal.minutes ?? ''), rehearsal_why: oneLine(rehearsal.reason) } : {}),
+    ...(without ? { rehearsal: 'skipped', rehearsal_why: oneLine(without) } : {}),
   };
 }
+
+const oneLine = (text) => String(text || '').replace(/\s+/g, ' ').trim();

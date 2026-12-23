@@ -33,11 +33,12 @@ export const REPOS = ['memoro-cli', 'memoro'];
  * worktree with main that is not mc's own; mc's own deploy worktree dirty or ahead is `own-dirty`/`own-ahead`,
  * state mc owns, and technical (D4). `usage`, `headless` and `dry-run` write no row today; were one written,
  * it is a decision. `stopped` is a preparation a person stopped (`mc deploy --stop-preparation`): their
- * decision, not a fault.
+ * decision, not a fault. `rehearsal` is a rehearsal that could not run, a migration's repair not landed yet, or a
+ * `--without-rehearsal` refused: the fault is at the provider or already with a repair, and the next typed deploy tries again.
  */
 export const NOT_TECHNICAL = Object.freeze([
   'usage', 'headless', 'dry-run', 'running', 'language', 'backwards', 'taken-back', 'unmeasured', 'red', 'dirty', 'ahead', 'replaced',
-  'stopped',
+  'stopped', 'rehearsal',
 ]);
 
 /**

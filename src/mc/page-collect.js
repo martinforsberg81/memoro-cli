@@ -89,6 +89,7 @@ import { gateLaneOf } from './repo-gate-table.js';
 import { readLease } from './repo-lease.js';
 import { readRounds, settleInterruptedRounds } from './repo-round-log.js';
 import { preparationState, readPreparation, STAGE_WORDS } from './deploy-prepare.js';
+import { outcomeLine } from './rehearsal.js';
 import { duration } from './page-grid.js';
 import { readLiveVersion } from './live-version.js';
 import { loadSaved } from './deps.js';
@@ -227,7 +228,23 @@ export function preparationOf(record, { alive = pidAlive, now = new Date() } = {
     reason: state === 'stopped' ? record.reason || null : null,
     // The directory holding each suite's whole output (an old record has none).
     output_dir: record.output_dir || null,
+    ...rehearsalWords(record, state),
   };
+}
+
+/** The rehearsal on the page's deploy line, in the words the terminal says. */
+function rehearsalWords(record, state) {
+  const result = record.result?.rehearsal;
+  if (result) {
+    return {
+      rehearsal: outcomeLine(result, { ships: !record.rehearse_only }).replace(/^mc: /u, ''),
+      rehearsal_state: result.state,
+    };
+  }
+  if (state === 'running' && record.stage === 'rehearsal') {
+    return { rehearsal: `rehearsing ${shortSha(record.sha)} on staging — production is not touched until it is green` };
+  }
+  return {};
 }
 
 export function productionSection({

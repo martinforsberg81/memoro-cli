@@ -47,6 +47,7 @@ export const DEPLOYS_HEADER = [
   'check', 'check_at', 'check_why',
   'takes_back', 'takes_back_sha', 'takes_back_why',
   'output_path', 'release_branch',
+  'rehearsal', 'rehearsal_min', 'rehearsal_why',
 ];
 
 /**
@@ -66,6 +67,14 @@ export const GATE_COLUMNS = ['full_commit', 'full_verdict', 'suites', 'accepted_
  * nothing red. A row written before the column existed has none and is read
  * as one that names no output.
  */
+
+/**
+ * The rehearsal's three cells: `rehearsal` — `green`, `red`, `could-not-run`,
+ * or `skipped` when `--without-rehearsal` went past one — `rehearsal_min`, the
+ * minutes it took, and `rehearsal_why`, what was red, what could not run, or the
+ * reason typed. All three are empty on a deploy that did not rehearse.
+ */
+export const REHEARSAL_COLUMNS = ['rehearsal', 'rehearsal_min', 'rehearsal_why'];
 
 /**
  * The take-back reading's two columns (2026-11-15): `take_back`, `yes` or `no`
@@ -129,8 +138,9 @@ export const TAKES_BACK_COLUMNS = ['takes_back', 'takes_back_sha', 'takes_back_w
  * The headers earlier mc versions wrote, oldest first: before `pid`
  * (2026-10-07), before the gate's columns (2026-11-14), before the
  * take-back reading's and before the Worker versions' (both 2026-11-15),
- * before the check's (the header of 9a094dec), before the take-back's and
- * before the gate's `output_path` (2026-11-16) and `release_branch`. A file with exactly
+ * before the check's (the header of 9a094dec), before the take-back's,
+ * before the gate's `output_path` (2026-11-16), `release_branch` and the
+ * rehearsal's. A file with exactly
  * one of them is given the current header the next time a row is written, its
  * old rows with the new cells empty: without `pid`, a deploy in progress could
  * never be told from one that died, which is the one thing that column is for.
@@ -143,7 +153,8 @@ const VERSIONS_HEADER = DEPLOYS_HEADER.slice(0, DEPLOYS_HEADER.indexOf('versions
 const CHECK_HEADER = DEPLOYS_HEADER.slice(0, DEPLOYS_HEADER.indexOf('check_why') + 1);
 const BEFORE_OUTPUT_HEADER = DEPLOYS_HEADER.slice(0, DEPLOYS_HEADER.indexOf('output_path'));
 const BEFORE_RELEASE_HEADER = DEPLOYS_HEADER.slice(0, DEPLOYS_HEADER.indexOf('release_branch'));
-const OLDER_HEADERS = [PID_COLUMNS.slice(0, -1), PID_COLUMNS, GATE_HEADER, TAKE_BACK_HEADER, VERSIONS_HEADER, CHECK_HEADER, BEFORE_OUTPUT_HEADER, BEFORE_RELEASE_HEADER].map((header) => header.join('\t'));
+const BEFORE_REHEARSAL_HEADER = DEPLOYS_HEADER.slice(0, DEPLOYS_HEADER.indexOf('rehearsal'));
+const OLDER_HEADERS = [PID_COLUMNS.slice(0, -1), PID_COLUMNS, GATE_HEADER, TAKE_BACK_HEADER, VERSIONS_HEADER, CHECK_HEADER, BEFORE_OUTPUT_HEADER, BEFORE_RELEASE_HEADER, BEFORE_REHEARSAL_HEADER].map((header) => header.join('\t'));
 
 export const RUNNING = 'running';
 export const DEPLOYED = 'deployed';
@@ -377,7 +388,7 @@ export function recordReleaseCut({ key, holder, branch, gate, takeBack }, env = 
 
 /** The gate's cells of a row, from what the gate found; every one empty when it did not run. */
 function gateCells(gate) {
-  return Object.fromEntries(GATE_COLUMNS.map((name) => [name, gate?.[name] ?? '']));
+  return Object.fromEntries([...GATE_COLUMNS, ...REHEARSAL_COLUMNS].map((name) => [name, gate?.[name] ?? '']));
 }
 
 /** The take-back row's three cells; every one empty on a row that took nothing back. */

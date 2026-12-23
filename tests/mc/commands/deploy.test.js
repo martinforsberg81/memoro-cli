@@ -53,6 +53,8 @@ import { setLogPath } from '../../../src/mc/logger.js';
 import { realLock } from '../../../src/mc/runner-lock.js';
 import { runSuites } from '../../../src/mc/test-environment.js';
 import { whyCell } from '../../../src/mc/take-back.js';
+import { bindRehearsal, readRehearsal, startingPoint, updateRehearsal } from '../../../src/mc/rehearsal.js';
+import { readStagingDeploy } from '../../../src/mc/rehearsal-staging.js';
 
 const SHA = '1a2b3c4d5e6f70819293a4b5c6d7e8f900112233';
 const LIVE = '9f8e7d6c5b4a39281706f5e4d3c2b1a099887766';
@@ -5814,6 +5816,95 @@ describe('mc deploy — cutting a measured release', () => {
     assert.deepEqual([row.sha, row.full_verdict, row.accepted_red, row.release_branch], [f.tip, 'red', 'the red is understood', f.branch]);
   });
 
+  it('a red migration drops the open release itself and queues the repair on main', async (t) => {
+    const f = releaseFixture(t);
+    f.record(f.tip, { red: reds });
+    const fake = gateFake({ head: f.tip, served: f.tip });
+    const world = stagingWorld({ failure: { ok: false, provider: false, step: 'migrations', reason: 'no such column: x', migration: 'main/0002' } });
+    world.staging.commit = f.live;
+    const d = { ...f.d, suites: { ...fake.suites, git: tryGit }, mainRepair: requestMainRepair,
+      stagingOps: () => ({ ...world.ops(), deploy: async (commit) => (commit === f.live ? { ok: true } : world.failure) }),
+    };
+    bindRehearsal(f.root, f.tip);
+    assert.equal(await run([], d), 0);
+    assert.equal(await run(['--accept-red', 'the red is understood'], d), 1);
+    assert.deepEqual(f.calls.ship, []);
+    assert.match(readRelease(f.root).drop_reason, /migration main\/0002 failed in the rehearsal: no such column: x/u);
+    const queued = readMainMends({ root: f.root, repo: 'memoro' }).filter(({ state }) => state !== 'dropped');
+    assert.equal(queued.length, 1, JSON.stringify(queued));
+    assert.deepEqual(readRehearsal(f.root).blocked.repair, [queued[0].id]);
+  });
+
+  /** The release fixture with a green full run to measure, green suites and a staging in use. */
+  function rehearsedRelease(t, world = stagingWorld()) {
+    const f = releaseFixture(t);
+    world.staging.commit = f.live;
+    const mends = [];
+    const d = { ...f.d, suites: { ...gateFake({ head: f.tip, served: f.tip }).suites, git: tryGit }, stagingOps: world.ops, wake: () => {},
+      queueRepair: (request) => { mends.push(request); return null; },
+      gate: { fullRun: async (repo, options) => {
+        f.calls.full.push(options.sha);
+        return fullRun(repo, { ...options, round: async () => ({ base: { commit: f.tip }, candidate: { red: [], red_files: [] }, extra_gates: [], stopped_at: null }) });
+      } } };
+    const pass = () => continueRelease({ ...d, root: f.root, path: f.dir });
+    return { ...f, d, world, mends, pass };
+  }
+  const blockedBy = (f) => updateRehearsal(f.root, (record) => ({ ...record,
+    blocked: { migration: 'main/0002', reason: 'no such column: x', repair: ['m1'], at } }));
+
+  for (const [name, red, inUse] of [
+    ['an unmeasured tip', null, true], ['an unmeasured tip, before the rehearsal binds', null, false], ['a red tip', reds, true],
+  ]) {
+    it(`--rehearse on ${name} cuts no release, and nothing ships after it`, async (t) => {
+      const f = rehearsedRelease(t);
+      if (inUse) bindRehearsal(f.root, f.older);
+      if (red) f.record(f.tip, { red });
+      const code = await run(['--rehearse'], f.d);
+      await f.pass();
+      assert.deepEqual([readRelease(f.root), f.remoteReleases(), f.calls.pushes, f.calls.ship], [null, [], [], []]);
+      assert.equal(code, red ? 1 : 0, f.output.out.stderr);
+      if (!red) assert.deepEqual([f.world.deploys.at(-1), readRehearsal(f.root).in_use.sha], [f.tip, inUse ? f.older : f.tip]);
+    });
+  }
+
+  it('--rehearse with a release open is refused, and starts no preparation of it', async (t) => {
+    const f = rehearsedRelease(t);
+    f.record(f.tip, { red: reds });
+    assert.equal(await run([], f.d), 0, f.output.out.stderr);
+    const before = readRelease(f.root);
+    assert.equal(await run(['--rehearse'], f.d), 1);
+    assert.match(f.output.out.stderr, /ships by itself — --rehearse ships nothing.*nothing was rehearsed/u);
+    assert.deepEqual([readRelease(f.root), f.calls.prepare, f.calls.ship, f.world.deploys], [before, 0, [], []]);
+  });
+
+  it('a red migration not repaired yet: no release is cut, and one is once the repair has landed', async (t) => {
+    const f = rehearsedRelease(t);
+    bindRehearsal(f.root, f.older);
+    blockedBy(f);
+    assert.equal(await run([], { ...f.d, readMainMends: () => [{ id: 'm1', state: 'queued' }] }), 1);
+    assert.match(f.output.out.stderr, /waits until the repair of migration main\/0002/u);
+    assert.deepEqual([readRelease(f.root), f.calls.pushes, f.mends], [null, [], []]);
+    assert.equal(await run([], { ...f.d, readMainMends: () => [{ id: 'm1', state: 'landed' }] }), 0, f.output.out.stderr);
+    assert.equal(readRelease(f.root).head, f.tip);
+  });
+
+  it('a red migration not repaired yet holds an open release, also under --accept-red; it ships once the repair has landed', async (t) => {
+    const f = rehearsedRelease(t);
+    bindRehearsal(f.root, f.older);
+    assert.equal(await run([], f.d), 0, f.output.out.stderr);
+    blockedBy(f);
+    let state = 'queued';
+    f.d.readMainMends = () => [{ id: 'm1', state }];
+    await f.pass();
+    assert.equal((await attemptRelease(readRelease(f.root), { ...f.d, root: f.root, path: f.dir, follow: false, retry: true })).result, 'busy');
+    assert.equal(await run(['--accept-red', 'known'], f.d), 1);
+    assert.match(f.output.out.stderr, /waits until the repair of migration main\/0002/u);
+    assert.deepEqual([f.calls.ship, f.calls.prepare, f.world.deploys], [[], 0, []]);
+    state = 'landed';
+    await f.pass();
+    assert.deepEqual(f.calls.ship, [f.tip], f.output.out.stderr);
+  });
+
   it('cuts a stalled tip and keeps all named stalled files from history', async (t) => {
     const f = releaseFixture(t);
     const stalled = ['tests/slow.test.js', 'tests/never.test.js'];
@@ -6086,5 +6177,210 @@ describe('mc deploy — cutting a measured release', () => {
       assert.doesNotMatch(dry.out.stdout, /it ships by itself when it is green/u);
       assert.match(dry.out.stdout, /mc deploy --accept-red|mc deploy --drop-release/u);
     } finally { rmSync(work, { recursive: true, force: true }); }
+  });
+});
+
+// The rehearsal on staging. The fake deployer is a staging and a production that
+// hold a commit and applied migrations; the rehearsal's own code runs for real.
+function stagingWorld({ applied = ['0001'], failure = null, schedule = [] } = {}) {
+  const world = {
+    failure, schedule, calls: [], deploys: [], marks: {},
+    production: { main: [...applied] },
+    staging: { commit: LIVE, migrations: { main: [...applied] } },
+  };
+  world.ops = () => ({
+    supports: async () => true,
+    state: async () => structuredClone({ staging: world.staging, production: { migrations: world.production } }),
+    pause: async () => { world.calls.push('pause'); },
+    purge: async () => { world.calls.push('purge'); },
+    resume: async () => { world.calls.push('resume'); },
+    bookmarks: async () => {
+      const id = `bm-${Object.keys(world.marks).length + 1}`;
+      world.marks[id] = structuredClone(world.staging.migrations.main);
+      return { main: id };
+    },
+    restore: async (databases) => { world.calls.push('restore'); world.staging.migrations = { main: [...world.marks[databases.main]] }; },
+    rebuild: async () => { world.calls.push('rebuild'); world.staging = { commit: null, migrations: { main: [] } }; },
+    migrate: async (migrations) => { world.staging.migrations = structuredClone(migrations); },
+    deploy: async (commit, { pinsOut } = {}) => {
+      world.deploys.push(commit);
+      if (world.failure && commit !== LIVE) return world.failure;
+      world.staging.commit = commit;
+      if (pinsOut) writeFileSync(pinsOut, '{}');
+      return { ok: true };
+    },
+    check: async ({ known }) => {
+      const failed = world.schedule.filter((name) => !known.includes(name));
+      return failed.length ? { state: 'red', reason: failed.join(', ') } : { state: 'green' };
+    },
+    close: async () => {},
+  });
+  return world;
+}
+
+const rehearsalInUse = () => bindRehearsal(work, SHA);
+
+/** `mc deploy` against a fake staging, with what reached the repair. */
+async function rehearsed(argv, world, extra = {}) {
+  const repairs = [];
+  const result = await attempt(argv, {
+    extra: {
+      stagingOps: world.ops,
+      mainRepair: (request) => { repairs.push(request); return { created: ['m1'], open: [] }; },
+      readMainMends: () => [{ id: 'm1', state: 'queued' }],
+      ...extra,
+    },
+  });
+  return { ...result, repairs };
+}
+
+describe('mc deploy — staging starts where production stands', () => {
+  const production = ['0001', '0002'];
+  for (const [name, before, bookmarks, how] of [
+    ['a failed rehearsal left its commit and migration', { commit: TIP, main: ['0001', '0002', '0009'] }, production, 'restored'],
+    ['a production deploy stopped after its migrations', { commit: TIP, main: ['0001'] }, ['0001'], 'restored'],
+    ['a release went past the rehearsal', { commit: LOW, main: ['0001'] }, ['0001'], 'restored'],
+    ['a bookmark was never kept', { commit: LOW, main: ['0001', '0009'] }, null, 'rebuilt'],
+    ['the bookmark is older than 29 days', { commit: LOW, main: ['0001'] }, 'old', 'rebuilt'],
+  ]) {
+    it(`${name}: ends at production's commit and migrations`, async () => {
+      const world = stagingWorld({ applied: production });
+      world.staging = { commit: before.commit, migrations: { main: before.main } };
+      world.marks.kept = Array.isArray(bookmarks) ? bookmarks : ['0001'];
+      const age = bookmarks === 'old' ? 30 : 1;
+      const at = new Date(Date.parse('2026-09-02T00:00:00Z') - age * 86_400_000).toISOString();
+      const result = await startingPoint({
+        ops: world.ops(), live: LIVE, now: () => Date.parse('2026-09-02T00:00:00Z'),
+        bookmarks: bookmarks ? { at, sha: LOW, databases: { main: 'kept' } } : null,
+      });
+      assert.equal(result.how, how);
+      assert.deepEqual(world.staging, { commit: LIVE, migrations: { main: production } });
+      assert.deepEqual(world.deploys, [LIVE]);
+      if (how === 'restored') assert.deepEqual(world.calls, ['pause', 'purge', 'restore']);
+    });
+  }
+});
+
+describe('mc deploy — the rehearsal before production', () => {
+  it('until the first green --rehearse the reading says it is not in use, and no staging is touched', async () => {
+    const world = stagingWorld();
+    const before = await rehearsed([], world);
+    assert.equal(before.code, 0, before.out.stderr);
+    assert.match(before.out.stdout, /staging is not in use yet — mc deploy --rehearse makes the first one/u);
+    assert.deepEqual([world.deploys, before.spawned.length], [[], 1]);
+  });
+
+  it('--rehearse rehearses, ships nothing and makes the rehearsal bind', async () => {
+    const world = stagingWorld();
+    const first = await rehearsed(['--rehearse'], world);
+    assert.equal(first.code, 0, first.out.stderr);
+    assert.deepEqual([first.started.length, first.spawned.length], [0, 0]);
+    assert.equal(world.deploys.at(-1), SHA);
+    assert.equal(readRehearsal(work).in_use.sha, SHA);
+  });
+
+  it('a network fault while staging is migrated is the provider\'s, and a migration that fails is not', () => {
+    const out = (cause, ...more) => ['▸ Apply pending main D1 migrations', '✗ Deploy failed', 'wrangler d1 migrations apply failed', ...more, `  Cause   ${cause}`].join('\n');
+    const lost = readStagingDeploy({ status: 1, out: out('fetch failed — a network fault, not the build') });
+    assert.deepEqual([lost.provider, lost.migration, lost.reason], [true, null, 'fetch failed']);
+    const broken = readStagingDeploy({ status: 1, out: out('no such column: x', 'Migration failed: main/0002') });
+    assert.deepEqual([broken.provider, broken.migration, broken.reason], [false, 'main/0002', 'no such column: x']);
+  });
+
+  it('a stopped rehearsal asks for no deploy mend, whose retry would ship', async () => {
+    const mends = [];
+    const queueRepair = (request) => { mends.push(request); return null; };
+    const world = stagingWorld({ failure: { ok: false, provider: true, step: 'wrangler deploy', reason: 'Cloudflare did not answer' } });
+    assert.equal((await rehearsed(['--rehearse'], world, { queueRepair })).code, 1);
+    const crashed = { queueRepair, startPreparer: () => ({ pid: null, error: 'no process' }) };
+    assert.notEqual((await rehearsed(['--rehearse'], stagingWorld(), crashed)).code, 0);
+    assert.deepEqual(mends, []);
+    assert.notEqual((await rehearsed([], stagingWorld(), crashed)).code, 0);
+    assert.equal(mends.length, 1, 'the same stop of a deploy that ships');
+  });
+
+  it('green ships the same commit, with the rehearsal\'s images, and keeps staging\'s bookmarks', async () => {
+    rehearsalInUse();
+    const world = stagingWorld();
+    const green = await rehearsed([], world);
+    assert.equal(green.code, 0, green.out.stderr);
+    assert.match(green.out.stdout, /rehearsal of \w{7} green in \d+ min — deploying to production/u);
+    assert.deepEqual([world.deploys.at(-1), green.started[0].sha, green.spawned[0].sha], [SHA, SHA, SHA]);
+    assert.ok(green.spawned[0].env.MEMORO_DEPLOY_PINS_IN, 'production reads the images the rehearsal built');
+    assert.equal(green.spawned[0].env.MEMORO_DEPLOY_PINS_IN, green.started[0].pins);
+    assert.equal(readRehearsal(work).bookmarks.sha, SHA);
+    assert.equal(green.row.rehearsal, 'green');
+  });
+
+  for (const [name, argv, failure, state, tries] of [
+    ['red', [], { ok: false, provider: false, step: 'wrangler deploy', reason: 'startup limit' }, 'red', 1],
+    ['red under --accept-red', ['--accept-red', 'known'], { ok: false, provider: false, step: 'wrangler deploy', reason: 'startup limit' }, 'red', 1],
+    ['could not run, tried once more', [], { ok: false, provider: true, step: 'wrangler deploy', reason: 'Cloudflare did not answer' }, 'could-not-run', 2],
+  ]) {
+    it(`${name}: production's deployer never starts`, async () => {
+      rehearsalInUse();
+      const world = stagingWorld({ failure });
+      const result = await rehearsed(argv, world);
+      assert.equal(result.code, 1);
+      assert.deepEqual([result.started.length, result.spawned.length], [0, 0]);
+      assert.equal(world.deploys.filter((sha) => sha === SHA).length, tries);
+      assert.equal(result.row.rehearsal, state);
+      // A red goes to the repair a red suite gets; a fault at the provider is not in the commit.
+      assert.deepEqual(result.repairs.map(({ suites }) => suites.map(({ name: suite }) => suite)),
+        state === 'red' ? [['rehearsal']] : []);
+      assert.match(`${result.out.stdout}${result.out.stderr}`, state === 'red'
+        ? /red: wrangler deploy \(startup limit\) — production unchanged, a repair is on its way/u
+        : /could not run: Cloudflare did not answer, twice — production unchanged/u);
+    });
+  }
+
+  it('a schedule error that is not on the desk\'s list is red every time, and the rehearsal adds nothing', async () => {
+    rehearsalInUse();
+    const world = stagingWorld({ schedule: ['nightly: sweep'] });
+    for (let time = 0; time < 2; time += 1) {
+      const result = await rehearsed([], world);
+      assert.deepEqual([result.code, result.started.length, result.row.rehearsal], [1, 0, 'red']);
+      assert.deepEqual(readRehearsal(work).known_schedule_errors, []);
+    }
+    const listed = await rehearsed(['--known-schedule-error', 'nightly: sweep', '--reason', 'no mail on staging'], world);
+    assert.equal(listed.code, 0, listed.out.stderr);
+    const after = await rehearsed([], world);
+    assert.deepEqual([after.code, after.started.length], [0, 1], after.out.stderr);
+  });
+
+  it('a red migration queues one repair on main, and the next deploy waits until it has landed', async () => {
+    rehearsalInUse();
+    const failure = { ok: false, provider: false, step: 'migrations', reason: 'no such column: x', migration: 'main/0002' };
+    const world = stagingWorld({ failure });
+    const first = await rehearsed([], world);
+    assert.equal(first.started.length, 0);
+    assert.deepEqual(first.repairs.map(({ checks }) => checks.map(({ key }) => key)), [['rehearsal:main/0002']]);
+
+    world.failure = null;
+    const waiting = await rehearsed([], world);
+    assert.deepEqual([waiting.code, waiting.started.length], [1, 0]);
+    assert.match(waiting.out.stderr, /waits until the repair of migration main\/0002/u);
+    const landed = await rehearsed([], world, { readMainMends: () => [{ id: 'm1', state: 'landed' }] });
+    assert.deepEqual([landed.code, landed.started.length], [0, 1], landed.out.stderr);
+  });
+
+  it('--without-rehearsal goes past a rehearsal that could not run, for a person only, and past no red', async () => {
+    rehearsalInUse();
+    const world = stagingWorld({ failure: { ok: false, provider: false, step: 'wrangler deploy', reason: 'startup limit' } });
+    await rehearsed([], world);
+    const pastRed = await rehearsed(['--without-rehearsal', 'in a hurry'], world);
+    assert.deepEqual([pastRed.code, pastRed.started.length], [1, 0]);
+    assert.match(pastRed.out.stderr, /does not go past a red/u);
+
+    world.failure = { ...world.failure, provider: true };
+    await rehearsed([], world);
+    const unattended = await rehearsed(['--without-rehearsal', 'the provider is down'], world,
+      { env: { ...process.env, MC_WORK_ROOT: work, MC_HEADLESS: '1' } });
+    assert.deepEqual([unattended.code, unattended.started.length], [1, 0]);
+
+    const tried = world.deploys.length;
+    const person = await rehearsed(['--without-rehearsal', 'the provider is down'], world);
+    assert.deepEqual([person.code, person.started.length, world.deploys.length], [0, 1, tried], person.out.stderr);
+    assert.deepEqual([person.row.rehearsal, person.row.rehearsal_why], ['skipped', 'the provider is down']);
   });
 });
