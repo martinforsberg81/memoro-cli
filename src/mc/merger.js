@@ -33,6 +33,7 @@
  */
 import { spawn as realSpawn } from 'node:child_process';
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, writeSync } from 'node:fs';
+import { getPriority } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -162,12 +163,18 @@ export function releaseMerger({ root, pid = process.pid } = {}) {
  * its output in `merger.log`. `{ pid, started }`; `pid` is null when the
  * spawn itself failed, and the job waits in the queue for the next start.
  * It runs the installed mc's `merger-run.js`, whoever calls this.
+ *
+ * A runner's session starts none (`left`): it runs at a lower priority
+ * (session-priority.js), which a merger started from it would keep for every
+ * merge round. The runner starts it within seconds.
  */
 export function startMerger({
   root, env = process.env, spawn = realSpawn, alive = pidAlive, now = () => new Date(),
+  behind = () => spawn === realSpawn && getPriority() > 0,
 } = {}) {
   const running = readMerger({ root, alive });
   if (running) return { pid: running.pid, started: false };
+  if (env.MC_HEADLESS === '1' && behind()) return { pid: null, started: false, left: true };
   const log = mergerLogPath(root);
   let fd = null;
   try {

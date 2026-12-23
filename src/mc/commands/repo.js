@@ -607,6 +607,7 @@ async function queueForMerger({ repoPath, opts, holder, mode, root, stdout, stde
     : (place === 0 ? 'it is next' : `${place} ahead of it`);
   stdout.write(`mc: #${opts.pr} is queued for the merger — ${where}\n`);
   if (merger?.pid) stdout.write(`mc: the merger (pid ${merger.pid}${merger.started ? ', just started' : ''}) lands it; follow it in ${mergerLogPath(root)}\n`);
+  else if (merger?.left) stdout.write('mc: the runner starts the merger\n');
   else stdout.write(`mc: no merger could be started${merger?.error ? ` (${merger.error})` : ''} — the job waits in the queue for the next mc merge or runner round\n`);
   return 0;
 }
