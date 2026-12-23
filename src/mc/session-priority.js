@@ -5,8 +5,12 @@
  * Three places hold a session's work. Its own processes run at nice 10, which
  * everything they start inherits. A container it starts runs under the Docker
  * daemon, outside that, so the session's `docker` adds a smaller CPU share. A
- * browser it opens moves itself into a systemd scope of its own, where nice
- * says nothing against the other groups, so the scope gets a lower CPU weight.
+ * browser it opens moves itself into a systemd scope of its own. Where the CPU
+ * controller reaches that scope, it is a group of its own and nice says nothing
+ * against the other groups, so it gets a lower CPU weight. Where it does not
+ * (no `cpu.weight` in the scope), nice already counts across it and the scope is
+ * left as it is: setting a weight would turn the controller on for every group
+ * beside it, interactive ones included.
  */
 import { chmodSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
 import { getPriority, setPriority } from 'node:os';

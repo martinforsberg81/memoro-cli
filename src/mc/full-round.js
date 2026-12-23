@@ -32,7 +32,7 @@ import { realLock } from './runner-lock.js';
 
 export { ROUND_REPO, ROUND_TESTS, memberList, openRound, readRounds, roundLines, roundsPath };
 
-export const ROUND_LANES = 6;
+export const ROUND_LANES = 8;
 /** How often a follower reads the record. */
 export const FOLLOW_MS = 5000;
 /** How often the runner takes the open round's next step. */

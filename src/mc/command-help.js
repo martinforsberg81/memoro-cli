@@ -291,7 +291,7 @@ export const COMMAND_USAGE = Object.freeze({
     "carried by the runner, so closing the terminal does not end it. Test 1 is main's commit at the\n",
     "start; after a red, the next is main as it stood when the last of its repairs landed. Green ends\n",
     "it; so do a third test, a repair dropped or waiting on a person, a red with nothing to repair and\n",
-    "two tests in a row that could not be measured. Six lanes (or MC_FULL_RUN_LANES, as the runner has\n",
+    "two tests in a row that could not be measured. Eight lanes (or MC_FULL_RUN_LANES, as the runner has\n",
     "it). Exit 0 when the round ends green. An unattended session is refused.\n",
     "dev runs the suites the repository declares in .mc/test.json against a dev server: the\n",
     "one shared server started from the installation on main, or with --here this worktree's\n",
