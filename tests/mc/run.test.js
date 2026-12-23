@@ -3256,14 +3256,17 @@ test('the round and the care of the sessions run on timers of their own, stopped
   f.answer = async (call) => { entered(); await held; return okSession()(call); };
   const loop = runLoop({ deps: f.deps, awake: false });
   await inSession;
-  assert.deepEqual(timers.map((timer) => timer.ms), [POLL_MS, ROUND_POLL_MS, SESSION_CARE_MS]);
-  const before = steps;
-  timers[1].fn();
-  assert.equal(steps, before + 1, 'a step is taken while a session runs');
-  await timers[2].fn();
-  assert.match(f.files['/w/runner/log/runner.log'], /sessions: app-chromium-7\.scope at a lower CPU weight/u);
-  f.files['/w/runner/STOP'] = '';
-  release();
+  try {
+    assert.deepEqual(timers.map((timer) => timer.ms), [POLL_MS, ROUND_POLL_MS, SESSION_CARE_MS]);
+    const before = steps;
+    timers[1].fn();
+    assert.equal(steps, before + 1, 'a step is taken while a session runs');
+    await timers[2].fn();
+    assert.match(f.files['/w/runner/log/runner.log'], /sessions: app-chromium-7\.scope at a lower CPU weight/u);
+  } finally {
+    f.files['/w/runner/STOP'] = '';
+    release();
+  }
   assert.equal(await loop, 0);
   assert.deepEqual(timers.map((timer) => timer.stopped), [true, true, true]);
 });
