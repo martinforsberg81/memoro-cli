@@ -32,6 +32,8 @@ import { REPAIR_HANDOFF } from '../../src/mc/repair-delivery.js';
 import { freeMemoryPercent } from '../../src/mc/dev-servers.js';
 import { rotateIfLarge } from '../../src/mc/logger.js';
 import { COOLDOWN_MS, EVENTS_KEEP, POLL_MS } from '../../src/mc/disk-pressure.js';
+import { ROUND_POLL_MS } from '../../src/mc/full-round.js';
+import { SESSION_CARE_MS } from '../../src/mc/session-priority.js';
 import { buildSessionCount, noProgressStreak, parseGoal, parseLog, redMergeText, STAGES } from '../../src/mc/goals.js';
 import { seenAreas, trippedAreas } from '../../src/mc/review-verdict.js';
 import { mcCheckout, startRunner } from '../../src/mc/run-control.js';
@@ -3217,6 +3219,53 @@ test('the runs in flight are ended through their signal before the runner leaves
   assert.equal(signal.aborted, true);
   assert.equal(typeof release, 'function');
   assert.equal(running.size, 1, 'the map is the pass\'s to empty, not the runner\'s');
+});
+
+test('the chores take the open round\'s step, and start no full run of memoro beside it', async () => {
+  const f = fixture({});
+  const steps = [];
+  let open = true;
+  f.deps.roundTick = (options) => { steps.push(options); return { step: 'wait' }; };
+  f.deps.roundOpen = () => open;
+  const runner = createRunner({ deps: f.deps });
+  await runner.chores();
+  assert.equal(steps.length, 1);
+  assert.equal(steps[0].running, f.calls.ticks[0].running, 'the round\'s test is held with the other full runs');
+  assert.deepEqual([steps[0].signal, steps[0].handover], [f.calls.ticks[0].signal, f.calls.ticks[0].handover]);
+  assert.equal(f.calls.ticks[0].deferRepo, 'memoro');
+  open = false;
+  await runner.chores();
+  assert.equal(f.calls.ticks[1].deferRepo, undefined);
+  f.files['/w/runner/STOP'] = '';
+  assert.equal(runner.runRound(), null);
+  assert.equal(steps.length, 2, 'a stopping runner takes no step');
+});
+
+test('the round and the care of the sessions run on timers of their own, stopped with the runner', async () => {
+  const f = goalFixture({ alpha: {} });
+  f.deps.laneCount = () => ({ lanes: 1 });
+  const timers = [];
+  f.deps.every = (ms, fn) => { const timer = { ms, fn, stopped: false }; timers.push(timer); return () => { timer.stopped = true; }; };
+  let steps = 0;
+  f.deps.roundTick = () => { steps += 1; return { step: 'wait' }; };
+  f.deps.lowerBrowsers = async () => ['app-chromium-7.scope'];
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  let entered;
+  const inSession = new Promise((resolve) => { entered = resolve; });
+  f.answer = async (call) => { entered(); await held; return okSession()(call); };
+  const loop = runLoop({ deps: f.deps, awake: false });
+  await inSession;
+  assert.deepEqual(timers.map((timer) => timer.ms), [POLL_MS, ROUND_POLL_MS, SESSION_CARE_MS]);
+  const before = steps;
+  timers[1].fn();
+  assert.equal(steps, before + 1, 'a step is taken while a session runs');
+  await timers[2].fn();
+  assert.match(f.files['/w/runner/log/runner.log'], /sessions: app-chromium-7\.scope at a lower CPU weight/u);
+  f.files['/w/runner/STOP'] = '';
+  release();
+  assert.equal(await loop, 0);
+  assert.deepEqual(timers.map((timer) => timer.stopped), [true, true, true]);
 });
 
 /**

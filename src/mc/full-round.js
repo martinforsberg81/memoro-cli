@@ -167,6 +167,11 @@ function resultOfRun(run, asked) {
       unrepaired: named.length ? unrepaired : red.map((member) => ({ member, why: 'no repair was asked for it' })),
     };
   }
+  if (run.verdict === 'red') {
+    // A red that names nothing: there is nothing to ask a repair for.
+    const member = run.stopped_at || 'the gate';
+    return { result: 'red', red: [member], mends: [], unrepaired: [{ member, why: run.reason || 'it names nothing to repair' }] };
+  }
   if (run.red?.length === 0 && !run.stopped_at) return { result: 'green' };
   return { result: 'unmeasured', reason: [run.stopped_at || 'no result', run.reason].filter(Boolean).join(': ') };
 }
