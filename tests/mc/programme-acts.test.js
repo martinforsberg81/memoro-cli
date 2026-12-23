@@ -155,7 +155,7 @@ describe('what a desk act waits for', () => {
       assert.deepEqual(conditions(recordOf(a.dir).acts[0]), { after: ['deploy:part-1'], latest: '13d', good: 'ten answers' });
       assert.equal(recordOf(a.dir).acts[0].text, 'Release French A1');
 
-      await call(['act', 'levels', 'done', '1', '--evidence', 'x'], martin);
+      await call(['act', 'levels', 'done', '1', '--evidence', 'x', '--outcome', 'holds'], martin);
       const before = textOf(a.dir);
       const closed = await set('--good', 'other');
       assert.deepEqual([closed.code, closed.err], [1, 'mc: levels desk act 1 is done already\n']);
@@ -199,7 +199,7 @@ describe('what a desk act waits for', () => {
         [['--text', 'new text'], /set takes --after, --days, --latest, --good/u],
         [[], /set needs at least one of/u],
       ]) await refusedWith(['set', '3', ...flags], 2, err);
-      await refusedWith(['done', '1', '--evidence', 'x', '--after', 'deploy'], 2, /done takes --evidence only/u);
+      await refusedWith(['done', '1', '--evidence', 'x', '--after', 'deploy'], 2, /done takes --evidence, --outcome/u);
       await refusedWith(['--days', '2'], 2, /use mc programs act/u);
       for (const env of [{ MC_ROLE: 'martin', MC_HEADLESS: '1' }, { MC_GOAL: 'levels/a' }]) {
         assert.equal((await call(['act', 'levels', 'set', '1', '--days', '2'], { ...a.env, ...env })).code, 2, JSON.stringify(env));
@@ -229,6 +229,99 @@ describe('what a desk act waits for', () => {
       assert.deepEqual(readRecord(a.dir).record.acts, acts);
       assert.equal(textOf(a.dir), before);
     } finally { a.done(); }
+  });
+});
+
+describe('a desk act is closed with what was found', () => {
+  const textOf = (dir) => readFileSync(join(dir, RECORD_FILE), 'utf8');
+  const withActs = (a, acts) => writeFileSync(join(a.dir, RECORD_FILE), JSON.stringify({ ...recordOf(a.dir), acts }));
+  const done = (a, n, ...flags) => call(['act', 'levels', 'done', String(n), '--evidence', 'evidence/read.md', ...flags], { ...a.env, MC_ROLE: 'martin' });
+
+  it('asks for the outcome and for what each one needs, and a failed result goes somewhere that exists', async () => {
+    const a = area();
+    try {
+      withActs(a, [act(1, { good: 'No errors.' }), act(2, { good: 'No errors.' }), act(3)]);
+      const before = textOf(a.dir);
+      const refusedWith = async (flags, code, err) => {
+        const res = await done(a, 1, ...flags);
+        assert.equal(res.code, code, `${flags.join(' ')}: ${res.err}`);
+        assert.match(res.err, err);
+        assert.equal(textOf(a.dir), before, flags.join(' '));
+      };
+      await refusedWith([], 2, /^mc: say what was found — add --outcome holds\|fails\|unclear\n/u);
+      await refusedWith(['--outcome', 'fails'], 2, /^mc: a result that fails needs somewhere to go — add --to <proposal or programme>\n/u);
+      await refusedWith(['--outcome', 'unclear'], 2, /add --again <YYYY-MM-DD>/u);
+      await refusedWith(['--outcome', 'good'], 2, /--outcome takes holds, fails, unclear/u);
+      await refusedWith(['--outcome', 'holds', '--to', 'levels'], 2, /--to goes with --outcome fails/u);
+      await refusedWith(['--latest', '2027-01-01'], 2, /--again and --latest go with --outcome unclear/u);
+      await refusedWith(['--outcome', 'unclear', '--again', 'soon'], 2, /--again takes <YYYY-MM-DD>/u);
+      await refusedWith(['--outcome', 'fails', '--to', join(a.root, 'no', 'such.md')], 1, /--to .*such\.md is not a file, and no programme has that name/u);
+      await refusedWith(['--outcome', 'fails', '--to', 'nothing'], 1, /no programme has that name/u);
+      await refusedWith(['--outcome', 'fails', '--to', join(a.dir, 'README.md')], 1, /is not a proposal/u);
+
+      const proposals = join(a.root, 'areas', 'memoro', 'french', 'proposals');
+      mkdirSync(proposals, { recursive: true });
+      writeFileSync(join(proposals, 'finding.md'), '# A finding\n');
+      assert.equal((await done(a, 1, '--outcome', 'fails', '--to', join(proposals, 'finding.md'))).out, 'mc: levels · desk act 1 done · fails\n');
+      assert.equal((await done(a, 2, '--outcome', 'holds')).out, 'mc: levels · desk act 2 done · holds\n');
+      assert.equal((await done(a, 3)).out, 'mc: levels · desk act 3 done\n', 'an act without --good needs no outcome');
+      const [first, second, third] = readRecord(a.dir).record.acts;
+      assert.deepEqual([first.state, first.outcome, first.to.endsWith('/proposals/finding.md')], ['done', 'fails', true]);
+      assert.deepEqual([second.outcome, second.to, third.outcome], ['holds', undefined, undefined]);
+    } finally { a.done(); }
+  });
+
+  it('keeps an unclear act open until a day no later than its last, once', async () => {
+    const a = area();
+    try {
+      withActs(a, [act(1, { after: ['2026-12-20'], latest: '2027-01-04', good: 'No errors.' }), act(2, { after: ['deploy'], latest: '13d' })]);
+      const before = textOf(a.dir);
+      const unclear = (n, ...flags) => done(a, n, '--outcome', 'unclear', ...flags);
+      assert.deepEqual(await unclear(1, '--again', '2027-01-12'), { code: 1, out: '', err: 'mc: 2027-01-12 is after the last day 2027-01-04 — give an earlier day or a new --latest\n' });
+      assert.match((await unclear(1, '--again', '2026-12-21')).err, /2026-12-21 is not after today/u);
+      assert.match((await unclear(2, '--again', '2027-01-02')).err, /the last day of act 2 \(day 13\) is not known yet — give --latest <YYYY-MM-DD>/u);
+      assert.equal(textOf(a.dir), before);
+
+      assert.equal((await unclear(1, '--again', '2027-01-12', '--latest', '2027-01-20')).out, 'mc: levels · desk act 1 open · again 2027-01-12\n');
+      const first = readRecord(a.dir).record.acts[0];
+      assert.deepEqual([first.state, first.closed, first.evidence, first.latest, first.unclear],
+        ['open', null, null, '2027-01-20', { at: '2026-12-21T10:20:30Z', evidence: 'evidence/read.md', again: '2027-01-12' }]);
+      assert.match((await call(['act', 'levels'], a.env)).out, /1 · open · again 2027-01-12, at the latest 2027-01-20 — .* — unclear 2026-12-21: evidence\/read\.md/u);
+      assert.match((await call(['act', 'levels', 'set', '1', '--latest', '2027-01-11'], { ...a.env, MC_ROLE: 'martin' })).err, /is before the due day 2027-01-12/u);
+      assert.deepEqual(await unclear(1, '--again', '2027-01-13'), { code: 1, out: '', err: 'mc: act 1 was unclear once already — close it as holds or fails, or drop it with a reason\n' });
+
+      assert.equal((await call(['act', 'levels', 'set', '1', '--days', '1'], { ...a.env, MC_ROLE: 'martin' })).code, 0);
+      assert.deepEqual(readRecord(a.dir).record.acts[0].unclear, { at: '2026-12-21T10:20:30Z', evidence: 'evidence/read.md' }, 'set says anew when it is due');
+      assert.match((await unclear(1, '--again', '2027-01-13')).err, /was unclear once already/u);
+    } finally { a.done(); }
+  });
+
+  it('refuses to drop an act another waits for, and does not archive a programme with a stopped act', async () => {
+    const a = area();
+    try {
+      const martin = { ...a.env, MC_ROLE: 'martin' };
+      withActs(a, [act(1), act(2), act(3, { after: ['act:2'] })]);
+      const before = textOf(a.dir);
+      assert.deepEqual(await call(['act', 'levels', 'drop', '2', '--reason', 'x'], martin), { code: 1, out: '', err: 'mc: act 3 waits for act 2 — change or drop act 3 first\n' });
+      assert.equal(textOf(a.dir), before);
+      assert.equal((await done(a, 1)).code, 0);
+      assert.equal((await done(a, 2, '--outcome', 'fails', '--to', 'levels')).code, 0);
+      const res = await call(['archive', 'levels'], martin, { repos: [], release: () => { throw new Error('must not release'); } });
+      assert.equal(res.code, 1);
+      assert.match(res.err, /levels is not archived — nothing was touched: open desk act 3/u);
+      assert.equal((await call(['act', 'levels', 'drop', '3', '--reason', 'x'], martin)).code, 0);
+    } finally { a.done(); }
+  });
+
+  it('keeps an outcome only where it belongs in the record', () => {
+    const closed = { state: 'done', closed: '2026-12-03T10:00:00Z', evidence: 'x' };
+    const problems = (extra) => validateRecord({ ...DRAFT, acts: [act(1, extra)] }).join();
+    assert.equal(problems({ ...closed, outcome: 'fails', to: 'repair', unclear: { at: '2026-12-02T10:00:00Z', evidence: 'x' } }), '');
+    assert.match(problems({ outcome: 'holds' }), /acts\[0\]\.outcome/u);
+    assert.match(problems({ ...closed, outcome: 'unclear' }), /acts\[0\]\.outcome/u);
+    assert.match(problems({ ...closed, outcome: 'fails' }), /acts\[0\]\.to/u);
+    assert.match(problems({ ...closed, outcome: 'holds', to: 'repair' }), /acts\[0\]\.to/u);
+    assert.match(problems({ unclear: { at: '2026-12-02T10:00:00Z', again: '2027-01-02' } }), /acts\[0\]\.unclear/u);
   });
 });
 

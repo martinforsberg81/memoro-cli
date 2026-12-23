@@ -12,7 +12,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { martinDir, mcHome, programsHome } from './paths.js';
 import { FOLLOW_UP_KIND, itemDirectory, itemStore, listDeskItems, readGoalDeskItem, REPAIR_STOP_KIND } from './desk-items.js';
-import { dueFollowUps } from './follow-ups.js';
+import { dueFollowUps, stoppedFollowUps } from './follow-ups.js';
 import { costSum, deskCeiling, deskRunsPath, readDeskText, deskRun } from './desk-budget.js';
 import { ledgerPath, rowAnswer } from './jev.js';
 import { FINISHED, goalReferences, programmeOrder, programsGoals } from './goals.js';
@@ -252,12 +252,14 @@ export function buildOpening({ env = process.env, home = programsHome(env), now 
   });
   const backup = backupLate({ status: readBackupStatus({ env }), now });
   const followUps = dueFollowUps(items, now);
+  const stopped = stoppedFollowUps(home);
   return {
     generated_at: now.toISOString(), last_opened: last, since,
     texts: openingTexts({ items, env, home, goals }), acts: openingActs({ items, env, home, goals }),
     ...(repairStops.length ? { repair_stops: repairStops } : {}),
     ...(reviewStops.length ? { review_stops: reviewStops } : {}),
     ...(followUps.length ? { follow_ups: followUps } : {}),
+    ...(stopped.length ? { stopped_follow_ups: stopped } : {}),
     ...(backup ? { backup } : {}),
     decided: openingDecided({ items, since, now, ledger: ledgerRows({ env, read }) }),
     not_ready: openingNotReady({ items, stuck, now }),

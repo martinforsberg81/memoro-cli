@@ -4,7 +4,8 @@
  * A follow-up is an open desk act of a ready programme. The runner's chores round works out which are due, with no
  * model, and keeps one desk item of kind `follow-up` for each that is: opened when the act becomes due, withdrawn
  * when it is no longer due, opened again when it is due again, closed when the act is closed. Nothing is run here:
- * the desk does the follow-up in Martin's session.
+ * the desk does the follow-up in Martin's session. An act looked at again (`unclear`) is due on its `again` day; one
+ * that waits for a failed act is stopped, never due, and named in the opening.
  *
  * What cannot be read is neither due nor not due: an unreadable deploy record, goal file or goal log, or a merge
  * commit GitHub or git does not answer for, opens nothing and withdraws nothing, is said once and is read again the
@@ -13,14 +14,14 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { addDays, isDay } from './act-conditions.js';
+import { addDays, isDay, stoppedBy } from './act-conditions.js';
 import { writeJsonAtomic } from './atomic-write.js';
 import { DEPLOYED, deploysPath, isTakeBackRow, parseDeploys } from './deploys.js';
-import { FOLLOW_UP_KIND, deskItemId, followUpClosedBy, itemStore } from './desk-items.js';
+import { FOLLOW_UP_KIND, deskItemId, followUpClosedBy, itemStore, readDeskItem } from './desk-items.js';
 import { FINISHED, GOALS_DIR, GOAL_FILE, LOG_FILE, archiveDirIn, listDirsOf, parseGoal, parseLog, readTextOrNull } from './goals.js';
 import { programsHome, workRoot } from './paths.js';
 import { NAME_RE } from './plan-schema.js';
-import { openActs, readRecord } from './programme-record.js';
+import { openActs, readRecord, recordedProgrammes } from './programme-record.js';
 import { defaultRepos, gitDirOf } from './repos.js';
 import { realLock } from './runner-lock.js';
 import { stampedCommit } from './same-commit.js';
@@ -58,6 +59,29 @@ export function dueFollowUps(items, now = new Date()) {
       late: Boolean(item.latest && item.latest < today),
       line: `${item.programme} act ${item.act}, due since ${item.due_since}${lastDayWords(item.latest, today)}: ${String(item.text).replace(/\s+/gu, ' ')}`,
     }));
+}
+
+/** The due day the open item of `act` has at the desk, or null when the act has none there. */
+export function followUpDueSince({ env = process.env, programme, act }) {
+  const item = readDeskItem(deskItemId(FOLLOW_UP_KIND, followUpReference(programme, act.n), act.added), { env });
+  return item && item.state !== 'closed' ? item.due_since ?? null : null;
+}
+
+/** The open acts that wait for a failed one, in every programme under `home`, the longest stopped first. */
+export function stoppedFollowUps(home, { read = readTextOrNull } = {}) {
+  const out = [];
+  for (const programme of recordedProgrammes(home)) {
+    const found = readRecord(join(home, programme), { read });
+    if (found.status !== 'valid') continue;
+    for (const act of openActs(found.record)) {
+      const failed = stoppedBy(act, found.record.acts);
+      if (!failed.length) continue;
+      const since = found.record.acts.filter((one) => failed.includes(one.n)).map((one) => dayOf(one.closed)).sort()[0];
+      out.push({ programme, act: act.n, failed, since,
+        line: `${programme} act ${act.n}, stopped since ${since}: act ${failed.join(' and ')} failed` });
+    }
+  }
+  return out.sort((a, b) => a.since.localeCompare(b.since) || a.programme.localeCompare(b.programme) || a.act - b.act);
 }
 
 /** The goals of `programme`, live and archived, or the problem that keeps them from being read. */
@@ -150,13 +174,13 @@ function judge(act, { acts, today, deployed, built }) {
     if (isDay(value)) met.push(value);
     else if (value.startsWith('act:')) {
       const other = acts.find((one) => one.n === Number(value.slice(4)));
-      if (!other?.closed) return { due: false };
+      if (!other?.closed || other.outcome === 'fails') return { due: false };
       met.push(dayOf(other.closed));
     } else if (!take(deployed(value === 'deploy' ? null : Number(value.slice('deploy:part-'.length))))) return { due: false };
   }
   if (!after.length && !take(built())) return { due: false };
   const last = met.sort().at(-1);
-  const since = last ? addDays(last, act.days ?? 0) : null;
+  const since = act.unclear?.again ?? (last ? addDays(last, act.days ?? 0) : null);
   if (since && today < since) return { due: false };
   if (unknown) return { unknown };
   const relative = RELATIVE_RE.exec(act.latest ?? '');
