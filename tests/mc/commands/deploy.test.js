@@ -6390,12 +6390,12 @@ describe('mc deploy — the rehearsal before production', () => {
 describe('mc deploy — a release brings one check of its own', () => {
   const CROP = 'tests/release-checks/photo-crop.mjs';
 
-  /** A memoro whose main carries one release check, a fake staging that runs what mc does not skip, and a fake forge. */
+  /** A memoro whose main carries release checks, a fake staging that runs what mc does not skip, and a fake forge. */
   function fixture(t, { files = [CROP] } = {}) {
     const fx = makeTempRepo({ name: 'release-check' });
     t.after(fx.cleanup);
     const env = { ...process.env, MC_HOME: fx.mcHome, MC_WORK_ROOT: work, MC_HEADLESS: '' };
-    const state = { live: fixtureGit(fx.dir, 'rev-parse HEAD'), verdict: 'green', ran: [], prs: [], forgeDown: false };
+    const state = { live: fixtureGit(fx.dir, 'rev-parse HEAD'), verdict: 'green', unrun: [], ran: [], prs: [], forgeDown: false };
     const commit = (name, body = `// ${name}\n`) => {
       mkdirSync(join(fx.dir, dirname(name)), { recursive: true });
       writeFileSync(join(fx.dir, name), body);
@@ -6411,7 +6411,8 @@ describe('mc deploy — a release brings one check of its own', () => {
         const run = fixtureGit(fx.dir, 'ls-files tests/release-checks').split('\n').filter((file) => file && !skip.includes(file));
         state.ran.push(run);
         if (state.verdict === 'red') return { state: 'red', reason: 'this release: photo crop' };
-        return { state: 'green', ...(state.verdict === 'green' && run.length ? { green: run } : {}) };
+        const green = state.verdict === 'green' ? run.filter((file) => !state.unrun.includes(file)) : [];
+        return { state: 'green', ...(green.length ? { green } : {}) };
       },
     });
     const gh = (args) => {
@@ -6460,7 +6461,9 @@ describe('mc deploy — a release brings one check of its own', () => {
   });
 
   it('green ships it and opens one removal naming that file alone; until it lands it is not run again', async (t) => {
-    const f = fixture(t);
+    const other = 'tests/release-checks/other.mjs';
+    const f = fixture(t, { files: [CROP, other] });
+    f.state.unrun = [other];
     const first = await f.ship();
     assert.equal(first.code, 0, first.out.stderr);
     assert.match(first.out.stdout, new RegExp(`mc: 1 release check was green and shipped with ${first.sha.slice(0, 7)} — its removal is opened as memoro#17201`, 'u'));
@@ -6468,7 +6471,7 @@ describe('mc deploy — a release brings one check of its own', () => {
 
     const second = await f.ship();
     assert.equal(second.code, 0, second.out.stderr);
-    assert.deepEqual([f.state.ran.at(-1), f.state.prs.length, f.removes().length], [[], 1, 1]);
+    assert.deepEqual([f.state.ran.at(-1), f.state.prs.length, f.removes()], [[other], 1, [[CROP]]]);
     assert.match(second.out.stdout, /1 release check shipped green and is still in main — its removal is opened as memoro#17201/u);
   });
 
