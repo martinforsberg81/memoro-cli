@@ -61,7 +61,9 @@ Launch first syncs the durable desk items (below). New and resumed sessions
 receive a compact snapshot with the queue counts, the first waiting item's
 title and ID, and counts of decisions, reached horizons and landed lessons
 since the previous opening, followed by one line per ended signals pass or
-updated repair delivery in that interval. The prompt directs the session to acknowledge
+updated repair delivery in that interval. When [follow-ups](#follow-ups) are due
+or stopped, the queue counts name them and the snapshot lists them line by line.
+The prompt directs the session to acknowledge
 readiness in Swedish and wait for Martin to choose the work.
 
 `mc martin item <id>` reads one current brief. `mc martin brief` prints the
@@ -72,10 +74,10 @@ launch advances the marker. `brief` writes nothing except the sync's own
 store writes. A refused or failed launch leaves `last-open.json` intact.
 
 The opening's data is built in `src/mc/desk-opening.js`, with no sync, lock or
-writer: texts, acts, stuck, not ready, decided, signals and cost,
+writer: texts, acts, follow-ups, stuck, not ready, decided, signals and cost,
 and the reading of `last-open.json`. `martin.js` re-exports them. The page's DESK section ([mc-ui.md](mc-ui.md#desk))
-calls the same functions, so it reads the same texts, acts, decided, not ready
-and cost from the store as the last sync left it. The page runs no sync, takes
+calls the same functions, so it reads the same texts, acts, due follow-ups,
+decided, not ready and cost from the store as the last sync left it. The page runs no sync, takes
 no lock and writes nothing. The module also holds the page's ledger reader,
 `ledgerAsks`, which the opening does not use. The decided row's asks come from
 the jev ledger, `decisions.jsonl`. Whether an ask went against the asking
@@ -104,25 +106,29 @@ The full opening printed by `mc martin brief` has these parts, in this order (Ho
    missing. No time is shown that a clock will act on: none does.
 3. **Your acts (n)** — every for-martin item of sort `reserved`, in the same order
    and with the same lines: the act only he may do, and its effects.
-4. **Decided without you** — decisions closed in the interval (and, in a store
+4. **Follow-ups that are due (n)** and **Follow-ups that are stopped (n)** —
+   each present only when it has a line, after the repair and review stops
+   ([Follow-ups](#follow-ups)).
+5. **Decided without you** — decisions closed in the interval (and, in a store
    written before this change, defaults), grouped by programme and ordered by
    time, each with its summary and reference, then the count of items the source
    closed in the same interval.
-5. **Not ready** — items still new or prepared: their count, the oldest with
+6. **Not ready** — items still new or prepared: their count, the oldest with
    its age in hours from its source time, and those with a preparation or
    decision failure; then the items the decision pass gave up on (a for-martin
-   item that is neither a text change nor an act), as a stuck list by reference.
-   They are the runner's, not his, and are not listed above.
-6. **Signals** — ended weekly and critical passes and later repair outcomes
+   item that is neither a text change, an act nor a follow-up), as a stuck list
+   by reference. They are the runner's, not his, and are not listed above.
+7. **Signals** — ended weekly and critical passes and later repair outcomes
    within the interval, with the same account links and counts as the launch
    snapshot (see [Signals pass](#signals-pass)), or no passes in the interval.
-7. **Cost** — the desk's spend on the UTC day and over the last seven days
+8. **Cost** — the desk's spend on the UTC day and over the last seven days
    (the same run kinds as the [daily ceiling](#daily-unattended-desk-ceiling);
    runs of unknown cost within those seven days are counted, not summed),
    and the daily ceiling or `off`.
-8. **What the system changed** — from the lessons and the item store only (see
-   *Lessons and the learning pass*). It never lists lessons or prints their text.
-9. **Where a new thing goes** — what the session needs to place a thing Martin
+9. **What the system changed** — from the lessons and the item store only (see
+   *Lessons and the learning pass*); follow-up items are not counted. It never
+   lists lessons or prints their text.
+10. **Where a new thing goes** — what the session needs to place a thing Martin
    says that answers no waiting item (*Placing*, below): the UTC date of the
    opening, the proposal file name shape `<date>-<mc|memoro>-<slug>.md`, where it
    goes — `<areas home>/<repo>/<area>/proposals/` of the area it concerns, absolute,
@@ -143,6 +149,10 @@ full opening and after the waiting counts of the launch snapshot, and
 `yours`; `signals` holds the interval passes, their counts, proposals and
 repair outcomes. `placing` is `{ date, file_name, programs_path,
 areas_path, areas: [<repo>/<area>], fallbacks: { mc, memoro }, programmes: [{ name, line }] }`.
+Two keys are present only when they hold something: `follow_ups` (`id`,
+`programme` or `horizon`, `act`, `text`, `good`, `due_since`, `latest`, `page`,
+`late`, `line`) and `stopped_follow_ups` (`programme` or `horizon`, `act`,
+`failed`, `since`, `line`).
 
 The interval is `(since, now]`, where `since` is the time of the last
 successful opening, or the store's `first_sync_at` before the first opening.
@@ -249,17 +259,18 @@ preparation, decisions and the interactive desk. Its schema is
 `source_at`. Kinds are `goal` (`<programme>/<goal>`), `main-red`
 (`main-red:<repo>/<id>`), `decision` (`decision:<at>`), `lesson`
 (`lesson:<name>`, written only by `mc martin lesson brief`, never by sync), `text`
-(`text:<the text>`, written only by `mc martin propose`, never by sync) and `programme` (`programme:<programme>`, written only by the runner when the cut of a ready programme into goals has failed twice; see below) and `manager` (`manager:<slug>`, written by the manager's removed horizon turn and never now; an old one closes by source, see below) and `archive` (`archive:<programme>`, written only by the runner when a finished programme's write-back reading found a gap, failed twice or found restricted data; see below). A goal's source time
+(`text:<the text>`, written only by `mc martin propose`, never by sync), `follow-up` (`follow-up:<programme>#<n>` or `follow-up:horizon:<slug>#<n>`, written only by the runner when a follow-up is due, its `source_at` the act's `added`; see [Follow-ups](#follow-ups)) and `programme` (`programme:<programme>`, written only by the runner when the cut of a ready programme into goals has failed twice; see below) and `manager` (`manager:<slug>`, written by the manager's removed horizon turn and never now; an old one closes by source, see below) and `archive` (`archive:<programme>`, written only by the runner when a finished programme's write-back reading found a gap, failed twice or found restricted data; see below). A goal's source time
 is the time of its current question: its newest structured ask (`Martin is asked:`), else its newest goal-defect or runner-stop entry (`goal defect:`, `no progress:`), else the entry that set it `Martin`. A later question is a distinct item; a later entry that only carries status `Martin` — an account, a takeover note, a criterion rewrite — is not a question, supersedes nothing and opens nothing. A `decision:<at>` item opens for a new ledger row of `mc ask` whose chosen key differs from the recommendation and for every unread row (`answered_by: "session"`), with the answer's who and why ([mc-jev.md](mc-jev.md), *The ledger*).
 Fields are `schema`, `version`, `id`, `kind`, `reference`, `source_at`,
 `opened_at`, `state`, `sort`, `reversible`, `due_at` and `outcome`; a text item
-also has `text` (the text it changes) and `goal` (the goal it blocks, or null).
+also has `text` (the text it changes) and `goal` (the goal it blocks, or null),
+and a follow-up item the fields named under [Follow-ups](#follow-ups).
 `due_at` is always null in a record written now: no time acts on an item. A record
 written before this change that holds a due time or `default` as the closer still
 reads, lists and opens.
 
 States are `new` → `prepared` → `for-martin` → `closed`; `new` and `prepared`
-can also brief or close directly, since nothing prepares an item unattended. Sort is null or mechanical, technical, text or reserved
+can also brief or close directly, since nothing prepares an item unattended. A follow-up item is written `for-martin` at once, and a closed one opens again when its act is due again. Sort is null or mechanical, technical, text, reserved or, on a follow-up item, `follow-up`
 (`product` and `judgement` are the old names of `text` and are read as such, never
 written); reversible and due time are nullable. Closing records
 `{by, at, summary}` where by is decision, martin or source (`default` only in a
@@ -399,15 +410,37 @@ end with exit 1 and the lock's message. Sync runs in one hold. `mc martin` launc
 `mc martin brief [--json]` prints it; the read-only `mc martin get` remains
 unchanged.
 
-## Programmes waiting for a desk act
+## Follow-ups
 
-The terminal desk opening and `mc martin brief` show **Programmes waiting for a
-desk act** when a programme's record is `ready`, names an open
-[desk act](mc-plan.md#desk-acts), holds no live goal and has at least one goal
-done: the build is over and the runner does not archive it until the desk has run
-the act and closed it. One line per open act names the programme, the act and
-`mc programs act <programme> done <n> --evidence "…"`. Read from the record
-(`waitingForActs`, `desk-opening.js`); the page adds no section.
+A follow-up is an open [desk act](mc-plan.md#desk-acts) of a `ready` programme or
+of an open [horizon](#horizons). An act that is not yet due is in its record and
+nowhere at the desk. When it is [due](mc-plan.md#when-a-follow-up-is-due) the
+runner's chores round writes one desk item of kind `follow-up`, state
+`for-martin`, with `programme` or `horizon`, `act`, `text`, `good` (or null),
+`due_since`, `latest` (a day, or null) and `page` (the programme's `README.md`,
+or the horizon's `playback.md`); the fields follow the act when it changes.
+
+The item is the act shown, and the record holds what happens to it. `prepared`,
+`brief` and `close` on it are refused (exit 2) with the verb that closes the act:
+the desk does the follow-up and then runs `mc programs act <programme> done <n>`,
+or `mc martin horizon act <slug> done <n>`, with its evidence and outcome. The
+item closes by source when the act is closed or stopped or is to be looked at on
+a later day, when the act is no longer due (a release taken back, a changed
+condition), when the programme is no longer `ready` or its directory is gone, or
+when the horizon is no longer open. A record that cannot be read keeps it. An
+item that closed opens again, under the same id, when its act is due again. A
+sync closes these items and never opens one.
+
+The opening lists the due ones under **Follow-ups that are due**, the soonest
+last day first (none sorts last), then the longest due, one line each:
+`<programme> act <n>, due since <day>, last day <day>: <text>` — `horizon <slug>`
+in place of the programme for a horizon's, `K days left` after a last day three
+days away or nearer, `last day <day> has passed` after it, and no last day where
+the act has none. Under **Follow-ups that are stopped** it lists each open act
+that waits for a failed one, read from the records of every programme and open
+horizon, the longest stopped first: `<programme> act <n>, stopped since <day>:
+act <m> failed`. The page lists the due ones ([mc-ui.md](mc-ui.md#desk)) and not
+the stopped ones.
 
 ## Repair scope stops
 
@@ -437,8 +470,9 @@ list of them, each with its playback; the order of the open ones is the
 priority. Everything stored in a horizon is English text.
 
 **Store.** `~/mc/martin/horizons/<slug>/` holds `horizon.json` (the
-record), `playback.md` (written by `set`) and `reached.md` (what is now true for
-the user, written by `reached`), plus desk-authored `basis.md` and supporting investigations, references and
+record), `playback.md` (written by `set`), `reached.md` (what is now true for
+the user, written by `reached`) and `acts.json` (its follow-ups, below), plus
+desk-authored `basis.md` and supporting investigations, references and
 other material used across programmes serving that horizon. The programme
 archive reading checks that such material can be used from the horizon before
 the active programme directory moves ([mc-run.md](mc-run.md#programme-archive-turn)).
@@ -496,6 +530,7 @@ line, with its whitespace collapsed. `--file -` reads standard input.
 | `mc martin horizon reached <slug> --file <path\|->` | `<slug> · reached` |
 | `mc martin horizon reopen <slug> --reason <t> [--position <n>]` | `<slug> · open · <position>` |
 | `mc martin horizon drop <slug> --reason <t>` | `<slug> · dropped` |
+| `mc martin horizon act <slug> [add --text <t>\|set <n>\|done <n> --evidence <t>\|drop <n> --reason <t>]` | the acts; `add` the new number, the others `mc: horizon <slug> · desk act <n> …` |
 | `mc martin horizons [--state open\|reached\|dropped] [--json]` | one line per horizon, or the records as a JSON list |
 
 A list line is `<slug> · <state> · <position or -> · <title>`: the open ones
@@ -513,10 +548,24 @@ caller with `MC_HEADLESS=1` (the manager on `reached` aside) is refused. The rol
 is judged before the arguments. `horizons` and `horizon show` are open to every
 caller. Nothing else in mc sets a horizon: no runner pass, no hook, no other verb.
 
+**Follow-ups.** A horizon holds desk acts of its own, for what is looked at after
+more than one programme or with no programme. `acts.json` is `{ schema:
+"mc-horizon-acts", version: 1, acts }`, each act as a programme's is, and an
+absent file is no acts. `horizon act` takes the flags, refusals and outcomes of
+`mc programs act` ([mc-plan.md](mc-plan.md#desk-acts)), with these differences.
+A horizon has no build, so `add` needs `--after`, and a deploy condition names
+the programmes that must be out, `deploy:<programme>[,<programme>]`, each known
+live or archived; a bare `deploy` is refused. Anyone may list; a person or the
+interactive `martin` writes, as for a programme's record. Only an open horizon
+takes a change, and `reached` and `drop` are refused while one of its acts is
+open or `acts.json` cannot be read.
+
 **Exit codes and the lock.** 0 on success; 2 on a refusal (unknown verb, flag,
 slug or state, a role, a playback with missing or empty parts, a transition not
 allowed, a position out of range), with one `mc:` line on standard error and
-nothing written; 1 when the lock cannot be had (`the runner lock is held by pid
+nothing written. The refusal of `reached` or `drop` for an open follow-up exits 1,
+as does a change to an act that `horizon act` cannot make; its malformed calls
+exit 2. Also 1 when the lock cannot be had (`the runner lock is held by pid
 <n> — try again`), with nothing written. Each write verb is one read-modify-write
 under the strict runner lock: the records are read inside the hold and the
 transition is judged on what was read there. Reads take no lock.
@@ -536,7 +585,9 @@ only when the store holds a horizon or an unreadable record. Reached horizons ar
 those with `reached_at` in `(since, now]`, oldest first.
 
 **What does not read horizons.** The page reads them to order its overview
-(HORIZONS, [mc-ui.md](mc-ui.md#horizons)); the runner's pick, `PRIORITY.json` and `mc programs` do not: the order of the horizons does not change
+(HORIZONS, [mc-ui.md](mc-ui.md#horizons)), and the runner's follow-up round and
+the opening read the open ones' acts ([Follow-ups](#follow-ups)). The runner's
+pick, `PRIORITY.json` and `mc programs` do not: the order of the horizons does not change
 which programme the runner works on. No other reader takes them: the manager has no horizon turn and creates no
 programme ([mc-run.md](mc-run.md#the-managers-turns)); a horizon's next
 programme is created by Martin in `mc martin` or by a person.

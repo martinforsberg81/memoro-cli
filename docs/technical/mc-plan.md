@@ -50,7 +50,7 @@ and `legacy` remain readable on old records but are not written:
 | `created_by` | `person`, `martin`, `repair` or the historical `manager` |
 | `phases` | optional: `{"order": "stated"}` with, when a phase waits, `"after": {"3": [1, 2]}`, and when a phase waits for another programme, `"outside": {"2": ["other#4", "producer"]}`; `mc programs state <p> ready` writes both from the order's parts, keyed by part number |
 | `repair` | required for `created_by: "repair"`; absent for ordinary orders. Provenance for a functionality repair, with null horizon and no area-text order |
-| `acts` | optional: the desk acts after the build, `[]` when the order has none. Each is `{ "n", "text", "state", "added", "closed", "evidence", "reason" }`: `n` from 1 in order, `state` `open`, `done` (with `evidence`, where the receipts are) or `dropped` (with `reason`), `closed` the instant it stopped being open. Absent means the order has not said; a record that reads `done` cannot have an open act |
+| `acts` | optional: the desk acts after the build, `[]` when the order has none. Each is `{ "n", "text", "state", "added", "closed", "evidence", "reason" }`: `n` from 1 in order, `state` `open`, `done` (with `evidence`, where the receipts are) or `dropped` (with `reason`), `closed` the instant it stopped being open. It may also say what it waits for (`after`, `days`, `latest`, `good`) and what was found (`outcome`, `to`, `unclear`): [Desk acts](#desk-acts). Absent means the order has not said; a record that reads `done` cannot have an open act |
 
 `draft` means not finished; planning and build take nothing from it (`mc goal new`
 is refused, the order is not cut, no session starts on its goals).
@@ -215,14 +215,18 @@ setting the order ready is Martin's word that its work goes on. Any other hold i
 ### Desk acts
 
 Every goal merged is not always the End met. An order whose End needs a desk act
-after the build (a production release, a purge, a migration) declares it in the
-record before it is ready: `mc programs act <programme> add --text "<what the desk
-does>"` appends an open act and prints its number. Once it is run, `mc programs act
-<programme> done <n> --evidence "<where the receipts are>"` closes it; `drop <n>
---reason "<why>"` closes it unrun. `mc programs act <programme>` lists them, and
-anyone may. Writing them is a person's or interactive Martin's, as `create` and
-`record` are (every other caller exits 2), and a missing `--text`, `--evidence` or
-`--reason` exits 2 before anything is read.
+after the build (a production release, a purge, a migration, a look at the effect
+some days after a deploy) declares it in the record before it is ready:
+`mc programs act <programme> add --text "<what the desk does>"` appends an open
+act and prints its number. Once it is run, `mc programs act <programme> done <n>
+--evidence "<where the receipts are>"` closes it; `drop <n> --reason "<why>"`
+closes it unrun; `set <n>` changes what an open one waits for. `mc programs act
+<programme>` lists them, and anyone may. Writing them is a person's or
+interactive Martin's, as `create` and `record` are (every other caller exits 2).
+A missing `--text`, `--evidence` or `--reason`, and a flag of the wrong form or
+on the wrong subverb, exit 2 before anything is read; a change the record does
+not allow exits 1 with nothing written. A horizon holds acts of the same kind
+(`mc martin horizon act`, [mc-martin.md](mc-martin.md#horizons)).
 
 `state ready` on a desk order whose record has no `acts` refuses (exit 1, record
 unchanged) and says why: an act declared before ready is one the programme cannot
@@ -231,11 +235,73 @@ be archived before. `--no-acts` answers that the order has none and writes `"act
 Repair-owned orders are not asked. While an act is open the runner does not archive
 the programme ([mc-run.md](mc-run.md#programme-archive-turn)), `mc programs archive`
 refuses it (exit 1, naming the acts and the two verbs) and no write sets its record
-`done`. `list` adds `acts open <k>` to the record cell, `show` prints the acts, and
-the desk opening names a ready programme with every goal merged and an act open
-under *Programmes waiting for a desk act*. Martin, 2026-12-21, after
-`french-levels` was archived with its production release still to run and its
-chapter media then tidied away: "Laga. Liknande saker får inte kunna hända igen."
+`done`. Martin, 2026-12-21, after `french-levels` was archived with its production
+release still to run and its chapter media then tidied away: "Laga. Liknande saker
+får inte kunna hända igen." `list` adds `acts open <k>` to the record cell and
+`show` prints the acts. An open act of a `ready` programme reaches the desk when
+it is due ([below](#when-a-follow-up-is-due)); nothing runs it, the desk does.
+
+**What an act waits for.** `add` and `set` take, each optional:
+
+| flag | key | value |
+|---|---|---|
+| `--after` (more than once) | `after` | the conditions, all of which must be met: `deploy`, `deploy:part-<n>`, `<YYYY-MM-DD>` or `act:<n>` |
+| `--days <n>` | `days` | whole days after the last of them, 1–9999 |
+| `--latest <n>d\|<YYYY-MM-DD>` | `latest` | the last day the act is of use: a day, or `<n>d` counted from the same moment as `days` |
+| `--good "<one line>"` | `good` | what result counts as good |
+
+`set` needs at least one of them and keeps those not given; a given `--after`
+replaces the whole list and `--days 0` takes the days away. An act that waits for
+an act that does not exist, for itself or for itself through others is refused. So
+is a last day before the due day, when `after`, `days` or `latest` is given; a
+condition whose day is not yet known counts as met today at the earliest.
+Dropping an act that an open one waits for is refused until that one is changed or
+dropped.
+
+The listing gives an act that carries any of these as `<n> · <state> · <when> —
+<text> — good: …`, where `<when>` reads `due 7 days after the deploy`, `waits for
+part 2 to be deployed and act 2` or `again <day>` with `, at the latest day 30`
+behind it; an act with none reads `<n>. <state> <text>`.
+
+**What was found.** `done` takes `--outcome holds|fails|unclear`, and an act with
+`good` cannot be closed without it (exit 2).
+
+- `holds` closes the act.
+- `fails` closes it and needs `--to <proposal or programme>`, where the finding
+  went: the name of an existing programme, or a proposal file directly in an
+  area's `proposals/`; it is kept as `to`. Every open act that waits for it is
+  **stopped**: it is never due, it lists as `open · stopped: act <n> failed`, the
+  desk opening names it and `done` on it is refused, until `set` changes what it
+  waits for or `drop` drops it. The verb names each act it stopped.
+- `unclear` keeps the act open. It needs `--again <YYYY-MM-DD>`, after today,
+  which is its new due day, and writes `unclear`: `{ at, evidence, again }`. It is
+  accepted once per act; the next `done` says `holds` or `fails`. `--again` may not
+  be after the last day; `--latest` moves the last day in the same call, and where
+  a `<n>d` last day has no known date, a date must be given this way. A later `set
+  --after` or `--days` replaces the `again` day.
+
+#### When a follow-up is due
+
+A follow-up is an open act of a `ready` programme or of an open horizon. It is due
+when every condition in `after` is met and `days` have passed since the last of
+them; after an `unclear` result, from the `again` day instead. The runner works
+this out with no model ([mc-run.md](mc-run.md#what-runs-beside-it)) and a due one
+is a desk item ([mc-martin.md](mc-martin.md#follow-ups)).
+
+| condition | met, and the day it was met |
+|---|---|
+| a date | on that day |
+| `act:<n>` | act `<n>` is done or dropped, on the day it was closed; not with the outcome `fails` |
+| `deploy` | every goal of the programme but the documentation goal is done or dropped, and their merged memoro pull requests are live: the day the first release in the deploy record that holds all their merge commits, and has not been taken back, ended ([mc-deploy.md](mc-deploy.md#who-reads-the-record)) |
+| `deploy:part-<n>` | the same of the goals of part `<n>` alone |
+| `deploy:<programme>[,<programme>]` (a horizon's) | the same of each programme named, live or in its newest archive; the latest of their days. An archived programme without a finished goal for all it built is never out |
+| no `after` (a programme's) | the build is over: every goal, the documentation goal too, is done or dropped and at least one is done; the day the last was finished, by the goal logs |
+
+A pull request that is open or was closed unmerged is passed over; a deploy
+condition whose goals merged no memoro pull request is met at the end of their
+build. A passed last day changes nothing but what the desk is shown. What cannot
+be read — the deploy record, a goal file or log, a merge commit GitHub or git does
+not answer for — makes an act neither due nor not due until it can.
 
 `mc programs review <programme>` is an in-session call, not a runner lane or scheduled turn.
 For desk orders the reading is advice: Martin's interactive session calls it when he wants, it writes its report
