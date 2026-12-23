@@ -43,7 +43,7 @@ import { readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { basename, join } from 'node:path';
 
 import { writeJsonAtomic } from './atomic-write.js';
-import { measureGate } from './deploy-gate.js';
+import { measureGate, reds } from './deploy-gate.js';
 import { readDeployMends, UNFINISHED } from './deploy-repair.js';
 import { changeRelease } from './release-return.js';
 import { openRelease, releaseRedLines, releaseStateLine, sameRelease } from './deploy-release.js';
@@ -54,6 +54,7 @@ import { outputDir } from './gate-output.js';
 import { processAlive } from './lease-owner.js';
 import { readLinuxIdentity } from './linux-runner-service.js';
 import { realLock } from './runner-lock.js';
+import { rehearse } from './rehearsal.js';
 
 export const PREPARATION_SCHEMA = 'mc-deploy-prepare';
 
@@ -69,7 +70,7 @@ const realBeat = (fn, ms) => {
   return () => clearInterval(timer);
 };
 
-export const STAGES = Object.freeze(['starting', 'sweep', 'full-run', 'suites', 'done']);
+export const STAGES = Object.freeze(['starting', 'sweep', 'full-run', 'suites', 'rehearsal', 'done']);
 
 /** The words the page and the terminal use for a stage. */
 export const STAGE_WORDS = Object.freeze({
@@ -77,6 +78,7 @@ export const STAGE_WORDS = Object.freeze({
   sweep: 'the release sweep',
   'full-run': 'the full run',
   suites: 'the suites against a local server',
+  rehearsal: 'the rehearsal on staging',
   done: 'done',
 });
 
@@ -193,12 +195,13 @@ export function preparationState(record, { alive = processAlive, now = Date.now(
  * run for a red full run when `--accept-red` wants them, so one that skipped
  * them does not serve a deploy that accepts the red.
  */
-export function preparationServes(record, { acceptRed = false } = {}) {
+export function preparationServes(record, { acceptRed = false, rehearse = false } = {}) {
   const result = record?.result;
   if (result?.sweep?.outcome === 'red') return !acceptRed;
   if (result?.superseded) return true;
   if (!result?.full) return false;
-  return !needsExercise(result.full, acceptRed) || Boolean(result.exercise);
+  if (needsExercise(result.full, acceptRed) && !result.exercise) return false;
+  return !rehearse || !admissible(result, acceptRed) || Boolean(result.rehearsal);
 }
 
 /** The suites are run unless the full run already refuses the deploy (and nobody accepts that). */
@@ -206,6 +209,22 @@ export function needsExercise(full, acceptRed) {
   if (full.state === 'unmeasured' || full.state === 'moved') return false;
   if ((full.state === 'red' || full.state === 'stalled') && !acceptRed) return false;
   return true;
+}
+
+/** Whether the gate would let the measured commit through; `--accept-red` covers its reds and no rehearsal's. */
+export function admissible(measured, acceptRed) {
+  const { full, exercise } = measured || {};
+  if (!full || !exercise || full.state === 'unmeasured' || full.state === 'moved') return false;
+  return Boolean(acceptRed) || !reds({ full, exercise }).length;
+}
+
+/**
+ * Whether a finished preparation's rehearsal still answers for a later asker:
+ * only a green one, of the same commit, with production where it then was.
+ */
+export function rehearsalStands(result, { rehearse = false, live = null } = {}) {
+  if (!rehearse || !result?.rehearsal) return true;
+  return result.rehearsal.state === 'green' && result.rehearsal.live === live;
 }
 
 /** Write the record whole, atomically. Never throws: a record that cannot be written is a preparation nobody can join. */
@@ -329,6 +348,18 @@ export async function prepare(job, {
       },
     });
     if (stopped()) return 1;
+    // Only a commit the gate would let through is rehearsed, and it is
+    // rehearsed here so that a lost terminal does not stop it half way.
+    if (job.rehearse && admissible(measured, job.acceptRed) && currentHead()) {
+      stage = 'rehearsal';
+      patch({ stage });
+      const ops = (deps.stagingOps || (await import('./rehearsal-staging.js')).stagingOps)({
+        sha: job.sha, branch: release?.branch || null, source: job.path, env, say, signal,
+        onSpawn: signal ? (pgid) => recordLocalGroup(job, pgid, lock) : null,
+      });
+      measured.rehearsal = await rehearse({ ops, root: job.root, sha: job.sha, live: job.live, say, pinsOut: join(dir, 'rehearsal-pins.json') });
+      if (stopped()) return 1;
+    }
     patch({ stage: 'done', ended: now().toISOString(), result: measured });
     say('mc: the preparation is done');
     return 0;

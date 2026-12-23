@@ -122,8 +122,12 @@ import { detailsOfRun, explainRed, mergeRedDetails, redDetail, redDetailLines } 
 import { mainRecord } from '../selector-miss.js';
 import {
   archivePreparationStop, preparationDetails, preparationLogPath, preparationServes, preparationState, patchPreparation, readPreparation, recordLogPath, STAGE_WORDS,
-  writePreparation,
+  writePreparation, rehearsalStands,
 } from '../deploy-prepare.js';
+import {
+  addKnownScheduleError, bindRehearsal, COULD_NOT_RUN, GREEN, keepBookmarks, migrationBlock, NOT_IN_USE_LINE,
+  outcomeLine, readRehearsal, RED, rehearsalSuite, updateRehearsal,
+} from '../rehearsal.js';
 import { mcDiskPressure } from '../disk-admission.js';
 import { POLL_MS as DISK_POLL_MS } from '../disk-pressure.js';
 import { BUILD_LANE, releaseGateLock, runningRounds, takeGateLock } from '../gate-lock.js';
@@ -166,7 +170,10 @@ export function parseDeployArgs(argv) {
     const opts = { dryRun: Boolean(parsed.dryRun), json: Boolean(parsed.json), follow: false, acceptRed: null };
     return parsed.error ? { ...opts, error: parsed.error } : { ...opts, takeBack: parsed };
   }
-  const scanned = scanArgs(argv, { booleans: ['--dry-run', '--json', '--follow'], strictValues: ['--accept-red', '--drop-release', '--stop-preparation'] });
+  const scanned = scanArgs(argv, {
+    booleans: ['--dry-run', '--json', '--follow', '--rehearse'],
+    strictValues: ['--accept-red', '--drop-release', '--stop-preparation', '--without-rehearsal', '--known-schedule-error', '--reason'],
+  });
   const opts = { dryRun: false, json: false, follow: false, acceptRed: null };
   if (scanned.error) return { ...opts, error: scanned.error };
   if (scanned.positional.length) {
@@ -177,6 +184,25 @@ export function parseDeployArgs(argv) {
   const accepted = scanned.flags['accept-red'];
   const dropped = scanned.flags['drop-release'];
   const stopping = scanned.flags['stop-preparation'];
+  const without = scanned.flags['without-rehearsal'];
+  const known = scanned.flags['known-schedule-error'];
+  const reason = scanned.flags.reason;
+  const rehearseOnly = scanned.flags.rehearse;
+  // `--reason` belongs to `--known-schedule-error`; alone it is not a flag of this verb.
+  if (known === null && reason !== null) return { ...opts, error: 'unknown flag: --reason' };
+  if (known !== null) {
+    if (!known?.trim() || !reason?.trim() || rehearseOnly || scanned.flags['dry-run'] || scanned.flags.follow || scanned.flags.json
+      || [accepted, dropped, stopping, without].some((flag) => flag !== null)) {
+      return { ...opts, error: '--known-schedule-error "<schedule>: <task>" needs --reason "<why>" and takes no other flag' };
+    }
+    return { ...opts, knownScheduleError: { name: known.trim(), reason: reason.trim() } };
+  }
+  if ((rehearseOnly || without !== null) && (stopping !== null || dropped !== null || scanned.flags.follow || scanned.flags['dry-run'])) {
+    return { ...opts, error: '--rehearse and --without-rehearsal cannot be combined with --dry-run, --follow, --drop-release or --stop-preparation' };
+  }
+  if (without !== null && (rehearseOnly || !without.trim())) {
+    return { ...opts, error: '--without-rehearsal needs a reason and cannot be combined with --rehearse' };
+  }
   if (stopping !== null && (!stopping.trim() || accepted !== null || dropped !== null
     || scanned.flags.follow || scanned.flags['dry-run'] || scanned.flags.json)) {
     return { ...opts, error: '--stop-preparation needs a reason and takes no other flag' };
@@ -192,6 +218,8 @@ export function parseDeployArgs(argv) {
     dryRun: scanned.flags['dry-run'], json: scanned.flags.json, follow: scanned.flags.follow,
     acceptRed: accepted === null ? null : String(accepted).trim(),
     ...(dropped === null ? {} : { dropRelease: dropped.trim() }),
+    ...(rehearseOnly ? { rehearseOnly: true } : {}),
+    ...(without === null ? {} : { withoutRehearsal: without.trim() }),
   };
 }
 
@@ -783,7 +811,8 @@ export function judgeGate({ full, exercise, plan, opts }) {
     if (opts.acceptRed) lines.push('mc: --accept-red — nothing is red; the reason is not needed and is not recorded');
     return { full, exercise, lines, refusal: null, accepted: '' };
   }
-  if (!opts.acceptRed) return { full, exercise, lines, accepted: '', refusal: refusalOf({ full, exercise, plan }) };
+  const rehearsalRed = Boolean(exercise?.suites?.some(({ name, state }) => name === 'rehearsal' && state === 'red'));
+  if (!opts.acceptRed || rehearsalRed) return { full, exercise, lines, accepted: '', refusal: refusalOf({ full, exercise, plan }) };
   lines.push(`mc: --accept-red — accepting ${found.length} red:`);
   for (const item of found) lines.push(`mc:   ${item.replace(/\n/gu, '\nmc:     ')}`);
   lines.push(`mc: reason: ${opts.acceptRed}`);
@@ -806,7 +835,8 @@ function refusalOf({ full, exercise, plan }) {
     }
   }
   if (exercise?.error) lines.push(`mc:   the suites could not run: ${exercise.error}`);
-  if (found.length) lines.push('mc: --accept-red "<reason>" is the only way past a red; the reason goes on the record');
+  if (exercise?.suites?.some(({ name, state }) => name === 'rehearsal' && state === 'red')) lines.push('mc: nothing goes past a red rehearsal — it is repaired and the repaired commit is rehearsed');
+  else if (found.length) lines.push('mc: --accept-red "<reason>" is the only way past a red; the reason goes on the record');
   return { note: notes.join('; ') || 'the gate refused', lines };
 }
 
@@ -822,6 +852,64 @@ function gateSummary(gate) {
 
 const branchable = (plan, opts) => Boolean(plan.live) && !opts.acceptRed && !plan.pick.green && !plan.backwards && !plan.taken_back;
 const isRed = ({ state }) => state === 'red' || state === 'stalled';
+
+/** Whether this deploy rehearses: once the rehearsal binds, or when asked to by --rehearse; never past --without-rehearsal. */
+const rehearsalWanted = (root, { rehearseOnly = false, withoutRehearsal = '' }) =>
+  !withoutRehearsal && Boolean(rehearseOnly || readRehearsal(root).in_use);
+
+/** The measured gate with the rehearsal among its suites: the record's cell, and a red one's refusal and repair. */
+function withRehearsal(measured, rehearsal) {
+  if (!rehearsal) return measured;
+  const entry = rehearsal.state === GREEN ? { name: 'rehearsal', state: 'ok', seconds: rehearsal.minutes * 60 }
+    : rehearsal.state === RED ? rehearsalSuite(rehearsal)
+      : { name: 'rehearsal', state: 'cannot-run', tail: rehearsal.reason };
+  return { ...measured, exercise: { ...measured.exercise, suites: [...(measured.exercise?.suites || []), entry] } };
+}
+
+/** Why `--without-rehearsal` may not go past anything here, or null. It goes past a rehearsal that could not run, and past no red. */
+function withoutRefusal({ root, sha, path, git }) {
+  const { in_use: inUse, last } = readRehearsal(root);
+  if (!inUse) return null;
+  if (last?.state !== COULD_NOT_RUN) {
+    return last?.state === RED
+      ? `--without-rehearsal does not go past a red — the rehearsal of ${short(last.sha)} was red (${last.step}: ${last.reason})`
+      : '--without-rehearsal goes past a rehearsal that could not run, and none has — run mc deploy first';
+  }
+  if (last.sha !== sha && git(path, ['merge-base', '--is-ancestor', last.sha, sha]) === null) {
+    return `--without-rehearsal goes past a rehearsal that could not run; that was of ${short(last.sha)}, which ${short(sha)} does not come after — run mc deploy first`;
+  }
+  return null;
+}
+
+/**
+ * A migration that failed on staging cannot be repaired on a release branch: the
+ * release is dropped by mc itself, a main-red repair named for the migration is
+ * queued, and the next deploy waits until it has landed.
+ */
+async function migrationRed({ rehearsal, release = null, root, base, deps }) {
+  const reason = `migration ${rehearsal.migration} failed in the rehearsal: ${rehearsal.reason}`;
+  const lines = [];
+  if (release) {
+    const dropped = changeRelease(release, deps, (r) => r.state !== 'deploying' && r.state !== 'deployed' && !r.drop_reason
+      ? { ...r, activity: null, drop_reason: reason } : null);
+    if (dropped) {
+      endReleaseMends({ release: dropped, root, reason, ...deps.mend });
+      await settleReleaseReturn(dropped, deps);
+      lines.push(`mc: ${dropped.branch} dropped — ${reason}`);
+    }
+  }
+  const key = `rehearsal:${rehearsal.migration}`;
+  const queued = (deps.mainRepair || requestMainRepair)({
+    repo: REPO, root, base, ...deps.mend,
+    checks: [{ key, part: 'rehearsal', why: reason, sha: rehearsal.sha, started: rehearsal.at, verdict: [reason] }],
+  });
+  const repair = [...(queued?.created || []), ...(queued?.open || []), ...(queued?.finished || [])];
+  updateRehearsal(root, (record) => ({ ...record, blocked: { migration: rehearsal.migration, reason, repair, at: rehearsal.at } }), { lock: deps.lock });
+  lines.push(repair.length
+    ? `mc: repair ${key} queued on main — the next deploy waits until it has landed`
+    : `mc: the repair ${key} could not be queued (${queued?.skipped || 'no entry'}) — the next deploy waits`);
+  return lines;
+}
 
 function releasePreparationStop(root, release) {
   if (release.stop) return release.stop.code === 'stopped'
@@ -879,15 +967,24 @@ async function releaseCommand(release, opts, deps) {
     return 0;
   }
   const restartStopped = Boolean(releasePreparationStop(root, release));
-  if (opts.dryRun || (!opts.acceptRed && !restartStopped)) return reportOpenRelease(release, { stdout, opts, root });
+  // A release stopped because its rehearsal could not run is tried again by whoever types the deploy.
+  const again = release.stop?.code === 'rehearsal' || Boolean(opts.rehearseOnly);
+  if (opts.dryRun || (!opts.acceptRed && !restartStopped && !again)) return reportOpenRelease(release, { stdout, opts, root });
   const running = runningDeploy(env, { alive: deps.alive || processAlive });
   if (running) return refuse(`mc: a deploy of ${short(running.sha)} has been running since ${running.started.slice(0, 16).replace('T', ' ')} (${running.holder || 'holder unknown'}, pid ${running.pid}) — one deploy at a time; nothing was deployed`);
   if (release.state === 'deploying' || ((!restartStopped || opts.acceptRed) && releaseBusy(release, deps))) {
     return refuse(`mc: ${release.branch} is being prepared — wait for its full run or suites; mc deploy --follow watches it`);
   }
-  const result = await attemptRelease(release, { ...deps, acceptRed: opts.acceptRed, json: opts.json, restartStopped });
+  if (opts.withoutRehearsal) {
+    const why = withoutRefusal({ root, sha: release.head, path: deps.path, git: deps.git || tryGit });
+    if (why) return refuse(`mc: ${why}`);
+  }
+  const result = await attemptRelease(release, {
+    ...deps, acceptRed: opts.acceptRed, json: opts.json, restartStopped, retry: again && !opts.acceptRed,
+    rehearseOnly: opts.rehearseOnly, withoutRehearsal: opts.withoutRehearsal,
+  });
   return result.code === 130 ? 130
-    : result.result === 'deployed' || result.result === 'running' ? 0
+    : result.result === 'deployed' || result.result === 'running' || result.result === 'rehearsed' ? 0
       : result.result === 'busy' ? refuse(`mc: ${release.branch} is busy; mc deploy --follow watches it`) : 1;
 }
 
@@ -967,7 +1064,7 @@ function stopRelease(release, deps, row, code, full) {
 }
 
 export async function attemptRelease(release, deps) {
-  const { root, path, env, acceptRed = null, retry = false, json = false, restartStopped = false } = deps;
+  const { root, path, env, acceptRed = null, retry = false, json = false, restartStopped = false, rehearseOnly = false, withoutRehearsal = '' } = deps;
   const git = deps.git || tryGit;
   const stdout = deps.stdout || process.stdout;
   const stderr = deps.stderr || process.stderr;
@@ -991,7 +1088,7 @@ export async function attemptRelease(release, deps) {
   });
   if (!claimed) return { result: 'busy' };
   const say = (line) => { if (!json) stdout.write(`${line}\n`); };
-  const opts = { acceptRed, json };
+  const opts = { acceptRed, json, rehearse: rehearsalWanted(root, { rehearseOnly, withoutRehearsal }) };
   let cells = {};
   const stop = (reason, code, full) => {
     const current = openRelease(root);
@@ -1021,9 +1118,24 @@ export async function attemptRelease(release, deps) {
       if (prepared.code === 130) return { code: 130 };
       return stop(prepared.note, prepared.stop || 'prepare');
     }
-    const gate = judgeGate({ ...prepared.result, plan, opts });
-    cells = gateRecord({ full: gate.full, exercise: gate.exercise, accepted: gate.accepted });
+    const rehearsal = opts.rehearse ? prepared.result.rehearsal : null;
+    const gate = judgeGate({ ...withRehearsal(prepared.result, rehearsal?.state === RED ? rehearsal : null), plan, opts });
+    const recorded = rehearsal?.state === RED ? gate : withRehearsal(gate, rehearsal);
+    cells = gateRecord({ full: gate.full, exercise: recorded.exercise, accepted: gate.accepted, rehearsal, without: withoutRehearsal });
     for (const line of gate.lines) say(line);
+    if (rehearsal) say(outcomeLine(rehearsal, { ships: !rehearseOnly }));
+    else if (!readRehearsal(root).in_use && !rehearseOnly) say(NOT_IN_USE_LINE);
+    if (rehearsal?.state === COULD_NOT_RUN) return stop(outcomeLine(rehearsal).slice(4), 'rehearsal');
+    if (rehearsal?.migration) {
+      recordRefusal({ sha: release.head, holder: holder.name, note: outcomeLine(rehearsal).slice(4), gate: cells, takeBack: release.take_back_cells }, env);
+      const main = git(path, ['rev-parse', '--verify', 'origin/main']);
+      for (const line of await migrationRed({ rehearsal, release, root, base: main, deps })) say(line);
+      return { result: 'stopped', reason: gate.refusal.note };
+    }
+    if (rehearsal?.state === GREEN && rehearseOnly) {
+      bindRehearsal(root, release.head, { lock: deps.lock });
+      return { result: 'rehearsed' };
+    }
     if (gate.refusal) {
       const code = gateStopCode(gate);
       if (code !== 'red') return stop(gate.refusal.note, code === 'unmeasured' ? 'full-run' : code, gate.full);
@@ -1068,7 +1180,8 @@ export async function attemptRelease(release, deps) {
         refused = { why: `${short(release.head)} ${floor.names(release.head)}`, code: 'taken-back' };
         return null;
       }
-      const job = { key, sha: release.head, worktree, path, own: true, holder: holder.name, root, release, retry, acceptRed: Boolean(acceptRed), json };
+      const job = { key, sha: release.head, worktree, path, own: true, holder: holder.name, root, release, retry, acceptRed: Boolean(acceptRed), json,
+        ...(rehearsal ? { rehearsed: true, ...(rehearsal.pins ? { pins: rehearsal.pins } : {}) } : {}) };
       const deployer = (deps.startDeployer || startDeployerDefault)(job, deps);
       if (!deployer.pid) {
         refused = { why: `the deployer could not be started (${deployer.error || 'no pid'})`, code: 'start' };
@@ -1122,13 +1235,19 @@ export async function run(argv, deps = {}) {
   if (opts.stopPreparation) return stopPreparation(opts.stopPreparation, { env, stdout, stderr, deps });
   const root = deps.root || workRoot(env);
   const lock = deps.lock || realLock;
+  if (opts.knownScheduleError) {
+    const { name, reason } = opts.knownScheduleError;
+    addKnownScheduleError(root, { name, reason }, { lock });
+    stdout.write(`mc: the rehearsal no longer goes red on "${name}" — ${reason}\n`);
+    return 0;
+  }
   const cutting = deps.releaseCutting ?? RELEASE_CUTTING;
   const admit = (fn) => withDeploysLock(env, fn, { lock, root, name: 'deploy', ...(cutting ? { strict: true } : {}) });
   const pending = cutting && !opts.takeBack ? readRelease(root) : null;
   const settledRelease = pending && !pending.closed && !pending.push_pending;
   if (settledRelease && opts.follow) return followRelease(pending, { root, stdout, deps, opts });
   if (settledRelease && !opts.acceptRed && !opts.dropRelease && pending.state !== 'deployed' && !pending.drop_reason &&
-      (opts.dryRun || !releasePreparationStop(root, pending))) {
+      (opts.dryRun || (!releasePreparationStop(root, pending) && pending.stop?.code !== 'rehearsal' && !opts.rehearseOnly))) {
     return reportOpenRelease(pending, { stdout, opts, root });
   }
   if (opts.follow && !pending?.push_pending) return follow({ env, stdout, deps });
@@ -1450,6 +1569,23 @@ export async function run(argv, deps = {}) {
   // The commit is measured whole and the app used before anything ships — and
   // after every refusal that costs nothing to make, so a deploy already
   // running or a dirty main is not found out after a full run.
+  const block = opts.rehearseOnly ? null : migrationBlock(root, { mends: deps.readMainMends });
+  if (block) {
+    const why = `the next deploy waits until the repair of migration ${block.migration} (rehearsal:${block.migration}) has landed`;
+    refuse(why, 'rehearsal');
+    stderr.write(`mc: ${why}; nothing was deployed\n`);
+    return 1;
+  }
+  if (opts.withoutRehearsal) {
+    const why = withoutRefusal({ root, sha: plan.sha, path, git });
+    if (why) {
+      refuse(why, 'rehearsal');
+      stderr.write(`mc: ${why}; nothing was deployed\n`);
+      return 1;
+    }
+    stdout.write(`mc: --without-rehearsal — ${plan.short} is not rehearsed; reason: ${opts.withoutRehearsal}\n`);
+  }
+  opts.rehearse = rehearsalWanted(root, opts);
   const prepared = await prepareStage({
     plan, opts, env, root, holder, say, stdout, stderr, own, deferMainRepair: cutPossible,
     deps: { ...deps, gate: gateDeps.gate, suites: gateDeps.suites },
@@ -1458,18 +1594,36 @@ export async function run(argv, deps = {}) {
     if (prepared.note) refuse(prepared.note, prepared.stop || 'prepare');
     return prepared.code;
   }
-  const gate = judgeGate({ ...prepared.result, plan, opts });
+  const rehearsal = opts.rehearse ? prepared.result.rehearsal : null;
+  const gate = judgeGate({ ...withRehearsal(prepared.result, rehearsal?.state === RED ? rehearsal : null), plan, opts });
   if (cutPossible && isRed(gate.full) && gate.full.run?.commit === plan.tip) return attemptCut(gate.full, opts.json);
   if (opts.json && cutPossible) showPlan();
-  cells = gateRecord({ full: gate.full, exercise: gate.exercise, accepted: gate.accepted });
+  const recorded = rehearsal?.state === RED ? gate : withRehearsal(gate, rehearsal);
+  cells = gateRecord({ full: gate.full, exercise: recorded.exercise, accepted: gate.accepted, rehearsal, without: opts.withoutRehearsal });
   if (opts.json) stdout.write(`${JSON.stringify({ gate: gateSummary(gate) }, null, 2)}\n`);
   else for (const line of gate.lines) stdout.write(`${line}\n`);
+  if (!opts.json) {
+    if (rehearsal) stdout.write(`${outcomeLine(rehearsal, { ships: !opts.rehearseOnly })}\n`);
+    else if (!readRehearsal(root).in_use && !opts.withoutRehearsal) stdout.write(`${NOT_IN_USE_LINE}\n`);
+  }
+  // Could not run: production untouched, and nothing is repaired — the fault is not in the commit.
+  if (rehearsal?.state === COULD_NOT_RUN) {
+    refuse(outcomeLine(rehearsal).slice(4), 'rehearsal');
+    stderr.write('mc: nothing was deployed\n');
+    return 1;
+  }
+  if (rehearsal?.migration) {
+    refuse(outcomeLine(rehearsal).slice(4), 'rehearsal');
+    for (const line of await migrationRed({ rehearsal, root, base: plan.tip, deps: { ...deps, env, root, path, git, stdout, stderr } })) stderr.write(`${line}\n`);
+    stderr.write('mc: nothing was deployed\n');
+    return 1;
+  }
   if (gate.refusal) {
     const code = gateStopCode({ full: gate.full, exercise: gate.exercise });
     // A red nobody repairs is repaired by the refusal: queued once, said, and never queued again for the same stop.
     const queued = queueMainRed({ gate, plan, root, repoPath: path, deps });
     stopFull = gate.full;
-    refuse(gate.refusal.note, code);
+    refuse(rehearsal?.state === RED ? outcomeLine(rehearsal).slice(4) : gate.refusal.note, code);
     for (const line of gate.refusal.lines) stderr.write(`${line}\n`);
     for (const line of queued) stderr.write(`${line}\n`);
     if (code === 'full-run' || code === 'suites') repairLine({ stdout: stderr, root: repairRoot, deps });
@@ -1478,6 +1632,13 @@ export async function run(argv, deps = {}) {
   }
   // The stop is settled: an earlier refused preparation's whole output is no longer wanted (a queued repair keeps its own).
   settleGateOutputs({ root, deps });
+  if (opts.rehearseOnly) {
+    if (rehearsal?.state !== GREEN) { stderr.write('mc: no rehearsal was run — mc deploy --rehearse again\n'); return 1; }
+    const first = !readRehearsal(root).in_use;
+    bindRehearsal(root, plan.sha, { lock });
+    if (first) stdout.write('mc: the rehearsal binds from now on — every deploy rehearses first\n');
+    return 0;
+  }
 
   // The gate has passed and typing `mc deploy` was the decision: nothing is
   // asked. What happens next is the admission, and it is made now, under the
@@ -1535,6 +1696,7 @@ export async function run(argv, deps = {}) {
     const job = {
       key, sha: plan.sha, worktree: source.worktree, own, holder: holder.name, json: opts.json, root,
       ...(deps.retry ? { retry: true } : {}), ...(opts.acceptRed ? { acceptRed: true } : {}),
+      ...(rehearsal ? { rehearsed: true, ...(rehearsal.pins ? { pins: rehearsal.pins } : {}) } : {}),
     };
     const deployer = startDeployer(job, { ...deps, stdout, stderr, env });
     // The one line the verb says about the start (nobody is asked): under the
@@ -1975,7 +2137,12 @@ async function shipJob(job, deps = {}) {
     try {
       progress.report('prepare', 'Starting deploy script');
       scriptRan = true;
-      const spawnEnv = job.release ? { ...env, MEMORO_DEPLOY_BRANCH: job.release.branch } : env;
+      // The container images the rehearsal built are the ones production uses.
+      const spawnEnv = {
+        ...env,
+        ...(job.release ? { MEMORO_DEPLOY_BRANCH: job.release.branch } : {}),
+        ...(job.pins ? { MEMORO_DEPLOY_PINS_IN: job.pins } : {}),
+      };
       const pending = spawnDeploy({ cwd: worktree, env: spawnEnv, sha: shipping, onOutput, stdout, stderr });
       diskAdmission?.release?.();
       result = await pending;
@@ -2005,6 +2172,7 @@ async function shipJob(job, deps = {}) {
           else stdout.write(`${releaseShippedLines(published).join('\n')}\n`);
         } else stderr.write(`mc: ${published.branch} shipped; the runner will finish opening its return to main\n`);
       }
+      await keepStagingBookmarks(job, { deps, env, git, sha: shipping, stdout, stderr });
       return 0;
     }
     // A branch the script made is landed through a pull request, whatever the
@@ -2047,6 +2215,7 @@ async function shipJob(job, deps = {}) {
       const retried = said.retries ? ` (after ${retryCount(said.retries)})` : '';
       stdout.write(`mc: deployed — build ${said.live_build} · ${short(said.live_commit)} verified live${retried}\n`);
     }
+    if (ok) await keepStagingBookmarks(job, { deps, env, git, sha: shipping, stdout, stderr });
     return result.code;
   } catch (error) {
     // A throw is not a deploy that finished: the row would otherwise stay
@@ -2063,6 +2232,27 @@ async function shipJob(job, deps = {}) {
     detachRelease();
     releaseHolder?.();
     if (holding) (deps.releaseGateLock || releaseGateLock)({ root: job.lockRoot || mcHome(env), lane: BUILD_LANE });
+  }
+}
+
+/**
+ * After a rehearsed commit has shipped, staging's databases are bookmarked: the
+ * next rehearsal puts staging back there. Never anything but a warning — the
+ * deploy is made, and staging is rebuilt when no bookmark was kept. A fixture
+ * with its own spawn and no `stagingOps` reaches no staging.
+ */
+async function keepStagingBookmarks(job, { deps, env, git, sha, stdout, stderr }) {
+  if (!job.rehearsed || (deps.spawnDeploy && !deps.stagingOps)) return;
+  const say = (line) => (job.json ? stderr : stdout).write(`${line}\n`);
+  let ops = null;
+  try {
+    const make = deps.stagingOps || (await import('../rehearsal-staging.js')).stagingOps;
+    ops = make({ sha, branch: null, source: job.path, env, say, git });
+    await keepBookmarks({ ops, root: job.root, sha, lock: deps.lock });
+  } catch (error) {
+    stderr.write(`mc: staging's bookmarks were not kept — ${error.message}; the next rehearsal rebuilds staging if it needs to\n`);
+  } finally {
+    try { await ops?.close?.(); } catch (error) { stderr.write(`mc: ${error.message}\n`); }
   }
 }
 
@@ -2141,7 +2331,7 @@ async function prepareStage({ plan, opts, env, root, holder, say, stdout, stderr
     // it recorded: a full run that has been written since (a red where it read green, or
     // the other way) makes it a measurement of an older state of the same commit.
     let stale = null;
-    if (same && state === 'done' && preparationServes(record, opts) &&
+    if (same && state === 'done' && preparationServes(record, opts) && rehearsalStands(record.result, { rehearse: opts.rehearse, live: plan.live }) &&
         (!release || (!deps.retry && !release.stop) || (!record.result.exercise?.error &&
           !record.result.exercise?.suites?.some(({ state }) => state === 'cannot-run')))) {
       const runs = release && release.head === release.cut.sha && release.cut_run ? [release.cut_run]
@@ -2170,7 +2360,8 @@ async function prepareStage({ plan, opts, env, root, holder, say, stdout, stderr
     const log = preparationLogPath(root, started);
     const job = { root, sha: plan.sha, path: plan.path, started, acceptRed: Boolean(opts.acceptRed), log, holder: holder.name, ownWorktree: own,
       ...(release ? { branch: release.branch, release, ...(release.head === release.cut.sha && release.cut_run ? { recorded: release.cut_run } : {}) } : {}),
-      ...(deferMainRepair ? { deferMainRepair: true } : {}) };
+      ...(deferMainRepair ? { deferMainRepair: true } : {}),
+      ...(opts.rehearse ? { rehearse: true, live: plan.live } : {}) };
     // The record is written before the process exists, so that its first
     // word about itself finds it and a second asker finds it too.
     if (!writePreparation(root, { sha: plan.sha, pid: null, started, stage: 'starting', log, accept_red: Boolean(opts.acceptRed), holder: holder.name,

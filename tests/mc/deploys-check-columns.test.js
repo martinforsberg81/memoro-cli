@@ -48,7 +48,7 @@ test('the check columns follow the versions and newer columns append after take-
   assert.deepEqual(CHECK_COLUMNS, ['check', 'check_at', 'check_why']);
   assert.deepEqual(TAKES_BACK_COLUMNS, ['takes_back', 'takes_back_sha', 'takes_back_why']);
   // The gate's `output_path` (2026-11-16) was appended after them: a column is added at the end, never inserted.
-  assert.deepEqual(DEPLOYS_HEADER.slice(-5), [...TAKES_BACK_COLUMNS, 'output_path', 'release_branch']);
+  assert.deepEqual(DEPLOYS_HEADER.slice(-8, -3), [...TAKES_BACK_COLUMNS, 'output_path', 'release_branch']);
   assert.equal(DEPLOYS_HEADER.indexOf('versions_why') + 1, DEPLOYS_HEADER.indexOf('check'));
   assert.equal(DEPLOYS_HEADER.indexOf('check_why') + 1, DEPLOYS_HEADER.indexOf('takes_back'));
 });
