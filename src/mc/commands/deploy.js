@@ -1388,7 +1388,11 @@ export async function run(argv, deps = {}) {
   // is the safe thing to type when you are not sure.
   if (opts.dryRun) {
     if (immediateCut && !(isRed(observed) && activeFullRun(plan.tip))) return sayCut(observed);
-    if (!opts.json) { for (const line of planLines(plan)) stdout.write(`${line}\n`); repairLine({ stdout, root: deps.root || workRoot(env), deps }); }
+    if (!opts.json) {
+      for (const line of planLines(plan)) stdout.write(`${line}\n`);
+      repairLine({ stdout, root: deps.root || workRoot(env), deps });
+      if (!readRehearsal(root).in_use) stdout.write(`${NOT_IN_USE_LINE}\n`);
+    }
     // Production never moves backwards, and a taken-back commit does not come back: there is nothing to gate, and the reading has said why.
     if (plan.backwards || plan.taken_back) {
       if (opts.json) stdout.write(`${JSON.stringify({ ...plan, dry_run: true, gate: null }, null, 2)}\n`);
@@ -2365,6 +2369,7 @@ async function prepareStage({ plan, opts, env, root, holder, say, stdout, stderr
     // The record is written before the process exists, so that its first
     // word about itself finds it and a second asker finds it too.
     if (!writePreparation(root, { sha: plan.sha, pid: null, started, stage: 'starting', log, accept_red: Boolean(opts.acceptRed), holder: holder.name,
+      ...(opts.rehearseOnly ? { rehearse_only: true } : {}),
       ...(release ? { release: release.cut.at } : {}) })) {
       return { error: 'the preparation record could not be written' };
     }

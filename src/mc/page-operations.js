@@ -249,7 +249,9 @@ export function deployLines(lines, c, wide, production, expand) {
     operationFrame(lines, c, wide, tone, (body, room) => {
       const states = {
         running: `PREPARING ${prep.short} · ${prep.stage_words}`,
-        done: `PREPARED  ${prep.short} · done, \`mc deploy\` ships it`,
+        done: prep.rehearsal_state && prep.rehearsal_state !== 'green'
+          ? `PREPARED  ${prep.short} · done, not shipped`
+          : `PREPARED  ${prep.short} · done, \`mc deploy\` ships it`,
         failed: `PREPARATION FAILED ${prep.short}`,
         interrupted: `PREPARATION INTERRUPTED ${prep.short} · \`mc deploy\` starts a new one`,
         stopped: `PREPARATION STOPPED ${prep.short}${prep.reason ? ` · ${prep.reason}` : ''} · \`mc deploy\` starts a new one`,
@@ -258,6 +260,7 @@ export function deployLines(lines, c, wide, production, expand) {
       const since = prep.age_seconds == null ? '' : ` · started ${age(prep.age_seconds)}`;
       detail(body, c, room, 6, `${states[prep.state] || prep.state}${since}${pid}`);
       if (prep.error) detail(body, c, room, 6, prep.error, ['red']);
+      if (prep.rehearsal) detail(body, c, room, 6, prep.rehearsal, prep.rehearsal_state === 'red' ? ['red'] : prep.rehearsal_state === 'could-not-run' ? ['yellow'] : []);
       if (prep.output_dir && prep.state !== 'done') detail(body, c, room, 6, `whole output of each suite: ${prep.output_dir}`, ['grey']);
       if (prep.state === 'running' && prep.progress) {
         detail(body, c, room, 6, `${prep.progress}${prep.progress_age_seconds == null ? '' : ` · said ${age(prep.progress_age_seconds)}`}`);
