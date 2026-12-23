@@ -9,11 +9,13 @@ import { deskItemId, deskItemQuestion, itemDirectory, syncDeskItems, listDeskIte
 import { writeJsonAtomic } from '../../src/mc/atomic-write.js';
 import { buildOpening } from '../../src/mc/desk-opening.js';
 import { renderOpening, run as martin } from '../../src/mc/commands/martin.js';
-import { goalJson } from './_helpers/goal-file.js';
+import { goalJson, goalMinimalV2 } from './_helpers/goal-file.js';
 import { NO_PROGRESS_STOP, parseLog } from '../../src/mc/goals.js';
 import { writeDeskItem } from '../../src/mc/desk-items.js';
 import { decisionEligible } from '../../src/mc/desk-decision.js';
 import { repairSnapshot } from '../../src/mc/repair-manifest.js';
+import { DEPLOYS_HEADER, deploysPath, tsvRow } from '../../src/mc/deploys.js';
+import { dueFollowUps, followUpRound } from '../../src/mc/follow-ups.js';
 
 const roots=[]; after(()=>roots.forEach(x=>rmSync(x,{recursive:true,force:true})));
 function fixture() { const root=mkdtempSync(join(tmpdir(),'mc-desk-items-')); roots.push(root); const env={MC_WORK_ROOT:join(root,'mc'),MC_HOME:join(root,'mc-home')}; const home=join(env.MC_WORK_ROOT,'programs'); mkdirSync(join(env.MC_WORK_ROOT,'runner','projects'),{recursive:true}); mkdirSync(join(home,'alpha','goals','one'),{recursive:true}); return {root,env,home,dir:join(home,'alpha','goals','one')}; }
@@ -678,4 +680,150 @@ test('an archive item whose state cannot be read stays open and the sync reports
   const { item: kept, issues } = syncArchive(f);
   assert.equal(kept.state, 'prepared', 'not closed on a source that could not be read');
   assert.equal(issues.filter((issue) => issue.path === archiveStateAt(f)).length, 1);
+});
+
+// ---- Follow-ups: a due desk act is an item at the desk ----------------------
+
+const followAct = (n, extra = {}) => ({ n, text: `Follow-up ${n}`, state: 'open', added: '2026-12-01T10:00:00Z', closed: null, evidence: null, reason: null, ...extra });
+
+/** A programme with desk acts, its goals, a deploy record and stubs for what GitHub and git answer. */
+function followFixture(acts) {
+  const f = fixture();
+  const root = f.env.MC_WORK_ROOT;
+  const dir = join(f.home, 'levels');
+  mkdirSync(join(root, 'runner', 'log'), { recursive: true });
+  mkdirSync(join(dir, 'goals'), { recursive: true });
+  const record = (list) => writeFileSync(join(dir, 'PROGRAMME.json'), JSON.stringify({ schema: 'mc-programme', version: 2, horizon: null, end: 'Served.', state: 'ready', created: '2026-12-01T10:00:00Z', created_by: 'person', acts: list }));
+  record(acts);
+  const goal = (name, { stage = 'done', finished = '2026-12-09T10:00Z', ...fields } = {}) => {
+    mkdirSync(join(dir, 'goals', name), { recursive: true });
+    writeFileSync(join(dir, 'goals', name, 'GOAL.json'), goalMinimalV2({ stage, ...fields }));
+    writeFileSync(join(dir, 'goals', name, 'LOG.md'), stage === 'done' ? `## ${finished} · runner · done · ready\n\nDone: landed\n` : '');
+  };
+  const releases = [];
+  const deploys = (text) => writeFileSync(deploysPath(f.env), text ?? `${[DEPLOYS_HEADER.join('\t'), ...releases.map((row) => tsvRow(row))].join('\n')}\n`);
+  const release = (day, live, extra = {}) => { releases.push({ started: `${day}T08:00:00Z`, ended: `${day}T09:00:00Z`, outcome: 'deployed', live_commit: live, ...extra }); deploys(); return releases.at(-1); };
+  const prs = {};
+  const asked = [];
+  const gh = (_cwd, args) => { asked.push(Number(args[2])); return prs[args[2]] ? { ok: true, status: 0, stdout: JSON.stringify(prs[args[2]]) } : { ok: false, status: 1, stdout: '' }; };
+  const merged = (n) => { prs[n] = { state: 'MERGED', mergeCommit: { oid: `c${n}` }, mergedAt: '2026-12-10T10:00:00Z' }; };
+  const carries = {};
+  const git = (_cwd, [, , commit, live]) => { const ok = (carries[live] ?? []).includes(commit); return { ok, status: ok ? 0 : 1, stdout: '' }; };
+  const said = [];
+  const round = (day, extra = {}) => followUpRound({ env: f.env, home: f.home, root, repos: [{ name: 'memoro', git: root, path: root }], git, gh, now: () => new Date(`${day}T12:00:00Z`), say: (line) => said.push(line), ...extra });
+  const items = () => listDeskItems({ env: f.env }).filter((item) => item.kind === 'follow-up').sort((a, b) => a.act - b.act);
+  const open = () => items().filter((item) => item.state === 'for-martin').map((item) => [item.act, item.due_since]);
+  return { ...f, dir, record, goal, release, releases, deploys, prs, asked, merged, carries, said, round, items, open };
+}
+
+test('a follow-up after a deploy opens one item after its days; a take-back or a later condition withdraws it, a passed last day keeps it open, closing the act closes it', () => {
+  const conditions = { after: ['deploy'], days: 3, latest: '10d', good: 'No errors.' };
+  const f = followFixture([followAct(1, conditions)]);
+  f.goal('one', { prs: ['memoro#11'] });
+  f.goal('two', { prs: ['memoro#12', 'memoro#13'] });
+  f.goal('documentation', { stage: 'build', documentation: true, prs: ['memoro#14'] });
+  f.merged(11); f.merged(12); f.prs[13] = { state: 'CLOSED', mergeCommit: null, mergedAt: null };
+  f.carries['live-a'] = ['c11'];
+  f.carries['live-b'] = ['c11', 'c12'];
+  f.carries['live-c'] = ['c11', 'c12'];
+
+  f.release('2026-12-11', 'live-a');
+  f.round('2026-12-20');
+  assert.deepEqual(f.items(), [], 'the release lacks one of the pull requests');
+  const second = f.release('2026-12-12', 'live-b');
+  f.round('2026-12-14');
+  assert.deepEqual(f.items(), [], 'three days have not passed');
+  f.round('2026-12-15');
+  assert.deepEqual(f.open(), [[1, '2026-12-15']]);
+  assert.ok(!f.asked.includes(14), 'the documentation goal is passed over');
+  const [item] = f.items();
+  assert.deepEqual([item.programme, item.text, item.good, item.latest, item.page], ['levels', 'Follow-up 1', 'No errors.', '2026-12-22', join(f.dir, 'README.md')]);
+
+  const path = join(itemDirectory(item, f.env), 'item.json');
+  const bytes = readFileSync(path, 'utf8');
+  f.round('2026-12-16');
+  assert.equal(f.items().length, 1, 'a second round opens none');
+  assert.equal(readFileSync(path, 'utf8'), bytes);
+
+  const lineOn = (day) => dueFollowUps(f.items(), new Date(`${day}T12:00:00Z`))[0];
+  assert.equal(lineOn('2026-12-18').line, 'levels act 1, due since 2026-12-15, last day 2026-12-22: Follow-up 1');
+  assert.equal(lineOn('2026-12-19').line, 'levels act 1, due since 2026-12-15, last day 2026-12-22, 3 days left: Follow-up 1');
+  assert.equal(lineOn('2026-12-22').line, 'levels act 1, due since 2026-12-15, last day 2026-12-22, 0 days left: Follow-up 1');
+  f.round('2027-01-30');
+  assert.deepEqual([lineOn('2027-01-30').late, lineOn('2027-01-30').line], [true, 'levels act 1, due since 2026-12-15, last day 2026-12-22 has passed: Follow-up 1']);
+
+  f.release('2026-12-17', 'live-a', { takes_back: second.started });
+  f.round('2026-12-18');
+  assert.deepEqual([f.items()[0].state, f.items()[0].outcome.by, f.items()[0].outcome.summary], ['closed', 'source', 'Desk act 1 is not due.']);
+  f.release('2026-12-19', 'live-c');
+  f.round('2026-12-21');
+  assert.deepEqual(f.open(), [], 'the days count from the later release');
+  f.round('2026-12-22');
+  assert.deepEqual(f.open(), [[1, '2026-12-22']]);
+  assert.equal(f.items()[0].id, item.id, 'the same item opens again');
+
+  f.record([followAct(1, { ...conditions, after: ['deploy', '2027-02-01'] })]);
+  f.round('2026-12-23');
+  assert.deepEqual(f.open(), [], 'a later condition withdraws it');
+  f.record([followAct(1, conditions)]);
+  f.round('2026-12-23');
+  assert.deepEqual(f.open(), [[1, '2026-12-22']]);
+
+  f.record([followAct(1, { ...conditions, state: 'done', closed: '2026-12-23T13:00:00Z', evidence: 'read' })]);
+  syncDeskItems({ env: f.env, home: f.home, now: () => new Date('2026-12-23T14:00:00Z') });
+  assert.deepEqual([f.items()[0].state, f.items()[0].outcome.summary], ['closed', 'Desk act 1 is closed.']);
+  assert.equal(f.items().length, 1);
+  assert.equal(f.said[0], 'follow-ups: levels act 1 is due — at the desk');
+  assert.equal(f.said[1], 'follow-ups: levels act 1 left the desk — Desk act 1 is not due.');
+});
+
+test('an unanswered merge commit or an unreadable deploy record opens and withdraws nothing, is said once and is read again', () => {
+  const f = followFixture([followAct(1, { after: ['deploy'] })]);
+  f.goal('one', { prs: ['memoro#11'] });
+  f.carries['live-a'] = ['c11'];
+  f.release('2026-12-11', 'live-a');
+
+  f.round('2026-12-12');
+  f.round('2026-12-12');
+  assert.deepEqual(f.items(), []);
+  assert.equal(f.said.filter((line) => line.includes('GitHub did not answer for the merge commit of memoro#11')).length, 1);
+  assert.equal(f.said.length, 1);
+  f.merged(11);
+  f.round('2026-12-12', { githubHeld: ['memoro'] });
+  assert.deepEqual([f.items(), f.asked.length], [[], 2], 'GitHub is not asked while it is held');
+
+  f.deploys('not the deploy record\n');
+  f.round('2026-12-12');
+  f.round('2026-12-12');
+  assert.deepEqual(f.items(), []);
+  assert.equal(f.said.filter((line) => line.includes('deploys.tsv cannot be read')).length, 1);
+
+  f.deploys();
+  f.round('2026-12-12');
+  assert.deepEqual(f.open(), [[1, '2026-12-11']]);
+  f.deploys('not the deploy record\n');
+  f.round('2026-12-13');
+  assert.deepEqual(f.open(), [[1, '2026-12-11']], 'what cannot be read withdraws nothing');
+  assert.equal(f.asked.length, 3, 'an answered merge commit is not asked for again');
+});
+
+test('without memoro pull requests a follow-up counts from the build; deploy:part-<n>, act:<n> and a follow-up without --after wait for their own', () => {
+  const acts = [followAct(1, { after: ['deploy'], days: 2 }), followAct(2), followAct(3, { after: ['act:2'] }), followAct(4, { after: ['deploy:part-1'] })];
+  const f = followFixture(acts);
+  f.goal('one', { part: 1, prs: ['memoro-cli#5'] });
+  f.goal('two', { part: 2, stage: 'build' });
+  f.goal('documentation', { stage: 'build', documentation: true });
+
+  f.round('2026-12-10');
+  assert.deepEqual(f.open(), [[4, '2026-12-09']]);
+  f.goal('two', { part: 2, finished: '2026-12-10T10:00Z' });
+  f.round('2026-12-12');
+  assert.deepEqual(f.open(), [[1, '2026-12-12'], [4, '2026-12-09']], 'the build without --after includes the documentation goal');
+  f.goal('documentation', { documentation: true, finished: '2026-12-13T10:00Z' });
+  f.round('2026-12-13');
+  assert.deepEqual(f.open(), [[1, '2026-12-12'], [2, '2026-12-13'], [4, '2026-12-09']]);
+  f.record(acts.map((act) => (act.n === 2 ? { ...act, state: 'done', closed: '2026-12-14T08:00:00Z', evidence: 'run' } : act)));
+  f.round('2026-12-14');
+  assert.deepEqual(f.open(), [[1, '2026-12-12'], [3, '2026-12-14'], [4, '2026-12-09']]);
+  assert.deepEqual(f.asked, []);
 });

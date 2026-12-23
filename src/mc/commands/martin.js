@@ -15,7 +15,7 @@ import { scanArgs } from './flags.js';
 import { interactiveToolRefusal } from '../interactive-tool.js';
 import { directoryAccessRefusal } from '../interactive-access.js';
 import { collectMartinQueue, renderMartinQueue } from '../martin-collect.js';
-import { deskItemQuestion, itemDirectory, listDeskItems, readDeskItem, REPAIR_STOP_KIND, repairStopBrief, syncDeskItems, updateDeskItem } from '../desk-items.js';
+import { deskItemQuestion, FOLLOW_UP_KIND, itemDirectory, listDeskItems, readDeskItem, REPAIR_STOP_KIND, repairStopBrief, syncDeskItems, updateDeskItem } from '../desk-items.js';
 import { drainDeskPreparation, prepareDeskItem } from '../desk-prepare.js';
 import { deskBudget, readDeskText, setDeskCeiling } from '../desk-budget.js';
 import { sessionIdentity } from '../session-role.js';
@@ -196,6 +196,12 @@ function item(argv, deps) {
     if (!fresh) { stderr.write(`mc: unknown item ${id}; no item state or verb applies\n`); code = 2; return null; }
     const dir = itemDirectory(fresh, env), state = fresh.state;
     const refuse = (message) => { code = refused(fresh, verb, stderr, message); return null; };
+    // A follow-up is a desk act shown: the act is closed in the programme record, and the sync closes the item.
+    if (fresh.kind === FOLLOW_UP_KIND) {
+      stderr.write(`mc: a follow-up is closed where it is declared — mc programs act ${fresh.programme} done ${fresh.act} --evidence "…"\n`);
+      code = 2;
+      return null;
+    }
     if (fresh.kind === REPAIR_STOP_KIND) return refuse(`answer it with mc programs disposition ${fresh.reference.slice('repair-stop:'.length)} decline|return|takeover --reason "<text>"`);
     if (verb === 'prepared' && state === 'new' && f.sort && ['mechanical','technical','text','product','judgement','reserved'].includes(f.sort) && exists(join(dir,'prepared.md'))) {
       // product and judgement are the old names of the one sort for a text change; a new record never carries them.
@@ -537,11 +543,12 @@ function renderLaunchSnapshot(data) {
   const decisions = data.decided.programmes.reduce((count, group) => count + group.items.length, 0);
   return [
     `Martin's desk, opened ${data.generated_at}.`,
-    `Waiting: ${plural(data.texts.length, 'proposed text change')}, ${plural(data.acts.length, 'reserved act')}.`,
+    `Waiting: ${[plural(data.texts.length, 'proposed text change'), plural(data.acts.length, 'reserved act'),
+      ...(data.follow_ups?.length ? [plural(data.follow_ups.length, 'follow-up')] : [])].join(', ')}.`,
     ...(data.backup ? [backupDeskLine(data.backup)] : []),
     ...(data.repair_stops?.length ? ['', ...renderRepairStops(data.repair_stops)] : []),
     ...(data.review_stops?.length ? ['', ...renderReviewStops(data.review_stops)] : []),
-    ...(data.waiting_acts?.length ? ['', ...renderWaitingActs(data.waiting_acts)] : []),
+    ...(data.follow_ups?.length ? ['', ...renderFollowUps(data.follow_ups)] : []),
     ...(first ? [`First: ${oneLine(first.text ?? first.reference).slice(0, 160)} (mc martin item ${first.id}).`] : []),
     `Since ${data.since}: ${plural(decisions, 'decision')}, ${plural(data.horizons?.reached.length ?? 0, 'horizon')} reached, ${plural(data.changes.landed.length, 'lesson')} landed.`,
     ...(data.signals || []).map(signalsLine),
@@ -561,10 +568,9 @@ function renderRepairStops(items) {
   return out;
 }
 
-/** Programmes whose goals are all merged and that wait for a desk act before the runner archives them. */
-function renderWaitingActs(programmes) {
-  return ['## Programmes waiting for a desk act', '', ...programmes.flatMap(({ programme, acts }) => acts.map(act =>
-    `- ${programme} act ${act.n}: ${act.text} (mc programs act ${programme} done ${act.n} --evidence "…" once it is run)`))];
+/** The follow-ups that are due, soonest last day first; each line is the one the page shows too. */
+function renderFollowUps(items) {
+  return [`## Follow-ups that are due (${items.length})`, ...items.map((item) => `- ${item.line}`)];
 }
 
 function renderReviewStops(items) {
@@ -594,7 +600,7 @@ export function renderOpening(data) {
   });
   if (data.repair_stops?.length) out.push('', ...renderRepairStops(data.repair_stops));
   if (data.review_stops?.length) out.push('', ...renderReviewStops(data.review_stops));
-  if (data.waiting_acts?.length) out.push('', ...renderWaitingActs(data.waiting_acts));
+  if (data.follow_ups?.length) out.push('', ...renderFollowUps(data.follow_ups));
   out.push('', '## Decided without you');
   if (!data.decided.programmes.length) out.push('', 'Nothing was decided without you in this interval.');
   for (const group of data.decided.programmes) {
