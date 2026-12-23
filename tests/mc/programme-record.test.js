@@ -61,6 +61,19 @@ describe('the record validator', () => {
     assert.deepEqual(Object.keys(normalized({ ...READY, phases: { order: 'stated' }, ready_at: '2026-11-24T19:05:33Z' })), ['schema', 'version', 'horizon', 'end', 'state', 'ready_at', 'created', 'created_by', 'phases']);
   });
 
+  it('takes a desk act with what it waits for, and names a condition that cannot hold', () => {
+    const act = (n, extra = {}) => ({ n, text: 'Read the marks', state: 'open', added: '2026-11-14T10:20:30Z', closed: null, evidence: null, reason: null, ...extra });
+    const of = (...acts) => validateRecord({ ...DRAFT, acts });
+    assert.deepEqual(of(act(1), act(2, { after: ['deploy', 'deploy:part-2', '2026-12-01', 'act:1'], days: 2, latest: '13d', good: 'ten answers' }), act(3, { latest: '2026-12-01' })), []);
+    for (const [extra, key] of [
+      [{ after: [] }, /\.after:/u], [{ after: 'deploy' }, /\.after:/u], [{ after: ['soon'] }, /\.after:/u], [{ after: ['deploy', 'deploy'] }, /\.after:/u],
+      [{ after: ['act:2'] }, /\.after: act 1 cannot wait for act 2/u], [{ after: ['act:1'] }, /\.after: act 1 cannot wait for itself/u],
+      [{ days: 0 }, /\.days:/u], [{ days: '2' }, /\.days:/u], [{ latest: 'friday' }, /\.latest:/u], [{ days: 3, latest: '2d' }, /\.latest:/u],
+      [{ good: '' }, /\.good:/u], [{ when: 'deploy' }, /those it carries/u],
+    ]) assert.match(of(act(1, extra)).join('; '), key, JSON.stringify(extra));
+    assert.match(of(act(1, { after: ['act:2'] }), act(2, { after: ['act:1'] })).join('; '), /cannot wait for itself through act/u);
+  });
+
   it('names each wrong key', () => {
     const problems = validateRecord({ ...GOOD, schema: 'x', version: 3, horizon: 'Bad Slug', end: '  ', state: 'closed', created: '2026-11-14', created_by: 'runner', extra: 1 });
     for (const key of ['schema', 'version', 'horizon', 'end', 'state', 'created', 'created_by', 'extra']) assert.ok(problems.some((text) => text.startsWith(`${key}:`)), key);
@@ -404,6 +417,9 @@ describe('mc programs record and show', () => {
       assert.equal((await call(['state', 'alpha', 'ready', '--no-acts'], { ...a.env, MC_ROLE: 'martin' })).code, 0);
       assert.match((await call(['show', 'alpha'], a.env)).out, /\n {2}state {4}ready\n {2}ready at 2026-11-14 10:20Z\n {2}created /u);
       assert.deepEqual(Object.entries(JSON.parse((await call(['show', 'alpha', '--json'], a.env)).out).record).slice(2, 4), [['state', 'ready'], ['ready_at', '2026-11-14T10:20:30Z']]);
+      // A desk act that says what it waits for has it before its text, in `show` as in `act`.
+      assert.equal((await call(['act', 'alpha', 'add', '--text', 'Read the marks', '--after', 'deploy', '--days', '2'], a.env)).code, 0);
+      assert.match((await call(['show', 'alpha'], a.env)).out, /desk acts:\n {2}1 · open · due 2 days after the deploy — Read the marks\n/u);
       mkdirSync(join(a.home, 'plain'));
       const none = await call(['show', 'plain'], a.env);
       assert.equal(none.code, 0);
