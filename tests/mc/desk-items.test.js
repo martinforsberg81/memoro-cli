@@ -16,6 +16,7 @@ import { decisionEligible } from '../../src/mc/desk-decision.js';
 import { repairSnapshot } from '../../src/mc/repair-manifest.js';
 import { DEPLOYS_HEADER, deploysPath, tsvRow } from '../../src/mc/deploys.js';
 import { dueFollowUps, followUpRound } from '../../src/mc/follow-ups.js';
+import { archivedProgramsHome } from '../../src/mc/paths.js';
 import { run as programs } from '../../src/mc/commands/programs.js';
 
 const roots=[]; after(()=>roots.forEach(x=>rmSync(x,{recursive:true,force:true})));
@@ -827,6 +828,74 @@ test('without memoro pull requests a follow-up counts from the build; deploy:par
   f.round('2026-12-14');
   assert.deepEqual(f.open(), [[1, '2026-12-12'], [3, '2026-12-14'], [4, '2026-12-09']]);
   assert.deepEqual(f.asked, []);
+});
+
+test('a horizon follow-up is due only when every programme it names is out, an archived one read where it is archived', async () => {
+  const f = followFixture([]);
+  f.goal('one', { prs: ['memoro#11'] });
+  f.goal('documentation', { stage: 'build', documentation: true, prs: ['memoro#14'] });
+  const archived = (programme, fields) => {
+    const dir = join(archivedProgramsHome(f.env), programme, 'goals', 'one');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'GOAL.json'), goalMinimalV2(fields));
+    writeFileSync(join(dir, 'LOG.md'), '## 2026-12-09T10:00Z · runner · done · ready\n\nDone: landed\n');
+  };
+  archived('french', { stage: 'done', prs: ['memoro#21'] });
+  archived('shelved', { stage: 'build' });
+  const horizon = join(f.env.MC_WORK_ROOT, 'martin', 'horizons', 'speak-french');
+  mkdirSync(horizon, { recursive: true });
+  writeFileSync(join(horizon, 'horizon.json'), JSON.stringify({ schema: 'mc-desk-horizon', version: 1, slug: 'speak-french', title: 'Speak French', state: 'open', position: 1, set_at: '2026-12-01T10:00:00Z', set_by: 'martin', reached_at: null, reached_by: null, reopened_at: null, reopened_by: null, reopen_reason: null, dropped_at: null, dropped_by: null, drop_reason: null }));
+  const act = async (day, ...argv) => {
+    let out = '';
+    let err = '';
+    const code = await martin(['horizon', 'act', 'speak-french', ...argv], {
+      env: { ...f.env, MC_ROLE: 'martin' }, now: () => new Date(`${day}T13:00:00Z`),
+      stdout: { write: (text) => { out += text; } }, stderr: { write: (text) => { err += text; } },
+    });
+    return { code, out, err };
+  };
+  await act('2026-12-10', 'add', '--text', 'Read the answers', '--after', 'deploy:levels,french', '--latest', '10d', '--good', 'Ten answers.');
+  await act('2026-12-10', 'add', '--text', 'Say what was read', '--after', 'act:1');
+  await act('2026-12-10', 'add', '--text', 'Never', '--after', 'deploy:shelved');
+  f.merged(11); f.merged(21);
+  f.carries['live-a'] = ['c11'];
+  f.carries['live-b'] = ['c11', 'c21'];
+
+  f.release('2026-12-11', 'live-a');
+  f.round('2026-12-12');
+  assert.deepEqual(f.items(), [], 'french is not in the live build');
+  f.release('2026-12-15', 'live-b');
+  f.round('2026-12-16');
+  f.round('2026-12-16');
+  assert.deepEqual(f.open(), [[1, '2026-12-15']]);
+  const [item] = f.items();
+  assert.deepEqual([item.horizon, item.programme, item.latest, item.page], ['speak-french', undefined, '2026-12-25', join(horizon, 'playback.md')]);
+  const opening = () => renderOpening(buildOpening({ env: f.env, home: f.home, now: new Date('2026-12-16T12:00:00Z') }));
+  assert.ok(opening().includes('## Follow-ups that are due (1)\n- horizon speak-french act 1, due since 2026-12-15, last day 2026-12-25: Read the answers'));
+  assert.deepEqual(f.said, [
+    'follow-ups: shelved is archived without a finished goal for all it built — it is never out',
+    'follow-ups: horizon speak-french act 1 is due — at the desk',
+  ]);
+  let refusal = '';
+  assert.equal(await martin(['item', item.id, 'close', '--by', 'martin', '--summary', 'Read.'], { env: f.env, home: f.home, stdout: { write: () => {} }, stderr: { write: (text) => { refusal += text; } } }), 2);
+  assert.equal(refusal, 'mc: a follow-up is closed where it is declared — mc martin horizon act speak-french done 1 --evidence "…" --outcome holds|fails|unclear\n');
+
+  // The last day counts from the due day the act has at the desk.
+  const unclear = (again) => act('2026-12-16', 'done', '1', '--evidence', 'too few', '--outcome', 'unclear', '--again', again);
+  assert.equal((await unclear('2026-12-30')).err, 'mc: 2026-12-30 is after the last day 2026-12-25 — give an earlier day or a new --latest\n');
+  assert.equal((await unclear('2026-12-20')).out, 'mc: horizon speak-french · desk act 1 open · again 2026-12-20\n');
+  f.round('2026-12-17');
+  assert.deepEqual(f.open(), []);
+  f.round('2026-12-20');
+  assert.deepEqual(f.open(), [[1, '2026-12-20']]);
+
+  assert.deepEqual(await act('2026-12-21', 'done', '1', '--evidence', 'read.md', '--outcome', 'fails', '--to', 'levels'), {
+    code: 0, err: '',
+    out: 'mc: horizon speak-french · desk act 1 done · fails\nmc: act 2 is stopped, it waits for act 1 — mc martin horizon act speak-french set 2 or drop 2\n',
+  });
+  syncDeskItems({ env: f.env, home: f.home, now: () => new Date('2026-12-21T14:00:00Z') });
+  assert.deepEqual([f.items()[0].state, f.items()[0].outcome.summary], ['closed', 'Desk act 1 is closed.']);
+  assert.ok(opening().includes('## Follow-ups that are stopped (1)\n- horizon speak-french act 2, stopped since 2026-12-21: act 1 failed'));
 });
 
 /** `mc programs act levels …` on a follow fixture, as the desk calls it on `day`. */
