@@ -16,12 +16,13 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { readFileSync } from 'node:fs';
 import { uptime } from 'node:os';
-import { join } from 'node:path';
 
 import { writeJsonAtomic } from './atomic-write.js';
 import { liveClaims } from './full-run-claim.js';
+import {
+  ROUNDS_SCHEMA, ROUND_REPO, ROUND_TESTS, memberList, openRound, readRounds, roundLines, roundsPath, shortSha, testCount, testLine,
+} from './full-round-record.js';
 import { readMainMends, requestMainRepair } from './main-repair.js';
 import { fullRun, remoteHead, scheduledRound } from './nightly-loop.js';
 import { appendNightlyLog } from './nightly.js';
@@ -29,39 +30,21 @@ import { mcHome, workRoot } from './paths.js';
 import { run as runGit } from './git.js';
 import { realLock } from './runner-lock.js';
 
-export const ROUND_REPO = 'memoro';
-export const ROUND_TESTS = 3;
+export { ROUND_REPO, ROUND_TESTS, memberList, openRound, readRounds, roundLines, roundsPath };
+
 export const ROUND_LANES = 6;
 /** How often a follower reads the record. */
 export const FOLLOW_MS = 5000;
 /** How often the runner takes the open round's next step. */
 export const ROUND_POLL_MS = 15_000;
 const ROUNDS_KEPT = 50;
-const MEMBERS_SHOWN = 10;
-const SCHEMA = 'mc-full-rounds';
-
-export const roundsPath = (root) => join(root, 'full-rounds.json');
-
-const readTextOrNull = (path) => {
-  try { return readFileSync(path, 'utf8'); } catch (error) { if (error?.code === 'ENOENT') return null; throw error; }
-};
-
-export function readRounds({ root = mcHome() } = {}) {
-  const text = readTextOrNull(roundsPath(root));
-  if (text == null) return [];
-  const value = JSON.parse(text);
-  if (value?.schema !== SCHEMA || value.version !== 1 || !Array.isArray(value.rounds)) throw new Error(`invalid round record: ${roundsPath(root)}`);
-  return value.rounds;
-}
-
-export const openRound = (rounds, repo = ROUND_REPO) => rounds.find((round) => round.repo === repo && round.state === 'open') || null;
 
 /** Every read-patch-write of the record: the runner, its successor and a shell may all write. */
 function updateRounds({ root, lock = realLock }, change) {
   return lock(root, () => {
     const rounds = readRounds({ root });
     const result = change(rounds);
-    writeJsonAtomic(roundsPath(root), { schema: SCHEMA, version: 1, rounds: rounds.slice(-ROUNDS_KEPT) }, { mode: 0o600 });
+    writeJsonAtomic(roundsPath(root), { schema: ROUNDS_SCHEMA, version: 1, rounds: rounds.slice(-ROUNDS_KEPT) }, { mode: 0o600 });
     return result;
   }, { name: 'full-round', strict: true });
 }
@@ -84,44 +67,6 @@ export function startRound(repo, { root = mcHome(), commit, now = () => new Date
   });
 }
 
-/* ----------------------------------------------------------------- the words */
-
-const short = (sha) => String(sha || '').slice(0, 7);
-
-export function memberList(members) {
-  const shown = members.slice(0, MEMBERS_SHOWN).join(', ');
-  return members.length > MEMBERS_SHOWN ? `${shown} and ${members.length - MEMBERS_SHOWN} more` : shown;
-}
-
-const counted = (n) => `${n} test${n === 1 ? '' : 's'}`;
-
-function testLine(test, before) {
-  const head = `test ${test.n} of ${ROUND_TESTS}:`;
-  const sha = short(test.commit);
-  if (test.result === 'red') {
-    const repairs = test.n < ROUND_TESTS && test.mends?.length && !test.unrepaired?.length ? ' — repairs are on their way' : '';
-    return `${head} ${sha} RED (${test.red.length}): ${memberList(test.red)}${repairs}`;
-  }
-  if (test.result === 'unmeasured') return `${head} ${sha} could not be measured (${test.reason})`;
-  if (test.result === 'green') return null; // The round's end says it.
-  if (!before) return `${head} ${sha} — measuring`;
-  return before.result === 'red'
-    ? `${head} ${sha}, main as it stood when the last repair landed — measuring`
-    : `${head} ${sha}, the same commit again — measuring`;
-}
-
-/** The round as text: one line per thing that has happened, the same in a terminal and on the page. */
-export function roundLines(round) {
-  const lines = [`round started for ${round.repo} at ${short(round.commit)} — at most ${ROUND_TESTS} whole tests; main stays open`];
-  if (round.waiting && !round.tests.length) lines.push(`test 1 of ${ROUND_TESTS}: ${short(round.commit)} — waiting for the test of main already running`);
-  round.tests.forEach((test, index) => {
-    const line = testLine(test, round.tests[index - 1]);
-    if (line) lines.push(line);
-  });
-  if (round.end) lines.push(round.end.line);
-  return lines;
-}
-
 /* ------------------------------------------------------------------- the end */
 
 const minutes = (from, to) => Math.max(0, Math.round((Date.parse(to) - Date.parse(from)) / 60_000));
@@ -137,19 +82,19 @@ export function roundEnd(round, { mends = [], now = () => new Date() } = {}) {
   const tests = round.tests.length;
   const notGreen = (reason, line) => ({ at, green: false, reason, line });
   if (last.result === 'green') {
-    return { at, green: true, reason: null, line: `round green at ${short(last.commit)} after ${counted(tests)}, ${minutes(round.started_at, at)} min` };
+    return { at, green: true, reason: null, line: `round green at ${shortSha(last.commit)} after ${testCount(tests)}, ${minutes(round.started_at, at)} min` };
   }
   if (tests >= ROUND_TESTS) {
     const what = last.result === 'red' ? memberList(last.red) : `the last test could not be measured (${last.reason})`;
     const then = last.result === 'red' ? ' — repaired on main as usual, not tested again;' : ' —';
-    return notGreen(what, `round ended without green after ${counted(tests)}: ${what}${then} mc test ${round.repo} --full starts a new round`);
+    return notGreen(what, `round ended without green after ${testCount(tests)}: ${what}${then} mc test ${round.repo} --full starts a new round`);
   }
   if (last.result === 'unmeasured') {
     if (round.tests.at(-2)?.result !== 'unmeasured') return null;
     const what = `the whole test could not be measured twice in a row (${last.reason})`;
     return notGreen(what, `round ended without green: ${what}`);
   }
-  const after = (what) => notGreen(what, `round ended without green after ${counted(tests)}: ${what}`);
+  const after = (what) => notGreen(what, `round ended without green after ${testCount(tests)}: ${what}`);
   if (last.unrepaired?.length) {
     const why = [...new Set(last.unrepaired.map((one) => one.why))].join('; ');
     return after(`${memberList(last.unrepaired.map((one) => one.member))} asked for no repair (${why})`);
@@ -185,7 +130,7 @@ export function newestOnMain(repoPath, commits, { git = runGit } = {}) {
     const result = run(['merge-base', '--is-ancestor', newest, commit]);
     if (result.status === 0) return commit;
     if (result.status === 1) return newest;
-    throw new Error(`git could not compare ${short(newest)} and ${short(commit)}`);
+    throw new Error(`git could not compare ${shortSha(newest)} and ${shortSha(commit)}`);
   });
 }
 

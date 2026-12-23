@@ -94,6 +94,7 @@ import { duration } from './page-grid.js';
 import { readLiveVersion } from './live-version.js';
 import { loadSaved } from './deps.js';
 import { nightlyReading } from './nightly-history.js';
+import { ROUND_REPO, readRounds as readFullRounds, roundLines } from './full-round-record.js';
 import { liveClaims } from './full-run-claim.js';
 import { watcherState } from './repo-watch.js';
 import { billingStatus } from './billing-route.js';
@@ -853,6 +854,19 @@ export function checksSection({ repos = [], now = new Date() } = {}) {
       };
     }),
   };
+}
+
+/**
+ * The latest round of whole tests (full-round.js), in its own words, or null where none was started. A round that ended
+ * without green reads `green-since` once a later whole test was green.
+ */
+export function roundSection(root, checks, notes = []) {
+  let round;
+  try { round = readFullRounds({ root }).findLast((one) => one.repo === ROUND_REPO); } catch (error) { notes.push(`round record unreadable — ${error.message}`); return null; }
+  if (!round) return null;
+  const test = checks.repos.find((one) => one.repo === round.repo)?.test;
+  const greenSince = round.state === 'not-green' && test && !test.red?.length && Date.parse(test.at) > Date.parse(round.end.at);
+  return { repo: round.repo, state: greenSince ? 'green-since' : round.state, lines: roundLines(round) };
 }
 
 /* ------------------------------------------------------------- PULL REQUESTS */
@@ -1834,14 +1848,18 @@ export async function collectPage({
     }),
     merges: mergesNow,
     prs: pulls,
-    checks: { ...checksSection({
-      repos: present.map((repo) => {
-        let nightly = null;
-        try { nightly = nightlyReading(repo.path, { root: home }); } catch { nightlyMissing.push(repo.name); notes.push(`${repo.name}: nightly history unreadable`); }
-        return { name: repo.name, nightly, deps: loadSaved(repo.name, home) };
-      }),
-      now,
-    }), main_mend: repos.map((repo) => ({ repo: repo.name, ...mainMendReading({ root, repo: repo.name }) })), deploy_mend: deployMendPage(root) },
+    checks: (() => {
+      const checks = checksSection({
+        repos: present.map((repo) => {
+          let nightly = null;
+          try { nightly = nightlyReading(repo.path, { root: home }); } catch { nightlyMissing.push(repo.name); notes.push(`${repo.name}: nightly history unreadable`); }
+          return { name: repo.name, nightly, deps: loadSaved(repo.name, home) };
+        }),
+        now,
+      });
+      const round = roundSection(home, checks, notes);
+      return { ...checks, main_mend: repos.map((repo) => ({ repo: repo.name, ...mainMendReading({ root, repo: repo.name }) })), deploy_mend: deployMendPage(root), ...(round ? { round } : {}) };
+    })(),
     // File reads only, as the rest of the page: the runtime is never asked.
     docker: dockerSection({ state: readJson(statePath(home)), now, alive }),
     // What landed in the last 24 hours and what each goal took (landed.js).
