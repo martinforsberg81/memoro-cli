@@ -51,6 +51,8 @@ mc deploy --accept-red "<reason>"
 mc deploy --rehearse
 mc deploy --without-rehearsal "<reason>"
 mc deploy --known-schedule-error "<schedule>: <task>" --reason "<why>"
+mc deploy --rehearsal off --reason "<why>"
+mc deploy --rehearsal on
 mc deploy --follow
 mc deploy --stop-preparation "<reason>"
 mc deploy --drop-release "<reason>"
@@ -587,7 +589,7 @@ under [The release branch](#the-release-branch).
 | situation | code | what happens |
 |---|---|---|
 | a positional argument, or a bad flag | 2 | usage; nothing read |
-| `--without-rehearsal` with a blank reason or with `--rehearse`; either of the two with `--dry-run`, `--follow`, `--drop-release` or `--stop-preparation`; `--known-schedule-error` without `--reason` or with any other flag | 2 | usage; nothing read |
+| `--without-rehearsal` with a blank reason or with `--rehearse`; either of the two with `--dry-run`, `--follow`, `--drop-release` or `--stop-preparation`; `--known-schedule-error` without `--reason` or with any other flag; `--rehearsal` with anything but `on`, or `off` and a `--reason`, or with any other flag | 2 | usage; nothing read |
 | **the rehearsal is red** | 1 | names the step and the reason; refused row with the rehearsal's cells; a red that is not a migration queues the main-red member `suite:rehearsal`, a migration drops an open release and queues `rehearsal:<migration>` ([The rehearsal](#the-rehearsal)) |
 | **the rehearsal could not run** | 1 | names why and the two ways on; code `rehearsal`, not technical; refused row (an open release stops and stays open) |
 | `--without-rehearsal` where no rehearsal has been could-not-run, the last was red, or that one was of a commit this one does not come after | 1 | says which; code `rehearsal`; nothing is deployed |
@@ -1041,6 +1043,27 @@ from then on every deploy rehearses first. Until then a deploy says
 `mc: staging is not in use yet — mc deploy --rehearse makes the first one` and
 ships as before. `--rehearse` cannot run while a release is open or being cut.
 
+**When it stands down.** Two things keep a rehearsal that is in use from being run,
+and neither stops a deploy: production ships on the full run and the suites, and the
+deploy says in one line why it was not rehearsed.
+
+- **The switch.** `mc deploy --rehearsal off --reason "<why>"` turns it off for every
+  deploy that starts after it, until `mc deploy --rehearsal on`. It is a person's: an
+  unattended session is refused it. On does not put a rehearsal in use that never was.
+- **Missing model keys.** While mc-server's secret store lacks one of staging's own
+  keys (`STAGING_OPENAI_API_KEY`, `STAGING_ANTHROPIC_API_KEY`,
+  `STAGING_GOOGLE_AI_API_KEY`), nothing is rehearsed; once all three are there it
+  binds again.
+
+In both, a migration whose repair is waited for holds no deploy either, and
+`--rehearse` is refused with the reason. A preparation already running keeps the
+rehearsal it started with.
+
+```
+mc: the rehearsal is switched off since 2026-12-23 (<why>) — mc deploy --rehearsal on turns it on
+mc: not rehearsed: staging has no STAGING_GOOGLE_AI_API_KEY
+```
+
 **Where it sits.** It is the preparation's stage `rehearsal`, after the suites, so
 a closed terminal does not stop it; only a commit the gate admits is rehearsed,
 so `--accept-red` covers the reds of the full run and the suites and none of the
@@ -1078,7 +1101,8 @@ mc: rehearsal of 1a2b3c4 red: <check or step> — production unchanged, a repair
 mc: rehearsal of 1a2b3c4 red: migration <m> (<reason>) — production unchanged, the release is dropped and a repair is queued on main
 ```
 
-**Red** ships nothing and nothing goes past it. It is repaired as a red suite
+**Red** ships nothing and no flag of a deploy goes past it; the switch turns the
+rehearsal off as a whole. It is repaired as a red suite
 named `rehearsal`: the main-red mend's member `suite:rehearsal`, or the release
 mend for a release head. A **migration** that failed cannot be repaired on a
 release branch: mc drops an open release, queues the main-red repair
@@ -1114,7 +1138,7 @@ removal changes neither the deploy's outcome nor its exit code; one that could n
 be opened is opened by the next release that ships.
 
 **The record.** `<mc work root>/runner/rehearsal.json` holds whether the rehearsal
-is in use, the known schedule errors, staging's bookmarks, the last rehearsal, a
+is in use, whether it is switched off, the known schedule errors, staging's bookmarks, the last rehearsal, a
 migration's block, the one running, and the release checks already green. A file
 that cannot be read is not overwritten. The row in `deploys.tsv` carries the
 verdict ([The record](#the-record)), and the deploy panel shows the same words as

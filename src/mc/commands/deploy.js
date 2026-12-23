@@ -125,8 +125,8 @@ import {
   writePreparation, rehearsalStands,
 } from '../deploy-prepare.js';
 import {
-  addKnownScheduleError, bindRehearsal, COULD_NOT_RUN, GREEN, keepBookmarks, migrationBlock, NOT_IN_USE_LINE,
-  outcomeLine, readRehearsal, RED, rehearsalSuite, updateRehearsal,
+  addKnownScheduleError, bindRehearsal, COULD_NOT_RUN, GREEN, keepBookmarks, migrationBlock, missingStagingKeys,
+  outcomeLine, readRehearsal, RED, rehearsalStandsDown, rehearsalSuite, switchRehearsal, updateRehearsal,
 } from '../rehearsal.js';
 import { mcDiskPressure } from '../disk-admission.js';
 import { POLL_MS as DISK_POLL_MS } from '../disk-pressure.js';
@@ -173,7 +173,7 @@ export function parseDeployArgs(argv) {
   }
   const scanned = scanArgs(argv, {
     booleans: ['--dry-run', '--json', '--follow', '--rehearse'],
-    strictValues: ['--accept-red', '--drop-release', '--stop-preparation', '--without-rehearsal', '--known-schedule-error', '--reason'],
+    strictValues: ['--accept-red', '--drop-release', '--stop-preparation', '--without-rehearsal', '--known-schedule-error', '--reason', '--rehearsal'],
   });
   const opts = { dryRun: false, json: false, follow: false, acceptRed: null };
   if (scanned.error) return { ...opts, error: scanned.error };
@@ -189,7 +189,16 @@ export function parseDeployArgs(argv) {
   const known = scanned.flags['known-schedule-error'];
   const reason = scanned.flags.reason;
   const rehearseOnly = scanned.flags.rehearse;
-  // `--reason` belongs to `--known-schedule-error`; alone it is not a flag of this verb.
+  const switched = scanned.flags.rehearsal;
+  if (switched !== null) {
+    const off = switched === 'off';
+    if ((!off && switched !== 'on') || off !== Boolean(reason?.trim()) || rehearseOnly || scanned.flags['dry-run'] || scanned.flags.follow
+      || scanned.flags.json || [accepted, dropped, stopping, without, known].some((flag) => flag !== null)) {
+      return { ...opts, error: '--rehearsal takes on, or off with --reason "<why>", and no other flag' };
+    }
+    return { ...opts, rehearsal: { on: !off, reason: off ? reason.trim() : null } };
+  }
+  // `--reason` belongs to `--known-schedule-error` and `--rehearsal off`; alone it is not a flag of this verb.
   if (known === null && reason !== null) return { ...opts, error: 'unknown flag: --reason' };
   if (known !== null) {
     if (!known?.trim() || !reason?.trim() || rehearseOnly || scanned.flags['dry-run'] || scanned.flags.follow || scanned.flags.json
@@ -855,12 +864,18 @@ function gateSummary(gate) {
 const branchable = (plan, opts) => Boolean(plan.live) && !opts.acceptRed && !opts.rehearseOnly && !plan.pick.green && !plan.backwards && !plan.taken_back;
 const isRed = ({ state }) => state === 'red' || state === 'stalled';
 
-/** Whether this deploy rehearses: once the rehearsal binds, or when asked to by --rehearse; never past --without-rehearsal. */
-const rehearsalWanted = (root, { rehearseOnly = false, withoutRehearsal = '' }) =>
-  !withoutRehearsal && Boolean(rehearseOnly || readRehearsal(root).in_use);
+const standsDown = (root, deps) => rehearsalStandsDown(root, {
+  env: deps.env || process.env, ...(deps.missingStagingKeys ? { missingKeys: deps.missingStagingKeys } : {}),
+});
+
+/** Whether this deploy rehearses: unless the rehearsal stands down, or when asked to by --rehearse; never past --without-rehearsal. */
+const rehearsalWanted = (root, { rehearseOnly = false, withoutRehearsal = '' }, deps) =>
+  !withoutRehearsal && Boolean(rehearseOnly || !standsDown(root, deps));
 
 /** Why no deploy goes on now, or null: a migration that failed in a rehearsal, whose repair has not landed. Asked before a deploy ships, cuts a release or ships one. */
 function repairWait(root, deps) {
+  // Switched off or without its keys, the rehearsal holds nothing, its own findings included.
+  if (['off', 'keys'].includes(standsDown(root, deps)?.why)) return null;
   const block = migrationBlock(root, { mends: deps.readMainMends });
   return block && `the next deploy waits until the repair of migration ${block.migration} (rehearsal:${block.migration}) has landed`;
 }
@@ -875,9 +890,9 @@ function withRehearsal(measured, rehearsal) {
 }
 
 /** Why `--without-rehearsal` may not go past anything here, or null. It goes past a rehearsal that could not run, and past no red. */
-function withoutRefusal({ root, sha, path, git }) {
-  const { in_use: inUse, last } = readRehearsal(root);
-  if (!inUse) return null;
+function withoutRefusal({ root, sha, path, git, deps }) {
+  const { last } = readRehearsal(root);
+  if (standsDown(root, deps)) return null;
   if (last?.state !== COULD_NOT_RUN) {
     return last?.state === RED
       ? `--without-rehearsal does not go past a red — the rehearsal of ${short(last.sha)} was red (${last.step}: ${last.reason})`
@@ -989,7 +1004,7 @@ async function releaseCommand(release, opts, deps) {
     return refuse(`mc: ${release.branch} is being prepared — wait for its full run or suites; mc deploy --follow watches it`);
   }
   if (opts.withoutRehearsal) {
-    const why = withoutRefusal({ root, sha: release.head, path: deps.path, git: deps.git || tryGit });
+    const why = withoutRefusal({ root, sha: release.head, path: deps.path, git: deps.git || tryGit, deps });
     if (why) return refuse(`mc: ${why}`);
   }
   const result = await attemptRelease(release, {
@@ -1103,7 +1118,7 @@ export async function attemptRelease(release, deps) {
   });
   if (!claimed) return { result: 'busy' };
   const say = (line) => { if (!json) stdout.write(`${line}\n`); };
-  const opts = { acceptRed, json, rehearse: rehearsalWanted(root, { withoutRehearsal }) };
+  const opts = { acceptRed, json, rehearse: rehearsalWanted(root, { withoutRehearsal }, deps) };
   let cells = {};
   const stop = (reason, code, full) => {
     const current = openRelease(root);
@@ -1139,7 +1154,7 @@ export async function attemptRelease(release, deps) {
     cells = gateRecord({ full: gate.full, exercise: recorded.exercise, accepted: gate.accepted, rehearsal, without: withoutRehearsal });
     for (const line of gate.lines) say(line);
     if (rehearsal) say(outcomeLine(rehearsal));
-    else if (!readRehearsal(root).in_use) say(NOT_IN_USE_LINE);
+    else if (!withoutRehearsal) { const down = standsDown(root, deps); if (down) say(down.line); }
     if (rehearsal?.state === COULD_NOT_RUN) return stop(outcomeLine(rehearsal).slice(4), 'rehearsal');
     if (rehearsal?.migration) {
       recordRefusal({ sha: release.head, holder: holder.name, note: outcomeLine(rehearsal).slice(4), gate: cells, takeBack: release.take_back_cells }, env);
@@ -1252,6 +1267,21 @@ export async function run(argv, deps = {}) {
     stdout.write(`mc: the rehearsal no longer goes red on "${name}" — ${reason}\n`);
     return 0;
   }
+  if (opts.rehearsal) {
+    switchRehearsal(root, opts.rehearsal, { lock });
+    if (!opts.rehearsal.on) stdout.write(`mc: the rehearsal is switched off (${opts.rehearsal.reason}) — deploys go to production without it until mc deploy --rehearsal on\n`);
+    else {
+      const down = standsDown(root, { ...deps, env });
+      stdout.write(`mc: the rehearsal is switched on\n${down ? `${down.line}\n` : ''}`);
+    }
+    return 0;
+  }
+  if (opts.rehearseOnly) {
+    const missing = (deps.missingStagingKeys || missingStagingKeys)(env);
+    const why = readRehearsal(root).off ? standsDown(root, { ...deps, env }).line
+      : missing.length ? `mc: staging has no ${missing.join(', ')} — it needs them before it can rehearse` : null;
+    if (why) { stderr.write(`${why}\nmc: nothing was rehearsed\n`); return 1; }
+  }
   const cutting = deps.releaseCutting ?? RELEASE_CUTTING;
   const admit = (fn) => withDeploysLock(env, fn, { lock, root, name: 'deploy', ...(cutting ? { strict: true } : {}) });
   const pending = cutting && !opts.takeBack ? readRelease(root) : null;
@@ -1259,7 +1289,7 @@ export async function run(argv, deps = {}) {
   if (settledRelease && opts.follow) return followRelease(pending, { root, stdout, deps, opts });
   if (settledRelease && !opts.acceptRed && !opts.dropRelease && pending.state !== 'deployed' && !pending.drop_reason &&
       (opts.dryRun || (!releasePreparationStop(root, pending) && pending.stop?.code !== 'rehearsal' && !opts.rehearseOnly))) {
-    return reportOpenRelease(pending, { stdout, opts, root, deps });
+    return reportOpenRelease(pending, { stdout, opts, root, deps: { ...deps, env } });
   }
   if (opts.follow && !pending?.push_pending) return follow({ env, stdout, deps });
 
@@ -1406,7 +1436,8 @@ export async function run(argv, deps = {}) {
     if (!opts.json) {
       for (const line of planLines(plan)) stdout.write(`${line}\n`);
       repairLine({ stdout, root: deps.root || workRoot(env), deps });
-      if (!readRehearsal(root).in_use) stdout.write(`${NOT_IN_USE_LINE}\n`);
+      const down = standsDown(root, { ...deps, env });
+      if (down) stdout.write(`${down.line}\n`);
     }
     // Production never moves backwards, and a taken-back commit does not come back: there is nothing to gate, and the reading has said why.
     if (plan.backwards || plan.taken_back) {
@@ -1498,7 +1529,7 @@ export async function run(argv, deps = {}) {
     return 1;
   }
 
-  const waits = opts.rehearseOnly ? null : repairWait(root, deps);
+  const waits = opts.rehearseOnly ? null : repairWait(root, { ...deps, env });
   if (waits) {
     refuse(waits, 'rehearsal');
     stderr.write(`mc: ${waits}; nothing was deployed\n`);
@@ -1597,7 +1628,7 @@ export async function run(argv, deps = {}) {
   // after every refusal that costs nothing to make, so a deploy already
   // running or a dirty main is not found out after a full run.
   if (opts.withoutRehearsal) {
-    const why = withoutRefusal({ root, sha: plan.sha, path, git });
+    const why = withoutRefusal({ root, sha: plan.sha, path, git, deps });
     if (why) {
       refuse(why, 'rehearsal');
       stderr.write(`mc: ${why}; nothing was deployed\n`);
@@ -1605,7 +1636,7 @@ export async function run(argv, deps = {}) {
     }
     stdout.write(`mc: --without-rehearsal — ${plan.short} is not rehearsed; reason: ${opts.withoutRehearsal}\n`);
   }
-  opts.rehearse = rehearsalWanted(root, opts);
+  opts.rehearse = rehearsalWanted(root, opts, { ...deps, env });
   const prepared = await prepareStage({
     plan, opts, env, root, holder, say, stdout, stderr, own, deferMainRepair: cutPossible,
     deps: { ...deps, gate: gateDeps.gate, suites: gateDeps.suites },
@@ -1624,7 +1655,7 @@ export async function run(argv, deps = {}) {
   else for (const line of gate.lines) stdout.write(`${line}\n`);
   if (!opts.json) {
     if (rehearsal) stdout.write(`${outcomeLine(rehearsal, { ships: !opts.rehearseOnly })}\n`);
-    else if (!readRehearsal(root).in_use && !opts.withoutRehearsal) stdout.write(`${NOT_IN_USE_LINE}\n`);
+    else if (!opts.withoutRehearsal) { const down = standsDown(root, { ...deps, env }); if (down) stdout.write(`${down.line}\n`); }
   }
   // Could not run: production untouched, and nothing is repaired — the fault is not in the commit.
   if (rehearsal?.state === COULD_NOT_RUN) {
