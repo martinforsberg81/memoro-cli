@@ -5823,6 +5823,7 @@ describe('mc deploy — cutting a measured release', () => {
     const world = stagingWorld({ failure: { ok: false, provider: false, step: 'migrations', reason: 'no such column: x', migration: 'main/0002' } });
     world.staging.commit = f.live;
     const d = { ...f.d, suites: { ...fake.suites, git: tryGit }, mainRepair: requestMainRepair,
+      missingStagingKeys: () => [],
       stagingOps: () => ({ ...world.ops(), deploy: async (commit) => (commit === f.live ? { ok: true } : world.failure) }),
     };
     bindRehearsal(f.root, f.tip);
@@ -5840,7 +5841,7 @@ describe('mc deploy — cutting a measured release', () => {
     const f = releaseFixture(t);
     world.staging.commit = f.live;
     const mends = [];
-    const d = { ...f.d, suites: { ...gateFake({ head: f.tip, served: f.tip }).suites, git: tryGit }, stagingOps: world.ops, wake: () => {},
+    const d = { ...f.d, suites: { ...gateFake({ head: f.tip, served: f.tip }).suites, git: tryGit }, missingStagingKeys: () => [], stagingOps: world.ops, wake: () => {},
       queueRepair: (request) => { mends.push(request); return null; },
       gate: { fullRun: async (repo, options) => {
         f.calls.full.push(options.sha);
@@ -6225,6 +6226,7 @@ async function rehearsed(argv, world, extra = {}) {
   const repairs = [];
   const result = await attempt(argv, {
     extra: {
+      missingStagingKeys: () => [],
       stagingOps: world.ops,
       mainRepair: (request) => { repairs.push(request); return { created: ['m1'], open: [] }; },
       readMainMends: () => [{ id: 'm1', state: 'queued' }],
@@ -6364,6 +6366,47 @@ describe('mc deploy — the rehearsal before production', () => {
     assert.deepEqual([landed.code, landed.started.length], [0, 1], landed.out.stderr);
   });
 
+  it('switched off it is not run and holds nothing, not even a failed migration\'s repair; on, it binds again', async () => {
+    rehearsalInUse();
+    const failure = { ok: false, provider: false, step: 'migrations', reason: 'no such column: x', migration: 'main/0002' };
+    const world = stagingWorld({ failure });
+    await rehearsed([], world);
+    const tried = world.deploys.length;
+
+    const unattended = await rehearsed(['--rehearsal', 'off', '--reason', 'staging is slow'], world,
+      { env: { ...process.env, MC_WORK_ROOT: work, MC_HEADLESS: '1' } });
+    assert.deepEqual([unattended.code, readRehearsal(work).off], [1, null]);
+    assert.equal((await rehearsed(['--rehearsal', 'off'], world)).code, 2, 'off says why');
+
+    assert.equal((await rehearsed(['--rehearsal', 'off', '--reason', 'staging is slow'], world)).code, 0);
+    const off = await rehearsed([], world);
+    assert.deepEqual([off.code, off.started.length, world.deploys.length], [0, 1, tried], off.out.stderr);
+    assert.match(off.out.stdout, /switched off since .* \(staging is slow\) — mc deploy --rehearsal on/u);
+
+    assert.equal((await rehearsed(['--rehearsal', 'on'], world)).code, 0);
+    const on = await rehearsed([], world);
+    assert.deepEqual([on.code, on.started.length], [1, 0]);
+    assert.match(on.out.stderr, /waits until the repair of migration main\/0002/u);
+  });
+
+  it('without staging\'s model keys no deploy is rehearsed or stopped, and the reading names the missing ones', async () => {
+    rehearsalInUse();
+    const store = join(work, 'keys.env');
+    writeFileSync(store, 'STAGING_OPENAI_API_KEY=a\nSTAGING_ANTHROPIC_API_KEY=\n');
+    const lacking = { missingStagingKeys: undefined, env: { ...process.env, MC_WORK_ROOT: work, MC_HEADLESS: '', MC_KEYS_FILE: store } };
+    const world = stagingWorld({ failure: { ok: false, provider: false, step: 'wrangler deploy', reason: 'startup limit' } });
+    const shipped = await rehearsed([], world, lacking);
+    assert.deepEqual([shipped.code, shipped.started.length, world.deploys], [0, 1, []], shipped.out.stderr);
+    assert.match(shipped.out.stdout, /not rehearsed: staging has no STAGING_ANTHROPIC_API_KEY, STAGING_GOOGLE_AI_API_KEY$/mu);
+
+    const asked = await rehearsed(['--rehearse'], world, lacking);
+    assert.deepEqual([asked.code, world.deploys], [1, []]);
+
+    writeFileSync(store, 'STAGING_OPENAI_API_KEY=a\nSTAGING_ANTHROPIC_API_KEY=b\nSTAGING_GOOGLE_AI_API_KEY=c\n');
+    const bound = await rehearsed([], world, lacking);
+    assert.deepEqual([bound.code, bound.started.length, bound.row.rehearsal], [1, 0, 'red']);
+  });
+
   it('--without-rehearsal goes past a rehearsal that could not run, for a person only, and past no red', async () => {
     rehearsalInUse();
     const world = stagingWorld({ failure: { ok: false, provider: false, step: 'wrangler deploy', reason: 'startup limit' } });
@@ -6430,7 +6473,7 @@ describe('mc deploy — a release brings one check of its own', () => {
       const sha = fixtureGit(fx.dir, 'rev-parse HEAD');
       const fake = { runs: [fullRunOf(sha)], head: sha, served: sha, origin: sha };
       const result = await rehearsed([], world, {
-        env, repos: [{ name: 'memoro', path: fx.dir }], git: tryGit, stagingOps: ops, gh, merge: async () => 0,
+        env, repos: [{ name: 'memoro', path: fx.dir }], git: tryGit, missingStagingKeys: () => [], stagingOps: ops, gh, merge: async () => 0,
         fetchVersion: async () => ({ commit: state.live, build: 812 }), nightly: nightlyOn(sha),
         gate: gateFake(fake).gate, suites: gateFake(fake).suites,
       });

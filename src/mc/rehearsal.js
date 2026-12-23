@@ -18,6 +18,7 @@
  * `migrations` is `{ <database>: [<name>, …] }`, the names applied there.
  *
  * mc's own record is `runner/rehearsal.json`: whether the rehearsal binds yet,
+ * whether a person has switched it off,
  * the desk's list of known schedule errors, the bookmarks kept when the last
  * release shipped, the last result, and a migration whose repair is waited for.
  */
@@ -26,6 +27,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { writeJsonAtomic } from './atomic-write.js';
+import { readKeysDotenv } from './keys-dotenv.js';
 import { processAlive } from './lease-owner.js';
 import { readMainMends } from './main-repair.js';
 import { realLock } from './runner-lock.js';
@@ -39,6 +41,16 @@ export const BOOKMARK_MAX_MS = 29 * 24 * 60 * 60 * 1000;
 
 export const NOT_IN_USE_LINE = 'mc: staging is not in use yet — mc deploy --rehearse makes the first one';
 
+/** Staging's own model keys, as memoro's `scripts/staging/provision.mjs` names them in mc-server's secret store. */
+export const STAGING_KEYS = Object.freeze(['STAGING_OPENAI_API_KEY', 'STAGING_ANTHROPIC_API_KEY', 'STAGING_GOOGLE_AI_API_KEY']);
+
+/** The names of staging's model keys the secret store lacks; a store that cannot be read lacks them all. */
+export function missingStagingKeys(env = process.env) {
+  let stored = {};
+  try { stored = readKeysDotenv({ env, home: env.HOME }).values; } catch { /* none is there */ }
+  return STAGING_KEYS.filter((name) => !stored[name]?.trim());
+}
+
 const short = (sha) => String(sha || '').slice(0, 7);
 
 export function rehearsalPath(root) {
@@ -51,7 +63,7 @@ export function readRehearsal(root) {
     const path = rehearsalPath(root);
     if (existsSync(path)) record = JSON.parse(readFileSync(path, 'utf8'));
   } catch { record = { unreadable: true }; }
-  return { in_use: null, known_schedule_errors: [], bookmarks: null, last: null, blocked: null, running: null, ...record };
+  return { in_use: null, off: null, known_schedule_errors: [], bookmarks: null, last: null, blocked: null, running: null, ...record };
 }
 
 /** Read, change and write the record in one critical section. `change` returns the new record, or null to leave it. */
@@ -64,6 +76,26 @@ export function updateRehearsal(root, change, { lock = realLock } = {}) {
     if (next) writeJsonAtomic(rehearsalPath(root), next);
     return next || current;
   }, { name: 'rehearsal', strict: true });
+}
+
+/** A person switches the rehearsal off, with why, or on again. On does not put it in use: the first green `--rehearse` does. */
+export function switchRehearsal(root, { on, reason = null }, { now = () => new Date(), lock } = {}) {
+  return updateRehearsal(root, (record) => ({ ...record, off: on ? null : { reason, at: now().toISOString() } }), { lock });
+}
+
+/**
+ * Why no deploy is rehearsed now, or null when every deploy is: a person
+ * switched it off, staging lacks its model keys, or no first green one has put
+ * it in use. `{ why, line }`, the line as the terminal says it. Production is
+ * never held by a rehearsal that stands down.
+ */
+export function rehearsalStandsDown(root, { env = process.env, missingKeys = missingStagingKeys } = {}) {
+  const { off, in_use: inUse } = readRehearsal(root);
+  if (off) return { why: 'off', line: `mc: the rehearsal is switched off since ${off.at.slice(0, 10)} (${off.reason}) — mc deploy --rehearsal on turns it on` };
+  if (!inUse) return { why: 'not-in-use', line: NOT_IN_USE_LINE };
+  const missing = missingKeys(env);
+  if (missing.length) return { why: 'keys', line: `mc: not rehearsed: staging has no ${missing.join(', ')}` };
+  return null;
 }
 
 /** The desk names a failed branch of the scheduled work as known, with why. A rehearsal never calls this. */
