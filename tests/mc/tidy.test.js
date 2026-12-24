@@ -19,11 +19,11 @@ import { dirname, join } from 'node:path';
 import { describe, it } from 'node:test';
 import { gzipSync } from 'node:zlib';
 
-import { parseArgs as parseTidyArgs, tidyCommand } from '../../src/mc/commands/tidy.js';
+import { parseArgs as parseTidyArgs, realDisk, tidyCommand } from '../../src/mc/commands/tidy.js';
 import { runBackup } from '../../src/mc/backup.js';
 import { useGitRunner } from '../../src/mc/git.js';
 import { setLogPath } from '../../src/mc/logger.js';
-import { diskSummary } from '../../src/mc/disk-pressure.js';
+import { clockTime, diskSummary } from '../../src/mc/disk-pressure.js';
 import { goalJson } from './_helpers/goal-file.js';
 import { addGoalWorktree } from '../../src/mc/goals.js';
 import { repoFileSlug } from '../../src/mc/repo-snapshot.js';
@@ -1503,6 +1503,23 @@ describe('the printout', () => {
   const capture = () => { const out = []; return { out, stdout: { write: (text) => out.push(text) } }; };
 
   const noDocker = async () => null;
+
+  it('says after the disk line that a cleanup is going, and how far it has come', async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'mc-tidy-claim-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    mkdirSync(join(root, 'runner'), { recursive: true });
+    const since = '2026-08-29T11:34:00Z';
+    writeFileSync(join(root, 'runner', 'cleanup.json'), JSON.stringify({
+      pid: process.pid, token: 't', kind: 'for space', since, before_bytes: null, progress: { phase: 'removing', total: 340, removed: 129, at: since },
+    }));
+    const { out, stdout } = capture();
+    await tidyCommand({ apply: false, days: 14 }, {
+      stdout, tidy: () => ({ list, listPath: '/w/runner/tidy/l.json', outcome: null }), docker: noDocker, disk: () => realDisk({ MC_WORK_ROOT: root }),
+    });
+    const lines = out.join('').split('\n');
+    const at = lines.findIndex((line) => line.startsWith('disk: '));
+    assert.equal(lines[at + 1], `disk: cleaning since ${clockTime(since)} (for space) — 129 of 340 removed, unknown back (measured)`);
+  });
 
   it('a dry run gives counts and bytes per rule, the first ten targets, the keeps worth reading, and the list', async () => {
     const { out, stdout } = capture();

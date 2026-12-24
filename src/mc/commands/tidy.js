@@ -60,8 +60,8 @@ export async function run(argv, deps = {}) {
   return tidyCommand(opts, { stdout, stderr, tidy: deps.tidy, docker: deps.docker, disk: deps.disk, cleanup: deps.cleanup });
 }
 
-/** The disk as the policy reads it here: the state file and one statfs. */
-function realDisk(env) {
+/** The disk as the policy reads it here: the state file, one statfs and the claim of a cleanup going. */
+export function realDisk(env) {
   return diskSummary({
     path: runnerScratchDir(env), stateDir: runnerDir(env),
     read: (path) => { try { return readFileSync(path, 'utf8'); } catch { return null; } },

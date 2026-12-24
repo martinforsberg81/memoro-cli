@@ -16,7 +16,7 @@ import { mcHome } from '../../src/mc/paths.js';
 import { horizonsDir } from '../../src/mc/desk-horizons.js';
 import { newRecord, writeRecord } from '../../src/mc/programme-record.js';
 import { modelsPath, readModels } from '../../src/mc/model-config.js';
-import { diskSummary } from '../../src/mc/disk-pressure.js';
+import { diskSummary, clockTime } from '../../src/mc/disk-pressure.js';
 import { deployProgress } from '../../src/mc/deploy-progress.js';
 import { deployMendLine } from '../../src/mc/deploy-repair.js';
 import { claimFullRun } from '../../src/mc/full-run-claim.js';
@@ -2845,6 +2845,33 @@ describe('collectPage', () => {
     for (const key of ['programme', 'priority', 'dormant', 'finished', 'goals', 'phases', 'current_phase', 'repos', 'sessions', 'statuses']) assert.ok(key in group, key);
     for (const key of ['planning', 'planning_sessions']) assert.equal(key in group, false, `${key} went with mc plan`);
     assert.equal('proposals' in group, false, 'a programme holds no proposals: they wait in the areas');
+  });
+
+  it('shows a cleanup going on one more line after the disk line, from its claim', async (t) => {
+    const root = workRootFixture();
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const since = '2026-08-29T11:34:00Z';
+    const head = `disk: cleaning since ${clockTime(since)}`;
+    const claim = (kind, progress) => ({ pid: 4242, token: 't', kind, since, before_bytes: 23.9e9, progress: { ...progress, at: since } });
+    const disk = 'disk: 27.1 GB free (measured) — cleanup below 30.0 GB; new work allowed at 20.0 GB';
+    const shown = (lines) => lines.filter((line) => line.includes('disk:')).map((line) => strip(line).trim());
+
+    writeFileSync(join(root, 'runner', 'cleanup.json'), JSON.stringify(claim('for space', { phase: 'removing', total: 340, removed: 129 })));
+    const data = await collectPage({
+      claudeSettings: () => null, env: { MC_WORK_ROOT: root, MC_HOME: root }, now: NOW, repos: [], alive: (pid) => pid === 4242,
+      diskFreeBytes: () => 27.1e9, checkout: null, exec: async () => ({ ok: false, stdout: '' }),
+      run: () => ({ status: 1, stdout: '' }), git: () => null,
+      cache: { loadPrs: () => ({ prs: [], fetched: null }), savePrs: () => {} },
+    });
+    assert.deepEqual(shown(renderPageLines(data, { columns: 100, now: NOW })), [disk, `${head} (for space) — 129 of 340 removed, 3.2 GB back (measured)`]);
+
+    for (const [kind, progress, said] of [
+      ['daily', { phase: 'looking', total: null, removed: 0 }, `${head} (daily) — looking through the disk`],
+      ['by hand', { phase: 'docker', total: 340, removed: 340 }, `${head} (by hand) — Docker's images`],
+    ]) {
+      const pressure = diskSummary({ path: '/w/runner/scratch', stateDir: '/w/runner', read: () => null, freeBytes: () => 27.1e9, nowMs: NOW.getTime(), cleanup: claim(kind, progress) });
+      assert.deepEqual(shown(paintedPage(pageData({ runner: runnerSection({ runner: { pid: 4242, started: since }, now: NOW, alive: () => true, pressure }) }))), [disk, said]);
+    }
   });
 
   it('collects current disk state and retry times at the page observation clock', async (t) => {
