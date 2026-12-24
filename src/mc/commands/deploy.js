@@ -1017,7 +1017,7 @@ export async function run(argv, deps = {}) {
   const history = () => (deps.gate?.history || readNightlyHistory)(path, { root: historyRoot }).runs;
   // A rehearsal alone takes the version `production` holds, and only one with a recorded green.
   const heldRef = `refs/remotes/origin/${PRODUCTION_BRANCH}`;
-  if (production && opts.rehearseOnly) {
+  if (opts.rehearseOnly) {
     git(path, ['fetch', 'origin', PRODUCTION_BRANCH, '--quiet']);
     const held = git(path, ['rev-parse', '--verify', '--quiet', heldRef]);
     if (!held || fullRunVerdict(history(), held).state !== 'green') {
@@ -1027,7 +1027,7 @@ export async function run(argv, deps = {}) {
   }
   const base = await deployPlan({
     // A standing deploy is about the version its round made green, a retry of the same version about that one.
-    ...(production && opts.rehearseOnly ? { tipRef: heldRef }
+    ...(opts.rehearseOnly ? { tipRef: heldRef }
       : deps.standing ? { tipRef: deps.standing.sha } : deps.version ? { tipRef: deps.version } : {}),
     path,
     env,
