@@ -50,6 +50,7 @@ import { commandUsage } from '../command-help.js';
 import { checkAgainstMain, conflictReason } from '../main-conflict.js';
 import { AREAS_PATH, checkAreas } from '../areas.js';
 import { repairGoalAdmission } from '../repair-reconcile.js';
+import { NO_PULLS, takesNoPulls } from '../production-branch.js';
 import { realLock } from '../runner-lock.js';
 
 /** Each subcommand and the scan it is read with; '' is the bare verb, '*' a first word that names something. help-routes.test.js walks the help with it. */
@@ -97,6 +98,7 @@ export async function run(argv, deps = {}) {
   const why = refusal({ branch, dirty, remoteHead, localHead, remoteIsAncestor });
   if (why) { stderr.write(`mc: ${why}\n`); return 1; }
   const repo = repoName(git(['remote', 'get-url', 'origin']), root);
+  if (takesNoPulls(repo, flags.base || defaultBase(git))) { stderr.write(`${NO_PULLS}\n`); return 1; }
   const releaseTarget = repo === 'memoro' && branch.startsWith('mend/main-memoro-')
     ? readMainMends({ root: workRoot(env), repo }).find((entry) => entry.branch === branch && entry.release_branch)?.release_branch
     : null;
