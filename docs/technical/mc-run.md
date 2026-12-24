@@ -1,6 +1,6 @@
 # mc run — the runner
 
-`mc run` starts fresh headless goal sessions, main-red mends and release mends
+`mc run` starts fresh headless goal sessions, main-red mends and deploy mends
 until stopped.
 It reads goal files and main-mend requests, chooses work, launches a coding tool through the shared
 adapter, and records the outcome. The runner itself makes no model turn.
@@ -219,7 +219,7 @@ order without a model call:
    lasts. It is re-read during admission, before spawning build, review
    or mend, not just at the pick. A running session finishes normally; neither
    the merger's queued work nor the runner's landed-PR reconciliation is held.
-5. Take merge-failure mend and goal-less main-red, release and deploy mends
+5. Take merge-failure mend and goal-less main-red and deploy mends
    first, then decision, a repair build, review, then an ordinary build; the
    programme archive turn follows build ([below](#programme-archive-turn)),
    and the manager's turns ([below](#the-managers-turns)) come last. Pre-merge
@@ -388,7 +388,7 @@ nothing of its own, and it ended on quota, on an interruption its reader names
 repair build, a LOG.md entry; for a decision session, a settled item, an entry
 or a change to the goal's GOAL.json; for a main-red mend, a row it moved out
 of `running`; for a deploy mend, a recorded pull request or its row moved out
-of `running`; for a release return, a merge job no longer red; a curation turn
+of `running`; a curation turn
 never counts as producing. A non-zero exit alone is not enough: a silent crash
 may be about the work, and the three-silent-builds stop stays its guard.
 
@@ -397,7 +397,7 @@ may be about the work, and the three-silent-builds stop stays its guard.
 - A decision session cut short counts no decision failure; the goal and the
   item stay as they were (*Decision lane*).
 - A curation turn cut short gives the cadence back (*The manager's turns*).
-- A main-red mend, a deploy mend or a release return cut short goes back to
+- A main-red mend or a deploy mend cut short goes back to
   its queue with no attempt spent, as a reserve refusal does.
 
 `runner.log` says, with the reader's note (`host-refused` for a host
@@ -405,7 +405,7 @@ refusal):
 
 ```
 goal:<programme>/<goal>: <review|build|repair|decision> cut short by <tool>:<model> (<note>, <seconds> s) — no answer about the goal, it runs again
-<name>: <main-red mend|deploy mend|release return> cut short by <tool>:<model> (<note>, <seconds> s) — back in the queue, no attempt spent
+<name>: <main-red mend|deploy mend> cut short by <tool>:<model> (<note>, <seconds> s) — back in the queue, no attempt spent
 <turn>: curation cut short by <tool>:<model> (<note>) — the cadence is given back
 ```
 
@@ -1097,23 +1097,31 @@ it lasts and read again next round; a failure of the whole step is one
 `follow-ups: not worked out — …` line and never fails the pass. The round runs no
 follow-up.
 
-**Release continuation** (`runRelease`) runs beside sessions and merge rounds.
-The chore pass advances an open [typed release](mc-deploy.md#the-release-branch)
-before asking which repositories need a full run of main. It starts no
-continuation under STOP or UPDATE or while one is already in progress. While
-the release is measuring or sweeping and has neither a technical stop nor a drop
-pending, `runNightly` defers starting a new full run of memoro's main. Other
-repositories' runs are unaffected.
+**memoro's production and its round** (`runRound`, `runProduction`,
+`runStanding`) stand in the chore pass before the standing full runs, in that
+order, and are also asked every 15 seconds between passes (`ROUND_POLL_MS`);
+none runs under `--once`, and none starts under STOP or UPDATE. `runRound` asks
+`loggedRound` whether a round of memoro's whole test is due
+([rounds](mc-merge.md#rounds-of-memoros-whole-test)). The round's test is held
+with the other full runs, so STOP ends it and an UPDATE finishes it, and what
+the round says is in `nightly.log` and, prefixed `round: `, in the runner's log.
+`runProduction` moves memoro's `production` to the newest green version
+([the branch](mc-deploy.md#production)), held while a deploy is preparing:
+`production: moved to <sha>`, or `production: not moved to <sha> — <why>; tried
+again at the next pass`. `runStanding` steps the deploy that stands on a round
+([the standing deploy](mc-deploy.md#a-deploy-that-stands-on-a-round)), its lines
+prefixed `deploy: `.
 
 **The standing full runs** (Martin, 2026-11-13; they follow main since
 2026-11-15, with no once-a-day gate): every pass, `runNightly` asks `fullRunDue`
-of each eligible repository and starts `mc test <repo> --full`, without
+of each eligible repository except memoro, whose whole test runs in rounds, and
+starts `mc test <repo> --full`, without
 waiting for it, for each repository whose origin/main moved since its last
 measured full run and that has no full run in
 flight, as a meter beside the sessions and the merge rounds. One run per
 repository at a time across chore passes (the runner keeps the map). It takes no round lock and no lease and measures in its
 own checkout, so no merge round waits for it, at 2 test lanes
-(`MC_FULL_RUN_LANES`). A `kind: nightly` row goes in `runs.tsv` only for a pass
+(`MC_FULL_RUN_LANES`; a round's runs at 8). A `kind: nightly` row goes in `runs.tsv` only for a pass
 that started a run. A chore pass with STOP or UPDATE present starts none. STOP
 ends the runs in flight before the runner leaves; an UPDATE does not end a run
 the runner is measuring — the runner that handed over finishes it like a
@@ -1173,6 +1181,30 @@ The script was deleted on 2026-09-03 with nothing running it — no process, no
 tmux server, no reference in `src/`. A supervisor outside the product is a
 second thing to start, stop and remember, and mc's own state files know
 nothing about it.
+
+## Sessions run behind the whole test
+
+A round of memoro's whole test runs while sessions work, and gets the machine
+first (`src/mc/session-priority.js`).
+
+- **Processes.** A runner session, with every process and thread it starts, runs
+  at nice 10. The runner itself and what it starts for itself — the merger, the
+  rounds, deploys — keep their priority. The runner also starts a merger that a
+  session left queued, asked every 10 seconds (`SESSION_CARE_MS`), so it does
+  not run at the session's priority.
+- **Containers.** A session's `PATH` holds `<mc home>/shims/docker`, which adds
+  `--cpu-shares=56` to `docker run` and `docker create`; a share the caller
+  gives later wins. A command that names the shared `memoro-postgres-test`
+  container is passed through as it is, and so is `docker compose`.
+- **Browsers.** Chromium puts itself in a systemd scope of its own, outside the
+  session's priority. Every 10 seconds the runner sets `CPUWeight=11`
+  (`systemctl --user set-property --runtime`) on each
+  `app-org.chromium.Chromium-<pid>.scope` whose processes all run at nice 10 or
+  more, and says `sessions: <name> at a lower CPU weight`. A scope with no CPU
+  weight to read is left as it is: its nice already puts it behind the test.
+
+None of this limits a session on a machine with nothing else to do; it decides
+who waits when both want the CPU.
 
 ## How it is tested
 
@@ -1587,52 +1619,6 @@ afresh. The settlement pass and `runMainMend`'s finally remove a finished
 entry's worktree through the one function in `src/mc/main-repair.js`, `removeFinishedWorktrees`,
 keeping a tree an unfinished entry, a `current-*.json` or a live claim still
 names.
-The full run follows main; a waiting release measurement has deploy priority
-over the next run of memoro's main.
-
-## Release mend
-
-A [typed deploy's release](mc-deploy.md#the-release-branch) uses the same
-goal-less mend register, rank and session machinery as main-red. The
-request records the release branch, cut identity and exact head that was red.
-The runner starts the mend worktree from `origin/release/<short>`, not
-`origin/main`, and the mend publishes with `mc publish --base release/<short>`.
-The merger answers a good landing on that base as landed. Settlement advances
-the recorded head and the runner measures it again; a gate-suite red enters
-the same queue as a red from a full run.
-
-A release mend is admitted while the release's own measurement is running, not
-only after it has ended. `canRepairRelease` admits a release that is `red`,
-`measuring` or `sweeping`, with no drop and no stop, and with no activity or
-only a measurement, so a test file red found when its file ends
-([early hand-over](mc-merge.md#a-red-file-is-handed-over-when-it-ends)) and a
-sweep red queue their mends at once. When a mend lands while a run goes on, the
-head advances and the run is not stopped (a run made to go on is never
-stopped): it finishes, its verdict is recorded for the old head and cannot ship,
-since a deploy needs a green run of the exact current head, and its later reds
-are queued on the current head, the old head kept in the entry's cause
-(`measured_head`). A name the release already holds is not queued twice.
-Measurement of the new head starts when the old run has ended (one claim per
-repository). STOP, a drop, an intentional stop and `--accept-red` act as
-before. A release whose head a repair has moved is swept before its full run;
-the pre-sweep is in [the deploy contract](mc-deploy.md#continuation-and-repairs),
-and its reds go to this queue.
-
-Red names stay claimed until the release closes, even after their mends land.
-A main-red request queues nothing if all its names are claimed. If it
-contains an unclaimed name, the request is processed as usual. A drop ends
-open release mends and, once the branch is returned or removed, lets
-still-red names queue for main again.
-
-The runner never cuts a release or starts a new deploy. It continues the
-release authorized by the typed cut, measuring and shipping the exact
-release head and settling its return as described in
-[the deploy contract](mc-deploy.md#the-release-branch). A failed return
-round gets a goal-less merge-failure mend on the same PR and branch: it
-integrates main without rewriting the release commits, preserves the
-recorded release head and requeues the PR to main. It does not deploy.
-
-
 ## Deploy mend
 
 A technical deploy stop ([`mc-deploy.md`](mc-deploy.md), *A stop that is repaired*) queues one request in
@@ -1643,17 +1629,15 @@ and memoro on `mend/deploy-<digest>` from each `origin/main`, the session in mem
 cut short by its provider with no PR and its row still `running` is none (*Cut-short sessions*). `settleDeployMends`
 (every `SETTLE_EVERY_MS`, with `settleMainMends`) restores a published handoff, reads each landed pull request's merge commit,
 marks the request repaired, and runs the **one retry** in the runner's own process through `run` of `commands/deploy.js`
-(holder `runner for …`, `retry: true`, no `MC_HEADLESS`), only when the runner's code (`runner.json` `commit`) and the pick
-contain the landed merge commits; the retry's stop is reported by `onStop`, never queued. The retry is marked `retried` when
-it starts and is never made twice: its technical stop is `retryFailed`, the request on Martin. A request whose retry owner is
+(holder `runner for …`, `retry: true`, no `MC_HEADLESS`), only when the runner's code (`runner.json` `commit`) holds the
+landed memoro-cli merge commits and memoro's origin/main the landed memoro ones. A repair in memoro also waits while a typed
+deploy stands, and while the round in progress does not hold it. The retry's stop is reported by `onStop`, never queued. A
+retry that [stands on a round](mc-deploy.md#a-deploy-that-stands-on-a-round) is settled by how the standing deploy ends.
+The retry is marked `retried` when it starts and is never made twice: its technical stop is `retryFailed`, the request on
+Martin. A request whose retry owner is
 gone is settled from `deploys.tsv` first: deployed ends it, still running waits, anything else is `retryFailed`, never started
 again. Finished requests' worktrees are removed
 unless git refuses (files that are not mc's stay, and the line says so).
-
-For a technical stop on a release, memoro's mend worktree starts at
-`origin/release/<short>` and its PR targets that release; memoro-cli work
-still targets main. The one retry uses the matching release record and its
-holder, not the normal deploy command and not a new pick from main.
 
 ## Decision lane
 

@@ -424,8 +424,8 @@ The list uses kind `ended` and names the class or owner and the keep reasons.
 
 Y considers only `refs/heads/` in bare repositories under `~/mc/repos/`.
 It keeps heads held by worktrees (including rebase or bisect), live goals
-(canonical, converted and carried-PR branches), open pull requests, or the
-[open release](mc-merge.md#release-branches). It also keeps `main`, the
+(canonical, converted and carried-PR branches), or open pull requests. It also
+keeps `main`, the
 origin default branch, the bare repository's HEAD branch, and symbolic refs
 and their targets. Failed or ambiguous reads keep the branches that need them.
 

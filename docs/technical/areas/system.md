@@ -74,12 +74,11 @@ On main now:
 - Every session is told that code, comments, tests and live production never
   reference archived programmes or `docs/project/`; they reference
   `docs/technical/` ([archiving a programme](../mc-plan.md#archiving-a-programme)).
-- [Deploy](../mc-deploy.md#the-release-branch) can ship a green pick from main directly. If nothing after live is green, a typed deploy [cuts a main tip](../mc-deploy.md#cut-and-record) whose full run is red, stalled or not yet measured into its own release branch at once, subject to the forward and take-back checks. The runner only continues a release that a typed deploy cut: it measures that head ahead of a waiting main measurement, routes its reds to release mends, runs the gate suites at the exact release head and ships it, also when the terminal has closed. A release whose first measurement is green ships without a merge-back pull request.
+- [Deploy](../mc-deploy.md#the-gate) ships only the newest green version of memoro's main. The runner keeps memoro's [`production`](../mc-deploy.md#production) branch at it, and no pull request goes against that branch. With no green newer than what is live, a typed deploy [stands on a round](../mc-deploy.md#a-deploy-that-stands-on-a-round) of whole tests and the runner ships what the round makes green, also when the terminal has closed. A version the suites or the rehearsal turned red is [never picked again](../mc-deploy.md#refused-versions).
 - A deploy preparation's servers wait in the dev pool's queue until a slot is free or the preparation is stopped; they do not take the interactive 15-minute admission deadline. A preparation of an older sha that is still running is not replaced when main moves ([mc-deploy.md](../mc-deploy.md#the-gate)).
 - Once the rehearsal is in use, a deploy puts the commit the gate admits on staging and checks it there before production is touched; a red rehearsal ships nothing, and only a person, with a reason, goes past one that could not run; a person can switch the rehearsal off, and it is not run while staging lacks its model keys ([mc-deploy.md](../mc-deploy.md#the-rehearsal)).
 - A goal-less mend whose launch argument would exceed 120 KiB has its prompt written to the session's scratch directory and the session is told to read it, rather than passed as a process argument ([goal-less main-red mend](../mc-run.md#goal-less-main-red-mend)).
-- If main advances during measurement, the [release cut](../mc-deploy.md#cut-and-record) can still use the measured commit while main contains it. A newer eligible green commit ships instead of cutting that release.
-- After shipping from a release branch, the [return to main](../mc-deploy.md#merge-back-and-drop) preserves the shipped commit by ancestry. A return interrupted by a forge outage can resume without shipping again. The next deploy waits for the return, and any pin pull request is opened against main only afterwards.
+- memoro's whole test runs in [rounds](../mc-merge.md#rounds-of-memoros-whole-test) — at night, by hand or for a typed deploy — and runner sessions [run behind it](../mc-run.md#sessions-run-behind-the-whole-test).
 - Deploy reads a live commit reported with a `-dirty` suffix from stamped pins as the source commit it was built from; the no-backwards check still applies.
 - [Language cutover](../mc-language.md) can run from the desk on Martin's recorded word without a terminal. An unmet local build step runs without asking; production expectations still stop the run, and a write that already holds is not repeated. If no key is kept, the credentialed child uses Wrangler's existing login.
 - The helper preserves anonymous app suggestions in intake before it acknowledges
@@ -194,7 +193,11 @@ On main now:
 - `~/.memoro/mc/nightly/<repo>-sweep.json` — the
   [sweep's history](../mc-merge.md#the-sweep-after-every-landing), separate from
   full-run history.
-- `~/mc/runner/deploy-release.json` and `~/mc/runner/deploy-releases/` — the [active and closed release records](../mc-deploy.md#cut-and-record), separate from the deploy-attempt ledger.
+- `~/mc/runner/deploy-standing.json` — the [standing deploy and the refused
+  versions](../mc-deploy.md#a-deploy-that-stands-on-a-round), and
+  `~/.memoro/mc/full-rounds.json` — the [rounds of memoro's whole
+  test](../mc-merge.md#rounds-of-memoros-whole-test); both separate from the
+  deploy-attempt ledger.
 - `~/mc/runner/rehearsal.json` — the [rehearsal's record](../mc-deploy.md#the-rehearsal): whether it is in use or switched off, known schedule errors, staging's bookmarks and the release checks already green.
 - The [tailnet file server](../mc-server.md#files-on-the-tailnet) exposes the desk's designs,
   design work, horizons, items and lessons beside programme files, not the
