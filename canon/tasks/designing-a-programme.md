@@ -28,10 +28,7 @@ work where it stands; archive as described below even if the enduring direction 
 
 1. Define what the implementation plan delivers and its end; point to its
    area's enduring direction and, where applicable, the horizon it serves.
-2. Read affected code, technical standards, programme README and the areas' proposals; design claims cite files actually opened.
-   When the assistant gets a new action, tool, provider or surface, read memoro
-   `docs/technical/outside-text-authority.md` first and write each action's class into the order:
-   what it may do without asking is answered there, never by Martin ([asking-martin](asking-martin.md)).
+2. Read affected code, technical standards, programme README and the areas' proposals; design claims cite files actually opened. What the assistant may do without asking is answered by memoro `docs/technical/outside-text-authority.md`, never by Martin.
    A part that rests on a data layer (a dictionary, a reference table, an imported corpus, a
    catalogue) first shows that the layer carries it in production: the part's own lookups, at
    production size and in every language or tenant it serves, read with a sanctioned read-only
