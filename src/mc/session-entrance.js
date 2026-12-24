@@ -16,10 +16,13 @@ import { log } from './logger.js';
 const failure = reason => ({ ok: false, reason });
 const ENTRANCES = new Set(['manager', 'brief', 'martin']);
 
-/** Linux SSH entrances of the four person roles keep their provider alive past the terminal. */
-export function entersPersistentSession({ env = process.env, platform = process.platform, isInteractive, verb } = {}) {
+/**
+ * Linux SSH entrances of the four person roles keep their provider alive past the terminal. A new desk
+ * session Martin asks an open one for (`fromDesk`) has no terminal of its own and needs none.
+ */
+export function entersPersistentSession({ env = process.env, platform = process.platform, isInteractive, verb, fromDesk = false } = {}) {
   return platform === 'linux' && ENTRANCES.has(verb) && env.MC_HEADLESS !== '1'
-    && Boolean(env.SSH_CONNECTION || env.SSH_TTY) && isInteractive(env);
+    && (fromDesk || (Boolean(env.SSH_CONNECTION || env.SSH_TTY) && isInteractive(env)));
 }
 
 /** The environment of a process mc starts for a desk: nothing a launching shell or an older holder left behind. */

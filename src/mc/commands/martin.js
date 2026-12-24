@@ -116,7 +116,9 @@ export async function run(argv, deps = {}) {
   if (error) { stderr.write(`mc: ${error}\n${usage()}`); return 2; }
   const { flags, positional } = scanned;
   const env = deps.env || process.env;
-  if (env.MC_HEADLESS === '1' || !(deps.interactive || interactive)(env)) {
+  // An open desk session starts another on Martin's word: in the background and new, so nothing is asked at a terminal.
+  const fromDesk = Boolean(flags.bg && flags.new) && env.MC_ROLE === 'martin';
+  if (env.MC_HEADLESS === '1' || !(fromDesk || (deps.interactive || interactive)(env))) {
     stderr.write('mc: martin is an interactive-only desk; unattended launch refused\n');
     return 2;
   }
@@ -144,7 +146,7 @@ export async function run(argv, deps = {}) {
     env, areaRoot: root, conversationRoots: [root],
     worktree: { repo: null, path: root, is_git: false }, tool,
     pick: flags.new ? 'new' : flags.resume ? positional[0] || true : null,
-    resumeTool: flags.tool, stdout, stderr, verb: 'martin', areaName: 'martin', bg: flags.bg,
+    resumeTool: flags.tool, stdout, stderr, verb: 'martin', areaName: 'martin', bg: flags.bg, fromDesk,
     roleName: role.name || 'martin', roleSource: roleSourceOf(role), cache: role.cache,
     model: flags.model, overlay: role.overlay, prompt, resumePrompt: prompt,
     defaultModel: role.model, defaultModelTool: role.tools?.[0] || null,

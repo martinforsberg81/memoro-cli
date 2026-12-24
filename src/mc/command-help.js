@@ -899,6 +899,7 @@ export const COMMAND_USAGE = Object.freeze({
     "rewrite or drop waiting goals using validated mc goal verbs, and asks only for genuine choices.\n",
     "--new starts a fresh conversation; --resume lists compatible conversations or selects an ID.\n",
     "--bg leaves a Claude session running for the Claude app and returns at once; without it the terminal attaches. A Codex or agy session runs in the terminal that starts it.\n",
+    "An open desk session may run mc martin --bg --new when Martin asks for it; every other start needs a terminal.\n",
     "get reads current GOAL.json and LOG.md records only; no model calls or writes. items syncs (a goal\n",
     "item closes when its goal is archived as done or dropped) and lists the durable store (for the\n",
     "learning role it only lists); item reads an item and its source, or advances it along the allowed\n",

@@ -361,6 +361,18 @@ describe('mc martin launch', () => {
     assert.equal(await run([], { stdout, stderr, env: { MC_HEADLESS: '1' }, interactive: () => true, mkdir: () => { made += 1; }, open: () => { opened += 1; } }), 2);
     assert.equal(opened, 0); assert.equal(made, 0); assert.match(out.stderr, /interactive-only/u);
   });
+  it('an open desk session starts a new one in the background without a terminal, and nothing else does', async () => {
+    const d = openingStore(); const opened = [];
+    const from = (args, env) => launch(d, NOW, { env: { ...d.env, ...env }, interactive: () => false, open: async (options) => { opened.push(options); return { ok: true, code: 0 }; } }, args);
+    assert.equal((await from(['--bg', '--new'], { MC_ROLE: 'martin' })).code, 0);
+    assert.equal(opened.length, 1); assert.equal(opened[0].fromDesk, true); assert.equal(opened[0].bg, true); assert.equal(opened[0].pick, 'new');
+    for (const [args, env] of [[['--bg'], { MC_ROLE: 'martin' }], [['--new'], { MC_ROLE: 'martin' }], [['--bg', '--new'], {}], [['--bg', '--new'], { MC_ROLE: 'build' }],
+      [['--bg', '--new'], { MC_ROLE: 'martin', MC_HEADLESS: '1' }]]) {
+      const refused = await from(args, env);
+      assert.equal(refused.code, 2, JSON.stringify([args, env])); assert.match(refused.out.stderr, /interactive-only/u);
+    }
+    assert.equal(opened.length, 1);
+  });
   it('--agy is not refused: agy declares a persistent driver, so the entrance goes on to open it', async () => {
     const d = openingStore(); const { stdout, stderr } = io(); const opened = [];
     const code = await run(['--agy'], { stdout, stderr, env: d.env, home: d.home, interactive: () => true, now: () => new Date(NOW), role: ROLE, open: async (options) => { opened.push(options.tool); return { ok: true, code: 0 }; } });
@@ -426,9 +438,9 @@ function openingStore({ lastOpen = LAST } = {}) {
   put({ reference: 'delta/p2', source_at: '2026-11-10T08:00Z', state: 'prepared', sort: 'technical', prepared: 'Facts for p2.', decision_failures: [{ at: '2026-11-13T08:00:00.000Z', reason: 'session exited' }] });
   return { root, env, home, put, goal };
 }
-function launch(d, at, deps = {}) {
+function launch(d, at, deps = {}, args = []) {
   const { out, stdout, stderr } = io();
-  return run([], { stdout, stderr, env: d.env, home: d.home, interactive: () => true, now: () => new Date(at), role: ROLE, open: async () => ({ ok: true, code: 0 }), ...deps }).then((code) => ({ code, out }));
+  return run(args, { stdout, stderr, env: d.env, home: d.home, interactive: () => true, now: () => new Date(at), role: ROLE, open: async () => ({ ok: true, code: 0 }), ...deps }).then((code) => ({ code, out }));
 }
 
 describe('mc martin brief', () => {

@@ -327,9 +327,9 @@ export async function interactiveLaunchPlan({
 /** One provider decision; every start, persistent or not, uses interactiveLaunchPlan. */
 export async function openInWorkArea(options = {}) {
   const { env = process.env, platform = process.platform, isInteractive = interactive,
-    background, bg = false, spawn = spawnSync, register = registerForeground, onProvider, trust = null,
+    background, bg = false, fromDesk = false, spawn = spawnSync, register = registerForeground, onProvider, trust = null,
     lock = lockDesk, ...rest } = options;
-  const eligible = entersPersistentSession({ env, platform, isInteractive, verb: options.verb });
+  const eligible = entersPersistentSession({ env, platform, isInteractive, verb: options.verb, fromDesk: bg && fromDesk });
   // `--bg` leaves the session in the background, which only the persistent path can do: refused before any launch is planned.
   if (bg && !eligible) return { ok: false, reason: BACKGROUND_REFUSALS.terminal };
   let entrance;
