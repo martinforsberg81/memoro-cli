@@ -3,7 +3,7 @@ import { collectSignals, digestSignals, writeSignals } from '../../src/mc/helper
 import { parseState } from '../../src/mc/helper-collect.js';
 import { failureCountSignals } from '../../src/mc/helper-failure-counts.js';
 import { createDiskPressure } from '../../src/mc/disk-pressure.js';
-import { pressureSteps } from '../../src/mc/disk-admission.js';
+import { mcCleanup, pressureSteps } from '../../src/mc/disk-admission.js';
 import { runCleanup } from '../../src/mc/cleanup-run.js';
 import { createCleanup, liveCleanup } from '../../src/mc/cleanup.js';
 import { spawn } from 'node:child_process';
@@ -9182,8 +9182,8 @@ test('the cleanup is a process of its own: at nice 10, its result written after 
       await new Promise((resolve) => { setTimeout(resolve, 10); });
     }
   };
-  /** A starter of its own starts the stand-in's daily cleanup, and is then `stopped` or `killed`. */
-  async function start(end) {
+  /** A starter of its own starts the stand-in's cleanup, and is then `stopped` or `killed`. */
+  async function start(end, kind = 'daily') {
     const root = mkdtempSync(join(tmpdir(), 'mc-cleanup-process-'));
     roots.push(root);
     const standIn = join(root, 'stand-in.mjs');
@@ -9201,18 +9201,19 @@ const tidy = async () => {
   while (!existsSync(${JSON.stringify(join(root, 'finish'))})) await new Promise((resolve) => setTimeout(resolve, 10));
   return { list: { targets: [], kept: [] }, outcome: { removed: 3, freed: 7, kept: 0 } };
 };
-process.exitCode = await main({ doors: (given) => ({ ...realDoors(given), tidy, docker: async () => null }) });
+// Every door that removes is replaced.
+process.exitCode = await main({ doors: (given) => ({ ...realDoors(given), tidy, docker: async () => null, disk: { relieve: tidy, died: () => '' } }) });
 `);
     const starterPath = join(root, 'starter.mjs');
     writeFileSync(starterPath, `
 import { launchCleanup } from ${module('cleanup.js')};
 import { mcCleanup } from ${module('disk-admission.js')};
 const root = process.env.MC_WORK_ROOT;
-const { holder } = mcCleanup({ launch: (spec) => launchCleanup(spec, { root, script: () => ${JSON.stringify(standIn)} }) }).start({ kind: 'daily' });
+const { holder } = mcCleanup({ launch: (spec) => launchCleanup(spec, { root, script: () => ${JSON.stringify(standIn)} }) }).start({ kind: process.argv[3] });
 process.stdout.write(holder.pid + '\\n');
 if (process.argv[2] === 'killed') setInterval(() => {}, 1000);
 `);
-    const starter = spawn(process.execPath, [starterPath, end], { env: { ...process.env, MC_WORK_ROOT: root }, stdio: ['ignore', 'pipe', 'inherit'] });
+    const starter = spawn(process.execPath, [starterPath, end, kind], { env: { ...process.env, MC_WORK_ROOT: root }, stdio: ['ignore', 'pipe', 'inherit'] });
     pids.push(starter.pid);
     const exited = once(starter, 'exit');
     const pid = Number(String((await once(starter.stdout, 'data'))[0]).trim());
@@ -9236,12 +9237,16 @@ if (process.argv[2] === 'killed') setInterval(() => {}, 1000);
     await until(() => !existsSync(cleanup.claim), 'it releases its claim');
     assert.deepEqual(cleanup.rows(), [['0', 'freed=7,items=3,kept=0']], `its starter ${end}: its own row`);
     assert.ok(cleanup.asked(), 'it puts itself at nice 10');
-  }).concat((async () => {
-    const cleanup = await start('stopped');
+  }).concat(['daily', 'for space'].map(async (kind) => {
+    const cleanup = await start('stopped', kind);
     assert.equal(liveCleanup(cleanup.root)?.pid, cleanup.pid);
     process.kill(cleanup.pid, 'SIGKILL');
     await until(() => liveCleanup(cleanup.root) === null, 'the claim is free once it is killed');
-    assert.equal(createCleanup({ root: cleanup.root }).current(), null);
-    assert.deepEqual([existsSync(cleanup.claim), cleanup.rows().map(([exit]) => exit)], [false, ['1']], 'released, with the failed row it owed');
-  })()));
+    // As the runner and `mc` release it: with the real locks, and the disk policy's pause.
+    assert.equal(mcCleanup({ env: { ...process.env, MC_WORK_ROOT: cleanup.root } }).current(), null);
+    assert.equal(existsSync(cleanup.claim), false, `${kind}: released`);
+    const state = join(cleanup.root, 'runner', 'disk-pressure.json');
+    assert.deepEqual([cleanup.rows().map(([exit]) => exit), existsSync(state) && Boolean(JSON.parse(readFileSync(state, 'utf8')).cooldown_until)],
+      kind === 'daily' ? [['1'], false] : [[], true], `${kind}: the failed row it owed, or the pause before the next try`);
+  })));
 });

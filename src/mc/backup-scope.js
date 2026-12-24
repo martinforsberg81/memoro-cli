@@ -178,6 +178,7 @@ export const BACKUP_SCOPE = Object.freeze({
       'session-entrance': leave(`${RUNTIME}: locks`),
       'lifecycle.lock': leave(`${RUNTIME}: a lock`),
       'register.lock': leave(`${RUNTIME}: a lock`),
+      'cleanup.lock': leave(`${RUNTIME}: a lock`),
       WAKE: leave(RUNTIME),
     },
   },

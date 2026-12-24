@@ -29,6 +29,8 @@ import { pidAlive } from './status-collect.js';
 
 export const CLEANUP_FILE = 'cleanup.json';
 export const CLEANUP_LOCK = 'cleanup';
+/** A lock file of the claim's own: releasing a dead claim takes the disk policy's lock inside it. */
+export const CLEANUP_LOCK_FILE = 'cleanup.lock';
 /** A cleanup that has written no progress for this long is ended and counts as dead. */
 export const CLEANUP_STALL_MS = 30 * 60 * 1000;
 export { BY_HAND, DAILY, FOR_SPACE };
@@ -67,7 +69,7 @@ export function processIdentity(pid) {
   try {
     const stat = String(readFileSync(`/proc/${Number(pid)}/stat`));
     return { ...identity, state: stat.slice(stat.lastIndexOf(')') + 2, stat.lastIndexOf(')') + 3) };
-  } catch { return identity; }
+  } catch { return null; }
 }
 
 /** The cleanup going now, read only: a dead claim is no cleanup, and is left for `reap`. */
@@ -90,7 +92,8 @@ export function cleanupScript(env = process.env) {
 export function claimAlive(claim, { alive = pidAlive, identity = processIdentity } = {}) {
   if (!claim || !alive(claim.pid)) return false;
   const observed = identity(claim.pid);
-  if (!observed) return true;
+  // No identity: `/proc` cannot say, or the process was reaped since it was asked for.
+  if (!observed) return alive(claim.pid);
   if (observed.state === 'Z' || observed.state === 'X') return false;
   return linuxIdentityStatus(claim, observed, true) !== 'stale';
 }
@@ -170,7 +173,7 @@ export function createCleanup({
   remove = (path) => rmSync(path, { force: true }), now = () => Date.now(), pid = process.pid, alive = pidAlive,
   identity = processIdentity, launch = (spec) => launchCleanup(spec, { root, env, now: now() }),
   kill = (target, signal) => process.kill(target, signal), mkdir = (path) => mkdirSync(path, { recursive: true }),
-  lock = (fn) => realLock(root, fn, { strict: true, name: CLEANUP_LOCK }), say = (text) => runnerLogLine(root, now(), text),
+  lock = (fn) => realLock(root, fn, { strict: true, name: CLEANUP_LOCK, file: CLEANUP_LOCK_FILE }), say = (text) => runnerLogLine(root, now(), text),
   died = () => null,
   rows = { read: () => read(runsPath(root)), append: (row) => appendRunRow(root, row) },
 } = {}) {

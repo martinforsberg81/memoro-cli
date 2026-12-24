@@ -147,7 +147,7 @@ import { keepAwake, onACPower } from './stay-awake.js';
 import { attachRepoDepsAsync } from './shared-deps.js';
 import { runTool } from './child-async.js';
 import { rmTree } from './rm-tree.js';
-import { createCleanup, launchCleanup, processIdentity, tidyRow } from './cleanup.js';
+import { CLEANUP_LOCK, CLEANUP_LOCK_FILE, createCleanup, launchCleanup, processIdentity, tidyRow } from './cleanup.js';
 import { dockerNote } from './cleanup-run.js';
 import { DAILY, FOR_SPACE, POLL_MS as DISK_POLL_MS, createDiskPressure, gb, runStep, statfsAvailable } from './disk-pressure.js';
 import { SCRATCH_MARKER, SCRATCH_SCHEMA } from './tidy.js';
@@ -795,7 +795,7 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
   const cleanup = deps.cleanup ? createCleanup({
     root, read: deps.read, write: writeJson, remove: (path) => remove(path), now: () => deps.now().getTime(), pid, alive,
     identity: deps.cleanup.identity, launch: deps.cleanup.launch, kill: deps.cleanup.kill, mkdir: deps.mkdir,
-    lock: (fn) => lock(root, fn, { strict: true, name: 'cleanup' }), say,
+    lock: (fn) => lock(root, fn, { strict: true, name: CLEANUP_LOCK, file: CLEANUP_LOCK_FILE }), say,
     died: (claim) => disk?.died("the cleanup's process ended without a result", { trigger: claim.trigger || 'cleanup' }),
     rows: { read: () => deps.read(paths.runs), append: (row) => logRun(row) },
   }) : null;
