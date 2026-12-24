@@ -234,7 +234,6 @@ export function productionAdmits({ repo, pr, branch, ...state }) {
   return productionRepairOf({ repo, branch, ...state })?.pr === Number(pr);
 }
 
-export const productionBase = (entry) => (entry.production ? PRODUCTION_BRANCH : 'main');
 
 /** Transient requeues are handled by the merger, not counted as failed attempts. */
 export function answerMainMend({ repo, pr, landed, reason, commit = null, now = () => new Date(), root = workRoot(), ...options }) {
