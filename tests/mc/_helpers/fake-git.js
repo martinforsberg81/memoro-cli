@@ -962,14 +962,29 @@ export class FakeGit {
     }).join('');
   }
 
-  cmd_diff_tree({ dir, gitDir, argv }) {
+  cmd_diff_tree({ dir, gitDir, argv, input }) {
+    if (argv.includes('--stdin')) {
+      // `-r --root -z --raw`, a commit and the parent to compare it with per line; an unchanged commit is not named.
+      const { repo } = this.repoAt(dir, gitDir);
+      const treeOf = (sha) => repo.trees.get(repo.commits.get(sha)?.tree) ?? new Map();
+      return String(input ?? '').split('\n').filter(Boolean).map((line) => {
+        const [sha, parent] = line.split(' ');
+        const left = treeOf(parent);
+        const right = treeOf(sha);
+        const zero = '0'.repeat(40);
+        const rows = [...new Set([...left.keys(), ...right.keys()])].sort().filter((path) => left.get(path) !== right.get(path))
+          .map((path) => `:100644 100644 ${left.get(path) ?? zero} ${right.get(path) ?? zero} ${!left.has(path) ? 'A' : !right.has(path) ? 'D' : 'M'}\0${path}\0`);
+        return rows.length ? `${sha}\0${rows.join('')}` : '';
+      }).join('');
+    }
     return this.cmd_diff({ dir, gitDir, argv: ['--name-only', ...argv.filter((arg) => arg !== '-r')] });
   }
 
   cmd_cat_file({ dir, gitDir, argv, input }) {
     if (argv.length === 1 && argv[0] === '--batch') {
       return Buffer.concat(String(input ?? '').split('\n').filter(Boolean).map(object => {
-        const body = Buffer.from(this.cmd_cat_file({ dir, gitDir, argv: ['-p', object] }));
+        const blob = this.repoAt(dir, gitDir).repo.blobs.get(object);
+        const body = Buffer.from(blob ? blob.toString('utf8') : this.cmd_cat_file({ dir, gitDir, argv: ['-p', object] }));
         return Buffer.concat([Buffer.from(`${sha1(Buffer.concat([Buffer.from(`blob ${body.length}\0`), body]))} blob ${body.length}\n`), body, Buffer.from('\n')]);
       })).toString('utf8');
     }

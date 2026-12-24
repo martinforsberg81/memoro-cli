@@ -3644,7 +3644,10 @@ describe('Y — landed and ended local branches', () => {
   it('only removes landed heads and old unowned heads with a verified archive', (t) => {
     const m = fixture(t);
     const arch = 'refs/archived/memoro/retired';
+    m.model.calls.length = 0;
     const dry = m.list();
+    const asked = (command) => m.model.calls.filter(({ args }) => args.includes(command)).length;
+    assert.deepEqual(['diff-tree', 'cat-file', 'diff', 'ls-tree'].map(asked), [1, 1, 0, 0], 'one read per kind of question, not per commit');
     assert.deepEqual(ruled(dry.list, 'Y').map(({ path, kind, why }) => [path, kind, why]), [
       [m.path('ancestor'), 'branch', 'landed: ancestor of main'],
       [m.path('squashed'), 'branch', 'landed: merged as #7'],
