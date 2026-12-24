@@ -1,19 +1,15 @@
 /**
- * The disk policy (disk-pressure.js) on this machine's real doors, for a
- * process that is not the runner: `mc deploy`'s deployer and Docker's
- * `ensure`. The runner builds its own on its injected deps (`run.js`), with
- * the same state file, lease and steps, plus the archive of finished goals.
- *
- * The steps of a pass here are tidy's file rules and, unless `docker: false`,
- * Docker's images unused for three days on a runtime that is already up.
- * `ensure` asks with `docker: false`: a pass inside a start must not prune
- * through the runtime it is about to start, and `tidyDocker` without `start`
- * never starts one anyway. BuildKit's cache is never pruned (mc-tidy.md).
+ * The disk policy (disk-pressure.js) and the cleanup's claim (cleanup.js) on
+ * this machine's real doors, for a process that is not the runner: `mc
+ * deploy`'s deployer, Docker's `ensure` and the cleanup itself. The runner
+ * builds its own on its injected deps (`run.js`), with the same state file and
+ * claim, and archives finished goals before it starts a cleanup for space.
  */
 import { readFileSync } from 'node:fs';
 
 import { writeJsonAtomic } from './atomic-write.js';
-import { createDiskPressure } from './disk-pressure.js';
+import { createCleanup } from './cleanup.js';
+import { FOR_SPACE, createDiskPressure } from './disk-pressure.js';
 import { tidyDocker } from './docker.js';
 import { log } from './logger.js';
 import { runnerDir, runnerScratchDir, workRoot } from './paths.js';
@@ -61,8 +57,20 @@ export function dockerStep(answer) {
   };
 }
 
+/**
+ * The steps of a pass for space, as the cleanup's own process runs them:
+ * tidy's file rules and, unless `docker` is false, Docker's images. `progress`
+ * hears how far it has come.
+ */
+export function pressureSteps({ env = process.env, docker = true, progress = () => {}, tidy = runTidy, images = tidyDocker } = {}) {
+  return [
+    { name: 'tidy', run: async () => tidyStep(await tidy({ apply: true, pressure: true, env, progress })) },
+    ...(docker ? [{ name: 'docker-images', run: async () => { progress({ phase: 'docker' }); return dockerStep(await images({ apply: true, env })); } }] : []),
+  ];
+}
+
 /** The policy on the real disk, state under `~/mc/runner/`, the runner lock for the lease. */
-export function mcDiskPressure({ env = process.env, docker = true, say = (line) => log('disk', { line }) } = {}) {
+export function diskPolicy({ env = process.env, say = (line) => log('disk', { line }), steps = [], cleanup = null } = {}) {
   return createDiskPressure({
     path: runnerScratchDir(env),
     stateDir: runnerDir(env),
@@ -73,9 +81,34 @@ export function mcDiskPressure({ env = process.env, docker = true, say = (line) 
     alive: pidAlive,
     lock: (fn) => realLock(workRoot(env), fn, { strict: true, name: 'disk-pressure' }),
     say,
-    steps: [
-      { name: 'tidy', run: async () => tidyStep(runTidy({ apply: true, pressure: true, env })) },
-      ...(docker ? [{ name: 'docker-images', run: async () => dockerStep(await tidyDocker({ apply: true, env })) }] : []),
-    ],
+    steps,
+    cleanup,
+  });
+}
+
+/** The cleanup's claim on this machine (`cleanup.js`). A dead one for space starts the pause. */
+export function mcCleanup({ env = process.env, ...doors } = {}) {
+  return createCleanup({
+    root: workRoot(env), env,
+    died: (claim) => diskPolicy({ env }).died("the cleanup's process ended without a result", { trigger: claim.trigger || 'cleanup' }),
+    ...doors,
+  });
+}
+
+/**
+ * The policy of a deploy or a Docker start: it cleans nothing itself, it
+ * starts the cleanup for space in a process of its own and waits for the room.
+ * `docker: false` leaves Docker's step out of what it starts — `ensure` asks
+ * that way: a cleanup started by a Docker start must not prune through the
+ * runtime being started. BuildKit's cache is never pruned (mc-tidy.md).
+ */
+export function mcDiskPressure({ env = process.env, docker = true, say } = {}) {
+  const cleanup = mcCleanup({ env });
+  return diskPolicy({
+    env, ...(say ? { say } : {}),
+    cleanup: {
+      current: cleanup.current,
+      start: ({ trigger, available }) => cleanup.start({ kind: FOR_SPACE, trigger, docker, before_bytes: available }),
+    },
   });
 }

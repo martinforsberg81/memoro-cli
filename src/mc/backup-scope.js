@@ -165,6 +165,7 @@ export const BACKUP_SCOPE = Object.freeze({
       'deploy-release.json': leave(RUNTIME),
       'disk-pressure.json': leave(RUNTIME),
       'disk-pressure-events.json': leave(RUNTIME),
+      'cleanup.json': leave(RUNTIME),
       'deploy-mend': leave(RUNTIME),
       'deploy-prepare': leave(RUNTIME),
       'main-mend': leave(RUNTIME),

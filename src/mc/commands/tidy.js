@@ -20,6 +20,10 @@
  * (rule W, tidy.js), which only a person's `mc tidy --apply` removes — a
  * headless session (`MC_HEADLESS=1`) is not one.
  *
+ * `--apply` is a cleanup like the runner's (cleanup.js): one at a time on the
+ * machine, so while another is going it starts none and exits 1. A dry run
+ * removes nothing and always runs.
+ *
  * Every run begins with the disk as the policy reads it: measured free
  * bytes and current pressure (`diskSummary`) — and `--json` carries the
  * current reading plus named diagnostic history as `disk`. The list's byte
@@ -27,10 +31,12 @@
  */
 import { readFileSync } from 'node:fs';
 
+import { cleanupReporter, liveCleanup } from '../cleanup.js';
 import { describeSize } from '../conversations.js';
-import { diskSummary } from '../disk-pressure.js';
+import { mcCleanup } from '../disk-admission.js';
+import { BY_HAND, alreadyGoingLine, diskSummary } from '../disk-pressure.js';
 import { tidyDocker } from '../docker.js';
-import { runnerDir, runnerScratchDir } from '../paths.js';
+import { runnerDir, runnerScratchDir, workRoot } from '../paths.js';
 import { DEFAULT_DAYS, ROUTINE, runTidy, shortPath } from '../tidy.js';
 import { branchGcLine } from '../tidy-branches.js';
 import { scanArgs } from './flags.js';
@@ -51,7 +57,7 @@ export async function run(argv, deps = {}) {
     stderr.write(usage());
     return 2;
   }
-  return tidyCommand(opts, { stdout, tidy: deps.tidy, docker: deps.docker, disk: deps.disk });
+  return tidyCommand(opts, { stdout, stderr, tidy: deps.tidy, docker: deps.docker, disk: deps.disk, cleanup: deps.cleanup });
 }
 
 /** The disk as the policy reads it here: the state file and one statfs. */
@@ -59,6 +65,7 @@ function realDisk(env) {
   return diskSummary({
     path: runnerScratchDir(env), stateDir: runnerDir(env),
     read: (path) => { try { return readFileSync(path, 'utf8'); } catch { return null; } },
+    cleanup: liveCleanup(workRoot(env)),
   });
 }
 
@@ -83,13 +90,35 @@ export function withDays(opts, days) {
 /**
  * Run, then print. Exit 1
  * when an apply kept something on re-check or a Docker prune failed.
- * `docker` is `tidyDocker`; `--docker` runs nothing else.
+ * `docker` is `tidyDocker`; `--docker` runs nothing else. `cleanup` is the
+ * claim an apply holds while it runs (`cleanup.js`).
  */
-export async function tidyCommand(opts, { stdout, tidy = runTidy, docker = tidyDocker, env = process.env, disk = null } = {}) {
+export async function tidyCommand(opts, { stdout, stderr = process.stderr, tidy = runTidy, docker = tidyDocker, env = process.env, disk = null, cleanup = null } = {}) {
+  // A caller with its own tidy and no `disk` or `cleanup` is a test: no reading of this machine and no claim on it.
+  const own = Boolean(tidy && tidy !== runTidy);
+  const reading = (disk || (own ? () => null : () => realDisk(env)))();
+  const doors = { stdout, tidy, docker, env, reading };
+  const claims = opts.apply ? cleanup || (own ? null : mcCleanup({ env })) : null;
+  if (!claims) return tidyRun(opts, doors);
+  const taken = claims.take({ kind: BY_HAND, before_bytes: reading?.available_bytes ?? null });
+  if (!taken.ok) {
+    stderr.write(`mc: ${alreadyGoingLine(taken.holder)}\n`);
+    return 1;
+  }
+  const reporter = cleanupReporter((patch) => claims.progress(taken.claim.token, patch));
+  const detach = reporter.attach();
+  try {
+    return await tidyRun(opts, { ...doors, progress: (patch) => reporter.report(patch) });
+  } finally {
+    detach();
+    claims.release(taken.claim.token);
+  }
+}
+
+async function tidyRun(opts, { stdout, tidy, docker, env, reading, progress = null }) {
   const prune = docker || tidyDocker;
-  // A caller with its own tidy and no `disk` is a test: no reading of this machine.
-  const reading = (disk || (tidy && tidy !== runTidy ? () => null : () => realDisk(env)))();
   if (opts.docker) {
+    progress?.({ phase: 'docker' });
     const answer = await prune({ apply: opts.apply, start: opts.apply ? { pid: process.pid, run: 'mc tidy --docker' } : null });
     if (opts.json) stdout.write(`${JSON.stringify(answer, null, 2)}\n`);
     else {
@@ -98,7 +127,8 @@ export async function tidyCommand(opts, { stdout, tidy = runTidy, docker = tidyD
     }
     return dockerFailed(answer) ? 1 : 0;
   }
-  const { list, listPath, outcome } = (tidy || runTidy)({ apply: opts.apply, days: opts.days, person: env.MC_HEADLESS !== '1' });
+  const { list, listPath, outcome } = (tidy || runTidy)({ apply: opts.apply, days: opts.days, person: env.MC_HEADLESS !== '1', ...(progress ? { progress } : {}) });
+  progress?.({ phase: 'docker' });
   const answer = await prune({ apply: opts.apply });
   const code = outcome?.kept || dockerFailed(answer) ? 1 : 0;
   if (opts.json) {
