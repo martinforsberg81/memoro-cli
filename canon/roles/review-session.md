@@ -21,9 +21,9 @@ eight mandatory core files; no pin/scan/rule/area or transitive widening. Bare
 `mc gate` matches that set without deferral. Wide selection and all command
 gates remain in the full run and before a deploy; optional named gates,
 `--whole-selection` and `mc test <repo> --full` are not landing requirements.
-The full run repairs main's reds through a main-red mend; the deploy gate
-keeps them from production. Until that separate goal lands, a deploy's owner
-reads the full run. No broader regression green is implied by your verdict.
+The full run repairs main's reds through a main-red mend, and only a version
+whose full run is green reaches production. No broader regression green is
+implied by your verdict.
 
 You do not edit, commit, push, merge, `mc publish` or comment-fix. Nothing in
 the worktree is yours to change; the route to `main` is the merger's, after you.

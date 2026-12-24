@@ -667,6 +667,24 @@ describe('DEPLOY', () => {
     const done = { ...record, stage: 'done', ended: NOW.toISOString(), result: { full: { state: 'green' } } };
     assert.match(strip(line({ preparation: done, alive: () => false })), /PREPARED + b3e65b6 · done, `mc deploy` ships it/u);
     assert.equal(section({ preparation: null }).preparation, null);
+
+    const holds = 'production holds b3e65b6, green 04:12 — 9 newer commits on main are not in it';
+    assert.match(strip(line({ preparation: { ...record, holds }, alive: (pid) => pid === 5151 })), /production holds b3e65b6, green 04:12 — 9 newer commits/u);
+  });
+
+  it('says the standing deploy in the terminal\'s words until it has shipped', () => {
+    const waiting = 'nothing green is newer than live 9f8e7d6 — joining the round at 1a2b3c4, test 1 of 3; it ships by itself if it turns green';
+    const standing = { state: 'waiting', typed_at: '2026-08-29T11:00:00Z', lines: [waiting] };
+    const text = strip(line({ standing })).replace(/[│\s]+/gu, ' ');
+    assert.ok(text.includes(waiting), text);
+    assert.doesNotMatch(text, /no deploy running/u, 'a standing deploy is not idle');
+
+    const nothing = 'nothing shipped: the round ended without green after 3 tests — tests/lib/money.test.js';
+    const ended = { ...standing, state: 'nothing', lines: [waiting, nothing], ended_at: '2026-08-29T11:20:00Z' };
+    assert.deepEqual(section({ standing: ended }).standing, { state: 'nothing', line: nothing });
+    const later = { ...DEPLOYED, started: '2026-08-29T11:30:00Z' };
+    assert.equal(section({ standing: ended, attempt: later }).standing, null);
+    assert.equal(section({ standing: { ...standing, state: 'shipped' } }).standing, null);
   });
 
   /**

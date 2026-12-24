@@ -38,7 +38,8 @@
  * `runDepsDaily` is `mc deps`. Once a day each. The last a chore pass does is `runNightly`: every
  * pass starts, without waiting for it, a full run of each repository whose
  * origin/main moved since its last measured full run and that has none in
- * flight — the full run follows main (Martin, 2026-11-15). `mc run stop` starts no further run and ends the
+ * flight — the full run follows main (Martin, 2026-11-15), except memoro's,
+ * whose rounds start at night, by hand or for a typed deploy (`runRound`). `mc run stop` starts no further run and ends the
  * runs in flight before the runner leaves; `--once` runs no chores and so no
  * full run.
  *
@@ -81,7 +82,10 @@ import { drainingOwners, drainState, drainWaiting, fullRunWords, handOver, mcChe
 import { collectHelper, describeDigest, HELPER_REPOS, unreadableSections } from './helper-collect.js';
 import { describeTurn, drainIntake, PROMPT_LIMIT_BYTES, runHelperTurn } from './helper-turn.js';
 import { loggedTick, repairReleaseRun, sweepTick } from './nightly-loop.js';
-import { ROUND_POLL_MS, loggedRound, openRound, readRounds } from './full-round.js';
+import { ROUND_POLL_MS, loggedRound, readRounds } from './full-round.js';
+import { ROUND_REPO } from './full-round-record.js';
+import { moveProduction } from './production-branch.js';
+import { readStanding, standingActive, standingStep } from './deploy-standing.js';
 import { SESSION_CARE_MS, lowerBrowserScopes, lowerPriority, sessionShims } from './session-priority.js';
 import { realSession as headlessTurn } from './desk-learning.js';
 import { readNightlyHistory } from './nightly-history.js';
@@ -108,7 +112,8 @@ import { profileArgs } from './portrait.js';
 import { DEFAULT_LANES, readLaneCount } from './lane-count.js';
 import { answerMainMend, belongsToRelease, buildWaitsForMain, failMainMend, mainMendBranch, mainMendPrompt, mainRepairWaits, readMainMends, removeFinishedWorktrees, updateMainMends } from './main-repair.js';
 import { answerDeployMend, deployMendBranch, deployMendPrompt, deployMendRelease, failDeployMend, readDeployMends, REPOS as DEPLOY_REPOS, removeCopies, retryFailed, retryHolder, retryVerdict, updateDeployMends, FINISHED as DEPLOY_MEND_FINISHED } from './deploy-repair.js';
-import { deployAlive, readDeploys } from './deploys.js';
+import { deployAlive, readDeploys, runningDeploy } from './deploys.js';
+import { preparationState, readPreparation } from './deploy-prepare.js';
 import { deployCheckTick } from './deploy-check.js';
 import { takeBackTick } from './take-back-run.js';
 import { pickWork } from './lane-pick.js';
@@ -663,7 +668,6 @@ export function realDeps(env = process.env) {
     // A step of the round of whole tests (`full-round.js`), and whether one is
     // open. Dependencies for the same reason.
     roundTick: (options) => loggedRound({ env, ...options }),
-    roundOpen: () => Boolean(openRound(readRounds({ root: mcHome(env) }))),
     // The check after a deploy (`deploy-check.js`): started detached for a
     // deployed row without a verdict. A dependency so a test drives the chore
     // without a process behind it and without writing under the real home.
@@ -680,11 +684,21 @@ export function realDeps(env = process.env) {
     // same call `mc merge` makes, in process because the runner is mc.
     // Dependencies so a test drives them without a real merger, suite or remote.
     queueMerge: (options) => queueMerge({ env, ...options }),
-    // A deploy-mend's retry (deploy-repair.js): what the pick is, the deploy itself, and what was deployed — dependencies
-    // so a test drives the retry with no production, no gate and no checkout behind it.
-    pickOf: async (repoPath) => (await (await import('./commands/deploy.js')).deployPlan({ path: repoPath, env })).sha || null,
+    // A deploy-mend's retry (deploy-repair.js): the deploy itself, what stands on a round and what was deployed —
+    // dependencies so a test drives the retry with no production, no gate and no checkout behind it.
+    standingDeploy: () => readStanding({ root: workRoot(env) }).deploy,
+    openRound: () => readRounds({ root: mcHome(env) }).find((one) => one.repo === ROUND_REPO && one.state === 'open') || null,
     deployRun: async (argv, options) => (await import('./commands/deploy.js')).run(argv, options),
     releaseTick: async (options) => (await import('./commands/deploy.js')).continueRelease(options),
+    // The typed deploy that stands on a round (`deploy-standing.js`): it ends, waits or ships what the round made green.
+    standingTick: ({ repos, deployRun, say }) => standingStep({ env, root: workRoot(env), deployRun, repos, say }),
+    // `production` stays where it is while a version is prepared or deployed, so
+    // the deploy script, which runs on that branch, ships the version tested.
+    productionTick: ({ repo }) => moveProduction({
+      path: repo.path, root: workRoot(env), runs: readNightlyHistory(repo.path, { root: mcHome(env) }).runs,
+      held: () => preparationState(readPreparation(workRoot(env))) === 'running' || Boolean(runningDeploy(env))
+        || readStanding({ root: workRoot(env) }).deploy?.state === 'preparing',
+    }),
     releaseAttempt: async (release, options) => (await import('./commands/deploy.js')).attemptRelease(release, options),
     deploys: () => readDeploys(env),
     startMerger: (options) => startMerger({ env, ...options }),
@@ -1385,7 +1399,8 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
 
   /**
    * The full runs follow main: every chore pass, each repository's whole suite on
-   * its main when main moved since its last measured full run, beside the
+   * its main when main moved since its last measured full run — memoro's aside,
+   * which runs in rounds (`runRound`) — beside the
    * sessions and the merge rounds (Martin, 2026-11-15). Returns 'ran' when a run was started,
    * 'stopped', 'failed', or null when none was due.
    *
@@ -1443,14 +1458,15 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
     } catch (error) { say(`sweep: pass failed — ${error.message}; trying again at the next pass`); }
   }
 
-  // The round of whole tests of memoro: the runner takes its next step, so it
-  // goes on with no terminal (`full-round.js`). Its test is held with the other
-  // full runs, so STOP ends it and UPDATE finishes it.
+  // The round of whole tests of memoro: the runner starts the night's and takes
+  // the open one's next step, so it goes on with no terminal (`full-round.js`).
+  // Its test is held with the other full runs, so STOP ends it and UPDATE
+  // finishes it.
   function runRound() {
     if (!deps.roundTick || stopRequested() || updateRequested()) return null;
     try {
       return deps.roundTick({
-        running: fullRuns, signal: fullRunsAbort.signal, handover: handoverAbort.signal,
+        repo: repoOf(ROUND_REPO), running: fullRuns, signal: fullRunsAbort.signal, handover: handoverAbort.signal,
         shouldStop: () => stopRequested() || updateRequested(), say: (message) => say(`round: ${message}`),
       });
     } catch (error) {
@@ -1459,9 +1475,28 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
     }
   }
 
-  /** Whether a round is open: its tests are the only whole tests of memoro until it ends. */
-  function roundUnderWay() {
-    try { return Boolean(deps.roundOpen?.()); } catch (error) { say(`round: its record could not be read — ${error?.message || error}`); return false; }
+  // `production` follows the newest recorded green (`production-branch.js`). A
+  // push that failed is made again here, from the same record.
+  function runProduction() {
+    const repo = repoOf(ROUND_REPO);
+    if (!repo || !deps.productionTick || stopRequested() || updateRequested()) return;
+    try {
+      const moved = deps.productionTick({ repo });
+      if (moved?.step === 'moved') say(`production: moved to ${moved.sha.slice(0, 7)}`);
+      if (moved?.step === 'failed') say(`production: not moved to ${moved.sha.slice(0, 7)} — ${moved.why}; tried again at the next pass`);
+    } catch (error) { say(`production: not moved — ${error?.message || error}; tried again at the next pass`); }
+  }
+
+  // The deploy a person typed goes on here when nothing was green to ship, so a
+  // closed terminal does not end it. One step at a time: its preparation is long.
+  let standing = null;
+  function runStanding() {
+    if (!deps.standingTick || stopRequested() || updateRequested()) return null;
+    standing ??= Promise.resolve()
+      .then(() => deps.standingTick({ repos, deployRun: deps.deployRun, say: (message) => say(`deploy: ${message}`) }))
+      .catch((error) => say(`deploy: the standing deploy was not continued — ${error?.message || error}`))
+      .finally(() => { standing = null; });
+    return standing;
   }
 
   /**
@@ -1480,20 +1515,19 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
     if (stopRequested() || updateRequested()) return null;
     // No once-a-day gate (Martin, 2026-11-15): every pass asks `fullRunDue` of
     // every repository, and only one whose main moved, or whose last run the
-    // runner cut short, is started.
+    // runner cut short, is started. The round's repository is not followed.
     const t0 = deps.now().getTime();
     const took = () => Math.round((deps.now().getTime() - t0) / 1000);
     let outcome = null;
     let note = '';
     try {
-      const release = deps.releaseTick ? openRelease(root, deps.read) : null;
       const tick = await deps.nightlyTick({
         say: (message) => say(`full run: ${message}`),
         shouldStop: () => stopRequested() || updateRequested(),
         running: fullRuns,
         signal: fullRunsAbort.signal,
         handover: handoverAbort.signal,
-        ...(roundUnderWay() || (['measuring', 'sweeping'].includes(release?.state) && !release.stop && !release.drop_reason) ? { deferRepo: 'memoro' } : {}),
+        roundRepo: ROUND_REPO,
       });
       const started = tick?.started || [];
       if (started.length) {
@@ -3026,24 +3060,35 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
     try { return JSON.parse(asked.stdout || 'null')?.mergeCommit?.oid || null; } catch { return null; }
   }
 
+  /** The merge commits of a request's landed pull requests in one repository. */
+  const mergedIn = (entry, repoName) => (entry.prs || []).filter((item) => item.repo === repoName && item.state === 'landed' && item.merge).map((item) => item.merge);
+
   /**
    * The repaired request's two conditions (D5): the runner's own code has every landed memoro-cli merge commit
-   * as an ancestor, and the pick descends from every landed memoro merge commit. `pick` is read by the caller.
+   * as an ancestor, and `target` descends from every landed memoro merge commit — main, whose new green the
+   * retry ships, or the head of the `release` it is shipped on.
    */
-  function deployMendContained(entry, pick) {
-    const merged = (repoName) => (entry.prs || []).filter((item) => item.repo === repoName && item.state === 'landed' && item.merge).map((item) => item.merge);
-    const own = merged('memoro-cli');
+  function deployMendContained(entry, { target, release }) {
+    const own = mergedIn(entry, 'memoro-cli');
     if (own.length) {
       const dir = mcCheckout({ exists: deps.exists });
       if (!dir || !marked?.commit) return { ok: false, kind: 'handover', why: 'the runner does not know its own code' };
       deps.git(dir, ['fetch', '-q', 'origin']);
       for (const oid of own) if (!deps.git(dir, ['merge-base', '--is-ancestor', oid, marked.commit]).ok) return { ok: false, kind: 'handover', why: `the runner's code does not hold ${oid.slice(0, 8)} yet` };
     }
-    const picked = merged('memoro');
+    const picked = mergedIn(entry, 'memoro');
     if (picked.length) {
       const repo = repoOf('memoro');
-      if (!pick || !repo) return { ok: false, kind: 'green', why: 'the pick cannot be read' };
-      for (const oid of picked) if (!deps.git(repo.path, ['merge-base', '--is-ancestor', oid, pick]).ok) return { ok: false, kind: 'green', why: `the pick ${pick.slice(0, 8)} does not hold ${oid.slice(0, 8)} yet` };
+      if (!target || !repo) return { ok: false, kind: 'green', why: 'the repair cannot be read' };
+      const lacks = (commit) => picked.find((oid) => !deps.git(repo.path, ['merge-base', '--is-ancestor', oid, commit]).ok);
+      const missing = lacks(target);
+      if (missing) return { ok: false, kind: 'green', why: `${release ? `the release at ${target.slice(0, 8)}` : 'main'} does not hold ${missing.slice(0, 8)} yet` };
+      // The retry may start a round with the repair as test 1: not over a typed deploy, not on a round without it.
+      if (!release) {
+        if (standingActive(deps.standingDeploy?.())) return { ok: false, kind: 'green', why: 'a typed deploy stands' };
+        const round = deps.openRound?.();
+        if (round && lacks(round.tests.at(-1)?.commit || round.commit)) return { ok: false, kind: 'green', why: 'the round in progress does not hold the repair' };
+      }
     }
     return { ok: true };
   }
@@ -3054,16 +3099,27 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
     return row ? { row, outcome: row.outcome === 'running' && !deployAlive(row, { alive }) ? 'failed' : row.outcome } : { row: null, outcome: null };
   }
 
-  /** The one retry: the same deploy, through the same pick, gate and admission, under the runner's holder and with no `--accept-red`. */
+  /**
+   * The one retry, through the same gate and admission, under the runner's holder. A repair outside memoro
+   * retries the same version. A repair in memoro needs a new green: the retry ships the newest one holding it,
+   * or stands on a round that measures it (`deploy-standing.js`).
+   */
   async function retryDeploy(entry) {
     const holder = retryHolder(entry);
     let stop = null;
+    let stood = null;
     const text = [];
     const sink = { write: (chunk) => { text.push(String(chunk)); return true; } };
     const env = { ...deps.env }; delete env.MC_HEADLESS;
+    const needs = mergedIn(entry, 'memoro');
+    const version = entry.rows.filter((row) => row.origin !== 'full-run').toSorted((a, b) => String(a.started).localeCompare(String(b.started))).at(-1)?.sha || null;
     try {
-      await deps.deployRun([], { env, stdout: sink, stderr: sink, repos, root, holder: { name: holder }, retry: true, onStop: (found) => { stop = found; } });
+      await deps.deployRun([], {
+        env, stdout: sink, stderr: sink, repos, root, holder: { name: holder }, retry: true, onStop: (found) => { stop = found; },
+        ...(needs.length ? { needs, onStand: (deploy) => { stood = deploy; } } : version ? { version } : {}),
+      });
     } catch (error) { text.push(error.message); }
+    if (stood) return { result: 'standing', standing: stood.id };
     const tail = text.join('').trim().split('\n').slice(-6).join(' | ').slice(0, 600);
     const { row, outcome } = deployOutcomeOf(holder);
     if (outcome === 'deployed') return { result: 'deployed' };
@@ -3123,7 +3179,18 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
       });
       entry = find();
     }
-    if (entry.state === 'retrying' && !deployMendSettling.has(`retry:${id}`) && (entry.retry_owner === pid || !alive(Number(entry.retry_owner)))) {
+    const stands = entry.state === 'retrying' && !deployMendSettling.has(`retry:${id}`) ? deps.standingDeploy?.() : null;
+    const stoodFor = stands && stands.runner_holder === retryHolder(entry) ? stands : null;
+    if (entry.state === 'retrying' && !deployMendSettling.has(`retry:${id}`) && (entry.standing || stoodFor)) {
+      // The retry stands on a round: the standing deploy's end is the retry's.
+      const { outcome } = deployOutcomeOf(retryHolder(entry));
+      if (standingActive(stoodFor) || outcome === 'running') return;
+      const said = stoodFor?.lines.at(-1) || 'the standing deploy ended without shipping';
+      if (outcome === 'deployed') patch((found) => { found.state = 'deployed'; });
+      else if (outcome === 'failed' || stoodFor?.technical) patch((found) => retryFailed(found, `the retry stopped: ${said}`));
+      else patch((found) => { Object.assign(found, { state: 'stopped', reason: said }); });
+      entry = find();
+    } else if (entry.state === 'retrying' && !deployMendSettling.has(`retry:${id}`) && (entry.retry_owner === pid || !alive(Number(entry.retry_owner)))) {
       // The runner that started the retry is gone. The deploy it started may still be going, or may have finished.
       // The one retry is spent either way: never started again (D5); what did not ship waits on Martin.
       const identity = deployMendRelease(entry);
@@ -3141,12 +3208,11 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
       const release = identity && matchingRelease(identity);
       const needsPick = (entry.prs || []).some((item) => item.repo === 'memoro' && item.state === 'landed');
       const repo = repoOf('memoro');
-      let pick = release?.head || null;
-      if (release && needsPick && repo) deps.git(repo.path, ['fetch', '-q', 'origin', release.branch]);
-      if (!identity && needsPick && repo) { try { pick = await deps.pickOf(repo.path); } catch { pick = null; } }
+      const target = identity ? release?.head || null : 'origin/main';
+      if (needsPick && repo && (release || !identity)) deps.git(repo.path, ['fetch', '-q', 'origin', ...(release ? [release.branch] : [])]);
       const shippedSince = (at) => deps.deploys().some((row) => row.outcome === 'deployed' && Date.parse(row.ended || row.started) > Date.parse(at));
       const verdict = identity && !release ? { drop: 'the release is no longer open' }
-        : retryVerdict({ entry, now: deps.now(), shippedSince, contained: () => deployMendContained(entry, pick) });
+        : retryVerdict({ entry, now: deps.now(), shippedSince, contained: () => deployMendContained(entry, { target, release }) });
       if (!identity && openRelease(root, deps.read) && !verdict.drop) return;
       // Not the runner's own release tick: settleLanded starts it just before this pass, so it is always
       // still pending here. The retry's claim of the release is atomic and answers `busy` while a tick holds it.
@@ -3174,6 +3240,7 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
         patch((found) => {
           if (found.state !== 'retrying') return;
           if (ended.result === 'deployed') found.state = 'deployed';
+          else if (ended.result === 'standing') found.standing = ended.standing;
           else if (release && ended.result === 'busy') Object.assign(found, { state: 'repaired', retried: false });
           else if (ended.result === 'stopped') Object.assign(found, { state: 'stopped', reason: ended.reason });
           else retryFailed(found, ended.reason);
@@ -4219,6 +4286,8 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
     await runDepsDaily();
     runRelease();
     runRound();
+    runProduction();
+    runStanding();
     await runNightly();
     await runSweep();
     await runDeployCheck();
@@ -4373,7 +4442,7 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
   };
 
   return {
-    paths, repos, say, pass, nextWork, decisionOne, mainMendTicket, deployMendTicket, settleDeployMends, claims, chores, diskTick, disk, runHelperDay, runIntakeDrain, runDepsDaily, runTidyDaily, runNightly, runRound, sessionCare, runRelease, runDeployCheck, runTakeBackFallback, settleFullRuns, fireHandover, fullRunsMeasuring, askGithub, stopRequested, startCapacityTicker,
+    paths, repos, say, pass, nextWork, decisionOne, mainMendTicket, deployMendTicket, settleDeployMends, claims, chores, diskTick, disk, runHelperDay, runIntakeDrain, runDepsDaily, runTidyDaily, runNightly, runRound, runProduction, runStanding, sessionCare, runRelease, runDeployCheck, runTakeBackFallback, settleFullRuns, fireHandover, fullRunsMeasuring, askGithub, stopRequested, startCapacityTicker,
     updateRequested, holdUpdate, replaced, stillHeld, stepsHeld, laneHolder, pid, generation: () => marked?.generation, markRunner, dropPredecessor, clearRunner, retireOwner,
   };
 }
@@ -4628,7 +4697,7 @@ export async function runLoop({
   const stopMonitor = !once && deps.every ? deps.every(DISK_POLL_MS, () => runner.diskTick()) : null;
   // The round's next step is taken on its own timer: a repair that lands starts
   // the next test without waiting out the chores' sleep.
-  const stopRounds = !once && deps.every && deps.roundTick ? deps.every(ROUND_POLL_MS, () => runner.runRound()) : null;
+  const stopRounds = !once && deps.every && deps.roundTick ? deps.every(ROUND_POLL_MS, () => { runner.runRound(); runner.runProduction(); runner.runStanding(); }) : null;
   const stopCare = !once && deps.every && deps.lowerBrowsers ? deps.every(SESSION_CARE_MS, () => runner.sessionCare()) : null;
   try {
     if (!once) {

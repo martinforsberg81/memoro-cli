@@ -24,7 +24,7 @@ import {
   worktreeState, DISK_BUSY_WAIT_MS, takenBackFloor,
 } from '../../../src/mc/commands/deploy.js';
 import { beforePath, readBeforeFile, statePath, takeBeforeReading } from '../../../src/mc/deploy-check.js';
-import { classifyStop, readDeployMends, requestDeployRepair, retryVerdict } from '../../../src/mc/deploy-repair.js';
+import { classifyStop, closeInterrupted, readDeployMends, requestDeployRepair, retryHolder, retryVerdict, updateDeployMends } from '../../../src/mc/deploy-repair.js';
 import { answerMainMend, readMainMends, requestMainRepair, updateMainMends } from '../../../src/mc/main-repair.js';
 import { createDiskPressure } from '../../../src/mc/disk-pressure.js';
 import { exerciseApp, gateSet, measureGate, pickCommit } from '../../../src/mc/deploy-gate.js';
@@ -54,6 +54,9 @@ import { realLock } from '../../../src/mc/runner-lock.js';
 import { runSuites } from '../../../src/mc/test-environment.js';
 import { whyCell } from '../../../src/mc/take-back.js';
 import { bindRehearsal, readRehearsal, startingPoint, updateRehearsal } from '../../../src/mc/rehearsal.js';
+import { readStanding, standingPath, standingStep, withdrawStanding } from '../../../src/mc/deploy-standing.js';
+import { readRounds, ROUNDS_SCHEMA, roundsPath } from '../../../src/mc/full-round-record.js';
+import { advanceRound } from '../../../src/mc/full-round.js';
 import { readChecks, readStagingDeploy } from '../../../src/mc/rehearsal-staging.js';
 
 const SHA = '1a2b3c4d5e6f70819293a4b5c6d7e8f900112233';
@@ -147,6 +150,10 @@ function fakeGit({
   sha = SHA, counts = {}, subject = 'the change that would ship', fetch = true,
   worktrees = worktreeList(), state = {}, localMain = true, add = '', ff = '', diff = null,
   chain = null, ancestors = () => true, unknown = [], head = null, shows = {}, fails = [],
+  // Whether mc's own deploy worktree is already made.
+  own = true,
+  // The commit `production` holds on origin; null when the branch is not there.
+  held = sha,
 } = {}) {
   const calls = [];
   const at = (cwd) => state[cwd] || { dirty: [], ahead: 0, behind: 0 };
@@ -157,7 +164,9 @@ function fakeGit({
     if (args[0] === 'fetch') return fetch ? '' : null;
     if (args[0] === 'rev-parse') {
       const ref = args.at(-1);
+      if (ref === '--show-toplevel') return own ? cwd : null;
       if (ref === 'HEAD') return head || sha;
+      if (ref === 'refs/remotes/origin/production') return held;
       if (ref.endsWith('^{commit}')) return unknown.includes(ref.slice(0, -9)) ? null : ref.slice(0, -9);
       return sha;
     }
@@ -169,6 +178,7 @@ function fakeGit({
     if (args[0] === 'merge-base') return ancestors(args[2], args[3]) ? '' : null;
     if (args[0] === 'merge') return ff;
     if (args[0] === 'reset') return '';
+    if (args[0] === 'switch' || args[0] === 'checkout') return '';
     if (args[0] === 'clean') return '';
     if (args[0] === 'diff') return diff;
     if (args[0] === 'rev-list' && args[1] === '--first-parent') {
@@ -404,6 +414,10 @@ function deps(extra = {}) {
     startPreparer: (job, d) => ({ pid: process.pid, inline: () => prepare(job, { stdout: d.stdout, env: d.env, deps: d }) }),
     // The release reading runs memoro's script from git; here it is what the test says it is.
     takeBack: async () => CAN_BE_TAKEN_BACK,
+    // The move of `production` is a push (production-branch.js, tested there): here it succeeds.
+    pushProduction: () => ({ ok: true }),
+    // A deploy that stands on a round is carried by the runner: here its watching ends at once, unshipped.
+    followStanding: async () => 1,
     ...extra,
   };
 }
@@ -418,7 +432,7 @@ beforeEach(() => {
 describe('mc deploy — the arguments', () => {
   it('takes --dry-run and --json, and nothing positional', () => {
     assert.deepEqual(parseDeployArgs(['--dry-run']), {
-      dryRun: true, json: false, follow: false, acceptRed: null,
+      dryRun: true, json: false, follow: false,
     });
     assert.equal(parseDeployArgs(['--follow']).follow, true);
     assert.match(parseDeployArgs(['memoro']).error, /takes no arguments \(memoro\)/u);
@@ -611,7 +625,7 @@ describe('mc deploy — the worktree the script runs in', () => {
   });
 
   it('makes mc\'s own worktree under MC_HOME when main is checked out nowhere', () => {
-    const git = fakeGit({ worktrees: worktreeList(null) });
+    const git = fakeGit({ worktrees: worktreeList(null), own: false });
     const source = deploySource({ path: PATH, git, env: process.env, create: true });
     assert.deepEqual(source, { worktree: MINE, created: true, absent: false, failed: false });
     assert.match(MINE, /\/deploy\/memoro$/u);
@@ -622,14 +636,14 @@ describe('mc deploy — the worktree the script runs in', () => {
   });
 
   it('makes the branch from origin/main when main does not exist locally', () => {
-    const git = fakeGit({ worktrees: worktreeList(null), localMain: false });
+    const git = fakeGit({ worktrees: worktreeList(null), localMain: false, own: false });
     deploySource({ path: PATH, git, env: process.env, create: true });
     const add = git.calls.find((call) => call.args[1] === 'add');
     assert.deepEqual(add.args, ['worktree', 'add', '-b', 'main', MINE, 'origin/main']);
   });
 
   it('makes nothing without create — that is what --dry-run reports', () => {
-    const git = fakeGit({ worktrees: worktreeList(null) });
+    const git = fakeGit({ worktrees: worktreeList(null), own: false });
     assert.deepEqual(deploySource({ path: PATH, git, env: process.env }), {
       worktree: MINE, created: false, absent: true, failed: false,
     });
@@ -637,7 +651,7 @@ describe('mc deploy — the worktree the script runs in', () => {
   });
 
   it('says so rather than throwing when git worktree add fails', () => {
-    const git = fakeGit({ worktrees: worktreeList(null), add: null });
+    const git = fakeGit({ worktrees: worktreeList(null), add: null, own: false });
     assert.deepEqual(deploySource({ path: PATH, git, env: process.env, create: true }), {
       worktree: MINE, created: false, absent: true, failed: true,
     });
@@ -652,280 +666,223 @@ describe('mc deploy — the worktree the script runs in', () => {
   });
 });
 
-describe('mc deploy — every case of where main is', () => {
+describe('mc deploy — the script runs on production, in mc\'s own deploy worktree', () => {
   const MINE = deployWorktreePath(process.env);
+  const OTHER = '8e431c6aa0b1c2d3e4f5061728394a5b6c7d8e9f';
+  const COUNTS = { [`${LIVE}..${SHA}`]: 6 };
+  const stateOf = (state) => ({ [MINE]: { dirty: [], ahead: 0, behind: 0, ...state } });
 
   const ranIn = async (extra, argv = []) => {
     const seen = [];
     const { out, stdout, stderr } = io();
     const code = await run(argv, {
-      ...deps({ ...extra, spawnDeploy: async (options) => { seen.push(options); return { code: 0 }; } }),
+      ...deps({ spawnDeploy: async (options) => { seen.push(options); return { code: 0 }; }, ...extra }),
       stdout,
       stderr,
     });
     return { code, seen, out };
   };
-
-  it('main in another worktree: the reading names it and the script runs there', async () => {
-    const { code, seen, out } = await ranIn({});
-    assert.equal(code, 0);
-    assert.equal(seen[0].cwd, MAIN_WT);
-    assert.match(out.stdout, new RegExp(`mc: from ${MAIN_WT} — main at origin/main`, 'u'));
-  });
-
-  it('main behind origin/main: fast-forwarded by the deployer, then the script runs there', async () => {
-    const git = fakeGit({
-      counts: { [`${LIVE}..${SHA}`]: 6 },
-      state: { [MAIN_WT]: { dirty: [], ahead: 0, behind: 3 } },
-    });
-    const { code, seen, out } = await ranIn({ git });
-    assert.equal(code, 0);
-    assert.equal(seen[0].cwd, MAIN_WT);
-    assert.match(out.stdout, /main, 3 behind origin\/main, fast-forwarded before the script runs/u);
-    const ff = git.calls.find((call) => call.args[0] === 'merge');
-    assert.deepEqual(ff, { cwd: MAIN_WT, args: ['merge', '--ff-only', SHA] }, 'main goes to the commit that was measured, by sha');
-    assert.match(out.stdout, /fast-forwarded main in .* to 1a2b3c4/u);
-  });
+  const movesOf = (git) => git.calls.filter((call) => ['switch', 'merge', 'reset', 'clean'].includes(call.args[0]));
 
   /**
-   * A repository whose `origin/main` moves: the runner lands #11913 between the
-   * reading and the admission, as it did on 2026-09-19. HEAD is tracked per worktree
-   * and `merge --ff-only origin/main` moves it to whatever `origin/main` names
-   * *now* — which is what ships, and so what the row has to say.
+   * A repository where the worktree stands on `head` until `switch` moves it,
+   * and `land()` moves `origin/main` under the deploy's feet.
    */
-  const LATER = '8e431c6aa0b1c2d3e4f5061728394a5b6c7d8e9f';
-  function movingGit({ head = SHA, behind = 3 } = {}) {
-    const base = fakeGit({ counts: { [`${LIVE}..${SHA}`]: 6 }, state: { [MAIN_WT]: { dirty: [], ahead: 0, behind } } });
+  function movingGit({ head = SHA, moves = true } = {}) {
+    const base = fakeGit({ counts: COUNTS });
     let origin = SHA;
     let at = head;
+    let branch = null;
     const git = (cwd, args) => {
-      if (args[0] === 'rev-parse') {
+      if (args[0] === 'rev-parse' && args.at(-1) !== '--show-toplevel' && !args.at(-1).endsWith('^{commit}')) {
         base.calls.push({ cwd, args });
-        const ref = args.at(-1);
-        if (ref.endsWith('^{commit}')) return ref.slice(0, -9);
-        return ref === 'HEAD' ? at : origin;
+        return args.at(-1) === 'HEAD' ? at : origin;
       }
-      if (args[0] === 'merge') {
+      if (args[0] === 'symbolic-ref') { base.calls.push({ cwd, args }); return branch; }
+      if (args[0] === 'switch') {
         base.calls.push({ cwd, args });
-        at = args.at(-1) === 'origin/main' ? origin : args.at(-1);
+        if (args[1] === '-C') { branch = args[2]; if (moves) at = args.at(-1); } else branch = null;
         return '';
       }
       return base(cwd, args);
     };
     git.calls = base.calls;
-    git.land = () => { origin = LATER; };
+    git.land = () => { origin = OTHER; };
+    git.branch = () => branch;
     return git;
   }
 
-  it('origin/main moving between the gate\'s end and the admission: main goes to the measured commit, not to origin/main, and that is what ships', async () => {
+  it('the script runs there on production, is told so, and nobody\'s checkout of main is read, moved or cleaned', async () => {
+    const git = fakeGit({ counts: COUNTS, state: { [MAIN_WT]: { dirty: [' M src/app.js'], ahead: 2, behind: 4 } } });
+    const { code, seen, out } = await ranIn({ git });
+    assert.equal(code, 0);
+    assert.equal(seen[0].cwd, MINE);
+    assert.equal(seen[0].env.MEMORO_DEPLOY_BRANCH, 'production');
+    assert.match(out.stdout, new RegExp(`mc: from ${MINE} — mc's own deploy worktree, on branch production\n`, 'u'));
+    assert.deepEqual(movesOf(git), [{ cwd: MINE, args: ['switch', '-C', 'production', SHA] }]);
+    assert.equal(git.calls.some((call) => call.cwd === MAIN_WT), false);
+    // What production holds and what main has beyond it, in the terminal and for the page.
+    const holds = /production holds 1a2b3c4, green .+ — (?:nothing on main is newer|.+ on main (?:is|are) not in it)$/mu;
+    assert.match(out.stdout, holds);
+    assert.match(readPreparation(work).holds, holds);
+  });
+
+  it('production is pushed to the version about to ship, before it is prepared', async () => {
+    const pushed = [];
+    const fake = gateFake();
+    const { code } = await ranIn({
+      gate: fake.gate,
+      suites: fake.suites,
+      pushProduction: ({ path, sha }) => { pushed.push({ path, sha, suitesRun: fake.calls.suites.length }); return { ok: true }; },
+    });
+    assert.equal(code, 0);
+    assert.deepEqual(pushed, [{ path: PATH, sha: SHA, suitesRun: 0 }]);
+  });
+
+  it('a push of production that fails is said, and the version still ships', async () => {
+    const { code, seen, out } = await ranIn({ pushProduction: () => ({ ok: false, why: 'remote refused' }) });
+    assert.equal(code, 0);
+    assert.equal(seen.length, 1);
+    assert.match(out.stderr, /mc: production could not be moved to 1a2b3c4 \(remote refused\) — the deploy goes on with that commit/u);
+  });
+
+  it('the worktree is let go of the branch after the script, so the next move of production is not held by it', async () => {
     const git = movingGit();
+    const { code } = await ranIn({ git });
+    assert.equal(code, 0);
+    assert.deepEqual(git.calls.filter((call) => call.args[0] === 'switch').at(-1), { cwd: MINE, args: ['switch', '--detach'] });
+    assert.equal(git.branch(), null);
+  });
+
+  it('origin/main moving between the gate\'s end and the admission: the worktree goes to the measured commit, and that is what ships', async () => {
+    const git = movingGit({ head: OTHER });
     const { lock, raced } = lockWithRace(() => git.land());
     const { code, seen, out } = await ranIn({ git, lock });
     assert.equal(raced.ran, 1, 'the race happened at the admission');
     assert.equal(code, 0);
-    assert.deepEqual(git.calls.find((call) => call.args[0] === 'merge').args, ['merge', '--ff-only', SHA]);
+    assert.deepEqual(git.calls.find((call) => call.args[0] === 'switch').args, ['switch', '-C', 'production', SHA]);
     assert.equal(seen[0].sha, SHA, 'the script is handed the commit the full run and the suites measured');
-    assert.match(out.stdout, /fast-forwarded main in .* to 1a2b3c4\n/u);
-    assert.doesNotMatch(out.stdout, /main moved/u);
-    assert.equal(out.stderr, '', 'informational, not a warning');
-    const row = lastDeploy({ MC_WORK_ROOT: work });
-    assert.equal(row.sha, SHA, 'the row records the commit that went out');
+    assert.match(out.stdout, /mc: moved production in .* to 1a2b3c4\n/u);
+    assert.equal(lastDeploy({ MC_WORK_ROOT: work }).sha, SHA, 'the row records the commit that went out');
   });
 
-  it('main already moved on by somebody else: the commit that was measured is not what stands there, so nothing runs', async () => {
-    const git = movingGit({ head: LATER, behind: 0 });
-    const { lock, raced } = lockWithRace(() => git.land());
-    const { code, seen, out } = await ranIn({ git, lock });
-    assert.equal(raced.ran, 1, 'the race happened at the admission');
+  it('a move that leaves another commit standing: nothing runs', async () => {
+    const git = movingGit({ head: OTHER, moves: false });
+    const { code, seen, out } = await ranIn({ git });
     assert.equal(code, 1);
     assert.equal(seen.length, 0, 'a commit no full run and no suite has seen is not deployed');
-    assert.equal(git.calls.some((call) => call.args[0] === 'merge'), false);
     assert.match(out.stderr, /main in .* stands on 8e431c6, not 1a2b3c4 — .*nothing was deployed/u);
     const row = lastAttempt({ MC_WORK_ROOT: work });
     assert.equal(row.outcome, 'failed');
     assert.equal(row.stopped_at, 'moved');
-    assert.equal(row.sha, LATER, 'the row says what stood there');
+    assert.equal(row.sha, OTHER, 'the row says what stood there');
   });
 
-  it('origin/main standing still: no line about it moving', async () => {
-    const git = movingGit();
-    const { out } = await ranIn({ git });
-    assert.match(out.stdout, /fast-forwarded main in .* to 1a2b3c4/u);
-    assert.doesNotMatch(out.stdout, /main moved/u);
-    assert.equal(lastDeploy({ MC_WORK_ROOT: work }).sha, SHA);
-  });
-
-  it('main dirty: a refused row naming the path and the files, and nothing runs', async () => {
-    const git = fakeGit({
-      counts: { [`${LIVE}..${SHA}`]: 6 },
-      state: { [MAIN_WT]: { dirty: [' M src/app.js', '?? scratch.txt'], ahead: 0, behind: 0 } },
-    });
+  it('dirty: a refused row naming the worktree and the files, and nothing is moved or removed', async () => {
+    const git = fakeGit({ counts: COUNTS, state: stateOf({ dirty: [' M src/app.js', '?? scratch.txt'] }) });
     const { code, seen, out } = await ranIn({ git });
     assert.equal(code, 1);
     assert.equal(seen.length, 0, 'nothing is deployed out of a dirty tree');
-    assert.equal(git.calls.some((call) => call.args[0] === 'merge'), false, 'and nobody\'s work is moved');
+    assert.deepEqual(movesOf(git), []);
     const row = lastAttempt({ MC_WORK_ROOT: work });
     assert.equal(row.outcome, 'refused');
-    assert.equal(row.note, `main is dirty in ${MAIN_WT} — 2 file(s)`);
+    assert.equal(row.note, `the deploy worktree ${MINE} is dirty — 2 file(s)`);
     assert.match(out.stderr, /M src\/app\.js/u);
   });
 
-  it('main dirty with nothing but a stopped deploy\'s stamps: it runs, and says so', async () => {
-    const git = fakeGit({
-      counts: { [`${LIVE}..${SHA}`]: 6 },
-      state: { [MAIN_WT]: { dirty: ['M public/sw.js', ' M src/version.js'], ahead: 0, behind: 0 } },
-      diff: STAMP_DIFF,
-    });
-    const { code, seen, out } = await ranIn({ git });
-    assert.equal(code, 0);
-    assert.equal(seen.length, 1, 'deploy.mjs restores the stamps itself before it builds');
-    assert.match(out.stdout, /with the stamps a stopped deploy left in public\/sw\.js and src\/version\.js/u);
-    assert.equal(lastAttempt({ MC_WORK_ROOT: work }).outcome, 'deployed');
-  });
-
-  it('mc\'s own main with nothing but untracked files: removed by the deployer, said, and it runs', async () => {
-    const git = fakeGit({
-      worktrees: worktreeList(MINE),
-      counts: { [`${LIVE}..${SHA}`]: 6 },
-      state: { [MINE]: { dirty: ['?? artifacts/', '?? public/sdk/'], ahead: 0, behind: 0 } },
-    });
-    const { code, seen, out } = await ranIn({ git });
-    assert.equal(code, 0);
-    assert.equal(seen.length, 1);
-    assert.match(out.stdout, /mc's own main, 2 untracked paths removed before the script runs/u);
-    assert.deepEqual(git.calls.find((call) => call.args[0] === 'clean'), { cwd: MINE, args: ['clean', '-fd'] });
-    assert.match(out.stdout, /removed 2 untracked paths from mc's own main worktree:\nmc: {3}artifacts\/\nmc: {3}public\/sdk\//u);
-  });
-
-  /** A fast-forward that brings in a commit dropping lines from `.gitignore`:
-   * clean before the merge, untracked files after it (#13137, 2026-10-09). */
-  function ignoreDroppingGit(worktree) {
-    const base = fakeGit({
-      worktrees: worktreeList(worktree),
-      counts: { [`${LIVE}..${SHA}`]: 6 },
-      state: { [worktree]: { dirty: [], ahead: 0, behind: 1 } },
-    });
-    // Before the merge the tree stands on the commit before the pick, as a tree that is behind does.
-    const BEFORE = 'f00dfeed0000000000000000000000000000beef';
-    let merged = false;
+  it('dirty with nothing but a stopped deploy\'s stamps: it runs, and says so', async () => {
+    const base = fakeGit({ counts: COUNTS, state: stateOf({ dirty: ['M public/sw.js', ' M src/version.js'] }), diff: STAMP_DIFF });
+    let restored = false;
     const git = (cwd, args) => {
-      if (args[0] === 'merge') merged = true;
-      if (!merged && args[0] === 'rev-parse' && args.at(-1) === 'HEAD') { base.calls.push({ cwd, args }); return BEFORE; }
-      if (args[0] === 'merge-base' && args[2] === SHA && args[3] === BEFORE) { base.calls.push({ cwd, args }); return null; }
-      if (args[0] === 'status' && merged) {
-        base.calls.push({ cwd, args });
-        return '?? artifacts/\n?? public/sdk/';
-      }
+      if (args[0] === 'checkout') restored = true;
+      if (args[0] === 'status' && restored) { base.calls.push({ cwd, args }); return ''; }
       return base(cwd, args);
     };
     git.calls = base.calls;
-    return git;
-  }
+    const { code, seen, out } = await ranIn({ git });
+    assert.equal(code, 0);
+    assert.equal(seen.length, 1);
+    assert.deepEqual(git.calls.find((call) => call.args[0] === 'checkout'), { cwd: MINE, args: ['checkout', '--', 'public/sw.js', 'src/version.js'] });
+    assert.match(out.stdout, /with the stamps a stopped deploy left in public\/sw\.js and src\/version\.js — restored first/u);
+    assert.equal(lastAttempt({ MC_WORK_ROOT: work }).outcome, 'deployed');
+  });
 
-  it('mc\'s own main dirtied by the fast-forward: the untracked files go and the script runs', async () => {
-    const git = ignoreDroppingGit(MINE);
+  it('nothing but untracked files: removed by the deployer, said, and it runs', async () => {
+    const git = fakeGit({ counts: COUNTS, state: stateOf({ dirty: ['?? artifacts/', '?? public/sdk/'] }) });
+    const { code, seen, out } = await ranIn({ git });
+    assert.equal(code, 0);
+    assert.equal(seen.length, 1);
+    assert.match(out.stdout, /on branch production, 2 untracked paths removed before the script runs/u);
+    assert.deepEqual(git.calls.find((call) => call.args[0] === 'clean'), { cwd: MINE, args: ['clean', '-fd'] });
+    assert.match(out.stdout, /removed 2 untracked paths from mc's own deploy worktree:\nmc: {3}artifacts\/\nmc: {3}public\/sdk\//u);
+  });
+
+  it('a move that leaves untracked files behind (a commit that drops ignore lines): they go and the script runs', async () => {
+    const base = movingGit({ head: OTHER });
+    let moved = false;
+    const git = (cwd, args) => {
+      if (args[0] === 'switch') moved = true;
+      if (args[0] === 'status' && moved) { base.calls.push({ cwd, args }); return '?? artifacts/\n?? public/sdk/'; }
+      return base(cwd, args);
+    };
+    git.calls = base.calls;
     const { code, seen, out } = await ranIn({ git });
     assert.equal(code, 0);
     assert.equal(seen.length, 1);
     const order = git.calls.map((call) => call.args[0]);
-    assert.ok(order.indexOf('merge') < order.indexOf('clean'), 'cleaned after the fast-forward');
-    assert.match(out.stdout, /removed 2 untracked paths from mc's own main worktree/u);
+    assert.ok(order.indexOf('switch') < order.indexOf('clean'), 'cleaned after the move');
+    assert.match(out.stdout, /removed 2 untracked paths from mc's own deploy worktree/u);
   });
 
-  it('somebody\'s main dirtied by the fast-forward: a refused row naming the files, nothing removed, nothing runs', async () => {
-    const git = ignoreDroppingGit(MAIN_WT);
-    const { code, seen, out } = await ranIn({ git });
-    assert.equal(code, 1);
-    assert.equal(seen.length, 0);
-    assert.equal(git.calls.some((call) => call.args[0] === 'clean'), false, 'nobody else\'s tree is cleaned');
-    const row = lastAttempt({ MC_WORK_ROOT: work });
-    assert.equal(row.outcome, 'failed', 'the deployer had its row already: the deploy started and stopped');
-    assert.equal(row.stopped_at, 'dirty');
-    assert.equal(row.note, `mc: main is dirty in ${MAIN_WT} after the fast-forward — 2 untracked file(s)`);
-    assert.match(out.stderr, /the fast-forward left 2 untracked files .*\nmc: {3}artifacts\//u);
-  });
-
-  it('mc\'s own main with a modified tracked file: still refused, nothing removed', async () => {
-    const git = fakeGit({
-      worktrees: worktreeList(MINE),
-      counts: { [`${LIVE}..${SHA}`]: 6 },
-      state: { [MINE]: { dirty: [' M src/app.js', '?? scratch.txt'], ahead: 0, behind: 0 } },
-    });
-    const { code, seen } = await ranIn({ git });
-    assert.equal(code, 1);
-    assert.equal(seen.length, 0);
-    assert.equal(git.calls.some((call) => call.args[0] === 'clean'), false);
-  });
-
-  it('main with commits not on origin/main: a refused row, and nothing runs', async () => {
-    const git = fakeGit({
-      counts: { [`${LIVE}..${SHA}`]: 6 },
-      state: { [MAIN_WT]: { dirty: [], ahead: 2, behind: 0 } },
-    });
+  it('commits not on origin/main: a refused row, and nothing runs', async () => {
+    const git = fakeGit({ counts: COUNTS, state: stateOf({ ahead: 2 }) });
     const { code, seen, out } = await ranIn({ git });
     assert.equal(code, 1);
     assert.equal(seen.length, 0);
     const row = lastAttempt({ MC_WORK_ROOT: work });
     assert.equal(row.outcome, 'refused');
-    assert.equal(row.note, `main in ${MAIN_WT} has 2 commit(s) not on origin/main`);
+    assert.equal(row.note, `the deploy worktree ${MINE} has 2 commit(s) not on origin/main`);
     assert.match(out.stderr, /which is not that tree/u);
   });
 
-  it('main checked out nowhere: mc makes its own worktree, says so, and runs there', async () => {
-    const git = fakeGit({ worktrees: worktreeList(null), counts: { [`${LIVE}..${SHA}`]: 6 } });
+  it('absent: made detached, said, and the script runs there', async () => {
+    const git = fakeGit({ counts: COUNTS, own: false });
     const { code, seen, out } = await ranIn({ git });
     assert.equal(code, 0);
     assert.equal(seen[0].cwd, MINE);
-    assert.deepEqual(git.calls.find((call) => call.args[1] === 'add'), {
-      cwd: PATH, args: ['worktree', 'add', MINE, 'main'],
-    });
-    assert.match(out.stdout, /made mc's own main worktree at .*\/deploy\/memoro/u);
+    assert.deepEqual(git.calls.filter((call) => call.args[1] === 'add'), [{ cwd: PATH, args: ['worktree', 'add', '--detach', MINE, 'origin/main'] }]);
+    assert.match(out.stdout, /made mc's own deploy worktree at .*\/deploy\/memoro/u);
   });
 
-  it('mc\'s worktree already there: found like any other, and made a second time by nobody', async () => {
-    const git = fakeGit({ worktrees: worktreeList(MINE), counts: { [`${LIVE}..${SHA}`]: 6 } });
-    const { code, seen } = await ranIn({ git });
-    assert.equal(code, 0);
-    assert.equal(seen[0].cwd, MINE);
+  it('--dry-run names the worktree, and makes, moves and pushes nothing', async () => {
+    const git = fakeGit({ counts: COUNTS });
+    const { out } = await ranIn({ git, pushProduction: () => { throw new Error('a dry run pushed'); } }, ['--dry-run']);
+    assert.match(out.stdout, new RegExp(`mc: from ${MINE} — mc's own deploy worktree, on branch production`, 'u'));
+    assert.deepEqual(movesOf(git), []);
     assert.equal(git.calls.some((call) => call.args[1] === 'add'), false);
   });
 
-  it('--dry-run names the worktree, makes nothing and moves nothing', async () => {
-    const git = fakeGit({
-      counts: { [`${LIVE}..${SHA}`]: 6 },
-      state: { [MAIN_WT]: { dirty: [], ahead: 0, behind: 4 } },
-    });
+  it('--dry-run with it absent reports the worktree it would make, and then makes it: the suites are served in it', async () => {
+    const git = fakeGit({ counts: COUNTS, own: false });
     const { out } = await ranIn({ git }, ['--dry-run']);
-    assert.match(out.stdout, new RegExp(`mc: from ${MAIN_WT} — main, 4 behind`, 'u'));
-    assert.equal(git.calls.some((call) => call.args[0] === 'merge'), false);
-    assert.equal(git.calls.some((call) => call.args[1] === 'add'), false);
+    assert.match(out.stdout, /mc's own deploy worktree, on branch production, made before the script runs/u);
+    assert.deepEqual(git.calls.filter((call) => call.args[1] === 'add').map((call) => call.args), [['worktree', 'add', '--detach', MINE, 'origin/main']]);
   });
 
-  it('--dry-run with main nowhere reports the worktree it would make, and then makes it: the suites are served in it', async () => {
-    const git = fakeGit({ worktrees: worktreeList(null), counts: { [`${LIVE}..${SHA}`]: 6 } });
-    const { out } = await ranIn({ git }, ['--dry-run']);
-    assert.match(out.stdout, /mc's own main worktree, made before the script runs/u);
-    assert.deepEqual(git.calls.filter((call) => call.args[1] === 'add').map((call) => call.args), [['worktree', 'add', MINE, 'main']]);
-  });
-
-  it('--json carries the worktree and how far behind it is', async () => {
-    const git = fakeGit({
-      counts: { [`${LIVE}..${SHA}`]: 6 },
-      state: { [MAIN_WT]: { dirty: [], ahead: 0, behind: 4 } },
-    });
-    const { out } = await ranIn({ git }, ['--dry-run', '--json']);
+  it('--json carries the worktree and the branch', async () => {
+    const { out } = await ranIn({}, ['--dry-run', '--json']);
     const json = JSON.parse(out.stdout);
-    assert.equal(json.worktree, MAIN_WT);
-    assert.equal(json.behind, 4);
+    assert.equal(json.worktree, MINE);
+    assert.equal(json.on, 'production');
     assert.equal(json.path, PATH, 'the reads and the lease are still ~/memoro');
   });
 
-  it('git worktree add that fails is a refused row, not a deploy from the wrong tree', async () => {
-    const git = fakeGit({ worktrees: worktreeList(null), add: null, counts: { [`${LIVE}..${SHA}`]: 6 } });
+  it('git worktree add that fails is a refused row, not a deploy from another tree', async () => {
+    const git = fakeGit({ counts: COUNTS, own: false, add: null });
     const { code, seen } = await ranIn({ git });
     assert.equal(code, 1);
     assert.equal(seen.length, 0);
-    assert.match(lastAttempt({ MC_WORK_ROOT: work }).note, /could not make mc's own main worktree/u);
+    assert.match(lastAttempt({ MC_WORK_ROOT: work }).note, /could not make mc's own deploy worktree/u);
   });
 });
 
@@ -993,7 +950,7 @@ describe('mc deploy — the deployer, beside the merges (ruling 30)', () => {
     assert.equal(deployBar('verify', 'deployed'), '[━━━━]');
   });
 
-  it('runs npm run deploy in the worktree that is main, with the environment, the row written first naming the deployer', async () => {
+  it('runs npm run deploy in mc\'s own deploy worktree, on production, with the environment, the row written first naming the deployer', async () => {
     const { stdout, stderr } = io();
     const seen = [];
     const env = {
@@ -1010,7 +967,8 @@ describe('mc deploy — the deployer, beside the merges (ruling 30)', () => {
     });
     assert.equal(code, 0);
     assert.equal(seen.length, 1);
-    assert.equal(seen[0].cwd, MAIN_WT, 'the spawn runs where main is, not where the reads are');
+    assert.equal(seen[0].cwd, deployWorktreePath(env), 'the spawn runs in mc\'s own worktree, not where main is');
+    assert.equal(seen[0].env.MEMORO_DEPLOY_BRANCH, 'production');
     assert.equal(seen[0].env.MEMORO_DEPLOY_CONTAINERS, 'always');
     assert.equal(seen[0].row.outcome, 'running');
     assert.equal(seen[0].row.sha, SHA);
@@ -1031,9 +989,10 @@ describe('mc deploy — the deployer, beside the merges (ruling 30)', () => {
 
   it('a throw in the deployer completes the row as failed, and goes on up', async () => {
     const { stdout, stderr } = io();
-    const git = fakeGit({ state: { [MAIN_WT]: { dirty: [], ahead: 0, behind: 2 } } });
+    const git = fakeGit();
+    // `symbolic-ref` is the deployer's own, asked as it places the worktree.
     const throwing = (cwd, args) => {
-      if (args[0] === 'merge') throw new Error('git blew up');
+      if (args[0] === 'symbolic-ref') throw new Error('git blew up');
       return git(cwd, args);
     };
     await assert.rejects(run([], { ...deps({ git: throwing }), stdout, stderr }), /git blew up/u);
@@ -1401,7 +1360,7 @@ describe('mc deploy — the record', () => {
     assert.equal(rows[0].stopped_at, '');
     assert.equal(rows[0].note, '');
     assert.match(rows[0].ended, /^\d{4}-\d\d-\d\dT/u);
-    assert.match(out.stdout, /deployed — build 23533 · 1a2b3c4 verified live/u);
+    assert.match(out.stdout, /mc: deployed 1a2b3c4 as build 23533, verified live/u);
   });
 
   it('a script that dies at wrangler deploy leaves a row that says where', async () => {
@@ -1732,9 +1691,11 @@ describe('a deploy that was stopped', () => {
     assert.equal(leftoverStamps({ worktree: dir, dirty: worktreeState({ worktree: dir }).dirty }), false);
   });
 
-  it('a row left running is closed when the next deploy takes the lease', async () => {
+  it('a row left running is closed when the next deploy takes the lease, its one repair queued with the log it left', async () => {
     const env = { MC_WORK_ROOT: work };
     recordStart({ sha: LIVE, holder: 'martin@laptop', started: '2026-10-05T20:04:38.428Z' }, env);
+    mkdirSync(dirname(deployLogPath(work)), { recursive: true });
+    writeFileSync(deployLogPath(work), 'uploading, then the power went\n');
     const { out, stdout, stderr } = io();
     await run([], { ...deps({ spawnDeploy: fakeScript({ steps: FULL_RUN }) }), stdout, stderr });
 
@@ -1744,6 +1705,10 @@ describe('a deploy that was stopped', () => {
     assert.match(old.note, /never came back — its process was gone when the next deploy began/u);
     assert.equal(now.outcome, 'deployed');
     assert.match(out.stdout, /the deploy of 9f8e7d6 started 2026-10-05 20:04 never came back/u);
+    const [request, ...others] = readDeployMends({ root: work });
+    assert.deepEqual([others.length, request.state, request.rows.map((row) => [row.started, row.holder, row.note])],
+      [0, 'queued', [[old.started, 'martin@laptop', old.note]]]);
+    assert.equal(readFileSync(join(request.rows[0].copies, 'deploy.log'), 'utf8'), 'uploading, then the power went\n');
   });
 
   it('says the deploy was stopped, and what production runs', async () => {
@@ -1999,70 +1964,53 @@ describe('mc deploy — the full run of exactly the commit that would ship', () 
     );
   });
 
-  it('a green run of an older commit is no answer: one is started for this commit, and followed', async () => {
-    const { code, out, calls, started } = await attempt([], { runs: [fullRunOf(OLDER)] });
+  // A typed deploy measures no full run of its own: with no recorded green to ship it stands on a round.
+  const notGreen = [
+    ['no run of the tip', []],
+    ['only an older commit green', [fullRunOf(OLDER)]],
+    ['a red run of the tip', [RED_RUN()]],
+    ['a stalled run', [fullRunOf(SHA, { outcome: 'stalled', red: null, stopped_at: 'stalled', reason: 'tests/slow.test.js never ended' })]],
+    ['a run that stopped before it measured anything', [fullRunOf(SHA, { outcome: 'failed', red: null, stopped_at: 'install', reason: 'npm ci failed' })]],
+  ];
+  for (const [name, runs] of notGreen) {
+    it(`${name} ships nothing: the deploy stands on a round`, async () => {
+      const { code, out, spawned, started, calls, row } = await attempt([], { runs });
+      assert.equal(code, 1, 'the fake follow ends without a deploy');
+      assert.deepEqual([spawned.length, started.length, calls.fullRun.length, calls.suites.length, row], [0, 0, 0, 0, null]);
+      assert.match(out.stdout, /^mc: nothing green is newer than live 9f8e7d6 — joining the round at 1a2b3c4, test 1 of 3; it ships by itself if it turns green$/mu);
+      assert.equal(readStanding({ root: work }).deploy.state, 'waiting');
+      assert.deepEqual(readRounds({ root: work }).map((round) => [round.commit, round.state]), [[SHA, 'open']]);
+    });
+  }
+
+  it('--dry-run says a round would be started, and starts nothing', async () => {
+    const { code, out, calls, spawned, started } = await attempt(['--dry-run'], { runs: [] });
     assert.equal(code, 0);
-    assert.deepEqual(calls.fullRun, [{ name: 'memoro', path: PATH }], 'the older commit\'s green was not accepted');
-    assert.match(out.stdout, /full run — none of 1a2b3c4; starting one/u);
-    assert.match(out.stdout, /measured whole just now: green/u);
-    assert.equal(started.length, 1);
+    assert.deepEqual([calls.fullRun.length, calls.suites.length, spawned.length, started.length], [0, 0, 0, 0]);
+    assert.match(out.stdout, /^mc: nothing green is newer than live 9f8e7d6 — mc deploy would start a round at 1a2b3c4; it ships by itself if it turns green$/mu);
+    assert.match(out.stdout, /^mc: --dry-run — nothing was started$/mu);
+    assert.deepEqual([readStanding({ root: work }).deploy, readRounds({ root: work })], [null, []]);
   });
 
-  it('a run that measured another commit than the one that would ship refuses, naming both', async () => {
-    const { code, out, spawned, started, row } = await attempt([], { runs: [], started: fullRunOf(OLDER) });
-    assert.equal(code, 1);
-    assert.equal(spawned.length, 0, 'the deploy script was not started');
-    assert.equal(started.length, 0, 'and no deployer started');
-    assert.match(out.stderr, /measured 0123456, not 1a2b3c4: main moved while it ran/u);
-    assert.equal(row.outcome, 'refused');
-    assert.match(row.note, /the full run measured 0123456, not 1a2b3c4/u);
-    assert.equal(row.full_commit, OLDER);
+  it('a retry whose repair the newest green lacks stands on a round under the retry\'s own holder, and does not wait', async () => {
+    const stood = [];
+    let followed = 0;
+    const { code, spawned, started } = await attempt([], { extra: {
+      retry: true, needs: ['0000merge'], holder: { name: 'runner for x, t' }, onStand: (deploy) => stood.push(deploy),
+      followStanding: async () => { followed += 1; return 1; }, git: fakeGit({ counts: COUNTS, ancestors: (older) => older !== '0000merge' }),
+    } });
+    assert.deepEqual([code, spawned.length, started.length, followed], [0, 0, 0, 0]);
+    assert.deepEqual(stood.map((deploy) => [deploy.runner_holder, deploy.retry]), [['runner for x, t', true]]);
+    assert.deepEqual(readRounds({ root: work }).map((round) => [round.commit, round.state]), [[SHA, 'open']]);
   });
 
-  it('a red run refuses, naming the commit, the red files and commands and the mend that holds them', async () => {
-    const { code, out, spawned, started, row } = await attempt([], { runs: [RED_RUN()], mends: [MEND(), MEND({ id: 'm2', file: 'command:lint', state: 'running', pr: 77 })] });
-    assert.equal(code, 1);
-    assert.equal(spawned.length, 0, 'the deploy script was not started');
-    assert.equal(started.length, 0);
-    assert.doesNotMatch(out.stdout, /mc: deploying /u, 'the start line is not said before a refusal');
-    assert.match(out.stderr, /1a2b3c4 measured whole: RED, 2 red/u);
-    assert.match(out.stderr, /red files and commands: tests\/lib\/money\.test\.js, command:lint/u);
-    assert.match(out.stderr, /main-red mend: tests\/lib\/money\.test\.js \(queued\), command:lint \(running #77\)/u);
-    assert.match(out.stderr, /--accept-red "<reason>" is the only way past a red/u);
-    assert.equal(row.outcome, 'refused');
-    assert.deepEqual([row.full_commit, row.full_verdict, row.suites], [SHA, 'red', ''], 'the suites were not run for a deploy already refused');
-  });
-
-  it('a red run no mend names says so instead of pretending one holds it', async () => {
-    const { out, spawned } = await attempt([], { runs: [RED_RUN()] });
-    assert.equal(spawned.length, 0);
-    assert.match(out.stderr, /red tests: tests\/lib\/money\.test\.js, command:lint/u);
-    assert.match(out.stderr, /no main-red mend holds it/u);
-  });
-
-  it('a red full run no mend holds is queued by the refusal as its command members, once per stop', async () => {
-    const red = () => RED_RUN({ red: ['command:lint'] });
-    const first = await attempt([], { runs: [red()] });
-    assert.equal(first.code, 1);
-    assert.match(first.out.stderr, /mc: repair queued — main-red mend /u);
-    const queuedNow = () => readMainMends({ root: work, repo: 'memoro' }).map((entry) => [entry.file, entry.state]).sort();
-    assert.deepEqual(queuedNow(), [['command:lint', 'queued']]);
-    const second = await attempt([], { runs: [red()] });
-    assert.equal(second.code, 1);
-    assert.match(second.out.stderr, /mc: repair already queued — main-red mend /u);
-    assert.doesNotMatch(second.out.stderr, /repair queued —/u, 'the second preparation says it queued none');
-    assert.deepEqual(queuedNow(), [['command:lint', 'queued']], 'and queued none');
-  });
-
-  it('a red full run that names nothing a mend can take is queued as full-run:<commit>, once', async () => {
-    const red = () => RED_RUN({ red: ['tests/lib/money.test.js'] });
-    const first = await attempt([], { runs: [red()] });
-    assert.match(first.out.stderr, /mc: repair queued — main-red mend /u);
-    const [entry, ...rest] = readMainMends({ root: work, repo: 'memoro' });
-    assert.equal(rest.length, 0);
-    assert.deepEqual([entry.file, entry.state], [`full-run:${SHA}`, 'queued']);
-    await attempt([], { runs: [red()] });
-    assert.equal(readMainMends({ root: work, repo: 'memoro' }).length, 1, 'the second preparation queued none');
+  it('a retry of the same version ships it; when it is not green it ships nothing and stands on no round', async () => {
+    const stops = [];
+    const retry = { retry: true, version: SHA, onStop: (found) => stops.push(found.code) };
+    const gone = await attempt([], { runs: [fullRunOf(OLDER)], extra: retry });
+    assert.deepEqual([gone.code, gone.spawned.length, stops, readRounds({ root: work })], [1, 0, ['standing'], []]);
+    const same = await attempt([], { extra: retry });
+    assert.deepEqual([same.code, same.row.sha, same.row.outcome], [0, SHA, 'deployed'], same.out.stderr);
   });
 
   it('a red suite is queued by the refusal as suite:<name> with its verdict and where its whole output is, once per stop', async () => {
@@ -2076,8 +2024,11 @@ describe('mc deploy — the full run of exactly the commit that would ship', () 
     assert.deepEqual([entry.file, entry.state], ['suite:perf', 'queued']);
     assert.deepEqual(entry.suite, { name: 'perf', exit: 1, verdict: ['long task 60 ms, bound 50 ms'], output_path: `${dir}/perf.log`, sha: SHA });
     const second = await attempt([], { suites: ['smoke', 'perf'], outcomes });
-    assert.match(second.out.stderr, /mc: repair already queued — main-red mend /u);
-    assert.equal(readMainMends({ root: work, repo: 'memoro' }).length, 1, 'the second preparation queued none');
+    assert.equal(second.code, 0);
+    assert.deepEqual([second.calls.suites.length, second.started.length], [0, 0], 'the second command reports the standing deploy and prepares nothing');
+    assert.match(second.out.stdout, /^mc: suites of 1a2b3c4 red: perf — production unchanged; repaired on main and tested again, test 1 of 3$/mu);
+    assert.equal(readMainMends({ root: work, repo: 'memoro' }).length, 1, 'and no second repair is queued');
+    assert.deepEqual(readStanding({ root: work }).refused.map((one) => [one.sha, one.by]), [[SHA, 'suites']]);
   });
 
   it('a refusal keeps every earlier preparation\'s whole output; a gate that passes removes them, except what an unfinished repair names', async () => {
@@ -2091,97 +2042,21 @@ describe('mc deploy — the full run of exactly the commit that would ship', () 
 
     const held = join(dirs[2], 'journeys.log');
     requestMainRepair({ root: work, repo: 'memoro', base: SHA, files: [], suites: [{ name: 'journeys', exit: 1, verdict: [], output_path: held, sha: SHA }] });
-    rmSync(preparationPath(work), { force: true }); // the red suite is mended: measured again, and it ships
+    // The refused version is cleared as a fixture step: what is tested here is what a gate that passes removes.
+    rmSync(preparationPath(work), { force: true });
+    rmSync(standingPath(work), { force: true });
     const shipped = await attempt([]);
     assert.equal(shipped.code, 0, shipped.out.stderr);
     assert.deepEqual(dirs.map(existsSync), [false, false, true], 'the earlier ones are removed; the one an unfinished repair holds stays');
   });
 
-  it('a mend a person dropped is not named as holding the red', async () => {
-    const { out } = await attempt([], { runs: [RED_RUN()], mends: [MEND({ state: 'dropped' }), MEND({ id: 'm2', file: 'command:lint', state: 'running', pr: 77 })] });
-    assert.match(out.stderr, /main-red mend: command:lint \(running #77\)/u);
-    assert.doesNotMatch(out.stderr, /dropped|money\.test\.js \(/u);
-    const alone = await attempt([], { runs: [RED_RUN()], mends: [MEND({ state: 'dropped' })] });
-    assert.match(alone.out.stderr, /no main-red mend holds it/u);
-  });
-
-  it('a stalled run refuses, naming the stalled file and its mend', async () => {
-    const stalled = fullRunOf(SHA, { outcome: 'stalled', red: null, stopped_at: 'stalled', reason: 'tests/slow.test.js never ended' });
-    const { code, out, spawned, started, row } = await attempt([], { runs: [stalled], mends: [MEND({ file: 'tests/slow.test.js', state: 'running' })] });
-    assert.equal(code, 1);
-    assert.equal(spawned.length, 0, 'the deploy script was not started');
-    assert.equal(started.length, 0);
-    assert.match(out.stderr, /1a2b3c4 STALLED: tests\/slow\.test\.js never ended/u);
-    assert.match(out.stderr, /red files and commands: tests\/slow\.test\.js/u);
-    assert.match(out.stderr, /main-red mend: tests\/slow\.test\.js \(running\)/u);
-    assert.equal(row.full_verdict, 'stalled');
-  });
-
-  it('a run that stopped before it measured anything is never green', async () => {
-    const stopped = fullRunOf(SHA, { outcome: 'failed', red: null, stopped_at: 'install', reason: 'npm ci failed' });
-    const { code, out, spawned } = await attempt([], { runs: [stopped] });
-    assert.equal(code, 1);
-    assert.equal(spawned.length, 0);
-    assert.match(out.stderr, /stopped at install and measured nothing: npm ci failed/u);
-    assert.doesNotMatch(out.stderr, /--accept-red/u, 'a run that measured nothing is not a red to accept');
-    assert.match(out.stderr, /nothing to accept — mc test memoro --full measures 1a2b3c4 again and writes the history this reads/u, 'the refusal names the way out');
-  });
-
-  it('no run of the commit: one is started and followed, and a red from it refuses', async () => {
-    const { code, out, spawned, calls } = await attempt([], { runs: [], started: RED_RUN(), mends: [MEND()] });
-    assert.equal(calls.fullRun.length, 1);
-    assert.match(out.stdout, /starting one \(mc test memoro --full, the round the daily run takes\) and following it/u);
-    assert.equal(code, 1);
-    assert.equal(spawned.length, 0);
-    assert.match(out.stderr, /main-red mend: tests\/lib\/money\.test\.js \(queued\)/u);
-  });
-
-  it('--dry-run starts nothing and says a full run is needed', async () => {
-    const { code, out, calls, spawned, started } = await attempt(['--dry-run'], { runs: [] });
-    assert.equal(code, 0);
-    assert.equal(calls.fullRun.length, 0, 'no full run is started by a reading');
-    assert.equal(spawned.length, 0);
-    assert.equal(started.length, 0);
-    assert.match(out.stdout, /full run — none of 1a2b3c4: one is needed, and starts when you deploy/u);
-    assert.match(out.stdout, /nothing was deployed/u);
-  });
-
-  it('--accept-red ships with every red listed, the reason in the one line, and the row keeps the reason', async () => {
-    const reason = 'money rounding is tracked in #4412; the refund path is not in this release';
-    const { code, out, started, spawned, row } = await attempt(['--accept-red', reason], {
-      runs: [RED_RUN()], mends: [MEND()], outcomes: { smoke: 'red', 'smoke:tail': 'noise\nverdict: expected 200\nverdict: got 500\n' },
-    });
-    assert.equal(code, 0);
-    assert.equal(started.length, 1, 'the deployer started once, nothing asked');
-    assert.match(out.stdout, /mc: deploying 1a2b3c4 to production, accepting red \(money rounding is tracked in #4412/u, 'the one line names the reason');
-    assert.equal(spawned.length, 1);
-    assert.match(out.stdout, /accepting 2 red:/u);
-    assert.match(out.stdout, /the full run of 1a2b3c4 is red \(2\)/u);
-    assert.match(out.stdout, /suite smoke failed \(exit 1\):\n.*expected 200\n.*got 500/u);
-    assert.match(out.stdout, new RegExp(`reason: ${reason}`, 'u'));
-    assert.deepEqual([row.full_verdict, row.suites, row.accepted_red], ['red', 'smoke:red', reason]);
-    assert.equal(row.outcome, 'deployed');
-  });
-
-  it('--accept-red without a reason is refused, and nothing is measured or started', async () => {
-    for (const argv of [['--accept-red'], ['--accept-red', '--dry-run'], ['--accept-red', '   ']]) {
-      const { code, out, spawned, calls } = await attempt(argv, { runs: [RED_RUN()] });
+  it('--accept-red is gone: exit 2 names the round instead, and nothing is read, measured or started', async () => {
+    for (const argv of [['--accept-red', 'known'], ['--accept-red'], ['--accept-red=known'], ['--accept-red', 'known', '--dry-run']]) {
+      const { code, out, spawned, started, calls, row } = await attempt(argv, { runs: [RED_RUN()] });
       assert.equal(code, 2, argv.join(' '));
-      assert.match(out.stderr, /--accept-red needs a (value|reason)/u);
-      assert.equal(spawned.length, 0);
-      assert.equal(calls.history, 0, 'not even the history was read');
-      assert.equal(calls.suites.length, 0);
+      assert.match(out.stderr, /^mc: --accept-red is gone: only a green version ships\. mc deploy starts a round when there is none$/mu);
+      assert.deepEqual([spawned.length, started.length, calls.history, calls.suites.length, row], [0, 0, 0, 0, null], argv.join(' '));
     }
-  });
-
-  it('--accept-red does not carry a run that measured nothing, or another commit\'s', async () => {
-    const stopped = fullRunOf(SHA, { outcome: 'failed', red: null, stopped_at: 'install', reason: 'npm ci failed' });
-    const first = await attempt(['--accept-red', 'x'], { runs: [stopped] });
-    assert.equal(first.code, 1);
-    assert.equal(first.spawned.length, 0);
-    const second = await attempt(['--accept-red', 'x'], { runs: [], started: fullRunOf(OLDER) });
-    assert.equal(second.code, 1);
-    assert.equal(second.spawned.length, 0);
   });
 });
 
@@ -2191,7 +2066,7 @@ describe('mc deploy — the app, used, before the deployer starts', () => {
     assert.equal(code, 0);
     assert.equal(started.length, 1);
     assert.equal(spawned.length, 1);
-    assert.deepEqual(calls.servers, [{ worktree: '/tmp/does-not-exist/shared/memoro', commit: SHA }], 'one server, started on the commit that would ship');
+    assert.deepEqual(calls.servers, [{ worktree: deployWorktreePath(process.env), commit: SHA }], 'one server, started on the commit that would ship');
     assert.deepEqual(calls.suites[0].names, ['smoke', 'journeys']);
     assert.match(out.stdout, /suites — 2 declared, run against a local server of 1a2b3c4:/u);
     assert.match(out.stdout, /mc:   ok {2}smoke 3s\n/u);
@@ -2289,13 +2164,14 @@ describe('mc deploy — the app, used, before the deployer starts', () => {
     const { code, out, spawned, calls } = await attempt([], { served: OLDER });
     assert.equal(code, 1);
     assert.equal(spawned.length, 0);
-    assert.deepEqual(calls.servers, [{ worktree: '/tmp/does-not-exist/shared/memoro', commit: OLDER }]);
+    assert.deepEqual(calls.servers, [{ worktree: deployWorktreePath(process.env), commit: OLDER }]);
     assert.equal(calls.suites.length, 0, 'no suite ran against the wrong tree');
     assert.match(out.stderr, /the app server serves 0123456, not 1a2b3c4 that would ship/u);
   });
 
   it('a shared checkout at the commit with uncommitted changes measures them, not the commit, and refuses', async () => {
-    const { code, out, spawned, started, calls, row } = await attempt([], { dirtyNow: [' M src/app.js', '?? scratch.txt'] });
+    // The shared route is the release cut's, which mc no longer takes; it goes with the release code.
+    const { code, out, spawned, started, calls, row } = await attempt([], { extra: { releaseCutting: true }, dirtyNow: [' M src/app.js', '?? scratch.txt'] });
     assert.equal(code, 1);
     assert.equal(spawned.length, 0, 'the deploy script was not started');
     assert.equal(started.length, 0);
@@ -2309,9 +2185,9 @@ describe('mc deploy — the app, used, before the deployer starts', () => {
     const { code, out, spawned, calls } = await attempt([], { servedDirty: ['src/app.js'] });
     assert.equal(code, 1);
     assert.equal(spawned.length, 0, 'the deploy script was not started');
-    assert.deepEqual(calls.servers, [{ worktree: '/tmp/does-not-exist/shared/memoro', commit: SHA }]);
+    assert.deepEqual(calls.servers, [{ worktree: deployWorktreePath(process.env), commit: SHA }]);
     assert.equal(calls.suites.length, 0, 'no suite ran against the dirty server');
-    assert.match(out.stderr, /the app server was started on uncommitted changes in \/tmp\/does-not-exist\/shared\/memoro \(src\/app\.js\)/u);
+    assert.match(out.stderr, /the app server was started on uncommitted changes in \S+\/deploy\/memoro \(src\/app\.js\)/u);
   });
 
   it('a checkout that declares no suites to run cannot be exercised, and refuses', async () => {
@@ -2329,16 +2205,16 @@ describe('mc deploy — the app, used, before the deployer starts', () => {
     assert.match(out.stdout, /the nightly measured this tree 1a2b3c4/u);
     assert.match(out.stdout, /full run — 1a2b3c4 measured whole: green/u);
     assert.match(out.stdout, /RED {2}journeys/u);
-    assert.match(out.stdout, /1 red would refuse the deploy unless --accept-red "<reason>" takes them/u);
+    assert.match(out.stdout, /1 red would refuse the deploy$/mu);
     assert.equal(calls.servers.length, 1);
   });
 
   it('--dry-run --json carries the gate in the one document', async () => {
-    const { code, out } = await attempt(['--dry-run', '--json'], { runs: [] });
+    const { code, out } = await attempt(['--dry-run', '--json']);
     assert.equal(code, 0);
     const doc = JSON.parse(out.stdout);
     assert.equal(doc.dry_run, true);
-    assert.equal(doc.gate.full_run.state, 'needed');
+    assert.equal(doc.gate.full_run.state, 'green');
     assert.deepEqual(doc.gate.suites.results.map((suite) => [suite.name, suite.state]), [['smoke', 'ok']]);
   });
 });
@@ -2365,19 +2241,17 @@ describe('mc deploy — a headless session cannot deploy', () => {
     };
   }
 
-  for (const argv of [[], ['--accept-red', 'x']]) {
-    it(`mc deploy ${argv.join(' ')} exits non-zero before any fetch, full run or suite`.replace('mc deploy ', 'the verb '), async () => {
-      const spies = untouched();
-      const { out, stdout, stderr } = io();
-      const code = await run(argv, { ...deps(spies.extra), stdout, stderr });
-      assert.equal(code, 1);
-      assert.deepEqual(spies.touched, [], 'no git, history, suite or deployer call was made');
-      assert.match(out.stderr, /an unattended session does not deploy/u);
-      assert.match(out.stderr, /headless, MC_HEADLESS=1/u);
-      assert.match(out.stderr, /mc deploy --dry-run is the reading/u);
-      assert.equal(readDeploys({ MC_WORK_ROOT: work }).length, 0, 'not even a refused row: nothing was read or recorded');
-    });
-  }
+  it('the verb exits non-zero before any fetch, full run or suite', async () => {
+    const spies = untouched();
+    const { out, stdout, stderr } = io();
+    const code = await run([], { ...deps(spies.extra), stdout, stderr });
+    assert.equal(code, 1);
+    assert.deepEqual(spies.touched, [], 'no git, history, suite or deployer call was made');
+    assert.match(out.stderr, /an unattended session does not deploy/u);
+    assert.match(out.stderr, /headless, MC_HEADLESS=1/u);
+    assert.match(out.stderr, /mc deploy --dry-run is the reading/u);
+    assert.equal(readDeploys({ MC_WORK_ROOT: work }).length, 0, 'not even a refused row: nothing was read or recorded');
+  });
 
   it('--dry-run is still allowed headless: it is a reading', async () => {
     const { code, out, spawned, started, calls } = await attempt(['--dry-run'], { extra: { env: { ...process.env, MC_WORK_ROOT: work, MC_HEADLESS: '1' } } });
@@ -2425,7 +2299,7 @@ function detachedPreparer(fake, { prepareWith = {} } = {}) {
 
 describe('mc deploy — the preparation, in a process of its own', () => {
   it('a cut follow leaves the preparation running; the next mc deploy joins it, measures nothing twice and reaches the admission', async () => {
-    const fake = gateFake({ runs: [] });
+    const fake = gateFake();
     const { state, extra } = detachedPreparer(fake);
     // The second and third runs stop at a refusing admission (refusingAdmission):
     // what is asserted is the join and the one measurement, not the shipping.
@@ -2440,7 +2314,7 @@ describe('mc deploy — the preparation, in a process of its own', () => {
     assert.equal(cut, 130);
     assert.match(first.out.stdout, /preparing 1a2b3c4 in its own process \(pid 31337\).*a lost terminal does not stop it/u);
     assert.match(first.out.stdout, /stopped watching — the preparation goes on \(pid 31337\); mc deploy joins it/u);
-    assert.equal(fake.calls.fullRun.length, 0, 'the watcher measured nothing: the full run is the other process\'s');
+    assert.equal(fake.calls.suites.length, 0, 'the watcher measured nothing: the suites are the other process\'s');
     const record = readPreparation(work);
     assert.deepEqual([record.sha, record.pid, record.stage], [SHA, 31337, 'starting']);
     assert.equal(readDeploys({ MC_WORK_ROOT: work }).length, 0, 'no deploy row: the cut watcher shipped nothing');
@@ -2456,7 +2330,7 @@ describe('mc deploy — the preparation, in a process of its own', () => {
     assert.equal(joined, 1, 'stopped at the refusing admission');
     assert.equal(stop.raced.ran, 1, 'the joined preparation passed its gate and reached the admission');
     assert.equal(state.starts, 1, 'no second preparation was started');
-    assert.deepEqual(fake.calls.fullRun, [{ name: 'memoro', path: PATH }], 'the full run was called once, in the preparer');
+    assert.equal(fake.calls.suites.length, 1, 'the suites were run once, in the preparer');
     assert.match(second.out.stdout, /1a2b3c4 is already being prepared \(.*pid 31337.*\) — following it, not starting a second/u);
     assert.match(second.out.stderr, /a language run of stop-at-admission is running since/u);
     assert.equal(stop.started.length, 0, 'the refusing admission started no deployer');
@@ -2472,32 +2346,30 @@ describe('mc deploy — the preparation, in a process of its own', () => {
     assert.equal(again, 1, 'stopped at the refusing admission');
     assert.equal(stop.raced.ran, 2, 'the third run reached the admission too');
     assert.equal(state.starts, 1);
-    assert.equal(fake.calls.fullRun.length, 1, 'nothing was measured again');
+    assert.equal(fake.calls.suites.length, 1, 'nothing was measured again');
     assert.match(third.out.stdout, /1a2b3c4 was prepared .* — the gate's answer is read from that, nothing is measured again/u);
     assert.equal(stop.started.length, 0);
     assert.deepEqual(readDeploys({ MC_WORK_ROOT: work }).map((row) => row.outcome), ['refused', 'refused'], 'two refused rows, nothing shipped');
   });
 
   it('while it measures, the log — and so mc deploy, --follow and the page — has a line at least each minute', async () => {
-    // A fixture round on a simulated clock: it reports its progress in minutes 1 and
-    // 2, then says nothing for three minutes. The preparation's own beat fills them.
+    // Fixture suites on a simulated clock: they report in minutes 1 and 2, then
+    // say nothing for three minutes. The preparation's own beat fills them.
     const T0 = Date.parse('2026-11-14T10:00:00.000Z');
     let clock = 0;
     let tick = null;
     const lines = [];
-    const fake = gateFake({ runs: [] });
-    const gate = {
-      ...fake.gate,
-      fullRun: async (repo, { say }) => {
+    const fake = gateFake({
+      runner: async (options, resultOf) => {
         for (let minute = 1; minute <= 5; minute += 1) {
           clock += 60_000;
-          if (minute <= 2) say(`progress — ${minute * 40} of ~250 test files done, 3 running, ${minute - 1} red so far, ${minute} min 0 s elapsed`);
+          if (minute <= 2) options.onEnd(resultOf('smoke'));
           else tick();
         }
-        return fullRunOf(SHA);
+        return { results: [resultOf('smoke')], gone: [], skipped: [] };
       },
-    };
-    const { state, extra } = detachedPreparer({ gate, suites: fake.suites }, {
+    });
+    const { state, extra } = detachedPreparer(fake, {
       prepareWith: {
         now: () => new Date(T0 + clock),
         beat: (fn) => { tick = fn; return () => {}; },
@@ -2516,92 +2388,43 @@ describe('mc deploy — the preparation, in a process of its own', () => {
     assert.equal(code, 1, 'stopped at the refusing admission');
     assert.equal(stop.raced.ran, 1, 'the preparation passed its gate and reached the admission');
     assert.equal(stop.started.length, 0, 'no deployer');
-    const said = lines.filter((line) => /progress —|still preparing —/u.test(line.text));
+    const said = lines.filter((line) => /ok {3}smoke 3s|still preparing —/u.test(line.text));
     assert.deepEqual(said.map((line) => line.at / 60_000), [1, 2, 3, 4, 5], 'a line in each of the five minutes');
-    assert.match(said[0].text, /^mc:   progress — 40 of ~250 test files done, 3 running, 0 red so far, 1 min 0 s elapsed$/u);
-    assert.match(said[2].text, /^mc: still preparing — the full run, 3 min so far$/u);
-    assert.match(said[4].text, /^mc: still preparing — the full run, 5 min so far$/u);
+    assert.match(said[0].text, /^mc: {3}ok {3}smoke 3s$/u);
+    assert.match(said[2].text, /^mc: still preparing — the suites against a local server, 3 min so far$/u);
+    assert.match(said[4].text, /^mc: still preparing — the suites against a local server, 5 min so far$/u);
     // What the watcher shows is that log.
     for (const line of said) assert.ok(watched.out.stdout.includes(line.text), `the watcher shows: ${line.text}`);
     // No gap between lines reaches a minute and a bit.
     for (let i = 1; i < lines.length; i += 1) assert.ok(lines[i].at - lines[i - 1].at <= 60_000, `a gap of ${(lines[i].at - lines[i - 1].at) / 1000} s before: ${lines[i].text}`);
   });
 
-  it('a finished red preparation refuses as before, and a second mc deploy refuses from it without measuring', async () => {
-    const fake = gateFake({ runs: [], started: RED_RUN() });
+  it('a finished red preparation refuses the version for good: a second mc deploy reports the deploy that stands and prepares nothing', async () => {
+    const fake = gateFake({ outcomes: { smoke: 'red' } });
     const { state, extra } = detachedPreparer(fake);
-    const attemptOnce = async (argv, over = {}) => {
+    const attemptOnce = async () => {
       const { out, stdout, stderr } = io();
       const started = [];
-      const code = await run(argv, {
-        ...deps({ ...extra, startDeployer: (job) => { started.push(job); return { pid: 1 }; }, sleep: async () => { await state.pending(); }, ...over }),
+      const code = await run([], {
+        ...deps({ ...extra, startDeployer: (job) => { started.push(job); return { pid: 1 }; }, sleep: async () => { await state.pending(); } }),
         stdout, stderr,
       });
       return { code, out, started };
     };
-    const first = await attemptOnce([]);
+    const first = await attemptOnce();
     assert.equal(first.code, 1);
-    assert.match(first.out.stderr, /1a2b3c4 measured whole: RED, 2 red/u);
+    assert.match(first.out.stderr, /mc: repair queued — main-red mend /u);
+    assert.match(first.out.stdout, /^mc: suites of 1a2b3c4 red: smoke — production unchanged; repaired on main and tested again, test 1 of 3$/mu);
     assert.equal(first.started.length, 0);
-    const second = await attemptOnce([]);
-    assert.equal(second.code, 1);
-    assert.match(second.out.stderr, /1a2b3c4 measured whole: RED, 2 red/u);
-    assert.equal(second.started.length, 0);
-    assert.equal(state.starts, 1);
-    assert.equal(fake.calls.fullRun.length, 1);
     assert.equal(lastAttempt({ MC_WORK_ROOT: work }).outcome, 'refused');
-  });
-
-  it('--accept-red after a red preparation that skipped the suites prepares again, and says so', async () => {
-    const fake = gateFake({ runs: [], started: RED_RUN() });
-    const { state, extra } = detachedPreparer(fake);
-    const started = [];
-    const attemptOnce = async (argv) => {
-      const { out, stdout, stderr } = io();
-      const code = await run(argv, {
-        ...deps({ ...extra, startDeployer: (job, d) => { started.push(job); return { pid: process.pid, inline: () => ship(job, d) }; }, sleep: async () => { await state.pending(); } }),
-        stdout, stderr,
-      });
-      return { code, out };
-    };
-    await attemptOnce([]);
-    assert.equal(fake.calls.suites.length, 0, 'a red deploy runs no suites');
-    const accepted = await attemptOnce(['--accept-red', 'known']);
-    assert.equal(accepted.code, 0);
-    assert.equal(state.starts, 2);
-    assert.match(accepted.out.stdout, /the preparation of 1a2b3c4 skipped the suites, which --accept-red needs — preparing again/u);
-    assert.equal(fake.calls.suites.length, 1);
-    assert.equal(started.length, 1);
-  });
-
-  it('--accept-red joining a running preparation that then skips the suites prepares again: no throw, the suites once, one deployer', async () => {
-    const fake = gateFake({ runs: [], started: RED_RUN() });
-    const { state, extra } = detachedPreparer(fake);
-    const signals = new EventEmitter();
-    const first = io();
-    const cut = await run([], {
-      ...deps({ ...extra, signals, sleep: async () => { signals.emit('SIGINT'); } }),
-      stdout: first.stdout,
-      stderr: first.stderr,
-    });
-    assert.equal(cut, 130, 'the terminal is lost while the preparation runs');
-    const started = [];
-    const second = io();
-    const accepted = await run(['--accept-red', 'known'], {
-      ...deps({ ...extra, startDeployer: (job, d) => { started.push(job); return { pid: process.pid, inline: () => ship(job, d) }; }, sleep: async () => { await state.pending(); } }),
-      stdout: second.stdout,
-      stderr: second.stderr,
-    });
-    assert.equal(accepted, 0, second.out.stderr);
-    assert.match(second.out.stdout, /1a2b3c4 is already being prepared .* — following it, not starting a second/u);
-    assert.match(second.out.stdout, /the preparation of 1a2b3c4 skipped the suites, which --accept-red needs — preparing again/u);
-    assert.equal(state.starts, 2, 'one preparation joined, one started with the suites');
-    assert.equal(fake.calls.suites.length, 1, 'the suites ran once');
-    assert.equal(started.length, 1, 'one deployer');
+    const second = await attemptOnce();
+    assert.equal(second.code, 0);
+    assert.match(second.out.stdout, /it ships by itself when it is green; mc deploy --follow watches it/u);
+    assert.deepEqual([second.started.length, state.starts, fake.calls.suites.length], [0, 1, 1]);
   });
 
   it('main moved while a preparation is still running: leaves it alone and refuses rather than replacing it', async () => {
-    const fake = gateFake({ runs: [] });
+    const fake = gateFake();
     const { state, extra } = detachedPreparer(fake);
     writePreparation(work, { sha: OLDER, pid: 31337, started: new Date().toISOString(), stage: 'full-run', log: join(work, 'runner', 'log', 'old.log') });
     const { out, stdout, stderr } = io();
@@ -2617,7 +2440,7 @@ describe('mc deploy — the preparation, in a process of its own', () => {
   });
 
   it('main moved after a preparation ended: starts a new preparation of the new commit', async () => {
-    const fake = gateFake({ runs: [] });
+    const fake = gateFake();
     const { state, extra } = detachedPreparer(fake);
     writePreparation(work, {
       sha: OLDER, pid: 31337, started: '2026-11-14T10:00:00Z', ended: '2026-11-14T10:20:00Z',
@@ -2642,7 +2465,7 @@ describe('mc deploy — the preparation, in a process of its own', () => {
   });
 
   it('a preparation whose process is gone is interrupted: said, and a new one starts', async () => {
-    const fake = gateFake({ runs: [] });
+    const fake = gateFake();
     const { state, extra } = detachedPreparer(fake);
     state.up = false;
     writePreparation(work, { sha: SHA, pid: 4242, started: '2026-11-14T10:00:00Z', stage: 'suites', log: join(work, 'runner', 'log', 'x.log') });
@@ -2661,12 +2484,12 @@ describe('mc deploy — the preparation, in a process of its own', () => {
     assert.equal(stop.started.length, 0, 'no deployer');
     assert.match(out.stdout, /the preparation of 1a2b3c4 started 2026-11-14 10:00 was interrupted at the suites against a local server — starting a new one/u);
     assert.equal(state.starts, 1);
-    assert.equal(fake.calls.fullRun.length, 1);
+    assert.equal(fake.calls.suites.length, 1);
   });
 
   it('the real start: detached, the job as its argument, its output in deploy-prepare.log', () => {
     const calls = [];
-    const job = { root: work, sha: SHA, path: PATH, started: '2026-11-14T10:00:00Z', acceptRed: false, log: preparationLogPath(work), holder: 'm' };
+    const job = { root: work, sha: SHA, path: PATH, started: '2026-11-14T10:00:00Z', log: preparationLogPath(work), holder: 'm' };
     const started = startPreparerDefault(job, {
       env: { PATH: '/bin' },
       spawnProcess: (bin, args, options) => { calls.push({ bin, args, options }); return { pid: 31337, unref() {} }; },
@@ -2711,8 +2534,8 @@ function stopSeams(state, job, extra = {}) {
 describe('mc deploy --stop-preparation — a preparation stopped on purpose', () => {
   const STARTED = '2026-11-24T07:01:00.000Z';
   const recorded = (extra = {}) => {
-    const job = { root: work, sha: SHA, path: PATH, started: STARTED, acceptRed: false, log: preparationLogPath(work, STARTED), holder: 'm' };
-    writePreparation(work, { sha: SHA, pid: PREPARER, started: STARTED, stage: 'full-run', log: job.log, accept_red: false, holder: 'm', ...extra });
+    const job = { root: work, sha: SHA, path: PATH, started: STARTED, log: preparationLogPath(work, STARTED), holder: 'm' };
+    writePreparation(work, { sha: SHA, pid: PREPARER, started: STARTED, stage: 'full-run', log: job.log, holder: 'm', ...extra });
     return job;
   };
 
@@ -2738,7 +2561,7 @@ describe('mc deploy --stop-preparation — a preparation stopped on purpose', ()
   });
 
   it('a watched preparation stopped mid-run is stopped, not interrupted: no deploy mend, and the next mc deploy starts a new one', async () => {
-    const fake = gateFake({ runs: [] });
+    const fake = gateFake();
     const { state, extra } = detachedPreparer(fake);
     const stopper = io();
     let stopCode = null;
@@ -2761,7 +2584,7 @@ describe('mc deploy --stop-preparation — a preparation stopped on purpose', ()
     assert.match(watched.out.stderr, /^mc: the preparation of 1a2b3c4 was stopped: main is about to move — nothing was deployed; mc deploy starts a new one$/mu);
     assert.doesNotMatch(watched.out.stderr + watched.out.stdout, /interrupted/u);
     assert.equal(preparationState(readPreparation(work), { alive: () => false }), 'stopped');
-    assert.equal(fake.calls.fullRun.length, 0, 'the stopped preparer measured nothing');
+    assert.equal(fake.calls.suites.length, 0, 'the stopped preparer measured nothing');
     const row = lastAttempt({ MC_WORK_ROOT: work });
     assert.equal(row.outcome, 'refused');
     assert.match(row.note, /the preparation of 1a2b3c4 was stopped: main is about to move/u);
@@ -2780,12 +2603,12 @@ describe('mc deploy --stop-preparation — a preparation stopped on purpose', ()
     assert.equal(stop.raced.ran, 1, 'the new preparation passed its gate and reached the admission');
     assert.match(next.out.stdout, /^mc: the preparation of 1a2b3c4 started \d{4}-\d\d-\d\d \d\d:\d\d was stopped: main is about to move — starting a new one$/mu);
     assert.equal(state.starts, 2);
-    assert.equal(fake.calls.fullRun.length, 1);
+    assert.equal(fake.calls.suites.length, 1);
     assert.deepEqual(readDeployMends({ root: work }), []);
   });
 
   it('a preparer killed with no end record is still interrupted, and its watcher queues a mend with that preparation\'s own log', async () => {
-    const fake = gateFake({ runs: [] });
+    const fake = gateFake();
     const { state, extra } = detachedPreparer(fake);
     const { out, stdout, stderr } = io();
     // The process dies under the watcher (SIGKILL, OOM): no stop was written.
@@ -2878,7 +2701,7 @@ describe('mc deploy --stop-preparation — a preparation stopped on purpose', ()
     const job = recorded();
     const signals = [];
     const seams = { alive: (pid) => pid === PREPARER, commandLine: () => preparerLine(job), kill: (pid, signal) => { signals.push([pid, signal]); } };
-    for (const argv of [['--stop-preparation', '   '], ['--stop-preparation'], ['--stop-preparation', 'x', '--follow'], ['--stop-preparation', 'x', '--accept-red', 'y'], ['--stop-preparation', 'x', '--dry-run']]) {
+    for (const argv of [['--stop-preparation', '   '], ['--stop-preparation'], ['--stop-preparation', 'x', '--follow'], ['--stop-preparation', 'x', '--dry-run']]) {
       const { out, stdout, stderr } = io();
       assert.equal(await run(argv, { ...deps(seams), stdout, stderr }), 2, argv.join(' '));
       assert.match(out.stderr, /--stop-preparation needs a reason and takes no other flag|--stop-preparation needs a value/u, argv.join(' '));
@@ -2957,7 +2780,7 @@ describe('mc deploy --stop-preparation — a preparation stopped on purpose', ()
 
 describe('mc deploy — each preparation writes a log of its own', () => {
   it('two preparations write two log files, each named in its record', async () => {
-    const fake = gateFake({ runs: [] });
+    const fake = gateFake();
     const { state, extra } = detachedPreparer(fake);
     const signals = new EventEmitter();
     await run([], { ...deps({ ...extra, signals, sleep: async () => { signals.emit('SIGINT'); } }), ...io() });
@@ -3012,7 +2835,7 @@ describe('mc deploy — each preparation writes a log of its own', () => {
     const started = '2026-11-24T07:01:00.000Z';
     writePreparation(work, { sha: SHA, pid: PREPARER, started, stage: 'starting', log: join(dir, name('13')) });
     const fake = gateFake({ runs: [] });
-    await prepare({ root: work, sha: SHA, path: PATH, started, acceptRed: false, log: join(dir, name('13')), holder: 'm' },
+    await prepare({ root: work, sha: SHA, path: PATH, started, log: join(dir, name('13')), holder: 'm' },
       { stdout: { write() {} }, env: { ...process.env, MC_WORK_ROOT: work }, deps: deps({ gate: fake.gate, suites: fake.suites }), beat: () => () => {} });
     const left = readdirSync(dir).sort();
     assert.equal(left.includes(name('10')), false, 'the 31-day-old log no one names is removed');
@@ -3042,7 +2865,7 @@ const stalledRun = (commit) => fullRunOf(commit, { outcome: 'stalled', red: null
 const stoppedRun = (commit) => fullRunOf(commit, { outcome: 'failed', red: null, stopped_at: 'install', reason: 'npm ci failed' });
 
 /** The reading of main's history over live → tip, with nothing real behind it. */
-function planOf({ runs = [], chain = [TIP, MID, LOW], git = null, acceptRed = false, ...over } = {}) {
+function planOf({ runs = [], chain = [TIP, MID, LOW], git = null, ...over } = {}) {
   return deployPlan({
     path: PATH,
     env: { MC_WORK_ROOT: work },
@@ -3052,7 +2875,6 @@ function planOf({ runs = [], chain = [TIP, MID, LOW], git = null, acceptRed = fa
     nightly: noNightly,
     languageState: () => null,
     history: () => runs,
-    acceptRed,
     ...over,
   });
 }
@@ -3068,7 +2890,9 @@ function walkingGit({ head = TIP, ...options } = {}) {
   const git = (cwd, args) => {
     if (args[0] === 'rev-parse' && args.at(-1) === 'HEAD') { base.calls.push({ cwd, args }); return at; }
     const out = base(cwd, args);
-    if (out !== null && (args[0] === 'reset' || args[0] === 'merge')) at = args.at(-1);
+    // `switch --detach` with no commit stays where it is.
+    const moves = args[0] === 'reset' || args[0] === 'merge' || (args[0] === 'switch' && args.at(-1) !== '--detach');
+    if (out !== null && moves) at = args.at(-1);
     return out;
   };
   git.calls = base.calls;
@@ -3230,13 +3054,6 @@ describe('mc deploy — the reading says which commit ships, how far behind main
     assert.ok(stopped.includes('mc: 1 commit behind main\'s tip 1a2b3c4 — its full run stopped at install and measured nothing'), stopped.join('\n'));
   });
 
-  it('under --accept-red the tip is what ships, and the reading names the green commit that would have without it', async () => {
-    const plan = await planOf({ runs: [redRun(TIP), greenRun(MID)], acceptRed: true });
-    assert.equal(plan.sha, TIP);
-    const lines = planLines(plan);
-    assert.ok(lines.includes('mc: --accept-red ships main\'s tip 1a2b3c4; without it 5b2d000, 1 commit behind the tip, would ship'), lines.join('\n'));
-  });
-
   it('every red name of the passed-over tip is listed — six, none cut', async () => {
     const plan = await planOf({ runs: [redRun(TIP, SIX_RED), greenRun(MID)] });
     const said = planLines(plan).find((line) => line.includes('its full run is RED'));
@@ -3329,11 +3146,12 @@ describe('mc deploy — the suites are run against exactly the commit that would
   });
 
   it('through the verb: the suites of a red tip\'s older green commit are run on that commit, and the reading says so', async () => {
-    const git = fakeGit({ chain: [TIP, MID], counts: COUNTS });
+    const OWN = deployWorktreePath(process.env);
+    const git = walkingGit({ head: TIP, chain: [TIP, MID], counts: COUNTS, worktrees: worktreeList(OWN), state: { [OWN]: { dirty: [], ahead: 0, behind: 0 } } });
     const { code, out, calls, checkout } = await attempt(['--dry-run'], { extra: { git }, runs: [redRun(TIP), greenRun(MID)], head: TIP, served: 'checkout' });
     assert.equal(code, 0);
     assert.equal(calls.fullRun.length, 0);
-    assert.match(out.stdout, /mc: suites — the shared checkout .* stands at 5b2d000 now \(it was at 1a2b3c4\), detached/u);
+    assert.deepEqual(calls.placed.map((one) => [one.worktree, one.sha]), [[OWN, MID]]);
     assert.match(out.stdout, /mc: suites — 1 declared, run against a local server of 5b2d000:/u);
     assert.equal(checkout.head, MID);
   });
@@ -3726,28 +3544,9 @@ describe('mc deploy — through the verb: the older green commit is prepared and
     assert.deepEqual([spawned[0].sha, spawned[0].cwd], [MID, OWN], 'the script runs at the pick, in mc\'s own worktree');
     assert.equal(row.sha, MID, 'the row names what shipped, not what origin/main says');
     assert.equal(row.outcome, 'deployed');
-    assert.deepEqual(git.calls.filter((call) => call.args[0] === 'reset').map((call) => call.args), [['reset', '--keep', MID]]);
+    assert.deepEqual(git.calls.filter((call) => call.args[0] === 'switch' && call.args[1] === '-C').map((call) => call.args), [['switch', '-C', 'production', MID]]);
     assert.equal(checkout.head, MID, 'the suites were run against the pick');
     assert.equal(calls.suites.length, 1);
-  });
-
-  it('--accept-red ships the tip itself, gated, with every red listed, and names the green commit it passes over', async () => {
-    const git = own();
-    const { code, out, started, spawned, calls, row } = await attempt(['--accept-red', 'known'], {
-      extra: { git }, runs: [redRun(TIP), greenRun(MID)], ...GATED, served: 'checkout',
-    });
-    assert.equal(code, 0);
-    assert.equal(started.length, 1);
-    assert.match(out.stdout, /mc: deploying 1a2b3c4 to production, accepting red \(known\) in its own process/u);
-    assert.match(out.stdout, /mc: --accept-red ships main's tip 1a2b3c4; without it 5b2d000, 1 commit behind the tip, would ship/u);
-    assert.match(out.stdout, /accepting 1 red:/u);
-    assert.match(out.stdout, /tests\/lib\/money\.test\.js/u);
-    assert.match(out.stdout, /command:lint/u);
-    assert.equal(calls.fullRun.length, 0);
-    assert.equal(calls.suites.length, 1, 'the tip was gated: its suites ran');
-    assert.equal(spawned[0].sha, TIP);
-    assert.equal(row.sha, TIP);
-    assert.equal(row.accepted_red, 'known');
   });
 
   it('a green tip ships the tip, and says nothing of the others', async () => {
@@ -3759,7 +3558,7 @@ describe('mc deploy — through the verb: the older green commit is prepared and
     assert.doesNotMatch(out.stdout, /behind main's tip|without it|has a green full run/u);
     assert.equal(spawned[0].sha, TIP);
     assert.equal(row.sha, TIP);
-    assert.deepEqual(git.calls.filter((call) => call.args[0] === 'reset'), []);
+    assert.ok(git.calls.filter((call) => call.args[0] === 'switch' && call.args[1] === '-C').every((call) => call.args.at(-1) === TIP));
   });
 
   it('with no green commit after the live one the tip is prepared as it is, and its red refuses', async () => {
@@ -3800,31 +3599,28 @@ describe('mc deploy — production never moves backwards', () => {
     assert.equal(plan.sha, TIP);
   });
 
-  for (const accept of [[], ['--accept-red', 'known']]) {
-    const how = accept.length ? 'under --accept-red too' : 'with a green tip';
-    it(`the tip is live: nothing newer can ship, nothing is prepared or started — ${how}`, async () => {
-      const { code, out, spawned, started, calls, row } = await attempt(accept, {
-        extra: { git: walk({ chain: () => [] }), fetchVersion: async () => ({ commit: TIP, build: 900, build_time: '2026-11-14T10:00:00Z' }) },
-        runs: [accept.length ? redRun(TIP) : greenRun(TIP)],
-      });
-      assert.equal(code, 1);
-      assert.deepEqual([spawned.length, started.length, calls.fullRun.length, calls.suites.length], [0, 0, 0, 0]);
-      assert.deepEqual(readPreparation(work), null, 'no preparation was started');
-      assert.equal(row.outcome, 'refused');
-      assert.match(row.note, /the live commit 1a2b3c4 is main's tip — nothing newer can ship/u);
-      assert.match(out.stderr, /nothing newer can ship — nothing was deployed/u);
+  it(`the tip is live: nothing newer can ship, nothing is prepared or started`, async () => {
+    const { code, out, spawned, started, calls, row } = await attempt([], {
+      extra: { git: walk({ chain: () => [] }), fetchVersion: async () => ({ commit: TIP, build: 900, build_time: '2026-11-14T10:00:00Z' }) },
+      runs: [greenRun(TIP)],
     });
+    assert.equal(code, 1);
+    assert.deepEqual([spawned.length, started.length, calls.fullRun.length, calls.suites.length], [0, 0, 0, 0]);
+    assert.deepEqual(readPreparation(work), null, 'no preparation was started');
+    assert.equal(row.outcome, 'refused');
+    assert.match(row.note, /the live commit 1a2b3c4 is main's tip — nothing newer can ship/u);
+    assert.match(out.stderr, /nothing newer can ship — nothing was deployed/u);
+});
 
-    it(`a tip that does not descend from the live commit is refused, naming the live commit — ${how}`, async () => {
-      const git = walk({ ancestors: (older, newer) => !(older === LIVE && newer === TIP) });
-      const { code, spawned, started, calls, row, out } = await attempt(accept, { extra: { git }, runs: [accept.length ? redRun(TIP) : greenRun(TIP), greenRun(MID)] });
-      assert.equal(code, 1);
-      assert.deepEqual([spawned.length, started.length, calls.fullRun.length, calls.suites.length], [0, 0, 0, 0]);
-      assert.equal(row.outcome, 'refused');
-      assert.match(row.note, /main's tip 1a2b3c4 does not descend from the live commit 9f8e7d6 .* nothing newer can ship/u);
-      assert.match(out.stderr, /nothing was deployed/u);
-    });
-  }
+it(`a tip that does not descend from the live commit is refused, naming the live commit`, async () => {
+    const git = walk({ ancestors: (older, newer) => !(older === LIVE && newer === TIP) });
+    const { code, spawned, started, calls, row, out } = await attempt([], { extra: { git }, runs: [greenRun(TIP), greenRun(MID)] });
+    assert.equal(code, 1);
+    assert.deepEqual([spawned.length, started.length, calls.fullRun.length, calls.suites.length], [0, 0, 0, 0]);
+    assert.equal(row.outcome, 'refused');
+    assert.match(row.note, /main's tip 1a2b3c4 does not descend from the live commit 9f8e7d6 .* nothing newer can ship/u);
+    assert.match(out.stderr, /nothing was deployed/u);
+  });
 
   it('--dry-run reads the refusal out and deploys nothing', async () => {
     const git = walk({ chain: () => [] });
@@ -3923,7 +3719,7 @@ describe('mc deploy — the take-back floor', () => {
   it('the plan: a tip the floor covers is taken_back, with the reason, and nothing is picked', async () => {
     const plan = await planOf({ runs: [greenRun(TIP)], takenBack: () => [TIP] });
     assert.equal(plan.sha, TIP);
-    assert.match(plan.taken_back, /main's tip 1a2b3c4 is a commit that was taken back from production after its check was red.* also with --accept-red/u);
+    assert.match(plan.taken_back, /main's tip 1a2b3c4 is a commit that was taken back from production after its check was red/u);
     assert.equal(plan.pick.green, null);
   });
 
@@ -3952,23 +3748,20 @@ describe('mc deploy — the take-back floor', () => {
     assert.equal(floor.covers(TIP), false);
   });
 
-  for (const accept of [[], ['--accept-red', 'known']]) {
-    const how = accept.length ? 'under --accept-red too' : 'with a green tip';
-    it(`a tip that was taken back is refused with code taken-back, nothing is prepared or started, no deploy mend — ${how}`, async () => {
-      const queued = [];
-      const { code, out, spawned, started, calls, row } = await attempt(accept, {
-        extra: { git: walk({ chain: [TIP] }), takenBack: () => [TIP], queueRepair: (input) => { queued.push(input); } },
-        runs: [accept.length ? redRun(TIP) : greenRun(TIP)],
-      });
-      assert.equal(code, 1);
-      assert.deepEqual([spawned.length, started.length, calls.fullRun.length, calls.suites.length], [0, 0, 0, 0]);
-      assert.deepEqual(readPreparation(work), null, 'no preparation was started');
-      assert.equal(row.outcome, 'refused');
-      assert.match(row.note, /1a2b3c4 is a commit that was taken back from production/u);
-      assert.match(out.stderr, /taken back from production .* nothing was deployed/u);
-      assert.deepEqual(queued, [], 'a decision, not a fault: no deploy mend');
+  it(`a tip that was taken back is refused with code taken-back, nothing is prepared or started, no deploy mend`, async () => {
+    const queued = [];
+    const { code, out, spawned, started, calls, row } = await attempt([], {
+      extra: { git: walk({ chain: [TIP] }), takenBack: () => [TIP], queueRepair: (input) => { queued.push(input); } },
+      runs: [greenRun(TIP)],
     });
-  }
+    assert.equal(code, 1);
+    assert.deepEqual([spawned.length, started.length, calls.fullRun.length, calls.suites.length], [0, 0, 0, 0]);
+    assert.deepEqual(readPreparation(work), null, 'no preparation was started');
+    assert.equal(row.outcome, 'refused');
+    assert.match(row.note, /1a2b3c4 is a commit that was taken back from production/u);
+    assert.match(out.stderr, /taken back from production .* nothing was deployed/u);
+    assert.deepEqual(queued, [], 'a decision, not a fault: no deploy mend');
+  });
 
   it('a green commit after the taken-back one ships as before', async () => {
     const { code, spawned, row } = await attempt([], {
@@ -4007,34 +3800,28 @@ describe('mc deploy — the take-back floor', () => {
 });
 
 describe('mc deploy — a preparation is reused only while the history still says what it recorded', () => {
-  it('a full run written since — a red where it read green — makes it a measurement of an older state: prepared again, and refused on the red', async () => {
+  it('a full run written since — a red where it read green — leaves nothing green: nothing is prepared again and nothing ships', async () => {
     const runs = [fullRunOf(SHA)];
     const fake = gateFake({ runs });
     const { state, extra } = detachedPreparer(fake);
     const started = [];
     const startDeployer = (job, d) => { started.push(job); return { pid: process.pid, inline: () => ship(job, d) }; };
-    const first = io();
-    const one = await run([], {
-      ...deps({ ...extra, startDeployer, sleep: async () => { await state.pending(); } }),
-      stdout: first.stdout,
-      stderr: first.stderr,
-    });
-    assert.equal(one, 0, first.out.stderr);
+    const attemptOnce = async () => {
+      const { out, stdout, stderr } = io();
+      const code = await run([], { ...deps({ ...extra, startDeployer, sleep: async () => { await state.pending(); } }), stdout, stderr });
+      return { code, out };
+    };
+    const one = await attemptOnce();
+    assert.equal(one.code, 0, one.out.stderr);
     assert.equal(state.starts, 1);
     assert.equal(readPreparation(work).result.full.state, 'green');
 
     // The same commit's run is judged red afterwards (the nightly measured it again).
     runs.push(RED_RUN());
-    const second = io();
-    const two = await run([], {
-      ...deps({ ...extra, startDeployer, sleep: async () => { await state.pending(); } }),
-      stdout: second.stdout,
-      stderr: second.stderr,
-    });
-    assert.match(second.out.stdout, /mc: the preparation of 1a2b3c4 read the full run as green, the history says red now — preparing again/u);
-    assert.equal(state.starts, 2, 'it was prepared again, not reused');
-    assert.equal(two, 1, 'and the red refuses');
-    assert.equal(started.length, 1, 'no second deployer: the red refused');
+    const two = await attemptOnce();
+    assert.equal(two.code, 1);
+    assert.match(two.out.stdout, /^mc: nothing green is newer than live 9f8e7d6 — joining the round at 1a2b3c4, test 1 of 3/mu);
+    assert.deepEqual([state.starts, started.length], [1, 1], 'no second preparation and no second deployer');
   });
 
   it('while the history says what it recorded, it is reused', async () => {
@@ -4049,18 +3836,6 @@ describe('mc deploy — a preparation is reused only while the history still say
 });
 
 describe('mc deploy — every red name is listed, never a few', () => {
-  it('an --accept-red of a tip with six reds lists all six, where the reading and the suites\' exercise do', async () => {
-    const git = walkingGit({ chain: [TIP, MID], counts: COUNTS });
-    const { code, out } = await attempt(['--accept-red', 'known'], {
-      extra: { git }, runs: [redRun(TIP, SIX_RED), greenRun(MID)], head: TIP, served: 'checkout',
-    });
-    assert.equal(code, 0);
-    assert.match(out.stdout, /the full run of 1a2b3c4 is red \(6\)/u);
-    const listed = out.stdout.split('\n').filter((line) => line.includes('red tests:'));
-    assert.equal(listed.length, 1);
-    for (const name of SIX_RED) assert.ok(listed[0].includes(name), `${name} is in the red tests line`);
-  });
-
   it('a passed-over tip with six reds names six', async () => {
     const git = walkingGit({ chain: [TIP, MID], counts: COUNTS, worktrees: worktreeList(deployWorktreePath(process.env)) });
     const { out } = await attempt(['--dry-run'], { extra: { git }, runs: [redRun(TIP, SIX_RED), greenRun(MID)] });
@@ -4222,7 +3997,7 @@ describe('mc deploy — the own route: the suites run in the deploy worktree, at
       const { result, said } = await exercise({ served: MID }, { swap: { deps: { placeWorktree, git } } });
       assert.equal(result.error, null);
       assert.equal(git.calls.filter((call) => call.args[0] === 'clean').length, 1);
-      assert.ok(said.some((line) => /removed 2 untracked paths from mc's own main worktree/u.test(line)));
+      assert.ok(said.some((line) => /removed 2 untracked paths from mc's own deploy worktree/u.test(line)));
       assert.ok(said.some((line) => /mc:   artifacts\//u.test(line)));
     });
 
@@ -4389,14 +4164,14 @@ describe('mc deploy — the own route: the suites run in the deploy worktree, at
 
     it('a dry run where main is held nowhere makes mc\'s own worktree, then runs the suites in it', async () => {
       const git = walkingGit({
-        head: TIP, chain: [TIP, MID], counts: COUNTS, worktrees: worktreeList(null), state: { [OWN]: { dirty: [], ahead: 0, behind: 0 } },
+        head: TIP, chain: [TIP, MID], counts: COUNTS, worktrees: worktreeList(null), own: false, state: { [OWN]: { dirty: [], ahead: 0, behind: 0 } },
       });
       const { code, calls, out } = await attempt(['--dry-run'], {
         extra: { git, env: { ...process.env, ...env, MC_HEADLESS: '' } }, head: TIP, served: 'checkout',
       });
       assert.equal(code, 0, out.stderr);
       const added = git.calls.filter((call) => call.args[0] === 'worktree' && call.args[1] === 'add');
-      assert.deepEqual(added.map((call) => [call.cwd, ...call.args]), [[PATH, 'worktree', 'add', OWN, 'main']]);
+      assert.deepEqual(added.map((call) => [call.cwd, ...call.args]), [[PATH, 'worktree', 'add', '--detach', OWN, 'origin/main']]);
       assert.deepEqual(calls.placed.map((one) => one.worktree), [OWN]);
       assert.deepEqual([...new Set(calls.ensuredIn)], [OWN]);
     });
@@ -4517,6 +4292,8 @@ describe('mc deploy — the deployer holds the deploy worktree, from before the 
 });
 
 describe('mc deploy — which route: mc\'s own worktree, or the person\'s checkout of main', () => {
+  // The shared route is the release cut's, which mc no longer takes; it goes with the release code.
+  const shared = { releaseCutting: true };
   it('main held in a worktree that is not mc\'s own keeps the shared route: pinned, no placing, no holder', async () => {
     const takes = [];
     const fake = gateFake({ head: TIP, served: 'checkout' });
@@ -4525,7 +4302,7 @@ describe('mc deploy — which route: mc\'s own worktree, or the person\'s checko
       takeHolder: async () => { takes.push('takeHolder'); throw new Error('the holder belongs to the own route'); },
       placeWorktree: () => { takes.push('placeWorktree'); throw new Error('placing belongs to the own route'); },
     };
-    const { code, calls, checkout, out } = await attempt(['--dry-run'], { extra: { git: fakeGit({ chain: [TIP, MID], counts: COUNTS }), suites, gate: fake.gate }, head: TIP, served: 'checkout' });
+    const { code, calls, checkout, out } = await attempt(['--dry-run'], { extra: { ...shared, git: fakeGit({ chain: [TIP, MID], counts: COUNTS }), suites, gate: fake.gate }, head: TIP, served: 'checkout' });
     assert.equal(code, 0, out.stderr);
     assert.deepEqual(takes, []);
     assert.equal(calls.placed.length, 0);
@@ -4534,7 +4311,7 @@ describe('mc deploy — which route: mc\'s own worktree, or the person\'s checko
 
   it('the shared route: the checkout is detached at the pick and every ensure is pinned to it', async () => {
     const { code, calls, checkout } = await attempt(['--dry-run'], {
-      extra: { git: fakeGit({ chain: [TIP, MID], counts: COUNTS }) }, runs: [redRun(TIP), greenRun(MID)], head: TIP, served: 'checkout',
+      extra: { ...shared, git: fakeGit({ chain: [TIP, MID], counts: COUNTS }) }, runs: [redRun(TIP), greenRun(MID)], head: TIP, served: 'checkout',
     });
     assert.equal(code, 0);
     assert.deepEqual(calls.ensures.map((ensure) => ensure.pin), [true]);
@@ -4649,12 +4426,14 @@ describe('mc deploy — whether the release can be taken back', () => {
 
   it('a refusal after the reading carries both cells: a red gate, and a deploy already running', async () => {
     const reading = cannot(1);
-    const red = await attempt([], { runs: [RED_RUN()], extra: { takeBack: async () => reading } });
+    const red = await attempt([], { outcomes: { smoke: 'red' }, extra: { takeBack: async () => reading } });
     assert.equal(red.code, 1);
     assert.equal(red.row.outcome, 'refused');
     assert.equal(red.row.take_back, 'no');
     assert.equal(red.row.take_back_why, reading.why);
 
+    // A register of its own: the red refused that version for good.
+    work = mkdtempSync(join(tmpdir(), 'mc-deploy-work-'));
     recordStart({ sha: OLDER, holder: 'martin', pid: process.pid, started: new Date().toISOString() }, { MC_WORK_ROOT: work });
     const busy = await attempt([], { extra: { takeBack: async () => CAN_BE_TAKEN_BACK, alive: () => true } });
     assert.equal(busy.code, 1);
@@ -4876,7 +4655,7 @@ describe('mc deploy — a stop by a technical fault is queued for repair', () =>
     ['a failed deploy script', () => attempt([], { extra: failing })],
     ['a deployer that could not be started', () => attempt([], { extra: { startDeployer: () => ({ pid: null, error: 'spawn EACCES' }) } })],
     ['suites that could not run', () => attempt([], { appError: 'the dev server did not answer within 180s' })],
-    ['git worktree add of mc\'s own main failed', () => attempt([], { extra: { git: fakeGit({ counts: { [`${LIVE}..${SHA}`]: 6 }, worktrees: worktreeList(null), fails: ['worktree add'] }) } })],
+    ['git worktree add of mc\'s own deploy worktree failed', () => attempt([], { extra: { git: fakeGit({ counts: { [`${LIVE}..${SHA}`]: 6 }, worktrees: worktreeList(null), own: false, fails: ['worktree add'] }) } })],
     ['git status failed where main is', () => attempt([], { extra: { git: fakeGit({ counts: { [`${LIVE}..${SHA}`]: 6 }, fails: ['status'] }) } })],
     ['mc\'s own deploy worktree that is dirty', () => {
       const OWN = deployWorktreePath(process.env);
@@ -4901,8 +4680,8 @@ describe('mc deploy — a stop by a technical fault is queued for repair', () =>
       startRun({ manifest: 'sv-forms-cutover', lang: 'sv', sha: SHA, holder: 'martin@laptop', pid: 4242, started: '2026-10-10T08:00:00.000Z' }, { MC_WORK_ROOT: work });
       return attempt([], { extra: { alive: (pid) => pid === 4242 } });
     }],
-    ['a main that is dirty in a worktree that is not mc\'s own', () => attempt([], { extra: { git: fakeGit({ counts: { [`${LIVE}..${SHA}`]: 6 }, state: { [MAIN_WT]: { dirty: [' M src/app.js'], ahead: 0, behind: 0 } } }) } })],
-    ['a main that is ahead in a worktree that is not mc\'s own', () => attempt([], { extra: { git: fakeGit({ counts: { [`${LIVE}..${SHA}`]: 6 }, state: { [MAIN_WT]: { dirty: [], ahead: 2, behind: 0 } } }) } })],
+    ['a main that is dirty in a worktree that is not mc\'s own', () => attempt([], { extra: { releaseCutting: true, git: fakeGit({ counts: { [`${LIVE}..${SHA}`]: 6 }, state: { [MAIN_WT]: { dirty: [' M src/app.js'], ahead: 0, behind: 0 } } }) } })],
+    ['a main that is ahead in a worktree that is not mc\'s own', () => attempt([], { extra: { releaseCutting: true, git: fakeGit({ counts: { [`${LIVE}..${SHA}`]: 6 }, state: { [MAIN_WT]: { dirty: [], ahead: 2, behind: 0 } } }) } })],
     ['a pick that would move production backwards', () => attempt([], {
       extra: { git: walkingGit({ chain: () => [], counts: COUNTS, worktrees: worktreeList(deployWorktreePath(process.env)) }), fetchVersion: async () => ({ commit: TIP, build: 900, build_time: '2026-11-14T10:00:00Z' }) },
       runs: [fullRunOf(TIP)],
@@ -4911,9 +4690,9 @@ describe('mc deploy — a stop by a technical fault is queued for repair', () =>
 
   // The note each stop leaves, so a row stands for the stop it names and not another one.
   const notes = {
-    'git worktree add of mc\'s own main failed': /could not make mc's own main worktree/u,
+    'git worktree add of mc\'s own deploy worktree failed': /could not make mc's own deploy worktree/u,
     'git status failed where main is': /git status failed in/u,
-    'mc\'s own deploy worktree that is dirty': /main is dirty in .*\/deploy\/memoro — 1 file/u,
+    'mc\'s own deploy worktree that is dirty': /the deploy worktree .*\/deploy\/memoro is dirty — 1 file/u,
     'mc\'s own deploy worktree that is ahead of origin/main': /\/deploy\/memoro has 2 commit\(s\) not on origin\/main/u,
     'a main that is dirty in a worktree that is not mc\'s own': /main is dirty in \/tmp\/does-not-exist\/mc\/plan/u,
     'a main that is ahead in a worktree that is not mc\'s own': /\/tmp\/does-not-exist\/mc\/plan\/msr-core\/memoro has 2 commit\(s\)/u,
@@ -4929,7 +4708,6 @@ describe('mc deploy — a stop by a technical fault is queued for repair', () =>
       assert.equal(queued().length, 1);
       assert.equal(request.state, 'queued');
       assert.equal(request.rows[0].started, row.started);
-      assert.equal(request.rows[0].accept_red, false);
     });
   }
 
@@ -4949,40 +4727,10 @@ describe('mc deploy — a stop by a technical fault is queued for repair', () =>
     assert.equal(requests[0].rows.length, 2);
   });
 
-  const heldRun = (extra = {}) => fullRunOf(SHA, {
-    outcome: 'failed', red: null, stopped_at: 'worktree', reason: 'its checkout is held by a live process',
-    holders: [{ pid: 4242, command: 'secret-tool lookup service memoro', cwd: '/work/memoro' }], ...extra,
-  });
-
-  it('a typed deploy whose full run could not start queues one deploy-mend request naming who held it, stays a deploy, and its one retry applies (D14)', async () => {
-    const first = await attempt([], { runs: [], started: heldRun() });
-    assert.equal(first.code, 1);
-    assert.equal(first.spawned.length, 0);
-    assert.match(first.out.stderr, /a repair of the deploy .* is queued/u);
-    const [request, ...others] = queued();
-    assert.equal(others.length, 0);
-    assert.equal(request.state, 'queued');
-    assert.equal(request.rows[0].origin, undefined, 'a typed deploy\'s row is a deploy\'s, not a full run\'s');
-    assert.equal(request.rows[0].repo, 'memoro');
-    assert.deepEqual(request.rows[0].holders, [{ pid: 4242, command: 'secret-tool lookup service memoro', cwd: '/work/memoro' }]);
-    assert.equal(first.row.outcome, 'refused');
-    await attempt([], { runs: [], started: heldRun() });
-    assert.equal(queued().length, 1, 'a second attempt joins the open request');
-    const verdict = retryVerdict({ entry: queued()[0], now: new Date(Date.parse(queued()[0].rows.at(-1).started) + 60_000) });
-    assert.deepEqual(verdict, { retry: true }, 'the existing retry of a technical stop applies unchanged');
-  });
-
   it('a refusal on the code red is never technical, whatever else is queued', () => {
     assert.equal(classifyStop({ outcome: 'refused', code: 'red' }), false);
     assert.equal(classifyStop({ outcome: 'refused', code: 'suites' }), true);
     assert.equal(classifyStop({ outcome: 'refused', code: 'full-run' }), true);
-  });
-
-  it('--accept-red is carried by the request, and its holder is the deploy\'s', async () => {
-    await attempt(['--accept-red', 'the red is a known flake'], { runs: [RED_RUN()], extra: { ...failing, holder: { name: 'martin@laptop' } } });
-    const [request] = queued();
-    assert.equal(request.rows[0].accept_red, true);
-    assert.equal(request.rows[0].holder, 'martin@laptop');
   });
 
   it('the logs of the stop are copied beside the request', async () => {
@@ -5058,11 +4806,11 @@ describe('mc deploy — a stop by a technical fault is queued for repair', () =>
       assert.ok(calls.suites.length > 0, 'the suites ran for the retry');
     });
 
-    it('a red run of the commit refuses the retry as it refuses a typed deploy, and never accepts it', async () => {
+    it('a red run of the commit leaves the retry nothing green: it stands on a round as the retry, and spawns nothing', async () => {
       const r = retrying();
-      const { spawned, row } = await attempt([], { runs: [RED_RUN()], extra: r.extra });
+      const { spawned } = await attempt([], { runs: [RED_RUN()], extra: r.extra });
       assert.equal(spawned.length, 0);
-      assert.equal(row.outcome, 'refused');
+      assert.equal(readStanding({ root: work }).deploy.retry, true);
     });
 
     it('a retry that ships is one ordinary deployed row', async () => {
@@ -5486,8 +5234,7 @@ describe('mc deploy — cutting a measured release', () => {
   it('cuts at the red tip without measuring again; a second deploy reports the same release', async (t) => {
     const f = releaseFixture(t);
     f.record(f.tip, { red: reds });
-    const { releaseCutting: _, ...shipped } = f.d;
-    assert.equal(await run([], shipped), 0, f.output.out.stderr);
+    assert.equal(await run([], f.d), 0, f.output.out.stderr);
     assert.deepEqual([f.calls.full, f.calls.ship, f.calls.prepare], [[], [], 0], 'recorded verdict is the first measurement');
     assert.deepEqual(f.remoteReleases(), [`${f.tip}\trefs/heads/${f.branch}`]);
     const release = readRelease(f.root);
@@ -5670,14 +5417,15 @@ describe('mc deploy — cutting a measured release', () => {
     assert.deepEqual([f.calls.full, f.calls.ship, f.calls.prepare], [[], [], 0]);
   });
 
-  it('refuses the same red tip with cutting off', async (t) => {
+  it('cuts no release by default: with a red tip the deploy stands on a round', async (t) => {
     const f = releaseFixture(t);
     f.record(f.tip, { red: reds });
-    assert.equal(await run([], { ...f.d, releaseCutting: false }), 1);
-    assert.match(f.output.out.stderr, /refused — .* is not measured whole and exercised/u);
+    const { releaseCutting: _, ...shipped } = f.d;
+    assert.equal(await run([], { ...shipped, followStanding: async () => 1 }), 1);
+    assert.match(f.output.out.stdout, /^mc: nothing green is newer than live /mu);
     assert.deepEqual(f.remoteReleases(), []);
     assert.equal(readRelease(f.root), null);
-    assert.deepEqual(readDeploys(f.env).map(({ full_verdict, outcome }) => [full_verdict, outcome]), [['red', 'refused']]);
+    assert.deepEqual(readDeploys(f.env), []);
   });
 
   function repairCommit(f) {
@@ -5765,8 +5513,7 @@ describe('mc deploy — cutting a measured release', () => {
     assert.equal(readDeploys(f.env).length, before);
     assert.ok(f.output.out.stdout.endsWith(`${line}\n`));
     assert.equal(await run([], d), 1);
-    assert.equal(await run(['--accept-red', 'take these reds'], d), 1);
-    assert.deepEqual(readDeploys(f.env).slice(-2).map(({ outcome, note }) => [outcome, note]), [['refused', line], ['refused', line]]);
+    assert.deepEqual(readDeploys(f.env).slice(-1).map(({ outcome, note }) => [outcome, note]), [['refused', line]]);
     assert.equal(await run(['--follow'], { ...d, sleep: async () => {
       fixtureGit(f.dir, `merge --no-ff -qm return ${f.branch}`);
       returned = fixtureGit(f.dir, 'rev-parse HEAD');
@@ -5813,10 +5560,10 @@ describe('mc deploy — cutting a measured release', () => {
     assert.ok(f.output.out.stdout.endsWith(`mc: ${f.branch} dropped — done waiting; its 2 repairs go back to main through memoro#15831\n`));
     assert.deepEqual(queue, [[15831, f.branch]]);
     assert.equal(readRelease(f.root).closed, undefined);
-    assert.equal(await run(['--accept-red', 'do not re-open it'], d), 1);
+    assert.equal(await run([], d), 1);
   });
 
-  it('refuses to drop a deploying release and uses the running-deploy refusal for accept-red', async (t) => {
+  it('refuses to drop a deploying release, and a second deploy starts nothing beside it', async (t) => {
     const f = releaseFixture(t);
     f.record(f.tip, { red: reds });
     assert.equal(await run([], f.d), 0);
@@ -5826,36 +5573,12 @@ describe('mc deploy — cutting a measured release', () => {
     recordStart({ sha: f.tip, pid: process.pid, started: at }, f.env);
     assert.equal(await run(['--drop-release', 'not now'], f.d), 1);
     assert.ok(f.output.out.stderr.endsWith(`mc: ${f.branch} is deploying ${sha} — it cannot be dropped now; mc deploy --follow watches it\n`));
-    assert.equal(await run(['--accept-red', 'not now'], f.d), 1);
-    assert.match(f.output.out.stderr, /one deploy at a time; nothing was deployed/u);
-    assert.equal(readRelease(f.root).state, 'deploying');
-  });
-
-  it('accepts the release’s recorded red at its exact head, exercising its suites and ending its mends', async (t) => {
-    const f = releaseFixture(t);
-    f.record(f.tip, { red: reds });
-    const fake = gateFake({ head: f.tip, served: f.tip });
-    const d = { ...f.d, suites: { ...fake.suites, git: tryGit }, mainRepair: requestMainRepair,
-      startDeployer: (job) => {
-        f.calls.ship.push(job.sha);
-        return { pid: process.pid, inline: () => 0 };
-      },
-    };
-    assert.equal(await run([], d), 0);
-    assert.equal(await run(['--accept-red', 'the red is understood'], { ...d, env: { ...d.env, MC_HEADLESS: '1' } }), 1);
-    assert.equal(f.calls.prepare, 0);
-    assert.equal(await run(['--accept-red', 'the red is understood'], d), 0, f.output.out.stderr);
-    assert.deepEqual(f.calls.ship, [f.tip]);
-    assert.deepEqual(f.calls.full, []);
-    assert.match(f.output.out.stdout, /accepting red \(the red is understood\)/u);
-    assert.deepEqual(readMainMends({ root: f.root, repo: 'memoro' }).map(({ state }) => state), ['dropped', 'dropped']);
-    const row = readDeploys(f.env).at(-1);
-    assert.deepEqual([row.sha, row.full_verdict, row.accepted_red, row.release_branch], [f.tip, 'red', 'the red is understood', f.branch]);
+    assert.equal(await run([], f.d), 0, f.output.out.stderr);
+    assert.deepEqual([readRelease(f.root).state, f.calls.prepare, f.calls.ship, readDeploys(f.env).filter(({ outcome }) => outcome === 'running').length], ['deploying', 0, [], 1]);
   });
 
   it('a red migration drops the open release itself and queues the repair on main', async (t) => {
     const f = releaseFixture(t);
-    f.record(f.tip, { red: reds });
     const fake = gateFake({ head: f.tip, served: f.tip });
     const world = stagingWorld({ failure: { ok: false, provider: false, step: 'migrations', reason: 'no such column: x', migration: 'main/0002' } });
     world.staging.commit = f.live;
@@ -5865,7 +5588,9 @@ describe('mc deploy — cutting a measured release', () => {
     };
     bindRehearsal(f.root, f.tip);
     assert.equal(await run([], d), 0);
-    assert.equal(await run(['--accept-red', 'the red is understood'], d), 1);
+    await continueRelease({ ...d, root: f.root, path: f.dir, gate: { fullRun: async (repo, options) => fullRun(repo, { ...options,
+      round: async () => ({ base: { commit: f.tip }, candidate: { red: [], red_files: [] }, extra_gates: [], stopped_at: null }),
+    }) } });
     assert.deepEqual(f.calls.ship, []);
     assert.match(readRelease(f.root).drop_reason, /migration main\/0002 failed in the rehearsal: no such column: x/u);
     const queued = readMainMends({ root: f.root, repo: 'memoro' }).filter(({ state }) => state !== 'dropped');
@@ -5926,7 +5651,7 @@ describe('mc deploy — cutting a measured release', () => {
     assert.equal(readRelease(f.root).head, f.tip);
   });
 
-  it('a red migration not repaired yet holds an open release, also under --accept-red; it ships once the repair has landed', async (t) => {
+  it('a red migration not repaired yet holds an open release; it ships once the repair has landed', async (t) => {
     const f = rehearsedRelease(t);
     bindRehearsal(f.root, f.older);
     assert.equal(await run([], f.d), 0, f.output.out.stderr);
@@ -5935,8 +5660,6 @@ describe('mc deploy — cutting a measured release', () => {
     f.d.readMainMends = () => [{ id: 'm1', state }];
     await f.pass();
     assert.equal((await attemptRelease(readRelease(f.root), { ...f.d, root: f.root, path: f.dir, follow: false, retry: true })).result, 'busy');
-    assert.equal(await run(['--accept-red', 'known'], f.d), 1);
-    assert.match(f.output.out.stderr, /waits until the repair of migration main\/0002/u);
     assert.deepEqual([f.calls.ship, f.calls.prepare, f.world.deploys], [[], 0, []]);
     state = 'landed';
     await f.pass();
@@ -6213,7 +5936,7 @@ describe('mc deploy — cutting a measured release', () => {
       const dryCode = await run(['--dry-run'], deps({ ...dry, releaseCutting: true, alive: () => false }));
       assert.equal(dryCode, 0);
       assert.doesNotMatch(dry.out.stdout, /it ships by itself when it is green/u);
-      assert.match(dry.out.stdout, /mc deploy --accept-red|mc deploy --drop-release/u);
+      assert.match(dry.out.stdout, /mc deploy --drop-release/u);
     } finally { rmSync(work, { recursive: true, force: true }); }
   });
 });
@@ -6259,19 +5982,193 @@ function stagingWorld({ applied = ['0001'], failure = null, schedule = [] } = {}
 const rehearsalInUse = () => bindRehearsal(work, SHA);
 
 /** `mc deploy` against a fake staging, with what reached the repair. */
-async function rehearsed(argv, world, extra = {}) {
+async function rehearsed(argv, world, extra = {}, fakeOptions = {}) {
   const repairs = [];
   const result = await attempt(argv, {
+    ...fakeOptions,
     extra: {
       missingStagingKeys: () => [],
       stagingOps: world.ops,
-      mainRepair: (request) => { repairs.push(request); return { created: ['m1'], open: [] }; },
+      mainRepair: (request) => { repairs.push(request); return { created: ['m1'], open: [], member_results: [{ id: 'm1', file: 'rehearsal' }] }; },
       readMainMends: () => [{ id: 'm1', state: 'queued' }],
       ...extra,
     },
   });
   return { ...result, repairs };
 }
+
+/** The same after main has moved to a newer green version: a refused one is never picked again. */
+const NEWER = '7c8d9e0f1a2b3c4d5e6f708192a3b4c5d6e7f809';
+const rehearsedNewer = (argv, world, extra = {}) => rehearsed(argv, world,
+  { git: fakeGit({ sha: NEWER, counts: { [`${LIVE}..${NEWER}`]: 7 } }), ...extra },
+  { runs: [fullRunOf(NEWER)], served: NEWER, head: NEWER });
+
+const withdrawn = async (world) => assert.equal((await rehearsed(['--stop-preparation', 'looking at it'], world)).code, 0);
+
+describe('the standing deploy — the runner carries it, and ships at most once', () => {
+  const HELD = 31337;
+  const env = () => ({ ...process.env, MC_WORK_ROOT: work, MC_HEADLESS: '1' });
+  /** The typed command: nothing green to ship, and its terminal is gone (`deps` watches nothing). */
+  const typed = async () => {
+    assert.equal((await attempt([], { runs: [] })).code, 1);
+    return readStanding({ root: work }).deploy;
+  };
+  const tested = (...results) => {
+    const [round] = readRounds({ root: work });
+    const tests = results.map(([commit, result, extra = {}], index) => (
+      { started_at: '2026-11-14T02:00:00Z', pid: 1, ...extra, n: index + 1, commit, result }));
+    writeFileSync(roundsPath(work), JSON.stringify({ schema: ROUNDS_SCHEMA, version: 1, rounds: [{ ...round, tests }] }));
+  };
+  /** One pass of one runner: nothing is kept between two of them but what is written. */
+  async function pass({ extra = {}, deployer = null, alive = () => false, queue = null, ...fakeOptions } = {}) {
+    const started = [];
+    const repairs = [];
+    const { out, stdout, stderr } = io();
+    const fake = gateFake(fakeOptions);
+    const result = await standingStep({
+      env: env(), root: work, historyRoot: work, repos: REPOS, alive, repair: (request) => { repairs.push(request); return queue?.(request); },
+      deployRun: (argv, given) => run(argv, {
+        ...deps({
+          gate: fake.gate,
+          suites: fake.suites,
+          startDeployer: (job, d) => { started.push(job); return deployer || { pid: process.pid, inline: () => ship(job, d) }; },
+          ...extra,
+        }),
+        ...given, stdout, stderr,
+      }),
+    });
+    return { ...result, started, repairs, out };
+  }
+  const stands = () => readStanding({ root: work }).deploy;
+
+  it('it waits for the round, ships the green version after the terminal closed, and ships it once', async () => {
+    await typed();
+    const early = await pass();
+    assert.deepEqual([early.step, early.started.length], ['wait', 0]);
+    tested([SHA, 'green']);
+    const green = await pass();
+    assert.deepEqual([green.step, green.state, green.started.length], ['ended', 'shipped', 1], green.out.stderr);
+    assert.match(green.line, /^deployed 1a2b3c4 as build /u);
+    assert.deepEqual([stands().state, readRounds({ root: work })[0].state], ['shipped', 'green']);
+    const after = await pass();
+    assert.deepEqual([after.step, after.started.length], ['none', 0]);
+  });
+
+  it('withdrawn, before the green or while the version is prepared, it ships nothing', async () => {
+    await typed();
+    assert.equal((await attempt(['--stop-preparation', 'looking at it'])).code, 0);
+    tested([SHA, 'green']);
+    const before = await pass();
+    assert.deepEqual([before.step, before.started.length, stands().state], ['none', 0, 'withdrawn']);
+
+    work = mkdtempSync(join(tmpdir(), 'mc-deploy-work-'));
+    await typed();
+    tested([SHA, 'green']);
+    const during = await pass({ extra: { takeBack: async () => {
+      withdrawStanding({ root: work, historyRoot: work, reason: 'looking at it' });
+      return CAN_BE_TAKEN_BACK;
+    } } });
+    assert.deepEqual([during.step, during.started.length], ['withdrawn', 0], during.out.stderr);
+    assert.equal(stands().lines.at(-1), 'the deploy of 1a2b3c4 is withdrawn — looking at it; the round goes on');
+  });
+
+  it('a runner restarted between the green and the deployer starts one deployer', async () => {
+    const deploy = await typed();
+    tested([SHA, 'green']);
+    writeFileSync(standingPath(work), JSON.stringify({ schema: 'mc-deploy-standing', version: 1, deploy: { ...deploy, state: 'preparing', sha: SHA }, refused: [] }));
+    const resumed = await pass();
+    assert.deepEqual([resumed.state, resumed.started.length], ['shipped', 1], resumed.out.stderr);
+  });
+
+  it('a runner restarted while the deployer runs waits for it; an interrupted one is one repair, never a second deployer', async () => {
+    await typed();
+    tested([SHA, 'green']);
+    const running = { alive: (pid) => pid === HELD };
+    const first = await pass({ deployer: { pid: HELD }, ...running });
+    assert.deepEqual([first.step, first.started.length], ['wait', 1], first.out.stderr);
+    const second = await pass(running);
+    assert.deepEqual([second.step, second.started.length], ['wait', 0]);
+    const dead = await pass();
+    assert.deepEqual([dead.state, dead.started.length, dead.repairs.length], ['nothing', 0, 1]);
+    assert.match(dead.line, /^nothing shipped: the deploy of 1a2b3c4 was interrupted — a repair and one retry are queued$/u);
+    assert.equal(lastAttempt({ MC_WORK_ROOT: work }).outcome, 'failed');
+    assert.deepEqual([(await pass()).step, readDeploys(env()).length], ['none', 1]);
+  });
+
+  it('a deploy that stood on no round and whose deployer is gone is one repair by the runner, and its interrupted retry is none', async () => {
+    const running = (pid) => pid === HELD;
+    assert.equal((await attempt([], { extra: { startDeployer: () => ({ pid: HELD }), follow: false, alive: running } })).code, 0);
+    assert.equal(stands(), null);
+    assert.deepEqual([(await pass({ alive: running })).repairs.length, lastAttempt(env()).outcome], [0, 'running']);
+    const gone = await pass({ queue: requestDeployRepair });
+    const [row] = readDeploys(env());
+    assert.deepEqual([gone.repairs.length, gone.started.length, row.outcome, row.ended], [1, 0, 'failed', '']);
+    assert.match(row.note, /^never came back — its process was gone when the runner looked at /u);
+    const [request] = readDeployMends({ root: work });
+    assert.deepEqual([request.state, request.rows.map((one) => one.started)], ['queued', [row.started]]);
+    assert.equal((await pass()).repairs.length, 0);
+
+    updateDeployMends({ root: work }, ([entry]) => { Object.assign(entry, { state: 'retrying', retried: true }); });
+    recordStart({ sha: SHA, holder: retryHolder(request), pid: HELD }, env());
+    assert.deepEqual([(await pass()).repairs.length, lastAttempt(env()).outcome], [0, 'failed']);
+    assert.equal(readDeployMends({ root: work })[0].rows.length, 1);
+  });
+
+  it('a standing deploy whose dead row another reader closed first still ends interrupted, with the one repair that reader queued', async () => {
+    const { holder } = await typed();
+    tested([SHA, 'green']);
+    await pass({ deployer: { pid: HELD }, alive: (pid) => pid === HELD });
+    closeInterrupted({ alive: () => false }, env());
+    const next = await pass();
+    assert.deepEqual([next.state, next.repairs.length, next.started.length], ['nothing', 0, 0]);
+    assert.equal(next.line, 'nothing shipped: the deploy of 1a2b3c4 was interrupted — a repair and one retry are queued');
+    assert.deepEqual(readDeployMends({ root: work }).map((entry) => entry.rows.map((row) => row.holder)), [[holder]]);
+  });
+
+  it('a runner restarted after its deployer failed, before the deploy was closed, starts no second one', async () => {
+    await typed();
+    tested([SHA, 'green']);
+    await pass({ deployer: { pid: HELD }, alive: (pid) => pid === HELD });
+    const [row] = readDeploys(env());
+    recordEnd({ started: row.started, sha: row.sha }, { outcome: 'failed', note: 'the script failed' }, env());
+    const resumed = await pass();
+    assert.deepEqual([resumed.state, resumed.started.length, readDeploys(env()).length], ['nothing', 0, 1], resumed.out.stderr);
+    assert.equal(resumed.line, 'nothing shipped: the deploy of 1a2b3c4 failed — the script failed');
+  });
+
+  it('a refused version is never shipped, gives the round another test while tests remain, and there is no fourth', async () => {
+    await typed();
+    tested([SHA, 'green']);
+    const red = { suites: ['smoke', 'perf'], outcomes: { perf: 'red' } };
+    const first = await pass(red);
+    assert.deepEqual([first.step, first.started.length, stands().state], ['refused', 0, 'waiting'], first.out.stderr);
+    assert.equal(stands().lines.at(-1), 'suites of 1a2b3c4 red: perf — production unchanged; repaired on main and tested again, test 2 of 3');
+    const [{ tests: [refused] }] = readRounds({ root: work });
+    assert.deepEqual([refused.result, refused.by], ['refused', 'suites']);
+
+    // The same version measured green again is not prepared again, and uses its test.
+    tested([SHA, 'refused', refused], [SHA, 'green']);
+    const again = await pass();
+    assert.deepEqual([again.step, again.started.length], ['wait', 0]);
+    assert.equal(readRounds({ root: work })[0].tests[1].result, 'refused');
+
+    tested([SHA, 'refused', refused], [SHA, 'refused', refused], [SHA, 'refused', refused]);
+    assert.equal(advanceRound({ root: work, env: env(), mendRoot: work }).step, 'ended');
+    const ended = await pass();
+    assert.equal(ended.line, 'nothing shipped: 1a2b3c4 was green in test 3 of 3 and refused by the suites (perf)');
+    assert.equal(ended.started.length, 0);
+  });
+
+  it('a round that ends without green ends the deploy, and nothing ships', async () => {
+    await typed();
+    const red = [SHA, 'red', { red: ['tests/lib/money.test.js'], mends: [], unrepaired: [] }];
+    tested(red, red, red);
+    assert.equal(advanceRound({ root: work, env: env(), mendRoot: work }).step, 'ended');
+    const ended = await pass();
+    assert.deepEqual([ended.state, ended.started.length], ['nothing', 0]);
+    assert.equal(ended.line, 'nothing shipped: the round ended without green after 3 tests — tests/lib/money.test.js');
+  });
+});
 
 describe('mc deploy — staging starts where production stands', () => {
   const production = ['0001', '0002'];
@@ -6318,6 +6215,35 @@ describe('mc deploy — the rehearsal before production', () => {
     assert.equal(readRehearsal(work).in_use.sha, SHA);
   });
 
+  it('--rehearse takes the version production holds, not main\'s tip', async () => {
+    const OWN = deployWorktreePath(process.env);
+    const world = stagingWorld();
+    const git = walkingGit({
+      chain: [TIP, MID, LOW], counts: COUNTS, held: MID, worktrees: worktreeList(OWN), state: { [OWN]: { dirty: [], ahead: 0, behind: 0 } },
+    });
+    const result = await attempt(['--rehearse'], {
+      extra: { git, missingStagingKeys: () => [], stagingOps: world.ops }, runs: [greenRun(MID)], head: TIP, served: 'checkout',
+    });
+    assert.equal(result.code, 0, result.out.stderr);
+    assert.equal(world.deploys.at(-1), MID);
+    assert.deepEqual([result.spawned.length, git.calls.filter((call) => call.args[0] === 'push').length], [0, 0]);
+  });
+
+  for (const [name, held, runs] of [
+    ['has no production branch', null, [greenRun(TIP)]],
+    ['holds a commit with no recorded green', TIP, [redRun(TIP), greenRun(MID)]],
+  ]) {
+    it(`--rehearse where origin ${name} rehearses nothing`, async () => {
+      const world = stagingWorld();
+      const result = await attempt(['--rehearse'], {
+        extra: { git: fakeGit({ held }), missingStagingKeys: () => [], stagingOps: world.ops }, runs,
+      });
+      assert.equal(result.code, 1);
+      assert.match(result.out.stderr, /mc: production holds no green version — nothing was rehearsed/u);
+      assert.deepEqual([world.deploys, result.spawned.length], [[], 0]);
+    });
+  }
+
   it('a network fault while staging is migrated is the provider\'s, and a migration that fails is not', () => {
     const out = (cause, ...more) => ['▸ Apply pending main D1 migrations', '✗ Deploy failed', 'wrangler d1 migrations apply failed', ...more, `  Cause   ${cause}`].join('\n');
     const lost = readStagingDeploy({ status: 1, out: out('fetch failed — a network fault, not the build') });
@@ -6353,7 +6279,6 @@ describe('mc deploy — the rehearsal before production', () => {
 
   for (const [name, argv, failure, state, tries] of [
     ['red', [], { ok: false, provider: false, step: 'wrangler deploy', reason: 'startup limit' }, 'red', 1],
-    ['red under --accept-red', ['--accept-red', 'known'], { ok: false, provider: false, step: 'wrangler deploy', reason: 'startup limit' }, 'red', 1],
     ['could not run, tried once more', [], { ok: false, provider: true, step: 'wrangler deploy', reason: 'Cloudflare did not answer' }, 'could-not-run', 2],
   ]) {
     it(`${name}: production's deployer never starts`, async () => {
@@ -6373,16 +6298,21 @@ describe('mc deploy — the rehearsal before production', () => {
     });
   }
 
-  it('a schedule error that is not on the desk\'s list is red every time, and the rehearsal adds nothing', async () => {
+  it('a schedule error that is not on the desk\'s list is red and refuses the version; listed, the version may ship', async () => {
     rehearsalInUse();
     const world = stagingWorld({ schedule: ['nightly: sweep'] });
-    for (let time = 0; time < 2; time += 1) {
-      const result = await rehearsed([], world);
-      assert.deepEqual([result.code, result.started.length, result.row.rehearsal], [1, 0, 'red']);
-      assert.deepEqual(readRehearsal(work).known_schedule_errors, []);
-    }
+    const first = await rehearsed([], world);
+    assert.deepEqual([first.code, first.started.length, first.row.rehearsal], [1, 0, 'red']);
+    assert.deepEqual(readRehearsal(work).known_schedule_errors, []);
+    const tried = world.deploys.length;
+    await withdrawn(world);
+    const again = await rehearsed([], world);
+    assert.deepEqual([again.started.length, world.deploys.length], [0, tried], 'the refused version is not rehearsed again');
+    await withdrawn(world);
+
     const listed = await rehearsed(['--known-schedule-error', 'nightly: sweep', '--reason', 'no mail on staging'], world);
     assert.equal(listed.code, 0, listed.out.stderr);
+    assert.match(listed.out.stdout, /^mc: 1a2b3c4 is no longer refused$/mu);
     const after = await rehearsed([], world);
     assert.deepEqual([after.code, after.started.length], [0, 1], after.out.stderr);
   });
@@ -6394,12 +6324,13 @@ describe('mc deploy — the rehearsal before production', () => {
     const first = await rehearsed([], world);
     assert.equal(first.started.length, 0);
     assert.deepEqual(first.repairs.map(({ checks }) => checks.map(({ key }) => key)), [['rehearsal:main/0002']]);
+    await withdrawn(world);
 
     world.failure = null;
-    const waiting = await rehearsed([], world);
+    const waiting = await rehearsedNewer([], world);
     assert.deepEqual([waiting.code, waiting.started.length], [1, 0]);
     assert.match(waiting.out.stderr, /waits until the repair of migration main\/0002/u);
-    const landed = await rehearsed([], world, { readMainMends: () => [{ id: 'm1', state: 'landed' }] });
+    const landed = await rehearsedNewer([], world, { readMainMends: () => [{ id: 'm1', state: 'landed' }] });
     assert.deepEqual([landed.code, landed.started.length], [0, 1], landed.out.stderr);
   });
 
@@ -6408,6 +6339,7 @@ describe('mc deploy — the rehearsal before production', () => {
     const failure = { ok: false, provider: false, step: 'migrations', reason: 'no such column: x', migration: 'main/0002' };
     const world = stagingWorld({ failure });
     await rehearsed([], world);
+    await withdrawn(world);
     const tried = world.deploys.length;
 
     const unattended = await rehearsed(['--rehearsal', 'off', '--reason', 'staging is slow'], world,
@@ -6416,12 +6348,12 @@ describe('mc deploy — the rehearsal before production', () => {
     assert.equal((await rehearsed(['--rehearsal', 'off'], world)).code, 2, 'off says why');
 
     assert.equal((await rehearsed(['--rehearsal', 'off', '--reason', 'staging is slow'], world)).code, 0);
-    const off = await rehearsed([], world);
+    const off = await rehearsedNewer([], world);
     assert.deepEqual([off.code, off.started.length, world.deploys.length], [0, 1, tried], off.out.stderr);
     assert.match(off.out.stdout, /switched off since .* \(staging is slow\) — mc deploy --rehearsal on/u);
 
     assert.equal((await rehearsed(['--rehearsal', 'on'], world)).code, 0);
-    const on = await rehearsed([], world);
+    const on = await rehearsedNewer([], world);
     assert.deepEqual([on.code, on.started.length], [1, 0]);
     assert.match(on.out.stderr, /waits until the repair of migration main\/0002/u);
   });
@@ -6448,10 +6380,15 @@ describe('mc deploy — the rehearsal before production', () => {
     rehearsalInUse();
     const world = stagingWorld({ failure: { ok: false, provider: false, step: 'wrangler deploy', reason: 'startup limit' } });
     await rehearsed([], world);
+    await withdrawn(world);
     const pastRed = await rehearsed(['--without-rehearsal', 'in a hurry'], world);
     assert.deepEqual([pastRed.code, pastRed.started.length], [1, 0]);
     assert.match(pastRed.out.stderr, /does not go past a red/u);
+    assert.equal(readStanding({ root: work }).deploy.state, 'withdrawn', 'and nothing stands on the repair');
 
+    // A register of its own: the red refused that version for good.
+    work = mkdtempSync(join(tmpdir(), 'mc-deploy-work-'));
+    rehearsalInUse();
     world.failure = { ...world.failure, provider: true };
     await rehearsed([], world);
     const unattended = await rehearsed(['--without-rehearsal', 'the provider is down'], world,

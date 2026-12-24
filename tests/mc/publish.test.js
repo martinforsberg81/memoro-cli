@@ -444,6 +444,13 @@ describe('mc publish', () => {
     assert.deepEqual(marked.out.gh.map((a) => a[1]), ['list', 'view', 'view']);
   });
 
+  it('a pull request against memoro\'s production is refused before anything is pushed', async () => {
+    const { out, deps } = fixture();
+    assert.equal(await run(['--base', 'production'], deps), 1);
+    assert.equal(out.stderr, 'mc: production takes no pull requests; it moves by itself to the newest green version — base this on main\n');
+    assert.deepEqual([out.pushed, out.gh, out.merged], [[], [], []]);
+  });
+
   it('a new pull request aims at --base when given', async () => {
     const { out, deps } = fixture();
     assert.equal(await run(['--base', 'release'], deps), 0);

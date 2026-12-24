@@ -884,6 +884,14 @@ describe('already merged or closed on GitHub (merger-hardening step 2)', () => {
     assert.deepEqual(answers.map((a) => a.landed), [true, true, true]);
   });
 
+  it('one somebody merged into production is not answered landed: that branch takes no pull requests', async () => {
+    const { gh } = stubGh({ 11: { ...MERGED, baseRefName: 'production' } });
+    const m = machine([], { gh });
+    const [answer] = await landJob([jobFor(11, 0)], m.deps);
+    assert.deepEqual([answer.landed, answer.report.stopped_at, answer.report.reason],
+      [false, 'merge', 'merged on GitHub into production, not the authorized base']);
+  });
+
   it('gh failing or saying nothing keeps the job: the round decides as before', async () => {
     const { gh } = stubGh({ 11: OPEN, 12: { body: 'x' } });
     const m = machine([{ ...two, batch: { ...two.batch, prs: [11, 12, 13] } }], { gh });

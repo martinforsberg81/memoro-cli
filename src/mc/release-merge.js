@@ -2,6 +2,7 @@ import { canRepairRelease, readRelease } from './deploy-release.js';
 import { belongsToRelease, readMainMends } from './main-repair.js';
 import { deployMendRelease, readDeployMends } from './deploy-repair.js';
 import { takeBackReading } from './take-back.js';
+import { NO_PULLS, takesNoPulls } from './production-name.js';
 
 export const isReleaseBase = (base) => Boolean(base?.startsWith('release/'));
 
@@ -23,6 +24,7 @@ export function releaseMendOf({ root, repo, pr, head, read }) {
 }
 
 export function releaseMergeAdmission({ root, repo, pr, head, base, read }) {
+  if (takesNoPulls(repo, base)) return { stop: 'merge', reason: NO_PULLS };
   const mend = releaseMendOf({ root, repo, pr, head, read });
   const label = `mc: ${repo}#${pr}`;
   if (!isReleaseBase(base)) return mend

@@ -11,7 +11,7 @@ import { afterEach, beforeEach, describe, it } from 'node:test';
 
 import {
   answerDeployMend, answerHeldDeployMend, classifyStop, deployMendBranch, deployMendLine, deployMendPath, deployMendReading,
-  failDeployMend, gateStopCode, publishDeployMend, readDeployMends, recordRepaired, requestAcceptsRed, requestDeployRepair,
+  failDeployMend, gateStopCode, publishDeployMend, readDeployMends, recordRepaired, requestDeployRepair,
   requestHolder, retryFailed, retryHolder, retryVerdict, updateDeployMends,
 } from '../../src/mc/deploy-repair.js';
 
@@ -21,7 +21,7 @@ const state = () => ({ root, lock });
 const row = (started, extra = {}) => ({ started, sha: 'a'.repeat(40), stopped_at: 'deployer', note: 'wrangler fell over', ...extra });
 const read = () => readDeployMends({ root });
 const seed = (entries) => { mkdirSync(join(root, 'runner'), { recursive: true }); writeFileSync(deployMendPath(root), JSON.stringify({ version: 1, entries })); };
-const entry = (extra = {}) => ({ id: 'req-1', rows: [{ started: '2026-11-15T10:00:00.000Z', holder: 'martin, 2026-11-15T10:00', accept_red: false }], state: 'queued', failures: 0, ...extra });
+const entry = (extra = {}) => ({ id: 'req-1', rows: [{ started: '2026-11-15T10:00:00.000Z', holder: 'martin, 2026-11-15T10:00' }], state: 'queued', failures: 0, ...extra });
 
 beforeEach(() => { root = mkdtempSync(join(tmpdir(), 'deploy-repair-')); });
 afterEach(() => { rmSync(root, { recursive: true, force: true }); });
@@ -84,12 +84,11 @@ describe('the request', () => {
 
   it('a second technical stop joins the open request and never queues a second', () => {
     requestDeployRepair({ ...state(), row: row('2026-11-15T10:00:00.000Z'), holder: 'first' });
-    const second = requestDeployRepair({ ...state(), row: row('2026-11-15T11:00:00.000Z'), holder: 'second', acceptRed: true });
+    const second = requestDeployRepair({ ...state(), row: row('2026-11-15T11:00:00.000Z'), holder: 'second' });
     assert.equal(second.joined, true);
     const entries = read();
     assert.equal(entries.length, 1);
     assert.equal(entries[0].rows.length, 2);
-    assert.equal(requestAcceptsRed(entries[0]), true, 'any row with --accept-red makes the request carry it');
     assert.equal(requestHolder(entries[0]), 'first', 'the first row names the holder');
     assert.match(retryHolder(entries[0]), /^runner for first, 2026-11-15T11:00:00\.000Z$/u, 'its age counts from the newest row');
   });
@@ -170,10 +169,6 @@ describe('the attempts', () => {
 
 describe('the one retry: its bounds', () => {
   const now = new Date('2026-11-15T12:00:00.000Z');
-  it('an --accept-red request is never retried', () => {
-    const verdict = retryVerdict({ entry: entry({ rows: [{ started: '2026-11-15T10:00:00.000Z', accept_red: true }] }), now });
-    assert.match(verdict.drop, /accept-red/u);
-  });
   it('a request older than 24 hours from its newest row is never retried', () => {
     const verdict = retryVerdict({ entry: entry({ rows: [{ started: '2026-11-14T11:59:00.000Z' }] }), now });
     assert.match(verdict.drop, /24 hours/u);

@@ -89,6 +89,7 @@ import { gateLaneOf } from './repo-gate-table.js';
 import { readLease } from './repo-lease.js';
 import { readRounds, settleInterruptedRounds } from './repo-round-log.js';
 import { preparationState, readPreparation, STAGE_WORDS } from './deploy-prepare.js';
+import { readStanding, standingActive } from './deploy-standing.js';
 import { outcomeLine } from './rehearsal.js';
 import { duration } from './page-grid.js';
 import { readLiveVersion } from './live-version.js';
@@ -221,6 +222,7 @@ export function preparationOf(record, { alive = pidAlive, now = new Date() } = {
     sha: record.sha,
     short: shortSha(record.sha),
     state,
+    holds: record.holds || null,
     stage: record.stage || 'starting',
     stage_words: STAGE_WORDS[record.stage] || record.stage || 'starting',
     pid: Number(record.pid) || null,
@@ -249,18 +251,39 @@ function rehearsalWords(record, state) {
   return {};
 }
 
+/**
+ * The typed deploy that waits on a round, or how it ended without shipping, in
+ * the line the terminal says. An ended one is shown until a later attempt.
+ */
+function standingOf(deploy, attempt) {
+  if (!deploy?.lines?.length || deploy.state === 'shipped') return null;
+  if (!standingActive(deploy) && Date.parse(attempt?.started) > Date.parse(deploy.ended_at)) return null;
+  return { state: deploy.state, line: deploy.lines.at(-1) };
+}
+
+/** A standing record that cannot be read leaves the page its other lines. */
+function readStandingDeploy(root) {
+  try {
+    return readStanding({ root }).deploy;
+  } catch {
+    return null;
+  }
+}
+
 export function productionSection({
   deploy = null, attempt = null, live = null, progress = null, now = new Date(), alive = pidAlive,
   // The deploy's preparation record (`deploy-prepare.json`) and the gate
   // rounds settled as interrupted, newest first (`settleInterruptedRounds`).
   preparation = null, interrupted = [],
+  // The standing deploy's record (`deploy-standing.json`).
+  standing = null,
   // The check after the deploy that is running now (`attemptInFlight`): its
   // row's key, when its process is alive. The row's own cells say the rest.
   checking = null,
 } = {}) {
   // Keep the first attempt even when it failed or was refused before any
   // successful deployment or production reading.
-  if (!deploy?.sha && !live && !attempt && !preparation && !interrupted.length) return null;
+  if (!deploy?.sha && !live && !attempt && !preparation && !standing && !interrupted.length) return null;
   const at = now.getTime();
   const age = (iso) => {
     const t = Date.parse(iso);
@@ -328,6 +351,7 @@ export function productionSection({
     running,
     progress,
     preparation: preparationOf(preparation, { alive, now }),
+    standing: standingOf(standing, attempt),
     interrupted: interrupted.slice(0, 3).map((round) => ({
       repo: round.repo, mode: round.mode, pid: round.pid, age_seconds: age(round.started), reason: round.reason,
     })),
@@ -341,7 +365,7 @@ export function runnerSection({
   // What STOP says: the time it was written, for the stop line's `since`.
   stopText = null,
   deploy = null, attempt = null, live = null, progress = null, repos = REPO_NAMES,
-  preparation = null, interrupted = [], checking = null,
+  preparation = null, interrupted = [], checking = null, standing = null,
   // What `mc run lanes` set: how many sessions run at once, across every
   // repository. The rows are one per lane, so the page needs the number.
   lanes: setting = { lanes: DEFAULT_LANES },
@@ -394,7 +418,7 @@ export function runnerSection({
     // that lasts: the round's `prsFailed`, carried between rounds.
     github: githubFailures(github, { now }),
     // What is in production, under the day it took to get there.
-    production: productionSection({ deploy, attempt, live, progress, now, alive, preparation, interrupted, checking }),
+    production: productionSection({ deploy, attempt, live, progress, now, alive, preparation, interrupted, checking, standing }),
     day: {
       ...summariseRuns(rows),
       by_kind: dayByKind(rows),
@@ -1775,6 +1799,7 @@ export async function collectPage({
     // gate rounds whose process died without an end — settled as interrupted
     // here, so the log says so too.
     preparation: readPreparation(root),
+    standing: readStandingDeploy(root),
     interrupted: settleInterruptedRounds({ root: home, alive, now }),
     checking: attemptInFlight(env, { alive }),
     now,

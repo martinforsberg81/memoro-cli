@@ -188,6 +188,18 @@ describe('the door refuses what cannot land as asked (ruling 43)', () => {
     assert.equal(existsSync(roundLogPath(root)), false, 'a refusal at the door records no round');
   });
 
+  it('a pull request against memoro\'s production is refused at --admin too, whoever opened it', async () => {
+    const d = deps();
+    const calls = [];
+    const gh = async (args) => {
+      calls.push(args[1]);
+      return { status: 0, stdout: JSON.stringify({ number: 671, state: 'OPEN', headRefOid: LOCAL, headRefName: 'hand-made', baseRefName: 'production' }) };
+    };
+    assert.equal(await run(['memoro', '671', '--admin'], { ...d.io, gh, resolveRepoPath: async () => '/repos/memoro' }), 1);
+    assert.equal(d.out.err, 'mc: production takes no pull requests; it moves by itself to the newest green version — base this on main\n');
+    assert.deepEqual([calls, queue()], [['view'], []]);
+  });
+
   it('the branch checked out here at a head origin does not have is refused: mc publish first', async () => {
     const d = deps({ head: 'some-branch', cwd: WORKTREE, git: here({ branch: 'some-branch' }) });
     assert.equal(await gate({ repo: 'memoro-cli', pr: 671 }, d.io), 1);

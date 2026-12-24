@@ -51,6 +51,7 @@ import {
 import { answerDeployMend, deployMendPath } from './deploy-repair.js';
 import { answerMainMend, mainMendPath, readMainMends, removeFinishedWorktrees, requestMainRepair } from './main-repair.js';
 import { isReleaseBase, releaseMendOf } from './release-merge.js';
+import { takesNoPulls } from './production-name.js';
 import { repairPrBinding } from './repair-delivery.js';
 import { removeRedDetail, writeRedDetail } from './merge-red.js';
 import { shouldWait } from './merge-step.js';
@@ -345,7 +346,7 @@ export function watchSubject({
 /** The answer for a pull request somebody merged on GitHub outside the queue. */
 function alreadyMerged(facts, job, { root, read }) {
   const mend = releaseMendOf({ root, repo: job.repo, pr: job.pr, read });
-  if ((mend && facts.base !== mend.release_branch) || (!mend && isReleaseBase(facts.base))) {
+  if ((mend && facts.base !== mend.release_branch) || (!mend && isReleaseBase(facts.base)) || takesNoPulls(job.repo, facts.base)) {
     return { ok: false, merged: true, merge_commit: facts.sha, merged_into: facts.base,
       stopped_at: 'merge', reason: `merged on GitHub into ${facts.base || 'an unknown base'}, not the authorized base` };
   }

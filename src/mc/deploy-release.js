@@ -5,7 +5,7 @@ import { writeJsonAtomic } from './atomic-write.js';
 import { detailsOfRun, orderedRedDetails, redDetail, explainRed, redDetailLines } from './red-explanation.js';
 import { recordReleaseCut } from './deploys.js';
 
-export const RELEASE_CUTTING = true;
+export const RELEASE_CUTTING = false;
 
 const SCHEMA = 'mc-deploy-release';
 const short = (sha) => sha?.slice(0, 7) || 'unknown';

@@ -32,8 +32,8 @@
  * one). Nothing starts or stops it from here: the full run is a chore of the
  * runner, started by a chore pass for a repository whose origin/main moved since
  * its last measured full run, or whose last run the runner cut short (it
- * follows main; Martin, 2026-11-15; `runNightly`, `run.js`), and
- * `mc run stop` is what stops it.
+ * follows main; Martin, 2026-11-15; `runNightly`, `run.js`) — memoro's runs in
+ * rounds instead (`full-round.js`) — and `mc run stop` is what stops it.
  *
  * It is a meter and nothing else. Whatever it finds refuses no merge, delays no
  * round and changes no verdict (ruled by Martin, 2026-09-02).

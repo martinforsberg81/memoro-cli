@@ -172,7 +172,9 @@ Find the cause from the rows and the copied logs, and read the code that ran. Re
 it at its cause: in memoro-cli or memoro, publish with ordinary `mc publish` (it
 records each pull request on the request and queues the merge); in state mc owns,
 with mc's own verbs. Never discard a file you cannot show is mc's. Never run `mc deploy`:
-the runner retries the deploy once when the repair has landed and the pick holds it.
+the runner retries the deploy once when the repair has landed: the same version
+after a repair outside memoro, and after a repair in memoro the version a round
+makes green with it.
 Never touch production data or credentials. A deploy stopped by main's red or a
 decision is not yours: say so in the proposal and end with `repaired`.
 

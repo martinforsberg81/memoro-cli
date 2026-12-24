@@ -31,11 +31,8 @@
  * and every ensure pins and never follows main. A red or stalled
  * run, a failed suite or one that cannot run refuses, naming what and the last
  * lines; a suite declared `gate: false` is not run and is never a refusal.
- * Only `--accept-red "<reason>"` goes past, and then main's tip is what is
- * prepared and shipped, with each red listed in the reading, the reason in the
- * line that says the deployer started and in the row. Both results are in the row
- * (`full_commit`, `full_verdict`, `suites`, `accepted_red`). The merge is never
- * held by any of it.
+ * Nothing goes past a red. Both results are in the row (`full_commit`,
+ * `full_verdict`, `suites`). The merge is never held by any of it.
  *
  * Where the script runs is mc's to decide, and it is always a worktree that is
  * `main`: the one where `main` is checked out — git allows one — or one mc
@@ -94,7 +91,7 @@ import { fileURLToPath } from 'node:url';
 import { stripAnsi } from '../../lib/prompt.js';
 import { defaultRepos } from '../brief-collect.js';
 import {
-  closeAbandoned, DEPLOYED, FAILED, lastDeploy as lastDeployRow, readDeploys, recordEnd, recordRefusal, recordStart, takenBackShas,
+  DEPLOYED, deployLogPath, FAILED, lastDeploy as lastDeployRow, readDeploys, recordEnd, recordPid, recordRefusal, recordStart, REFUSED, takenBackShas,
   runningDeploy, versionCells, withDeploysLock,
 } from '../deploys.js';
 import { attemptInFlight, checkWords, takeBeforeReading } from '../deploy-check.js';
@@ -109,7 +106,7 @@ import {
 import { changeRelease, ensureMergeBack, finishReleaseRow, settleReleaseReturn } from '../release-return.js';
 import { awaitClaim, claimsOf, liveClaims, overlaps, recordedGroupState } from '../full-run-claim.js';
 import {
-  classifyStop, deployMendLine, deployMendReading, FINISHED, gateStopCode, readDeployMends, requestDeployRepair,
+  classifyStop, closeInterrupted, deployMendLine, deployMendReading, FINISHED, gateStopCode, readDeployMends, requestDeployRepair,
 } from '../deploy-repair.js';
 import {
   deployWorktreePath, ensureReleaseWorktree, isOwnWorktree, leftoverStamps, placeWorktree, STAMP_FILES, strayLines, strayPaths, takeHolder, worktreeState,
@@ -144,6 +141,12 @@ import { realLock } from '../runner-lock.js';
 import { wakeRunner } from '../run-control.js';
 import { currentHolder } from '../repo-lease.js';
 import { removeShippedChecks } from '../release-checks.js';
+import {
+  followStanding, liftRehearsalRefusals, readStanding, recordRefusedVersion, refusalOf as versionRefusal, refusedVersion, standForRound, standingActive, withdrawStanding,
+} from '../deploy-standing.js';
+import { readRounds } from '../full-round.js';
+import { pushProduction } from '../production-branch.js';
+import { PRODUCTION_BRANCH } from '../production-name.js';
 import { ghCommand } from './publish.js';
 import { run as mergeRun } from './merge.js';
 import { scanArgs } from './flags.js';
@@ -164,25 +167,27 @@ const short = (sha) => (sha ? String(sha).slice(0, 7) : null);
 // `stampedCommit` (same-commit.js) is the one reading, shared with mc asc build.
 const liveCommitOf = (ref) => (ref ? stampedCommit(ref).sha : ref);
 
+const ACCEPT_RED_GONE = '--accept-red is gone: only a green version ships. mc deploy starts a round when there is none';
+
 export function parseDeployArgs(argv) {
   // `mc deploy take-back …` is a verb of its own (deploy-take-back.js); `mc deploy` itself gains no flag.
   if (argv[0] === 'take-back') {
     const parsed = parseTakeBackArgs(argv.slice(1));
-    const opts = { dryRun: Boolean(parsed.dryRun), json: Boolean(parsed.json), follow: false, acceptRed: null };
+    const opts = { dryRun: Boolean(parsed.dryRun), json: Boolean(parsed.json), follow: false };
     return parsed.error ? { ...opts, error: parsed.error } : { ...opts, takeBack: parsed };
+  }
+  if (argv.some((arg) => arg === '--accept-red' || arg.startsWith('--accept-red='))) {
+    return { dryRun: false, json: false, follow: false, error: ACCEPT_RED_GONE };
   }
   const scanned = scanArgs(argv, {
     booleans: ['--dry-run', '--json', '--follow', '--rehearse'],
-    strictValues: ['--accept-red', '--drop-release', '--stop-preparation', '--without-rehearsal', '--known-schedule-error', '--reason', '--rehearsal'],
+    strictValues: ['--drop-release', '--stop-preparation', '--without-rehearsal', '--known-schedule-error', '--reason', '--rehearsal'],
   });
-  const opts = { dryRun: false, json: false, follow: false, acceptRed: null };
+  const opts = { dryRun: false, json: false, follow: false };
   if (scanned.error) return { ...opts, error: scanned.error };
   if (scanned.positional.length) {
     return { ...opts, error: `mc deploy takes no arguments (${scanned.positional[0]}) — it deploys memoro's main, and nothing else` };
   }
-  // The reason is the point of the flag: it is printed with the deploy and kept in
-  // the record, so a blank one is no reason and the flag is refused with it.
-  const accepted = scanned.flags['accept-red'];
   const dropped = scanned.flags['drop-release'];
   const stopping = scanned.flags['stop-preparation'];
   const without = scanned.flags['without-rehearsal'];
@@ -193,7 +198,7 @@ export function parseDeployArgs(argv) {
   if (switched !== null) {
     const off = switched === 'off';
     if ((!off && switched !== 'on') || off !== Boolean(reason?.trim()) || rehearseOnly || scanned.flags['dry-run'] || scanned.flags.follow
-      || scanned.flags.json || [accepted, dropped, stopping, without, known].some((flag) => flag !== null)) {
+      || scanned.flags.json || [dropped, stopping, without, known].some((flag) => flag !== null)) {
       return { ...opts, error: '--rehearsal takes on, or off with --reason "<why>", and no other flag' };
     }
     return { ...opts, rehearsal: { on: !off, reason: off ? reason.trim() : null } };
@@ -202,7 +207,7 @@ export function parseDeployArgs(argv) {
   if (known === null && reason !== null) return { ...opts, error: 'unknown flag: --reason' };
   if (known !== null) {
     if (!known?.trim() || !reason?.trim() || rehearseOnly || scanned.flags['dry-run'] || scanned.flags.follow || scanned.flags.json
-      || [accepted, dropped, stopping, without].some((flag) => flag !== null)) {
+      || [dropped, stopping, without].some((flag) => flag !== null)) {
       return { ...opts, error: '--known-schedule-error "<schedule>: <task>" needs --reason "<why>" and takes no other flag' };
     }
     return { ...opts, knownScheduleError: { name: known.trim(), reason: reason.trim() } };
@@ -213,20 +218,16 @@ export function parseDeployArgs(argv) {
   if (without !== null && (rehearseOnly || !without.trim())) {
     return { ...opts, error: '--without-rehearsal needs a reason and cannot be combined with --rehearse' };
   }
-  if (stopping !== null && (!stopping.trim() || accepted !== null || dropped !== null
+  if (stopping !== null && (!stopping.trim() || dropped !== null
     || scanned.flags.follow || scanned.flags['dry-run'] || scanned.flags.json)) {
     return { ...opts, error: '--stop-preparation needs a reason and takes no other flag' };
   }
   if (stopping !== null) return { ...opts, stopPreparation: stopping.trim() };
-  if (dropped !== null && (!dropped.trim() || accepted !== null || scanned.flags.follow || scanned.flags['dry-run'])) {
-    return { ...opts, error: '--drop-release needs a reason and cannot be combined with --accept-red, --follow or --dry-run' };
-  }
-  if (accepted !== null && !String(accepted).trim()) {
-    return { ...opts, error: '--accept-red needs a reason — say why the red is accepted, in words; it is on the record' };
+  if (dropped !== null && (!dropped.trim() || scanned.flags.follow || scanned.flags['dry-run'])) {
+    return { ...opts, error: '--drop-release needs a reason and cannot be combined with --follow or --dry-run' };
   }
   return {
     dryRun: scanned.flags['dry-run'], json: scanned.flags.json, follow: scanned.flags.follow,
-    acceptRed: accepted === null ? null : String(accepted).trim(),
     ...(dropped === null ? {} : { dropRelease: dropped.trim() }),
     ...(rehearseOnly ? { rehearseOnly: true } : {}),
     ...(without === null ? {} : { withoutRehearsal: without.trim() }),
@@ -471,6 +472,20 @@ export function deploySource({ path, git = tryGit, env = process.env, create = f
 }
 
 /**
+ * mc's own deploy worktree, where a version is measured and `npm run deploy`
+ * runs on branch `production`. Made detached when it is absent and `create` is
+ * set; the deployer puts it on the branch.
+ */
+export function productionSource({ path, git = tryGit, env = process.env, create = false }) {
+  const mine = deployWorktreePath(env);
+  if (git(mine, ['rev-parse', '--show-toplevel']) === mine) return { worktree: mine, created: false, absent: false, failed: false };
+  if (!create) return { worktree: mine, created: false, absent: true, failed: false };
+  mkdirSync(dirname(mine), { recursive: true });
+  const added = git(path, ['worktree', 'add', '--detach', mine, 'origin/main']) !== null;
+  return { worktree: mine, created: added, absent: !added, failed: !added };
+}
+
+/**
  * What would ship, before anybody is asked: the commit, what is live, the gap
  * between them, and whether the nightly ever measured this tree whole.
  *
@@ -478,9 +493,8 @@ export function deploySource({ path, git = tryGit, env = process.env, create = f
  * one whose full run is green (`pickCommit`) — main's tip when that is green,
  * and an older one when the tip's run is red, stalled or missing and an older
  * commit's is green. `plan.tip` is main's tip either way, and `plan.pick` says
- * what was passed over and why. With `acceptRed` the tip is what ships (the
- * person has said which red they take) and the pick is what would have shipped
- * without it. Nothing newer than the live commit — the live commit itself, or
+ * what was passed over and why; `atTip` plans the tip whatever the pick says
+ * (an open release, which ships its own head). Nothing newer than the live commit — the live commit itself, or
  * one that does not descend from it — is `plan.backwards`: production never
  * moves backwards, and a refusal names the live commit.
  *
@@ -490,9 +504,9 @@ export function deploySource({ path, git = tryGit, env = process.env, create = f
 export async function deployPlan({
   path, env = process.env, git = tryGit, fetchVersion = fetchVersionDefault,
   lastDeploy = lastDeployRow, nightly = nightlyReading, offline = false,
-  languageState = readLanguageState, acceptRed = false, history = null, takenBack = takenBackRead, branch = null,
+  languageState = readLanguageState, atTip = false, history = null, takenBack = takenBackRead, branch = null, tipRef = 'origin/main',
 }) {
-  const ref = branch ? releaseRef(branch) : 'origin/main';
+  const ref = branch ? releaseRef(branch) : tipRef;
   const tipWords = branch ? `${branch}'s head` : "main's tip";
   const fetched = offline ? false : git(path, ['fetch', 'origin', branch || 'main', '--quiet']) !== null;
   const tip = git(path, ['rev-parse', '--verify', ref]);
@@ -531,7 +545,8 @@ export async function deployPlan({
 
   // The live commit as this checkout knows it, in full: a `live_commit` may be short.
   const liveFull = last ? (git(path, ['rev-parse', '--verify', `${last.sha}^{commit}`]) || null) : null;
-  const descends = (sha) => Boolean(liveFull) && git(path, ['merge-base', '--is-ancestor', liveFull, sha]) !== null;
+  // With no live commit known there is nothing to move backwards from.
+  const descends = (sha) => (liveFull ? git(path, ['merge-base', '--is-ancestor', liveFull, sha]) !== null : !last);
   let chain = [tip];
   let backwards = null;
   if (last && !liveFull) {
@@ -544,22 +559,23 @@ export async function deployPlan({
     else if (!backwards && !descends(tip)) backwards = `${tipWords} ${short(tip)} does not descend from the live commit ${last.short} — shipping it would move production backwards, and nothing newer can ship`;
   }
 
-  // The floor (D7): a commit that was taken back, or comes before one, is no pick, also under --accept-red.
+  // The floor (D7): a commit that was taken back, or comes before one, is no pick.
   const floor = takenBackFloor({ path, git, shas: takenBack(env) });
   let takenBackTip = null;
   if (!backwards && floor.covers(tip)) {
-    takenBackTip = `${tipWords} ${short(tip)} ${floor.names(tip)} after its check was red; nothing after it is green yet, so nothing ships, also with --accept-red`;
+    takenBackTip = `${tipWords} ${short(tip)} ${floor.names(tip)} after its check was red; nothing after it is green yet, so nothing ships`;
   }
   const runs = history ? history() : readNightlyHistory(path, { root: mcHome(env) }).runs;
   const found = backwards || takenBackTip
     ? { pick: null, tip, passed: [] }
     : pickCommit({ chain, live: liveFull, runs, descends, takenBack: floor.covers });
   const tipVerdict = fullRunVerdict(runs, tip);
-  // Without a green commit, or when the person accepts a red, the tip is what is prepared.
-  const sha = acceptRed || !found.pick ? tip : found.pick;
+  // Without a green commit the tip is what the plan reads.
+  const sha = atTip || !found.pick ? tip : found.pick;
   const older = Boolean(found.pick) && found.pick !== tip;
   const pick = {
     tip, green: found.pick, older, passed: found.passed,
+    green_at: found.pick ? fullRunVerdict(runs, found.pick).run?.at || null : null,
     tip_state: tipVerdict.state, tip_run: tipVerdict.run,
     tip_red: tipVerdict.run?.red || [],
     red_details: redDetailsForRun(tipVerdict.run, { root: workRoot(env) }),
@@ -658,6 +674,16 @@ function languageLines(language, now = Date.now()) {
  */
 function sourceLine(plan) {
   const from = `mc: from ${plan.worktree} — `;
+  if (plan.on) {
+    const own = `${from}mc's own deploy worktree, on branch ${plan.on}`;
+    if (plan.worktree_failed) return `${own}, which git worktree add would not make`;
+    if (plan.worktree_absent) return `${own}, made before the script runs`;
+    if (plan.stamps) return `${own}, with the stamps a stopped deploy left in ${STAMP_FILES.join(' and ')} — restored first`;
+    if (plan.strays?.length) return `${own}, ${plan.strays.length} untracked path${plan.strays.length === 1 ? '' : 's'} removed before the script runs`;
+    if (plan.dirty?.length) return `${own}, ${plan.dirty.length} uncommitted file${plan.dirty.length === 1 ? '' : 's'}`;
+    if (plan.ahead) return `${own}, ${plan.ahead} commit${plan.ahead === 1 ? '' : 's'} not on origin/main`;
+    return own;
+  }
   if (plan.worktree_failed) return `${from}mc's own main worktree, which git worktree add would not make`;
   if (plan.worktree_absent) return `${from}mc's own main worktree, made before the script runs`;
   if (plan.stamps) return `${from}main, with the stamps a stopped deploy left in ${STAMP_FILES.join(' and ')} — the script restores them first`;
@@ -679,24 +705,42 @@ function passedOverWhy(pick) {
 
 const commits = (n) => `${n} commit${n === 1 ? '' : 's'}`;
 
+const SWEDISH_TIME = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Stockholm', dateStyle: 'short', timeStyle: 'short' });
+
+/** `04:12`, Swedish time, with the date before it when it was not today. */
+function greenClock(at, now) {
+  if (!Number.isFinite(Date.parse(at))) return 'at an unknown time';
+  const said = SWEDISH_TIME.format(Date.parse(at));
+  return said.slice(0, 10) === SWEDISH_TIME.format(now).slice(0, 10) ? said.slice(11) : said;
+}
+
+/** The version that ships, as `production` holds it, and what main has that it does not. */
+function productionLine(plan, now) {
+  const { green_at: at, behind } = plan.pick;
+  const newer = behind === null ? 'how many newer commits main has is unknown'
+    : behind === 0 ? 'nothing on main is newer'
+      : `${behind} newer commit${behind === 1 ? '' : 's'} on main ${behind === 1 ? 'is' : 'are'} not in it`;
+  return `mc: production holds ${plan.short}, green ${greenClock(at, now)} — ${newer}`;
+}
+
 /**
- * What the pick says beyond the commit itself: how far behind main's tip it is
- * and why the tip was passed over; under `--accept-red`, that the tip ships and
- * which green commit would have without it; with nothing green after the live
- * commit, that the tip is prepared as it is. A tip that is itself green says
- * nothing: it reads as it always did.
+ * What the pick says beyond the commit itself: what `production` holds, how far
+ * behind main's tip it is and why the tip was passed over; with nothing green
+ * after the live commit, that the tip is prepared as it is.
  */
-function pickLines(plan) {
+function pickLines(plan, now) {
   const { pick } = plan;
   if (!pick || plan.backwards || plan.taken_back) return [];
   const tip = short(plan.tip);
-  if (pick.older && plan.sha === pick.green) {
+  const passedOver = () => {
     const behind = pick.behind === null ? 'behind' : `${commits(pick.behind)} behind`;
     return [`mc: ${behind} main's tip ${tip} — ${passedOverWhy(pick)}`, ...redDetailLines(pick.red_details || [])];
+  };
+  // A tip that was measured and is not green is said too, every red name; one not measured yet is only newer.
+  if (plan.on && pick.green === plan.sha) {
+    return [productionLine(plan, now), ...(pick.older && pick.tip_state !== 'none' ? passedOver() : [])];
   }
-  if (pick.older) {
-    return [`mc: --accept-red ships main's tip ${tip}; without it ${short(pick.green)}, ${pick.behind === null ? 'behind' : `${commits(pick.behind)} behind`} the tip, would ship`];
-  }
+  if (pick.older && plan.sha === pick.green) return passedOver();
   if (!pick.green && plan.last && pick.tip_state !== 'green') {
     return [`mc: no commit after the live one ${plan.last.short} has a green full run — the tip is prepared as it is`];
   }
@@ -707,7 +751,7 @@ function pickLines(plan) {
 export function planLines(plan, { now = Date.now() } = {}) {
   const lines = [`mc: would deploy ${plan.repo} ${plan.sha}${plan.subject ? ` — ${plan.subject}` : ''}`];
   if (!plan.fetched) lines.push('mc: could not fetch origin — this is what the checkout already had');
-  if (plan.worktree_created) lines.push(`mc: made mc's own main worktree at ${plan.worktree} — deploys run from it from now on`);
+  if (plan.worktree_created) lines.push(`mc: made mc's own ${plan.on ? 'deploy' : 'main'} worktree at ${plan.worktree} — deploys run from it from now on`);
   if (plan.worktree) lines.push(sourceLine(plan));
 
   if (!plan.last) {
@@ -728,7 +772,7 @@ export function planLines(plan, { now = Date.now() } = {}) {
   if (plan.last?.takes_back) lines.push(`mc: what is live is a take-back of ${short(plan.last.takes_back_sha)} (${plan.last.takes_back_why || 'no reason recorded'})`);
   if (plan.backwards) lines.push(`mc: ${plan.backwards}`);
   if (plan.taken_back) lines.push(`mc: ${plan.taken_back}`);
-  lines.push(...pickLines(plan));
+  lines.push(...pickLines(plan, now));
   // What the release would be, taken back: said whether or not anything refuses (nothing does).
   lines.push(...takeBackLines(plan.take_back));
 
@@ -780,26 +824,25 @@ function failureLine(code, said, interrupted) {
 /**
  * The gate for the commit that would ship: the full run, then the app used.
  *
- * Returns `{ full, exercise, lines, refusal, accepted }`. `refusal` is null when
+ * Returns `{ full, exercise, lines, refusal }`. `refusal` is null when
  * the deploy may go on to ship, else `{ note, lines }` — the row's note
  * and what stderr says. A full run that measured nothing about this tree
- * (`unmeasured`, `moved`) refuses whatever flag was given; a red or stalled
- * run and a failed or unrunnable suite are what `--accept-red` accepts, each
- * listed. A deploy a red full run already refuses does not run the suites: the
- * answer is known and they cost minutes. A dry run and an accepted red run both,
- * so that the reading shows everything.
+ * (`unmeasured`, `moved`), a red or stalled run and a failed or unrunnable
+ * suite each refuse: only a green commit ships. A deploy a red full run already
+ * refuses does not run the suites: the answer is known and they cost minutes.
+ * A dry run runs both, so that the reading shows everything.
  */
 export async function gateStage({ plan, opts, env, say, deps = {}, own = false }) {
   const measured = await measureGate({
-    sha: plan.sha, path: plan.path, branch: plan.branch, acceptRed: Boolean(opts.acceptRed), dryRun: opts.dryRun, env, say, own,
+    sha: plan.sha, path: plan.path, branch: plan.branch, dryRun: opts.dryRun, env, say, own,
     deps: deps.gate || {}, suites: deps.suites || {},
   });
   return judgeGate({ ...measured, plan, opts });
 }
 
 /**
- * What the two measurements mean for this deploy: the lines to say, the
- * refusal if there is one, what `--accept-red` takes. The measuring may have
+ * What the two measurements mean for this deploy: the lines to say and the
+ * refusal if there is one. The measuring may have
  * been done long ago, by another process (`deploy-prepare.js`); the judging is
  * always the asker's, with the asker's flags.
  */
@@ -807,26 +850,18 @@ export function judgeGate({ full, exercise, plan, opts }) {
   const lines = [...full.lines];
   const unmeasured = full.state === 'unmeasured' || full.state === 'moved';
   const redFull = full.state === 'red' || full.state === 'stalled';
-  if (unmeasured || (redFull && !opts.dryRun && !opts.acceptRed)) {
-    return { full, exercise: null, lines, accepted: '', refusal: refusalOf({ full, exercise: null, plan }) };
+  if (unmeasured || (redFull && !opts.dryRun)) {
+    return { full, exercise: null, lines, refusal: refusalOf({ full, exercise: null, plan }) };
   }
   lines.push(...suiteLines(exercise, { sha: plan.sha }));
 
   const found = reds({ full, exercise });
   if (opts.dryRun) {
-    if (found.length) lines.push(`mc: ${found.length} red would refuse the deploy${opts.acceptRed ? ' (--accept-red takes them)' : ' unless --accept-red "<reason>" takes them'}`);
-    return { full, exercise, lines, refusal: null, accepted: '' };
+    if (found.length) lines.push(`mc: ${found.length} red would refuse the deploy`);
+    return { full, exercise, lines, refusal: null };
   }
-  if (!found.length) {
-    if (opts.acceptRed) lines.push('mc: --accept-red — nothing is red; the reason is not needed and is not recorded');
-    return { full, exercise, lines, refusal: null, accepted: '' };
-  }
-  const rehearsalRed = Boolean(exercise?.suites?.some(({ name, state }) => name === 'rehearsal' && state === 'red'));
-  if (!opts.acceptRed || rehearsalRed) return { full, exercise, lines, accepted: '', refusal: refusalOf({ full, exercise, plan }) };
-  lines.push(`mc: --accept-red — accepting ${found.length} red:`);
-  for (const item of found) lines.push(`mc:   ${item.replace(/\n/gu, '\nmc:     ')}`);
-  lines.push(`mc: reason: ${opts.acceptRed}`);
-  return { full, exercise, lines, refusal: null, accepted: opts.acceptRed };
+  if (!found.length) return { full, exercise, lines, refusal: null };
+  return { full, exercise, lines, refusal: refusalOf({ full, exercise, plan }) };
 }
 
 function refusalOf({ full, exercise, plan }) {
@@ -846,7 +881,7 @@ function refusalOf({ full, exercise, plan }) {
   }
   if (exercise?.error) lines.push(`mc:   the suites could not run: ${exercise.error}`);
   if (exercise?.suites?.some(({ name, state }) => name === 'rehearsal' && state === 'red')) lines.push('mc: nothing goes past a red rehearsal — it is repaired and the repaired commit is rehearsed');
-  else if (found.length) lines.push('mc: --accept-red "<reason>" is the only way past a red; the reason goes on the record');
+  else if (found.length) lines.push('mc: nothing goes past a red — it is repaired and the repaired commit is measured');
   return { note: notes.join('; ') || 'the gate refused', lines };
 }
 
@@ -856,12 +891,11 @@ function gateSummary(gate) {
     full_run: { state: gate.full.state, commit: gate.full.commit, run: gate.full.run, mends: gate.full.mends, output: gate.full.output || null, red_details: gate.full.red_details || detailsOfRun(gate.full.run, gate.full.mends) },
     suites: gate.exercise ? { commit: gate.exercise.commit, error: gate.exercise.error, results: gate.exercise.suites } : null,
     refused: Boolean(gate.refusal),
-    accepted_red: gate.accepted || null,
   };
 }
 
 // A cut release ships by itself, so --rehearse, which ships nothing, cuts none.
-const branchable = (plan, opts) => Boolean(plan.live) && !opts.acceptRed && !opts.rehearseOnly && !plan.pick.green && !plan.backwards && !plan.taken_back;
+const branchable = (plan, opts) => Boolean(plan.live) && !opts.rehearseOnly && !plan.pick.green && !plan.backwards && !plan.taken_back;
 const isRed = ({ state }) => state === 'red' || state === 'stalled';
 
 const standsDown = (root, deps) => rehearsalStandsDown(root, {
@@ -931,7 +965,7 @@ async function migrationRed({ rehearsal, release = null, root, base, deps }) {
   lines.push(repair.length
     ? `mc: repair ${key} queued on main — the next deploy waits until it has landed`
     : `mc: the repair ${key} could not be queued (${queued?.skipped || 'no entry'}) — the next deploy waits`);
-  return lines;
+  return { lines, mends: repair.map((id) => ({ member: key, id })) };
 }
 
 function releasePreparationStop(root, release) {
@@ -950,7 +984,7 @@ function reportOpenRelease(release, { stdout, opts, root, deps }) {
     stdout.write(waits ? `mc: ${waits}\n`
       : stopped ? `mc: ${stopped}; mc deploy starts a new one\n`
       : release.stop?.retry
-        ? 'mc: the automatic retry stopped; mc deploy --accept-red "<reason>" ships it or mc deploy --drop-release "<reason>" drops it\n'
+        ? 'mc: the automatic retry stopped; mc deploy --drop-release "<reason>" drops it\n'
         : 'mc: it ships by itself when it is green; mc deploy --follow watches it\n');
   }
   return 0;
@@ -995,12 +1029,12 @@ async function releaseCommand(release, opts, deps) {
   const restartStopped = Boolean(releasePreparationStop(root, release));
   // A release stopped because its rehearsal could not run is tried again by whoever types the deploy.
   const again = release.stop?.code === 'rehearsal';
-  if (opts.dryRun || (!opts.acceptRed && !restartStopped && !again)) return reportOpenRelease(release, { stdout, opts, root, deps });
+  if (opts.dryRun || (!restartStopped && !again)) return reportOpenRelease(release, { stdout, opts, root, deps });
   const waits = repairWait(root, deps);
   if (waits) return refuse(`mc: ${waits}; nothing was deployed`);
   const running = runningDeploy(env, { alive: deps.alive || processAlive });
   if (running) return refuse(`mc: a deploy of ${short(running.sha)} has been running since ${running.started.slice(0, 16).replace('T', ' ')} (${running.holder || 'holder unknown'}, pid ${running.pid}) — one deploy at a time; nothing was deployed`);
-  if (release.state === 'deploying' || ((!restartStopped || opts.acceptRed) && releaseBusy(release, deps))) {
+  if (release.state === 'deploying' || (!restartStopped && releaseBusy(release, deps))) {
     return refuse(`mc: ${release.branch} is being prepared — wait for its full run or suites; mc deploy --follow watches it`);
   }
   if (opts.withoutRehearsal) {
@@ -1008,7 +1042,7 @@ async function releaseCommand(release, opts, deps) {
     if (why) return refuse(`mc: ${why}`);
   }
   const result = await attemptRelease(release, {
-    ...deps, acceptRed: opts.acceptRed, json: opts.json, restartStopped, retry: again && !opts.acceptRed,
+    ...deps, json: opts.json, restartStopped, retry: again,
     withoutRehearsal: opts.withoutRehearsal,
   });
   return result.code === 130 ? 130
@@ -1056,9 +1090,9 @@ export async function continueRelease(deps) {
   }
   if (release.state === 'deploying') {
     if ((deps.alive || processAlive)(release.deployer?.pid)) return null;
-    const [row] = closeAbandoned({ alive: deps.alive || processAlive }, env).filter((row) => row.started === release.deployer.key.started);
+    const [row] = closeInterrupted({ alive: deps.alive || processAlive, root, repair: deps.queueRepair, mend: deps.mend }, env).filter((row) => row.started === release.deployer.key.started);
     const failed = row || readDeploys(env).find((row) => row.started === release.deployer.key.started);
-    if (failed) stopRelease(release, { ...deps, retry: release.deployer.retry, acceptRed: release.deployer.acceptRed }, failed, 'deployer');
+    if (failed) stopRelease(release, { ...deps, retry: release.deployer.retry }, failed, 'deployer');
     return null;
   }
   if (release.stop || releasePreparationStop(root, release) || !path) return null;
@@ -1077,13 +1111,13 @@ export async function continueRelease(deps) {
 }
 
 function stopRelease(release, deps, row, code, full) {
-  const { root, retry, acceptRed } = deps;
+  const { root, retry } = deps;
   const current = openRelease(root);
   if (!sameRelease(current, release) || current.head !== release.head || current.drop_reason) return;
   if (!retry && classifyStop({ outcome: row.outcome, code })) {
     // Queue first. A process lost before the stop marker can requeue from
     // this same row, which the mend register deduplicates.
-    queueRepair({ row, code, holder: releaseAuthority(release), acceptRed, deps, root, full, release });
+    queueRepair({ row, code, holder: releaseAuthority(release), deps, root, full, release });
   }
   changeRelease(release, deps, (r) => r.drop_reason || r.state === 'deployed' ? null : {
     ...r, state: r.state === 'deploying' || r.state === 'green' ? 'measuring' : r.state, activity: null, deployer: null,
@@ -1092,7 +1126,7 @@ function stopRelease(release, deps, row, code, full) {
 }
 
 export async function attemptRelease(release, deps) {
-  const { root, path, env, acceptRed = null, retry = false, json = false, restartStopped = false, withoutRehearsal = '' } = deps;
+  const { root, path, env, retry = false, json = false, restartStopped = false, withoutRehearsal = '' } = deps;
   // The runner's pass and its retry come here too: they wait, and the release goes on once the repair has landed.
   if (repairWait(root, deps)) return { result: 'busy' };
   const git = deps.git || tryGit;
@@ -1102,7 +1136,7 @@ export async function attemptRelease(release, deps) {
   const alive = deps.alive || processAlive;
   const now = () => new Date(deps.clock?.() ?? Date.now()).toISOString();
   const holder = { name: releaseAuthority(release) };
-  const attempt = { pid: process.pid, at: now(), head: release.head, kind: acceptRed || retry ? 'exclusive' : 'measurement' };
+  const attempt = { pid: process.pid, at: now(), head: release.head, kind: retry ? 'exclusive' : 'measurement' };
   const owns = (r) => r.activity?.pid === attempt.pid && r.activity?.at === attempt.at && !r.drop_reason;
   const clear = () => {
     // Landing preserves the activity until the old preparation really ends.
@@ -1112,13 +1146,13 @@ export async function attemptRelease(release, deps) {
   const claimed = changeRelease(release, deps, (r) => {
     const restarting = restartStopped && releasePreparationStop(root, r);
     if (r.state === 'deploying' || r.state === 'deployed' || r.drop_reason ||
-        (r.activity?.pid && alive(r.activity.pid)) || (acceptRed && releaseBusy(r, deps)) ||
-        (!restarting && !retry && !acceptRed && (r.stop || r.state === 'red' || releasePreparationStop(root, r)))) return null;
+        (r.activity?.pid && alive(r.activity.pid)) ||
+        (!restarting && !retry && (r.stop || r.state === 'red' || releasePreparationStop(root, r)))) return null;
     return { ...r, activity: attempt, ...(restarting ? { stop: null } : {}) };
   });
   if (!claimed) return { result: 'busy' };
   const say = (line) => { if (!json) stdout.write(`${line}\n`); };
-  const opts = { acceptRed, json, rehearse: rehearsalWanted(root, { withoutRehearsal }, deps) };
+  const opts = { json, rehearse: rehearsalWanted(root, { withoutRehearsal }, deps) };
   let cells = {};
   const stop = (reason, code, full) => {
     const current = openRelease(root);
@@ -1134,7 +1168,7 @@ export async function attemptRelease(release, deps) {
   const verification = () => git(path, ['rev-parse', '--verify', ref]) === release.head;
   try {
     const plan = await deployPlan({ path, env, git, branch: release.branch, lastDeploy, takenBack,
-      fetchVersion: deps.fetchVersion || fetchVersionDefault, nightly: deps.nightly, languageState: deps.languageState, acceptRed: true });
+      fetchVersion: deps.fetchVersion || fetchVersionDefault, nightly: deps.nightly, languageState: deps.languageState, atTip: true });
     if (!plan.fetched || !verification()) return stop(`could not confirm ${release.branch} at ${short(release.head)}`, 'prepare');
     if (plan.backwards || plan.taken_back) return stop(plan.backwards || plan.taken_back, plan.backwards ? 'backwards' : 'taken-back');
     const prepared = await prepareStage({
@@ -1151,7 +1185,7 @@ export async function attemptRelease(release, deps) {
     const rehearsal = opts.rehearse ? prepared.result.rehearsal : null;
     const gate = judgeGate({ ...withRehearsal(prepared.result, rehearsal?.state === RED ? rehearsal : null), plan, opts });
     const recorded = rehearsal?.state === RED ? gate : withRehearsal(gate, rehearsal);
-    cells = gateRecord({ full: gate.full, exercise: recorded.exercise, accepted: gate.accepted, rehearsal, without: withoutRehearsal });
+    cells = gateRecord({ full: gate.full, exercise: recorded.exercise, rehearsal, without: withoutRehearsal });
     for (const line of gate.lines) say(line);
     if (rehearsal) say(outcomeLine(rehearsal));
     else if (!withoutRehearsal) { const down = standsDown(root, deps); if (down) say(down.line); }
@@ -1159,7 +1193,7 @@ export async function attemptRelease(release, deps) {
     if (rehearsal?.migration) {
       recordRefusal({ sha: release.head, holder: holder.name, note: outcomeLine(rehearsal).slice(4), gate: cells, takeBack: release.take_back_cells }, env);
       const main = git(path, ['rev-parse', '--verify', 'origin/main']);
-      for (const line of await migrationRed({ rehearsal, release, root, base: main, deps })) say(line);
+      for (const line of (await migrationRed({ rehearsal, release, root, base: main, deps })).lines) say(line);
       return { result: 'stopped', reason: gate.refusal.note };
     }
     if (gate.refusal) {
@@ -1185,7 +1219,7 @@ export async function attemptRelease(release, deps) {
     }
     // A cached green preparation must close mend admission too, before the
     // exact-head check and starting the deployer.
-    if (!acceptRed && !changeRelease(release, deps, r => owns(r) ? { ...r, state: 'green', state_at: r.state === 'green' ? r.state_at : now(), reds: [], red_details: [] } : null)) return { result: 'superseded' };
+    if (!changeRelease(release, deps, r => owns(r) ? { ...r, state: 'green', state_at: r.state === 'green' ? r.state_at : now(), reds: [], red_details: [] } : null)) return { result: 'superseded' };
     if (git(path, ['fetch', 'origin', release.branch, '--quiet']) === null || !verification()) return stop(`could not confirm ${release.branch} at ${short(release.head)}`, 'prepare');
     let refused;
     let started;
@@ -1206,7 +1240,7 @@ export async function attemptRelease(release, deps) {
         refused = { why: `${short(release.head)} ${floor.names(release.head)}`, code: 'taken-back' };
         return null;
       }
-      const job = { key, sha: release.head, worktree, path, own: true, holder: holder.name, root, release, retry, acceptRed: Boolean(acceptRed), json,
+      const job = { key, sha: release.head, worktree, path, own: true, holder: holder.name, root, release, retry, json,
         ...(rehearsal ? { rehearsed: true, ...(rehearsal.pins ? { pins: rehearsal.pins } : {}), ...(rehearsal.green ? { checks: rehearsal.green } : {}) } : {}) };
       const deployer = (deps.startDeployer || startDeployerDefault)(job, deps);
       if (!deployer.pid) {
@@ -1215,12 +1249,12 @@ export async function attemptRelease(release, deps) {
       }
       recordStart({ ...key, holder: holder.name, pid: deployer.pid, releaseBranch: release.branch, gate: cells, takeBack: release.take_back_cells }, env);
       started = deployer;
-      return { ...r, state: 'deploying', state_at: key.started, stop: null, deployer: { key, pid: deployer.pid, log: deployer.log, retry, acceptRed: Boolean(acceptRed) }, activity: null };
+      return { ...r, state: 'deploying', state_at: key.started, stop: null, deployer: { key, pid: deployer.pid, log: deployer.log, retry }, activity: null };
     });
     if (refused) return stop(refused.why, refused.code);
     if (!started) return { result: 'busy' };
     endReleaseMends({ release, reason: 'the release is deploying — not landed', root, ...deps.mend });
-    say(`mc: deploying ${short(release.head)} to production${gate.accepted ? `, accepting red (${gate.accepted})` : ''} in its own process (pid ${started.pid}) — after the gate round in flight, if any; the merge queue waits for it`);
+    say(`mc: deploying ${short(release.head)} to production in its own process (pid ${started.pid}) — after the gate round in flight, if any; the merge queue waits for it`);
     if (started.inline) {
       const code = await started.inline();
       return { result: code === 0 ? 'deployed' : 'technical', code };
@@ -1265,6 +1299,7 @@ export async function run(argv, deps = {}) {
     const { name, reason } = opts.knownScheduleError;
     addKnownScheduleError(root, { name, reason }, { lock });
     stdout.write(`mc: the rehearsal no longer goes red on "${name}" — ${reason}\n`);
+    for (const sha of liftRehearsalRefusals({ root, lock }, name)) stdout.write(`mc: ${short(sha)} is no longer refused\n`);
     return 0;
   }
   if (opts.rehearsal) {
@@ -1283,13 +1318,28 @@ export async function run(argv, deps = {}) {
     if (why) { stderr.write(`${why}\nmc: nothing was rehearsed\n`); return 1; }
   }
   const cutting = deps.releaseCutting ?? RELEASE_CUTTING;
-  const admit = (fn) => withDeploysLock(env, fn, { lock, root, name: 'deploy', ...(cutting ? { strict: true } : {}) });
-  const pending = cutting && !opts.takeBack ? readRelease(root) : null;
+  // No release is cut any more; one that is open is finished the old way, and its record is written under a strict lock.
+  const pending = opts.takeBack ? null : readRelease(root);
+  const admit = (fn) => withDeploysLock(env, fn, { lock, root, name: 'deploy', ...(cutting || (pending && !pending.closed) ? { strict: true } : {}) });
   const settledRelease = pending && !pending.closed && !pending.push_pending;
   if (settledRelease && opts.follow) return followRelease(pending, { root, stdout, deps, opts });
-  if (settledRelease && !opts.acceptRed && !opts.dropRelease && pending.state !== 'deployed' && !pending.drop_reason &&
+  if (settledRelease && !opts.dropRelease && pending.state !== 'deployed' && !pending.drop_reason &&
       (opts.dryRun || (!releasePreparationStop(root, pending) && pending.stop?.code !== 'rehearsal' && !opts.rehearseOnly))) {
     return reportOpenRelease(pending, { stdout, opts, root, deps: { ...deps, env } });
+  }
+  // A deploy that stands on a round is reported or watched, never doubled.
+  const stood = (deps.releaseCutting ?? RELEASE_CUTTING) || deps.standing || deps.retry || opts.takeBack || opts.rehearseOnly
+    ? null : readStanding({ root }).deploy;
+  if (standingActive(stood) && !opts.dryRun) {
+    const busy = runningDeploy(env, { alive: deps.alive || processAlive }) ||
+      preparationState(readPreparation(root), { alive: deps.alive || processAlive }) === 'running';
+    if (opts.follow) {
+      return busy ? follow({ env, stdout, deps })
+        : followStanding(stood.id, { root, historyRoot: deps.gate?.root ?? mcHome(env), stdout, stderr, sleep: deps.sleep });
+    }
+    for (const line of stood.lines) stdout.write(`mc: ${line}\n`);
+    stdout.write('mc: it ships by itself when it is green; mc deploy --follow watches it, --stop-preparation "<reason>" withdraws it\n');
+    return 0;
   }
   if (opts.follow && !pending?.push_pending) return follow({ env, stdout, deps });
 
@@ -1344,7 +1394,22 @@ export async function run(argv, deps = {}) {
   const history = () => (deps.gate?.history || readNightlyHistory)(path, { root: historyRoot }).runs;
   const activeFullRun = (sha) => liveClaims({ root: historyRoot, alive: deps.alive || processAlive })
     .find((claim) => overlaps(claim, { repo: REPO, sha }));
+  // No release is cut: what ships is the newest green of main, on `production` in mc's own worktree.
+  const production = !cutting;
+  // A rehearsal alone takes the version `production` holds, and only one with a recorded green.
+  const heldRef = `refs/remotes/origin/${PRODUCTION_BRANCH}`;
+  if (production && opts.rehearseOnly) {
+    git(path, ['fetch', 'origin', PRODUCTION_BRANCH, '--quiet']);
+    const held = git(path, ['rev-parse', '--verify', '--quiet', heldRef]);
+    if (!held || fullRunVerdict(history(), held).state !== 'green') {
+      stderr.write(`mc: ${PRODUCTION_BRANCH} holds no green version — nothing was rehearsed\n`);
+      return 1;
+    }
+  }
   const base = await deployPlan({
+    // A standing deploy is about the version its round made green, a retry of the same version about that one.
+    ...(production && opts.rehearseOnly ? { tipRef: heldRef }
+      : deps.standing ? { tipRef: deps.standing.sha } : deps.version ? { tipRef: deps.version } : {}),
     path,
     env,
     git,
@@ -1353,7 +1418,6 @@ export async function run(argv, deps = {}) {
     takenBack: deps.takenBack || takenBackRead,
     nightly: deps.nightly || nightlyReading,
     languageState: deps.languageState || readLanguageState,
-    acceptRed: Boolean(opts.acceptRed),
     history,
   });
   if (!base.sha) {
@@ -1386,13 +1450,16 @@ export async function run(argv, deps = {}) {
   // makes nothing, so it reports the worktree it would make rather than a
   // state it cannot read.
   const immediateCut = cutPossible && cuttableObserved(observed);
-  const source = deploySource({ path, git, env, create: !opts.dryRun && !immediateCut });
+  const source = production
+    ? productionSource({ path, git, env, create: !opts.dryRun })
+    : deploySource({ path, git, env, create: !opts.dryRun && !immediateCut });
   const state = source.absent
     ? { dirty: [], ahead: null, behind: null }
     : worktreeState({ worktree: source.worktree, git });
   const own = isOwnWorktree(source.worktree, env);
   const plan = {
     ...base,
+    ...(production ? { on: PRODUCTION_BRANCH } : {}),
     worktree: source.worktree,
     worktree_created: source.created,
     worktree_absent: source.absent,
@@ -1429,6 +1496,29 @@ export async function run(argv, deps = {}) {
     return 0;
   };
 
+  // With nothing green to ship (none, a refused one, or one without the repair a retry needs) this command
+  // stands on a round and ships what the round makes green.
+  const versions = production && !opts.rehearseOnly ? readStanding({ root }) : null;
+  const refusedPick = versions && plan.pick.green ? refusedVersion(versions, plan.pick.green) : null;
+  const lacksRepair = Boolean(plan.pick.green) && Boolean(deps.needs?.some((oid) => git(path, ['merge-base', '--is-ancestor', oid, plan.pick.green]) === null));
+  // A retry after a repair outside memoro (`deps.version`) ships that version or nothing: it stands on no round.
+  const stands = Boolean(versions) && !deps.standing && !deps.version && (!plan.pick.green || Boolean(refusedPick) || lacksRepair);
+  const openRound = () => readRounds({ root: historyRoot }).find((one) => one.repo === REPO && one.state === 'open') || null;
+  /** Stand on the round for `after`'s repair, or on the one in progress; followed unless the caller does not follow. */
+  const stand = (after = null) => {
+    const deploy = standForRound({
+      root, historyRoot, repo: { name: REPO, path }, commit: plan.tip, after, holder: holder.name, live: plan.live,
+      retry: Boolean(deps.retry), withoutRehearsal: opts.withoutRehearsal, lock,
+    });
+    if (opts.json) stdout.write(`${JSON.stringify({ standing: deploy }, null, 2)}\n`);
+    else stdout.write(`mc: ${deploy.lines.at(-1)}\n`);
+    (deps.wake || wakeRunner)(root);
+    deps.onStand?.(deploy);
+    // The retry is the runner's own call, and the runner is what carries the standing deploy: it must not wait here.
+    if (deps.follow === false || deps.retry) return 0;
+    return (deps.followStanding || followStanding)(deploy.id, { root, historyRoot, stdout, stderr, sleep: deps.sleep, said: deploy.lines });
+  };
+
   // `--dry-run` is the plan alone: it starts nothing and deploys nothing, so it
   // is the safe thing to type when you are not sure.
   if (opts.dryRun) {
@@ -1438,11 +1528,21 @@ export async function run(argv, deps = {}) {
       repairLine({ stdout, root: deps.root || workRoot(env), deps });
       const down = standsDown(root, { ...deps, env });
       if (down) stdout.write(`${down.line}\n`);
+      if (standingActive(stood)) stdout.write(`mc: a deploy stands: ${stood.lines.at(-1)}\n`);
     }
     // Production never moves backwards, and a taken-back commit does not come back: there is nothing to gate, and the reading has said why.
     if (plan.backwards || plan.taken_back) {
       if (opts.json) stdout.write(`${JSON.stringify({ ...plan, dry_run: true, gate: null }, null, 2)}\n`);
       else stdout.write('mc: --dry-run — nothing would be deployed\n');
+      return 0;
+    }
+    if (stands) {
+      if (opts.json) stdout.write(`${JSON.stringify({ ...plan, dry_run: true, gate: null, would_stand: true }, null, 2)}\n`);
+      else {
+        const what = refusedPick ? `${short(refusedPick.sha)} was refused by the ${refusedPick.by} (${refusedPick.why})` : `nothing green is newer than live ${short(plan.live) || '(unknown)'}`;
+        stdout.write(`mc: ${what} — mc deploy would ${openRound() ? 'join the round in progress' : `start a round at ${short(plan.tip)}`}; it ships by itself if it turns green\n`);
+        stdout.write('mc: --dry-run — nothing was started\n');
+      }
       return 0;
     }
     const busy = preparationInFlight({ root: deps.root || workRoot(env), plan, alive: deps.alive || processAlive });
@@ -1454,9 +1554,9 @@ export async function run(argv, deps = {}) {
     // true for it: what is missing is the tree itself.
     let exerciseOwn = own;
     if (source.absent && !source.failed) {
-      const made = deploySource({ path, git, env, create: true });
+      const made = (production ? productionSource : deploySource)({ path, git, env, create: true });
       if (made.failed) {
-        stderr.write(`mc: git worktree add ${made.worktree} main failed in ${path} — the suites need mc's own main worktree to run in\n`);
+        stderr.write(`mc: git worktree add ${made.worktree} failed in ${path} — the suites need mc's own deploy worktree to run in\n`);
         return 1;
       }
       exerciseOwn = isOwnWorktree(made.worktree, env);
@@ -1487,8 +1587,9 @@ export async function run(argv, deps = {}) {
     const row = recordRefusal({
       sha: plan.sha, holder: holder.name, note, gate: cells, takeBack: reading,
     }, env);
+    deps.onRefuse?.({ note, code });
     // A mended deploy is retried as one that ships, so a stopped --rehearse asks for none.
-    if (!opts.rehearseOnly) queueRepair({ row, code, holder: holder.name, acceptRed: opts.acceptRed, deps, root: repairRoot, full: stopFull });
+    if (!opts.rehearseOnly) queueRepair({ row, code, holder: holder.name, deps, root: repairRoot, full: stopFull });
     return row;
   };
 
@@ -1514,14 +1615,14 @@ export async function run(argv, deps = {}) {
   };
   if (refuseRunning()) return 1;
 
-  // Production never moves backwards (also under --accept-red): a pick that is the live commit,
+  // Production never moves backwards: a pick that is the live commit,
   // or that does not descend from it, is refused before anything is prepared or measured.
   if (plan.backwards) {
     refuse(plan.backwards, 'backwards');
     stderr.write(`mc: ${plan.backwards} — nothing was deployed\n`);
     return 1;
   }
-  // The floor, also under --accept-red: a tip that was taken back (or comes before one) is refused as it stands,
+  // The floor: a tip that was taken back (or comes before one) is refused as it stands,
   // with its own code — a decision, not a fault, so no deploy mend is opened for it.
   if (plan.taken_back) {
     refuse(plan.taken_back, 'taken-back');
@@ -1534,6 +1635,36 @@ export async function run(argv, deps = {}) {
     refuse(waits, 'rehearsal');
     stderr.write(`mc: ${waits}; nothing was deployed\n`);
     return 1;
+  }
+
+  // A standing deploy ships the version its round made green, and a same-version retry that version — or nothing.
+  const meant = deps.standing?.sha || deps.version;
+  if (meant && (plan.pick.green !== meant || (versions && refusedVersion(versions, meant)))) {
+    const why = `${short(meant)} is not a version this deploy can ship`;
+    refuse(why, 'standing');
+    stderr.write(`mc: ${why}; nothing was deployed\n`);
+    return 1;
+  }
+  if (stands) {
+    // Standing on the repair of a red rehearsal would be a way past it.
+    if (opts.withoutRehearsal && readRehearsal(root).last?.state === RED) {
+      const why = withoutRefusal({ root, sha: plan.tip, path, git, deps: { ...deps, env } });
+      if (why) {
+        refuse(why, 'rehearsal');
+        stderr.write(`mc: ${why}; nothing was deployed\n`);
+        return 1;
+      }
+    }
+    const refused = refusedPick || refusedVersion(versions, plan.tip);
+    const after = refused?.mends?.length ? { sha: refused.sha, by: refused.by, why: refused.why, mends: refused.mends } : null;
+    // A refused tip nothing repairs would only be measured green again.
+    if (refused && refused.sha === plan.tip && !after && !openRound()) {
+      const why = `${short(refused.sha)} was refused by the ${refused.by} (${refused.why}) and main has nothing newer`;
+      refuse(why, 'standing');
+      stderr.write(`mc: nothing shipped: ${why}\n`);
+      return 1;
+    }
+    return stand(after);
   }
 
   const attemptCut = (full, includeReading) => {
@@ -1599,27 +1730,28 @@ export async function run(argv, deps = {}) {
   // exception is untracked files in mc's own worktree, removed by the deployer
   // (`strayPaths`, `ship`).
   if (source.failed) {
-    refuse(`could not make mc's own main worktree at ${source.worktree}`, 'worktree');
-    stderr.write(`mc: git worktree add ${source.worktree} main failed in ${path} — mc deploy needs a checkout of main to run the script in\n`);
+    refuse(`could not make mc's own deploy worktree at ${source.worktree}`, 'worktree');
+    stderr.write(`mc: git worktree add ${source.worktree} failed in ${path} — mc deploy needs a worktree to run the script in\n`);
     return 1;
   }
+  const tree = production ? `the deploy worktree ${source.worktree}` : `main in ${source.worktree}`;
   if (state.unreadable) {
-    refuse(`git status failed in ${source.worktree} — whether main is clean there is unknown`, 'status');
+    refuse(`git status failed in ${source.worktree} — whether it is clean there is unknown`, 'status');
     stderr.write(`mc: git status failed in ${source.worktree}, so whether the deploy would ship a clean tree is unknown — nothing was deployed\n`);
     return 1;
   }
   if (state.dirty.length && !plan.stamps && !plan.strays.length) {
     // mc's own deploy worktree dirty or ahead is state mc owns: technical, a mend may repair it (D2, D4).
-    refuse(`main is dirty in ${source.worktree} — ${state.dirty.length} file(s)`, own ? 'own-dirty' : 'dirty');
-    stderr.write(`mc: main in ${source.worktree} has ${state.dirty.length} uncommitted file${state.dirty.length === 1 ? '' : 's'}, and the deploy would ship that tree\n`);
+    refuse(production ? `${tree} is dirty — ${state.dirty.length} file(s)` : `main is dirty in ${source.worktree} — ${state.dirty.length} file(s)`, own ? 'own-dirty' : 'dirty');
+    stderr.write(`mc: ${tree} has ${state.dirty.length} uncommitted file${state.dirty.length === 1 ? '' : 's'}, and the deploy would ship that tree\n`);
     for (const line of state.dirty.slice(0, 5)) stderr.write(`mc:   ${line.trim()}\n`);
     if (state.dirty.length > 5) stderr.write(`mc:   … and ${state.dirty.length - 5} more\n`);
     stderr.write('mc: commit or clean it there — mc deploy moves nobody\'s work — nothing was deployed\n');
     return 1;
   }
   if (state.ahead) {
-    refuse(`main in ${source.worktree} has ${state.ahead} commit(s) not on origin/main`, own ? 'own-ahead' : 'ahead');
-    stderr.write(`mc: main in ${source.worktree} has ${state.ahead} commit${state.ahead === 1 ? '' : 's'} that origin/main does not — what would ship is ${plan.short}, which is not that tree\n`);
+    refuse(`${tree} has ${state.ahead} commit(s) not on origin/main`, own ? 'own-ahead' : 'ahead');
+    stderr.write(`mc: ${tree} has ${state.ahead} commit${state.ahead === 1 ? '' : 's'} that origin/main does not — what would ship is ${plan.short}, which is not that tree\n`);
     stderr.write('mc: push them or reset that checkout yourself — nothing was deployed\n');
     return 1;
   }
@@ -1637,6 +1769,12 @@ export async function run(argv, deps = {}) {
     stdout.write(`mc: --without-rehearsal — ${plan.short} is not rehearsed; reason: ${opts.withoutRehearsal}\n`);
   }
   opts.rehearse = rehearsalWanted(root, opts, { ...deps, env });
+  // `production` follows to the version about to ship, and stays there while it is prepared and deployed.
+  if (production && !opts.rehearseOnly) {
+    const moved = (deps.pushProduction || pushProduction)({ path, sha: plan.sha });
+    if (!moved.ok) stderr.write(`mc: ${PRODUCTION_BRANCH} could not be moved to ${plan.short} (${moved.why}) — the deploy goes on with that commit\n`);
+  }
+  if (opts.rehearse && !opts.json) stdout.write(`mc: rehearsing ${plan.short} on staging — production is not touched until it is green\n`);
   const prepared = await prepareStage({
     plan, opts, env, root, holder, say, stdout, stderr, own, deferMainRepair: cutPossible,
     deps: { ...deps, gate: gateDeps.gate, suites: gateDeps.suites },
@@ -1650,7 +1788,7 @@ export async function run(argv, deps = {}) {
   if (cutPossible && isRed(gate.full) && gate.full.run?.commit === plan.tip) return attemptCut(gate.full, opts.json);
   if (opts.json && cutPossible) showPlan();
   const recorded = rehearsal?.state === RED ? gate : withRehearsal(gate, rehearsal);
-  cells = gateRecord({ full: gate.full, exercise: recorded.exercise, accepted: gate.accepted, rehearsal, without: opts.withoutRehearsal });
+  cells = gateRecord({ full: gate.full, exercise: recorded.exercise, rehearsal, without: opts.withoutRehearsal });
   if (opts.json) stdout.write(`${JSON.stringify({ gate: gateSummary(gate) }, null, 2)}\n`);
   else for (const line of gate.lines) stdout.write(`${line}\n`);
   if (!opts.json) {
@@ -1663,11 +1801,21 @@ export async function run(argv, deps = {}) {
     stderr.write('mc: nothing was deployed\n');
     return 1;
   }
+  // A red suite or rehearsal refuses the version for good; with a repair queued the deploy stands on the
+  // round that measures the repaired one.
+  const refuseVersion = (mends) => {
+    if (!production || opts.rehearseOnly) return null;
+    const refusal = { sha: plan.sha, ...versionRefusal({ rehearsal, exercise: gate.exercise }), at: new Date().toISOString(), mends };
+    recordRefusedVersion({ root, lock }, refusal);
+    if (deps.standing || deps.retry || (!mends.length && !openRound())) return null;
+    return stand({ sha: refusal.sha, by: refusal.by, why: refusal.why, mends });
+  };
   if (rehearsal?.migration) {
     refuse(outcomeLine(rehearsal).slice(4), 'rehearsal');
-    for (const line of await migrationRed({ rehearsal, root, base: plan.tip, deps: { ...deps, env, root, path, git, stdout, stderr } })) stderr.write(`${line}\n`);
+    const made = await migrationRed({ rehearsal, root, base: plan.tip, deps: { ...deps, env, root, path, git, stdout, stderr } });
+    for (const line of made.lines) stderr.write(`${line}\n`);
     stderr.write('mc: nothing was deployed\n');
-    return 1;
+    return refuseVersion(made.mends) ?? 1;
   }
   if (gate.refusal) {
     const code = gateStopCode({ full: gate.full, exercise: gate.exercise });
@@ -1676,10 +1824,10 @@ export async function run(argv, deps = {}) {
     stopFull = gate.full;
     refuse(rehearsal?.state === RED ? outcomeLine(rehearsal).slice(4) : gate.refusal.note, code);
     for (const line of gate.refusal.lines) stderr.write(`${line}\n`);
-    for (const line of queued) stderr.write(`${line}\n`);
+    for (const line of queued.lines) stderr.write(`${line}\n`);
     if (code === 'full-run' || code === 'suites') repairLine({ stdout: stderr, root: repairRoot, deps });
     stderr.write('mc: nothing was deployed\n');
-    return 1;
+    return (code === 'red' ? refuseVersion(queued.mends) : null) ?? 1;
   }
   // The stop is settled: an earlier refused preparation's whole output is no longer wanted (a queued repair keeps its own).
   settleGateOutputs({ root, deps });
@@ -1702,15 +1850,19 @@ export async function run(argv, deps = {}) {
   // an abandoned row, the deployer's start and its row are one step.
   const startDeployer = deps.startDeployer || startDeployerDefault;
   // The same lock the row writers take, and held once: `withDeploysLock` runs
-  // the writers called inside this step (`recordStart`, `closeAbandoned`,
+  // the writers called inside this step (`recordStart`, `closeInterrupted`,
   // `recordRefusal`) within this hold instead of waiting for it.
   const started = admit(() => {
-    if (cutting) {
-      const prior = readRelease(root);
-      if (prior?.push_pending) return { replan: true };
-      if (prior && !prior.closed) return { release: prior };
-    }
+    const prior = readRelease(root);
+    if (prior?.push_pending) return { replan: true };
+    if (prior && !prior.closed) return { release: prior };
     if (refuseRunning()) return null;
+    // At most once: a withdrawn standing deploy, or one whose deployer was already started, starts none.
+    if (deps.standing) {
+      const record = readStanding({ root }).deploy;
+      if (record?.id !== deps.standing.id || !standingActive(record)) return null;
+      if (readDeploys(env).some((row) => row.holder === holder.name && row.outcome !== REFUSED)) return null;
+    }
     // The ancestor rule once more, against the last deployed row as it stands now: a deploy that
     // landed since the reading may have moved production past this pick.
     const standing = (deps.lastDeploy || lastDeployRow)(env);
@@ -1735,8 +1887,9 @@ export async function run(argv, deps = {}) {
       return null;
     }
     // A row still `running` whose process is gone is a deploy that died
-    // without completing it.
-    for (const row of closeAbandoned({ alive }, env)) {
+    // without completing it: its repair is queued before this deployer empties
+    // the log it left.
+    for (const row of closeInterrupted({ alive, root, repair: deps.queueRepair, mend: deps.mend }, env)) {
       const when = String(row.started).slice(0, 16).replace('T', ' ');
       stdout.write(`mc: the deploy of ${short(row.sha)} started ${when} never came back — its row now says failed\n`);
     }
@@ -1746,18 +1899,25 @@ export async function run(argv, deps = {}) {
     const key = { started: new Date().toISOString(), sha: plan.sha };
     const job = {
       key, sha: plan.sha, worktree: source.worktree, own, holder: holder.name, json: opts.json, root,
-      ...(deps.retry ? { retry: true } : {}), ...(opts.acceptRed ? { acceptRed: true } : {}),
+      ...(production ? { branch: PRODUCTION_BRANCH } : {}),
+      ...(deps.retry ? { retry: true } : {}),
       ...(rehearsal ? { rehearsed: true, ...(rehearsal.pins ? { pins: rehearsal.pins } : {}), ...(rehearsal.green ? { checks: rehearsal.green } : {}) } : {}),
     };
-    const deployer = startDeployer(job, { ...deps, stdout, stderr, env });
+    recordStart({
+      sha: plan.sha, holder: holder.name, pid: process.pid, started: key.started, gate: cells, takeBack: reading,
+    }, env);
+    let deployer;
+    try { deployer = startDeployer(job, { ...deps, stdout, stderr, env }); }
+    catch (error) {
+      recordEnd(key, { outcome: FAILED, stopped_at: 'start', note: `mc: the deployer could not be started (${error.message})` }, env);
+      throw error;
+    }
     // The one line the verb says about the start (nobody is asked): under the
     // lock, right after the deployer is started, and never before a refusal.
     if (deployer.pid) {
-      stdout.write(`mc: deploying ${plan.short} to production${gate.accepted ? `, accepting red (${gate.accepted})` : ''} in its own process (pid ${deployer.pid}) — after the gate round in flight, if any; the merge queue waits for it\n`);
+      recordPid(key, deployer.pid, env);
+      stdout.write(`mc: deploying ${plan.short} to production in its own process (pid ${deployer.pid}) — after the gate round in flight, if any; the merge queue waits for it\n`);
     }
-    recordStart({
-      sha: plan.sha, holder: holder.name, pid: deployer.pid ?? '', started: key.started, gate: cells, takeBack: reading,
-    }, env);
     return { key, deployer };
   });
   if (!started) return 1;
@@ -1769,7 +1929,7 @@ export async function run(argv, deps = {}) {
   if (deployer.inline) return deployer.inline();
   if (!deployer.pid) {
     const row = recordEnd(key, { outcome: FAILED, stopped_at: 'start', note: `mc: the deployer could not be started (${deployer.error || 'no pid'})` }, env);
-    queueRepair({ row, holder: holder.name, acceptRed: opts.acceptRed, deps, root });
+    queueRepair({ row, holder: holder.name, deps, root });
     stderr.write(`mc: the deployer could not be started (${deployer.error || 'no pid'}) — nothing was deployed\n`);
     return 1;
   }
@@ -1790,7 +1950,7 @@ function preparationLog(root) {
  * A technical stop queues one repair (`requestDeployRepair`, deploy-repair.js), the copies of the logs with it.
  * Never throws and never changes the deploy's exit code, row or output; the runner's retry queues nothing.
  */
-function queueRepair({ row, code = '', holder, acceptRed, deps, root, full = null, release = null }) {
+function queueRepair({ row, code = '', holder, deps, root, full = null, release = null }) {
   try {
     if (!row) return null;
     const technical = classifyStop({ outcome: row.outcome, code });
@@ -1801,7 +1961,7 @@ function queueRepair({ row, code = '', holder, acceptRed, deps, root, full = nul
     // origin `deploy`, so the one retry applies unchanged (D14), and it names whose checkout is held.
     const fullRun = code === 'full-run' ? { repo: REPO, holders: full?.run?.holders || [] } : {};
     return (deps.queueRepair || requestDeployRepair)({
-      row, holder, acceptRed: Boolean(acceptRed), ...(release ? { release } : {}), root, ...(deps.mend || {}), ...fullRun,
+      row, holder, ...(release ? { release } : {}), root, ...(deps.mend || {}), ...fullRun,
       logs: [{ name: 'deploy.log', path: deployLogPath(root) }, preparationLog(root)],
     });
   } catch { return null; }
@@ -1811,13 +1971,19 @@ function queueRepair({ row, code = '', holder, acceptRed, deps, root, full = nul
  * A refusal on a red repairs it: a red or stalled full run no main-red mend holds goes to main's repair as
  * file and command members (or one `full-run:<commit>` check member), and each red suite as `suite:<name>`
  * with its verdict and where its whole output is. Each is queued once — a second preparation of the same
- * stop finds them open and queues none, and says so. Returns the lines the refusal says; never throws.
+ * stop finds them open and queues none, and says so. Returns the lines the refusal says and the mends that
+ * hold the red; never throws.
  */
 function queueMainRed({ gate, plan, root, repoPath, deps }) {
   const lines = [];
+  const mends = new Map();
   try {
     const mainRepair = deps.mainRepair || requestMainRepair;
-    const repair = (request) => mainRepair({ ...request, root, ...(deps.mend || {}) });
+    const repair = (request) => {
+      const asked = mainRepair({ ...request, root, ...(deps.mend || {}), withMembers: true });
+      for (const one of asked?.member_results || []) mends.set(one.id, { member: one.file, id: one.id });
+      return asked;
+    };
     const named = (ids) => ids.join(', ');
     const said = [];
     const created = [];
@@ -1842,7 +2008,7 @@ function queueMainRed({ gate, plan, root, repoPath, deps }) {
     else if (held) lines.push('mc: a main-red mend already holds this red; none was queued');
     for (const line of said) if (!lines.includes(line)) lines.push(line);
   } catch { /* the refusal stands without the line */ }
-  return lines;
+  return { lines, mends: [...mends.values()] };
 }
 
 /**
@@ -1998,10 +2164,10 @@ function queueShipStop(job, deps) {
     const env = deps.env || process.env;
     const row = readDeploys(env).findLast((item) => item.started === job.key?.started);
     if (row && job.release) {
-      stopRelease(job.release, { ...deps, env, root: job.root, retry: job.retry, acceptRed: job.acceptRed }, row, 'deployer');
+      stopRelease(job.release, { ...deps, env, root: job.root, retry: job.retry }, row, 'deployer');
       return;
     }
-    queueRepair({ row, holder: job.holder, acceptRed: job.acceptRed, deps: { ...deps, retry: deps.retry || job.retry }, root: job.root || workRoot(env) });
+    queueRepair({ row, holder: job.holder, deps: { ...deps, retry: deps.retry || job.retry }, root: job.root || workRoot(env) });
   } catch { /* the deploy's own outcome is unchanged */ }
 }
 
@@ -2017,11 +2183,15 @@ async function shipJob(job, deps = {}) {
   let holding = false;
   let fastForwarded = false;
   let releaseHolder = null;
+  // The branch the script runs on: an open release's, else `production`.
+  const branch = job.release?.branch || job.branch || null;
+  // Never throws: it runs in the `finally` that lets go of the holder and the lane.
   const detachRelease = () => {
-    if (job.release && releaseHolder && git(worktree, ['symbolic-ref', '--quiet', '--short', 'HEAD']) === job.release.branch &&
-        git(worktree, ['switch', '--detach']) === null) {
-      stderr.write(`mc: could not detach the deploy worktree from ${job.release.branch}\n`);
-    }
+    try {
+      if (!branch || !releaseHolder || git(worktree, ['symbolic-ref', '--quiet', '--short', 'HEAD']) !== branch) return;
+      if (git(worktree, ['switch', '--detach']) !== null) return;
+    } catch { /* said below */ }
+    stderr.write(`mc: could not detach the deploy worktree from ${branch}\n`);
   };
   try {
     progress.report('waiting', 'Waiting for deployment lane');
@@ -2055,7 +2225,7 @@ async function shipJob(job, deps = {}) {
       }
       releaseHolder = taken.release;
       const placed = placeWorktree({ worktree, sha, git,
-        ...(job.release ? { branch: job.release.branch, checkoutBranch: true } : {}),
+        ...(branch ? { branch, checkoutBranch: true, ...(job.release ? {} : { ref: 'origin/main' }) } : {}),
       });
       if (!placed.ok) {
         const stood = placed.stopped_at === 'moved' || placed.stopped_at === 'unreadable';
@@ -2071,7 +2241,7 @@ async function shipJob(job, deps = {}) {
         } else stderr.write(`mc: ${placed.reason}; run the deploy again — nothing was deployed\n`);
         return 1;
       }
-      if (placed.moved) stdout.write(`mc: ${placed.how === 'reset' ? 'moved' : 'fast-forwarded'} ${job.release?.branch || 'main'} in ${worktree} to ${short(sha)}\n`);
+      if (placed.moved) stdout.write(`mc: ${placed.how === 'reset' ? 'moved' : 'fast-forwarded'} ${branch || 'main'} in ${worktree} to ${short(sha)}\n`);
       for (const line of strayLines(placed.strays)) stdout.write(`${line}\n`);
     } else {
       // Anywhere but mc's own worktree the one movement of somebody else's checkout
@@ -2195,7 +2365,7 @@ async function shipJob(job, deps = {}) {
       // The container images the rehearsal built are the ones production uses.
       const spawnEnv = {
         ...env,
-        ...(job.release ? { MEMORO_DEPLOY_BRANCH: job.release.branch } : {}),
+        ...(branch ? { MEMORO_DEPLOY_BRANCH: branch } : {}),
         ...(job.pins ? { MEMORO_DEPLOY_PINS_IN: job.pins } : {}),
       };
       const pending = spawnDeploy({ cwd: worktree, env: spawnEnv, sha: shipping, onOutput, stdout, stderr });
@@ -2269,7 +2439,7 @@ async function shipJob(job, deps = {}) {
     else if (!ok) stderr.write(failureLine(result.code, said, result.interrupted));
     else if (said.live_commit) {
       const retried = said.retries ? ` (after ${retryCount(said.retries)})` : '';
-      stdout.write(`mc: deployed — build ${said.live_build} · ${short(said.live_commit)} verified live${retried}\n`);
+      stdout.write(`mc: deployed ${short(said.live_commit)} as build ${said.live_build}, verified live${retried}\n`);
     }
     if (ok) {
       await keepStagingBookmarks(job, { deps, env, git, sha: shipping, stdout, stderr });
@@ -2422,19 +2592,21 @@ async function prepareStage({ plan, opts, env, root, holder, say, stdout, stderr
     } else if (record && state === 'failed') {
       said = `mc: the preparation of ${plan.short} failed (${record.error}) — starting a new one`;
     } else if (record && state === 'done') {
-      said = `mc: the preparation of ${plan.short} skipped the suites, which --accept-red needs — preparing again`;
+      said = `mc: the preparation of ${plan.short} no longer answers for it — preparing again`;
     }
     const started = new Date(Math.max(Date.now(), (Date.parse(record?.started) || 0) + 1)).toISOString();
     // Each preparation its own log, named in its record (`deploy-prepare.js`).
     const log = preparationLogPath(root, started);
-    const job = { root, sha: plan.sha, path: plan.path, started, acceptRed: Boolean(opts.acceptRed), log, holder: holder.name, ownWorktree: own,
+    const job = { root, sha: plan.sha, path: plan.path, started, log, holder: holder.name, ownWorktree: own,
       ...(release ? { branch: release.branch, release, ...(release.head === release.cut.sha && release.cut_run ? { recorded: release.cut_run } : {}) } : {}),
       ...(deferMainRepair ? { deferMainRepair: true } : {}),
       ...(opts.rehearse ? { rehearse: true, live: plan.live } : {}) };
     // The record is written before the process exists, so that its first
     // word about itself finds it and a second asker finds it too.
-    if (!writePreparation(root, { sha: plan.sha, pid: null, started, stage: 'starting', log, accept_red: Boolean(opts.acceptRed), holder: holder.name,
+    if (!writePreparation(root, { sha: plan.sha, pid: null, started, stage: 'starting', log, holder: holder.name,
       ...(opts.rehearseOnly ? { rehearse_only: true } : {}),
+      // What `production` holds, in the terminal's words, for the page's deploy line.
+      ...(plan.on && plan.pick?.green === plan.sha ? { holds: productionLine(plan, new Date()).replace(/^mc: /u, '') } : {}),
       ...(release ? { release: release.cut.at } : {}) })) {
       return { error: 'the preparation record could not be written' };
     }
@@ -2504,12 +2676,11 @@ async function prepareStage({ plan, opts, env, root, holder, say, stdout, stderr
   const state = preparationState(ended, { alive });
   if (state === 'done' && ended.result) {
     if (preparationServes(ended, opts)) return { result: ended.result };
-    // A joined preparation was started without --accept-red and skipped the
-    // suites on a red full run: the same rule as a finished one — prepare
-    // again, with the suites, said in one line. Once: a preparation this
-    // asker started has its flags.
+    // A joined preparation was started without what this asker needs (the
+    // rehearsal, say): the same rule as a finished one — prepare again. Once: a
+    // preparation this asker started has its flags.
     if (!again) return prepareStage({ plan, opts, env, root, holder, say, stdout, stderr, deps, own, again: true, deferMainRepair, release });
-    const note = `the preparation of ${plan.short} did not run the suites --accept-red needs`;
+    const note = `the preparation of ${plan.short} did not measure what this deploy needs`;
     stderr.write(`mc: ${note} — nothing was deployed\n`);
     return { code: 1, note, stop: 'prepare' };
   }
@@ -2545,7 +2716,8 @@ function preparerOf(record, argv) {
  * preparer's own end never writes over it. Then it waits up to `STOP_WAIT_MS`
  * for the preparer and the groups its full run's claim recorded to end, and
  * kills those still alive. No mend: a stop is a person's, not a fault.
- * 0 stopped, 1 none running.
+ * A standing deploy whose deployer has not started is withdrawn first; the round goes on.
+ * 0 stopped or withdrawn, 1 none running.
  */
 async function stopPreparation(reason, { env, stdout, stderr, deps }) {
   const root = deps.root || workRoot(env);
@@ -2558,8 +2730,20 @@ async function stopPreparation(reason, { env, stdout, stderr, deps }) {
   const clock = deps.clock || (() => Date.now());
   const historyRoot = deps.gate?.root ?? mcHome(env);
 
+  let withdrawn = null;
+  let deploying = null;
   let stopped;
   try {
+    // Under the deploys lock: the admission that starts a deployer reads the standing deploy under it.
+    withDeploysLock(env, () => {
+      const { deploy } = readStanding({ root });
+      if (!standingActive(deploy)) return;
+      deploying = readDeploys(env).findLast((row) => row.holder === deploy.runner_holder && row.outcome !== REFUSED) || null;
+      if (!deploying) withdrawn = withdrawStanding({ root, historyRoot, reason, lock });
+    }, { lock, root, name: 'deploy', strict: true });
+    withdrawn?.release();
+    if (withdrawn) stdout.write(`mc: ${withdrawn.line}\n`);
+    else if (deploying) stdout.write(`mc: ${short(deploying.sha)} is being deployed to production — it cannot be withdrawn\n`);
     stopped = lock(root, () => {
       const record = readPreparation(root);
       if (preparationState(record, { alive }) !== 'running' || !record.pid) return null;
@@ -2581,6 +2765,7 @@ async function stopPreparation(reason, { env, stdout, stderr, deps }) {
   }
 
   if (!stopped) {
+    if (withdrawn) return 0;
     stdout.write('mc: no preparation is running — nothing was stopped\n');
     return 1;
   }
@@ -2648,10 +2833,7 @@ async function stopPreparation(reason, { env, stdout, stderr, deps }) {
 
 const DEPLOYER_RUN = fileURLToPath(new URL('../deploy-run.js', import.meta.url));
 
-/** Where the deployer writes what the script says: one deploy at a time, so one file. */
-export function deployLogPath(root) {
-  return join(root, 'runner', 'log', 'deploy.log');
-}
+export { deployLogPath };
 
 /**
  * The deployer, started detached: `deploy-run.js` with the job as its one

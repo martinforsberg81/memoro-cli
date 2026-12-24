@@ -54,9 +54,8 @@ export const DEPLOYS_HEADER = [
  * The gate's four columns (2026-11-14): the commit of the full run the deploy
  * stood on and its verdict (`green`, `red`, `stalled`, or `none` for a deploy
  * that was refused because no run measured that commit), each suite's result
- * as `name:state` joined by commas, and the reason `--accept-red` gave when a
- * red was accepted — empty otherwise, so an empty cell is a deploy that
- * accepted nothing.
+ * as `name:state` joined by commas. `accepted_red` holds the reason a red was
+ * accepted on the rows written while that was possible; no deploy writes it now.
  */
 export const GATE_COLUMNS = ['full_commit', 'full_verdict', 'suites', 'accepted_red', 'output_path'];
 
@@ -260,6 +259,17 @@ export function deployAlive(row, { alive = processAlive } = {}) {
   return Number.isInteger(pid) && pid > 0 && alive(pid) === true;
 }
 
+/** A row still `running` whose process is gone. */
+export const abandonedRow = (row, { alive = processAlive } = {}) => row?.outcome === RUNNING && !row.ended && !deployAlive(row, { alive });
+
+/** A deploy that never came back: its row was closed by a reader, which cannot say when it ended. */
+export const cameBackNever = (row) => row?.outcome === FAILED && !row.ended;
+
+/** Where the deployer writes what the script says: one deploy at a time, so one file. */
+export function deployLogPath(root) {
+  return join(root, 'runner', 'log', 'deploy.log');
+}
+
 /**
  * The deploy in progress on this machine, or null: the last row `deployAlive`
  * says is. Since 2026-10-07 the lease no longer says a deploy is running — it
@@ -329,6 +339,19 @@ export function recordStart({
   };
   withDeploysLock(env, () => append(row, env));
   return { started, sha };
+}
+
+/** Name the deployer's own process on the row `recordStart` wrote before the deployer was started. */
+export function recordPid(key, pid, env = process.env) {
+  return withDeploysLock(env, () => {
+    const text = readFile(env);
+    const rows = parseDeploys(text);
+    const index = rows.findLastIndex((row) => row.started === key.started && row.sha === key.sha);
+    if (index === -1) return null;
+    rows[index] = { ...rows[index], pid };
+    rewrite(env, fileHeader(text), rows);
+    return rows[index];
+  });
 }
 
 /**
@@ -410,22 +433,25 @@ function readingCells(takeBack) {
  * stopped is not known — and the note says how it was found out, so the page
  * stops calling a deploy from yesterday the one that is running.
  *
+ * `before` is given the rows as they are about to be written, inside the same
+ * hold: `closeInterrupted` (deploy-repair.js) queues their repair there, and
+ * is what a caller uses. `found` is how the note says they were found out.
  * Returns the rows it closed, as they were.
  */
 export function closeAbandoned(options = {}, env = process.env) {
   return withDeploysLock(env, () => closeRows(options, env));
 }
 
-function closeRows({ at = new Date().toISOString(), alive = processAlive } = {}, env) {
+function closeRows({ at = new Date().toISOString(), alive = processAlive, found = 'the next deploy began', before = () => {} } = {}, env) {
   const text = readFile(env);
   const header = fileHeader(text);
   const rows = parseDeploys(text);
-  const abandoned = rows.filter((row) => row.outcome === RUNNING && !row.ended && !deployAlive(row, { alive }));
+  const abandoned = rows.filter((row) => abandonedRow(row, { alive }));
   if (!abandoned.length) return [];
-  const note = `never came back — its process was gone when the next deploy began at ${at}`;
-  rewrite(env, header, rows.map((row) => (
-    abandoned.includes(row) ? { ...row, outcome: FAILED, note: row.note ? `${row.note}; ${note}` : note } : row
-  )));
+  const note = `never came back — its process was gone when ${found} at ${at}`;
+  const closed = new Map(abandoned.map((row) => [row, { ...row, outcome: FAILED, note: row.note ? `${row.note}; ${note}` : note }]));
+  before([...closed.values()]);
+  rewrite(env, header, rows.map((row) => closed.get(row) || row));
   return abandoned;
 }
 

@@ -136,9 +136,9 @@ export function renderNightlyLines(state, {
   const wide = Math.max(60, Math.min(columns, 160));
   const lines = [''];
   const { runner, tick } = state;
-  // The full run follows main (Martin, 2026-11-15).
+  // The full run follows main (Martin, 2026-11-15); memoro's runs in rounds.
   const cadence = 'follows main: a full run of each repository whose origin/main moved since its last measured full run, '
-    + 'one at a time per repository, beside merges and sessions';
+    + 'one at a time per repository, beside merges and sessions; memoro\'s runs in rounds instead';
   if (!runner.running) {
     lines.push(`  ${c('runner stopped', 'yellow')}  ${c('— no full run will start until mc run start', 'grey')}`);
     lines.push(`  ${c('full runs', 'grey')}  ${cadence}, a chore of the runner; ${tick.detail || 'none has started yet'}`);

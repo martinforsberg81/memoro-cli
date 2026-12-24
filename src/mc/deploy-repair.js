@@ -9,10 +9,12 @@
  */
 import { createHash, randomUUID } from 'node:crypto';
 import { copyFileSync, mkdirSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { writeJsonAtomic } from './atomic-write.js';
-import { readDeploys } from './deploys.js';
+import { readPreparation, recordLogPath } from './deploy-prepare-record.js';
+import { abandonedRow, closeAbandoned, deployLogPath, isTakeBackRow, readDeploys, withDeploysLock } from './deploys.js';
 import { openRelease, writeRelease } from './deploy-release.js';
+import { shortSha } from './full-round-record.js';
 import { readTextOrNull } from './goals.js';
 import { realLock } from './runner-lock.js';
 import { workRoot } from './paths.js';
@@ -38,7 +40,7 @@ export const REPOS = ['memoro-cli', 'memoro'];
  */
 export const NOT_TECHNICAL = Object.freeze([
   'usage', 'headless', 'dry-run', 'running', 'language', 'backwards', 'taken-back', 'unmeasured', 'red', 'dirty', 'ahead', 'replaced',
-  'stopped', 'rehearsal',
+  'stopped', 'rehearsal', 'standing',
 ]);
 
 /**
@@ -102,11 +104,10 @@ const newest = (entry) => entry.rows.map((row) => row.started).sort().at(-1);
 /**
  * Queue (or join) the repair of a technical stop. One request at most is unfinished: a later stop joins it
  * with its own copies of the logs (the logs are one file each, emptied by the next deploy). The joined
- * request carries `--accept-red` if any row did, keeps the first row's holder and counts its age from the
- * newest row. A failed write or copy never changes the deploy: this never throws.
+ * request keeps the first row's holder and counts its age from the newest row. A failed write or copy never changes the deploy: this never throws.
  * `logs`: `[{ name, path }]`, copied to `runner/deploy-mend/<id>/<row.started>/`.
  */
-export function requestDeployRepair({ row, holder = '', acceptRed = false, release = null, logs = [], origin = 'deploy', repo = '', holders = [], now = () => new Date(), copy = copyFileSync, mkdir = mkdirSync, ...state }) {
+export function requestDeployRepair({ row, holder = '', release = null, logs = [], origin = 'deploy', repo = '', holders = [], now = () => new Date(), copy = copyFileSync, mkdir = mkdirSync, ...state }) {
   try {
     if (!row?.started) return { skipped: 'no row' };
     const root = state.root || workRoot();
@@ -123,7 +124,7 @@ export function requestDeployRepair({ row, holder = '', acceptRed = false, relea
         for (const log of logs) { try { copy(log.path, join(copies, log.name)); kept.push(log.name); } catch { /* a log that is not there */ } }
       } catch { /* the copies are evidence, not the request */ }
       target.rows.push({ started: row.started, sha: row.sha || '', stopped_at: row.stopped_at || '', note: row.note || '',
-        holder: holder || row.holder || '', accept_red: Boolean(acceptRed), copies, logs: kept,
+        holder: holder || row.holder || '', copies, logs: kept,
         ...(release ? { release: { branch: release.branch, at: release.cut.at } } : {}),
         // `full-run`: not a deploy but a full run that could not start; who held it is named for the session.
         ...(origin === 'full-run' ? { origin, repo: String(repo || ''), holders: (holders || []).map(({ pid, command = null, cwd = null }) => ({ pid, command, cwd })) } : {}),
@@ -146,7 +147,6 @@ export function fullRunHeld(row) {
   return holders.map(({ pid, command, cwd }) => `pid ${pid}${command ? ` (${command})` : ''}${cwd ? ` standing in ${cwd}` : ''}`).join('; ');
 }
 
-export const requestAcceptsRed =(entry) => entry.rows.some((row) => row.accept_red);
 export const requestHolder = (entry) => entry.rows[0]?.holder || '';
 
 /** Two failed repairs put the request on Martin; the first returns it to the queue. A spent retry is `retryFailed`'s. */
@@ -272,12 +272,11 @@ export function removeCopies({ root = workRoot(), id, rm = rmSync }) {
  * Whether the one retry may start now. `{ retry: true }`, `{ wait: reason }` (repaired, the runner's own code
  * or the pick does not yet hold the landed repairs), or `{ drop: reason }` (ends "repaired, not retried").
  * `shippedSince(isoTime)` says a deploy shipped after it; `contained()` answers `{ ok, why }` for the landed
- * repairs. The order is the order of the bounds: accept-red, age, a deploy since, then the wait.
+ * repairs. The order is the order of the bounds: age, a deploy since, then the wait.
  */
 export function retryVerdict({ entry, now = new Date(), shippedSince = () => false, contained = () => ({ ok: true }) }) {
   if (entry.retried) return { drop: 'the one retry of this request was spent' };
   if (onlyFullRun(entry)) return { drop: 'a full run is not a deploy: the repair is landed and the next full run measures; no deploy is retried' };
-  if (requestAcceptsRed(entry)) return { drop: 'the deploy carried --accept-red; a red accepted by a person is not accepted again by the runner' };
   const last = newest(entry);
   if (now.getTime() - Date.parse(last) > RETRY_WINDOW_MS) return { drop: `the stop is older than 24 hours (${last})` };
   if (shippedSince(last)) return { drop: 'a deploy has shipped since the stop' };
@@ -288,6 +287,44 @@ export function retryVerdict({ entry, now = new Date(), shippedSince = () => fal
 
 /** The holder a retry is written under. */
 export const retryHolder = (entry) => `runner for ${requestHolder(entry)}, ${newest(entry)}`;
+
+/** The holder of a deploy the runner started (`retryHolder`, `standForRound`): for whom, and the moment it names. */
+const RUNNER_HOLDER = /^runner for (.*), (\d{4}-\d{2}-\d{2}T[\d:.]+Z)$/su;
+
+/**
+ * Close every row whose deployer is gone without ending it (killed, the power
+ * lost), and queue the one repair of each: an interrupted deploy is a technical
+ * stop whoever started it, and nothing is left of it to queue its own. Every
+ * reader that closes a row does it here, so it does not matter which is first.
+ * The repair is queued before the row is closed, in one hold of the lock: a
+ * process lost in between finds the row again, and the request it joins holds it.
+ *
+ * No repair here for a release's row (`stopRelease` queues it), a take-back
+ * (its reaction does) or the runner's one retry, which was the last attempt.
+ * Returns the rows it closed, as they were.
+ */
+export function closeInterrupted({ alive, root, found, repair = requestDeployRepair, mend = {}, say = () => {} } = {}, env = process.env) {
+  if (!readDeploys(env).some((row) => abandonedRow(row, { alive }))) return [];
+  const at = root || workRoot(env);
+  const queue = (row) => {
+    if (row.release_branch || isTakeBackRow(row)) return;
+    try {
+      const [, typedBy, moment] = RUNNER_HOLDER.exec(row.holder) || [];
+      const retry = moment && readDeployMends({ root: at, ...mend })
+        .some((entry) => requestHolder(entry) === typedBy && entry.rows.some((one) => one.started === moment));
+      if (retry) return;
+      // The preparation on record is this deploy's only while no later one has begun.
+      const preparation = readPreparation(at);
+      const own = preparation?.started <= row.started ? recordLogPath(at, preparation) : null;
+      const asked = repair({
+        row, holder: typedBy || row.holder, root: at, lock: (_root, change) => change(), ...mend,
+        logs: [{ name: 'deploy.log', path: deployLogPath(at) }, ...(own ? [{ name: basename(own), path: own }] : [])],
+      });
+      if (asked?.skipped) throw new Error(asked.skipped);
+    } catch (error) { say(`no repair was queued for the interrupted deploy of ${shortSha(row.sha)} — ${error?.message || error}`); }
+  };
+  return withDeploysLock(env, () => closeAbandoned({ alive, found, before: (rows) => rows.forEach(queue) }, env), { root: at, strict: true });
+}
 
 /** What `mc deploy`'s reading says about an open request, or the reason of one that ended unretried. */
 export function deployMendLine(entry, { now = new Date() } = {}) {

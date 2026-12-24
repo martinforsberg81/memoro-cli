@@ -30,9 +30,10 @@ import {
   LedgerError, heldBy, newEntry, readLedger, readLedgerSafe, updateLedger,
 } from './check-red-ledger.js';
 import { readVerdictFile, startReactionDefault, verdictPath } from './deploy-check.js';
+import { closeInterrupted } from './deploy-repair.js';
 import { deployWorktreePath } from './deploy-worktree.js';
 import {
-  DEPLOYED, FAILED, RUNNING, closeAbandoned, isTakeBackRow, readDeploys, takeBackRowsOf,
+  DEPLOYED, FAILED, RUNNING, isTakeBackRow, readDeploys, takeBackRowsOf,
 } from './deploys.js';
 import { processAlive } from './lease-owner.js';
 import { checkMemberKey, requestMainRepair } from './main-repair.js';
@@ -158,7 +159,7 @@ export async function react({ started, env = process.env, deps = {}, say = () =>
     let takeBackState = entry.take_back;
     let kind = null; let why = ''; let result = null;
     if (takeBackState === 'none') {
-      (deps.closeAbandoned || closeAbandoned)({ alive }, env);
+      closeInterrupted({ alive }, env);
       rows = readRows();
       const named = takeBackRowsOf(rows, started);
       if (isTakeBackRow(row)) {

@@ -9,6 +9,11 @@
  * a red that asks for no repair, and two tests in a row that could not be
  * measured.
  *
+ * A round a deploy stands on (`deploy-standing.js`) does not end at a green: it
+ * ends when that version has shipped or its three tests are used. A version the
+ * suites or the rehearsal refuse counts as a test used and is repaired and
+ * tested again, like a red one.
+ *
  * The record (`<mc home>/full-rounds.json`) is the whole truth of a round: the
  * runner takes the next step from it (`advanceRound`), a follower prints it
  * (`followRound`), and the page and the desk read it. After a restart the round
@@ -21,11 +26,13 @@ import { uptime } from 'node:os';
 import { writeJsonAtomic } from './atomic-write.js';
 import { liveClaims } from './full-run-claim.js';
 import {
-  ROUNDS_SCHEMA, ROUND_REPO, ROUND_TESTS, memberList, openRound, readRounds, roundLines, roundsPath, shortSha, testCount, testLine,
+  ROUNDS_SCHEMA, ROUND_REPO, ROUND_TESTS, memberList, openRound, readRounds, readRoundsRecord, roundLines, roundsPath, shortSha, testCount, testLine,
 } from './full-round-record.js';
+import { fullRunVerdict } from './deploy-gate.js';
 import { readMainMends, requestMainRepair } from './main-repair.js';
 import { fullRun, remoteHead, scheduledRound } from './nightly-loop.js';
 import { appendNightlyLog } from './nightly.js';
+import { readNightlyHistory } from './nightly-history.js';
 import { mcHome, workRoot } from './paths.js';
 import { run as runGit } from './git.js';
 import { realLock } from './runner-lock.js';
@@ -42,9 +49,11 @@ const ROUNDS_KEPT = 50;
 /** Every read-patch-write of the record: the runner, its successor and a shell may all write. */
 function updateRounds({ root, lock = realLock }, change) {
   return lock(root, () => {
-    const rounds = readRounds({ root });
-    const result = change(rounds);
-    writeJsonAtomic(roundsPath(root), { schema: ROUNDS_SCHEMA, version: 1, rounds: rounds.slice(-ROUNDS_KEPT) }, { mode: 0o600 });
+    const record = readRoundsRecord({ root });
+    const result = change(record.rounds, record);
+    writeJsonAtomic(roundsPath(root), {
+      schema: ROUNDS_SCHEMA, version: 1, ...(record.night ? { night: record.night } : {}), rounds: record.rounds.slice(-ROUNDS_KEPT),
+    }, { mode: 0o600 });
     return result;
   }, { name: 'full-round', strict: true });
 }
@@ -56,20 +65,118 @@ const updateRound = (options, id, change) => updateRounds(options, (rounds) => {
   return structuredClone(round);
 });
 
+const newRound = (repo, { commit, now }) => (
+  { id: randomUUID(), repo: repo.name, path: repo.path, started_at: now().toISOString(), commit, tests: [], state: 'open', end: null }
+);
+
 /** The open round of `repo`, or a new one of `commit`. A start during a round is that round. */
 export function startRound(repo, { root = mcHome(), commit, now = () => new Date(), lock } = {}) {
   return updateRounds({ root, lock }, (rounds) => {
     const open = openRound(rounds, repo.name);
     if (open) return { round: open, started: false };
-    const round = { id: randomUUID(), repo: repo.name, path: repo.path, started_at: now().toISOString(), commit, tests: [], state: 'open', end: null };
+    const round = newRound(repo, { commit, now });
     rounds.push(round);
     return { round, started: true };
   });
 }
 
+/* -------------------------------------------------------- a deploy stands on it */
+
+/**
+ * The open round of `repo`, held for the deploy that stands, or a new one.
+ * `after` is a version the suites or the rehearsal refused outside a round: the
+ * new round waits for its repair and measures the repaired version as test 1.
+ */
+export function joinRound(repo, { root = mcHome(), commit, after = null, deploy, now = () => new Date(), lock } = {}) {
+  return updateRounds({ root, lock }, (rounds) => {
+    const open = openRound(rounds, repo.name);
+    if (open) {
+      open.deploy = deploy;
+      return { round: structuredClone(open), started: false };
+    }
+    const round = { ...newRound(repo, { commit, now }), deploy, ...(after ? { after } : {}) };
+    rounds.push(round);
+    return { round: structuredClone(round), started: true };
+  });
+}
+
+/** The deploy lets go of its round: a shipped version ends it green, anything else leaves it to end by itself. */
+export function releaseRound(id, { root = mcHome(), shipped = false, now, lock } = {}) {
+  return updateRound({ root, lock }, id, (round) => {
+    delete round.deploy;
+    if (shipped && round.tests.at(-1)?.result === 'green') ended(round, roundEnd(round, { now }));
+  });
+}
+
+/** The green test's version was refused: it counts as a test used, and its repair is what the next one waits for. */
+export function refuseRoundTest(id, refusal, { root = mcHome(), lock } = {}) {
+  return updateRound({ root, lock }, id, (round) => {
+    const test = round.tests.at(-1);
+    if (test?.result !== 'green' || test.commit !== refusal.sha) return;
+    Object.assign(test, {
+      result: 'refused', by: refusal.by, why: refusal.why, red: [refusal.why], mends: refusal.mends || [], unrepaired: [],
+    });
+  });
+}
+
+/* ----------------------------------------------------------------- the night */
+
+/** The hour, Swedish time, from which a night's round starts, and the one from which a missed night is skipped. */
+export const NIGHT_HOUR = 2;
+export const NIGHT_END_HOUR = 6;
+
+const SWEDISH = new Intl.DateTimeFormat('sv-SE', {
+  timeZone: 'Europe/Stockholm', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', hourCycle: 'h23',
+});
+
+/** The Swedish date and hour at `at`. */
+export function swedishClock(at) {
+  const parts = Object.fromEntries(SWEDISH.formatToParts(at).map((part) => [part.type, part.value]));
+  return { date: `${parts.year}-${parts.month}-${parts.day}`, hour: Number(parts.hour) };
+}
+
+/**
+ * The night's round: decided once a night, at 02:00 Swedish time or, where no
+ * runner was up then, by the first one that looks before 06:00. A round under
+ * way is the night's. Otherwise one starts when main has moved since its last
+ * green test. A main that cannot be read decides nothing: it is read again.
+ * `{ step: 'none' | 'covered' | 'still' | 'started', round }`.
+ */
+export function startNightRound(repo, {
+  root = mcHome(), now = () => new Date(), head = remoteHead, lock, say = () => {},
+  runs = () => readNightlyHistory(repo.path, { root }).runs,
+} = {}) {
+  const { date, hour } = swedishClock(now());
+  if (hour < NIGHT_HOUR || hour >= NIGHT_END_HOUR) return { step: 'none' };
+  const record = readRoundsRecord({ root });
+  if (record.night === date) return { step: 'none' };
+  const decide = (step, commit = null) => updateRounds({ root, lock }, (rounds, stored) => {
+    if (stored.night === date) return { step: 'none' };
+    stored.night = date;
+    const open = openRound(rounds, repo.name);
+    if (open) return { step: 'covered', round: open };
+    if (step !== 'started') return { step };
+    const round = newRound(repo, { commit, now });
+    rounds.push(round);
+    return { step, round };
+  });
+  if (openRound(record.rounds, repo.name)) return decide('covered');
+  const commit = head(repo.path);
+  if (!commit) return { step: 'none' };
+  const history = runs();
+  const green = history.findLast((run) => run.commit && fullRunVerdict(history, run.commit).state === 'green');
+  if (green?.commit === commit) return decide('still');
+  const decided = decide('started', commit);
+  if (decided.step === 'started') say(`night: main has moved since its last green test — round started at ${shortSha(commit)}`);
+  return decided;
+}
+
 /* ------------------------------------------------------------------- the end */
 
 const minutes = (from, to) => Math.max(0, Math.round((Date.parse(to) - Date.parse(from)) / 60_000));
+
+/** The last thing that was decided: the last test, or the refused version a round without a test yet waits on. */
+const lastOutcome = (round) => round.tests.at(-1) || (round.after ? { ...round.after, commit: round.after.sha, result: 'refused' } : null);
 
 /**
  * Why the round is over after its last finished test, or null while it is not.
@@ -77,16 +184,18 @@ const minutes = (from, to) => Math.max(0, Math.round((Date.parse(to) - Date.pars
  */
 export function roundEnd(round, { mends = [], now = () => new Date() } = {}) {
   const at = now().toISOString();
-  const last = round.tests.at(-1);
+  const last = lastOutcome(round);
   if (!last?.result) return null;
   const tests = round.tests.length;
   const notGreen = (reason, line) => ({ at, green: false, reason, line });
   if (last.result === 'green') {
+    if (round.deploy) return null; // The deploy that stands on it ships or refuses this version first.
     return { at, green: true, reason: null, line: `round green at ${shortSha(last.commit)} after ${testCount(tests)}, ${minutes(round.started_at, at)} min` };
   }
   if (tests >= ROUND_TESTS) {
-    const what = last.result === 'red' ? memberList(last.red) : `the last test could not be measured (${last.reason})`;
-    const then = last.result === 'red' ? ' — repaired on main as usual, not tested again;' : ' —';
+    const red = last.result === 'red' || last.result === 'refused';
+    const what = red ? memberList(last.red) : `the last test could not be measured (${last.reason})`;
+    const then = red ? ' — repaired on main as usual, not tested again;' : ' —';
     return notGreen(what, `round ended without green after ${testCount(tests)}: ${what}${then} mc test ${round.repo} --full starts a new round`);
   }
   if (last.result === 'unmeasured') {
@@ -204,28 +313,31 @@ export function advanceRound({
   if (last && !last.result && heldElsewhere(last, { pid, alive, bootedAt })) return { step: 'wait' };
 
   let next;
-  if (!last) next = { n: 1, commit: current.commit };
-  else if (!last.result) next = { n: last.n, commit: last.commit }; // Cut by a stop: the same test again.
+  const prior = lastOutcome(current);
+  if (!prior) next = { n: 1, commit: current.commit };
+  else if (last && !last.result) next = { n: last.n, commit: last.commit }; // Cut by a stop: the same test again.
   else {
-    const mends = last.result === 'red' ? readMends({ root: mendRoot, repo: current.repo }) : [];
+    const repairs = prior.result === 'red' || prior.result === 'refused';
+    const mends = repairs ? readMends({ root: mendRoot, repo: current.repo }) : [];
     const end = roundEnd(current, { mends, now });
     if (end) {
       updateRound(store, current.id, (one) => ended(one, end));
       say(end.line);
       return { step: 'ended', end };
     }
-    if (last.result === 'unmeasured') next = { n: last.n + 1, commit: last.commit };
+    if (prior.result === 'green') return { step: 'wait' }; // The deploy that stands on it has the next word.
+    if (prior.result === 'unmeasured') next = { n: prior.n + 1, commit: prior.commit };
     else {
-      const entries = last.mends.map((asked) => mends.find((one) => one.id === asked.id));
+      const entries = prior.mends.map((asked) => mends.find((one) => one.id === asked.id));
       if (entries.some((entry) => entry.state !== 'landed')) return { step: 'wait' };
       let commit;
       try {
-        commit = newest(current.path, [last.commit, ...entries.map((entry) => entry.landed_commit)]);
+        commit = newest(current.path, [prior.commit, ...entries.map((entry) => entry.landed_commit)]);
       } catch (error) {
         say(`the round's next commit could not be found — ${error?.message || error}`);
         return { step: 'wait' };
       }
-      next = { n: last.n + 1, commit };
+      next = { n: current.tests.length + 1, commit };
     }
   }
 
@@ -270,12 +382,21 @@ export function advanceRound({
   return { step: 'test', test, done: tracked };
 }
 
-/** The runner's step, with its test's narration in the nightly log like any full run's. */
-export function loggedRound({ root = mcHome(), say = () => {}, ...rest } = {}) {
+/**
+ * The runner's step — the night's round where one is due, then the open round's
+ * next — with its test's narration in the nightly log like any full run's.
+ * `repo` is the repository the night tests.
+ */
+export function loggedRound({ root = mcHome(), say = () => {}, repo = null, head, ...rest } = {}) {
   const write = (message) => {
     try { appendNightlyLog(`${new Date().toISOString()}  ${message}\n`, { root }); } catch { /* a log that cannot be written is not a test that failed */ }
   };
-  return advanceRound({ root, ...rest, narrate: write, say: (message) => { write(message); say(message); } });
+  const told = (message) => { write(message); say(message); };
+  if (repo && !rest.shouldStop?.()) {
+    try { startNightRound(repo, { root, head, now: rest.now, lock: rest.lock, say: told }); }
+    catch (error) { told(`night: no round started — ${error?.message || error}`); }
+  }
+  return advanceRound({ root, ...rest, narrate: write, say: told });
 }
 
 /* ------------------------------------------------------- start and follow it */
