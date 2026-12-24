@@ -3227,8 +3227,11 @@ test('the chores take the round\'s step, and main\'s move starts no full run of 
   const moves = [];
   f.deps.roundTick = (options) => { steps.push(options); return { step: 'none' }; };
   f.deps.productionTick = ({ repo }) => { moves.push(repo.name); return { step: 'none' }; };
+  let carried = 0;
+  f.deps.standingTick = async () => { carried += 1; return { step: 'none' }; };
   const runner = createRunner({ deps: f.deps });
   await runner.chores();
+  assert.equal(carried, 1, 'the standing deploy is carried: no terminal is needed');
   assert.equal(steps.length, 1);
   assert.equal(steps[0].repo.name, 'memoro', 'the night tests memoro');
   assert.equal(steps[0].running, f.calls.ticks[0].running, 'the round\'s test is held with the other full runs');
@@ -3237,7 +3240,8 @@ test('the chores take the round\'s step, and main\'s move starts no full run of 
   assert.deepEqual(moves, ['memoro']);
   f.files['/w/runner/STOP'] = '';
   assert.equal(runner.runRound(), null);
-  assert.equal(steps.length, 1, 'a stopping runner takes no step');
+  assert.equal(runner.runStanding(), null);
+  assert.deepEqual([steps.length, carried], [1, 1], 'a stopping runner takes no step');
 });
 
 test('the round and the care of the sessions run on timers of their own, stopped with the runner', async () => {

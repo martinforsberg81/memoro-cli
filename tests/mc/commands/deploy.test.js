@@ -54,8 +54,9 @@ import { realLock } from '../../../src/mc/runner-lock.js';
 import { runSuites } from '../../../src/mc/test-environment.js';
 import { whyCell } from '../../../src/mc/take-back.js';
 import { bindRehearsal, readRehearsal, startingPoint, updateRehearsal } from '../../../src/mc/rehearsal.js';
-import { readStanding, standingPath } from '../../../src/mc/deploy-standing.js';
-import { readRounds } from '../../../src/mc/full-round-record.js';
+import { readStanding, standingPath, standingStep, withdrawStanding } from '../../../src/mc/deploy-standing.js';
+import { readRounds, ROUNDS_SCHEMA, roundsPath } from '../../../src/mc/full-round-record.js';
+import { advanceRound } from '../../../src/mc/full-round.js';
 import { readChecks, readStagingDeploy } from '../../../src/mc/rehearsal-staging.js';
 
 const SHA = '1a2b3c4d5e6f70819293a4b5c6d7e8f900112233';
@@ -5956,6 +5957,130 @@ const rehearsedNewer = (argv, world, extra = {}) => rehearsed(argv, world,
   { runs: [fullRunOf(NEWER)], served: NEWER, head: NEWER });
 
 const withdrawn = async (world) => assert.equal((await rehearsed(['--stop-preparation', 'looking at it'], world)).code, 0);
+
+describe('the standing deploy — the runner carries it, and ships at most once', () => {
+  const HELD = 31337;
+  const env = () => ({ ...process.env, MC_WORK_ROOT: work, MC_HEADLESS: '1' });
+  /** The typed command: nothing green to ship, and its terminal is gone (`deps` watches nothing). */
+  const typed = async () => {
+    assert.equal((await attempt([], { runs: [] })).code, 1);
+    return readStanding({ root: work }).deploy;
+  };
+  const tested = (...results) => {
+    const [round] = readRounds({ root: work });
+    const tests = results.map(([commit, result, extra = {}], index) => (
+      { started_at: '2026-11-14T02:00:00Z', pid: 1, ...extra, n: index + 1, commit, result }));
+    writeFileSync(roundsPath(work), JSON.stringify({ schema: ROUNDS_SCHEMA, version: 1, rounds: [{ ...round, tests }] }));
+  };
+  /** One pass of one runner: nothing is kept between two of them but what is written. */
+  async function pass({ extra = {}, deployer = null, alive = () => false, ...fakeOptions } = {}) {
+    const started = [];
+    const repairs = [];
+    const { out, stdout, stderr } = io();
+    const fake = gateFake(fakeOptions);
+    const result = await standingStep({
+      env: env(), root: work, historyRoot: work, repos: REPOS, alive, repair: (request) => { repairs.push(request); },
+      deployRun: (argv, given) => run(argv, {
+        ...deps({
+          gate: fake.gate,
+          suites: fake.suites,
+          startDeployer: (job, d) => { started.push(job); return deployer || { pid: process.pid, inline: () => ship(job, d) }; },
+          ...extra,
+        }),
+        ...given, stdout, stderr,
+      }),
+    });
+    return { ...result, started, repairs, out };
+  }
+  const stands = () => readStanding({ root: work }).deploy;
+
+  it('it waits for the round, ships the green version after the terminal closed, and ships it once', async () => {
+    await typed();
+    const early = await pass();
+    assert.deepEqual([early.step, early.started.length], ['wait', 0]);
+    tested([SHA, 'green']);
+    const green = await pass();
+    assert.deepEqual([green.step, green.state, green.started.length], ['ended', 'shipped', 1], green.out.stderr);
+    assert.match(green.line, /^deployed 1a2b3c4 as build /u);
+    assert.deepEqual([stands().state, readRounds({ root: work })[0].state], ['shipped', 'green']);
+    const after = await pass();
+    assert.deepEqual([after.step, after.started.length], ['none', 0]);
+  });
+
+  it('withdrawn, before the green or while the version is prepared, it ships nothing', async () => {
+    await typed();
+    assert.equal((await attempt(['--stop-preparation', 'looking at it'])).code, 0);
+    tested([SHA, 'green']);
+    const before = await pass();
+    assert.deepEqual([before.step, before.started.length, stands().state], ['none', 0, 'withdrawn']);
+
+    work = mkdtempSync(join(tmpdir(), 'mc-deploy-work-'));
+    await typed();
+    tested([SHA, 'green']);
+    const during = await pass({ extra: { takeBack: async () => {
+      withdrawStanding({ root: work, historyRoot: work, reason: 'looking at it' });
+      return CAN_BE_TAKEN_BACK;
+    } } });
+    assert.deepEqual([during.step, during.started.length], ['withdrawn', 0], during.out.stderr);
+    assert.equal(stands().lines.at(-1), 'the deploy of 1a2b3c4 is withdrawn — looking at it; the round goes on');
+  });
+
+  it('a runner restarted between the green and the deployer starts one deployer', async () => {
+    const deploy = await typed();
+    tested([SHA, 'green']);
+    writeFileSync(standingPath(work), JSON.stringify({ schema: 'mc-deploy-standing', version: 1, deploy: { ...deploy, state: 'preparing', sha: SHA }, refused: [] }));
+    const resumed = await pass();
+    assert.deepEqual([resumed.state, resumed.started.length], ['shipped', 1], resumed.out.stderr);
+  });
+
+  it('a runner restarted while the deployer runs waits for it; an interrupted one is one repair, never a second deployer', async () => {
+    await typed();
+    tested([SHA, 'green']);
+    const running = { alive: (pid) => pid === HELD };
+    const first = await pass({ deployer: { pid: HELD }, ...running });
+    assert.deepEqual([first.step, first.started.length], ['wait', 1], first.out.stderr);
+    const second = await pass(running);
+    assert.deepEqual([second.step, second.started.length], ['wait', 0]);
+    const dead = await pass();
+    assert.deepEqual([dead.state, dead.started.length, dead.repairs.length], ['nothing', 0, 1]);
+    assert.match(dead.line, /^nothing shipped: the deploy of 1a2b3c4 was interrupted — a repair and one retry are queued$/u);
+    assert.equal(lastAttempt({ MC_WORK_ROOT: work }).outcome, 'failed');
+    assert.deepEqual([(await pass()).step, readDeploys(env()).length], ['none', 1]);
+  });
+
+  it('a refused version is never shipped, gives the round another test while tests remain, and there is no fourth', async () => {
+    await typed();
+    tested([SHA, 'green']);
+    const red = { suites: ['smoke', 'perf'], outcomes: { perf: 'red' } };
+    const first = await pass(red);
+    assert.deepEqual([first.step, first.started.length, stands().state], ['refused', 0, 'waiting'], first.out.stderr);
+    assert.equal(stands().lines.at(-1), 'suites of 1a2b3c4 red: perf — production unchanged; repaired on main and tested again, test 2 of 3');
+    const [{ tests: [refused] }] = readRounds({ root: work });
+    assert.deepEqual([refused.result, refused.by], ['refused', 'suites']);
+
+    // The same version measured green again is not prepared again, and uses its test.
+    tested([SHA, 'refused', refused], [SHA, 'green']);
+    const again = await pass();
+    assert.deepEqual([again.step, again.started.length], ['wait', 0]);
+    assert.equal(readRounds({ root: work })[0].tests[1].result, 'refused');
+
+    tested([SHA, 'refused', refused], [SHA, 'refused', refused], [SHA, 'refused', refused]);
+    assert.equal(advanceRound({ root: work, env: env(), mendRoot: work }).step, 'ended');
+    const ended = await pass();
+    assert.equal(ended.line, 'nothing shipped: 1a2b3c4 was green in test 3 of 3 and refused by the suites (perf)');
+    assert.equal(ended.started.length, 0);
+  });
+
+  it('a round that ends without green ends the deploy, and nothing ships', async () => {
+    await typed();
+    const red = [SHA, 'red', { red: ['tests/lib/money.test.js'], mends: [], unrepaired: [] }];
+    tested(red, red, red);
+    assert.equal(advanceRound({ root: work, env: env(), mendRoot: work }).step, 'ended');
+    const ended = await pass();
+    assert.deepEqual([ended.state, ended.started.length], ['nothing', 0]);
+    assert.equal(ended.line, 'nothing shipped: the round ended without green after 3 tests — tests/lib/money.test.js');
+  });
+});
 
 describe('mc deploy — staging starts where production stands', () => {
   const production = ['0001', '0002'];
