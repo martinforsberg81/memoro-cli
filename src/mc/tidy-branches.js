@@ -317,7 +317,7 @@ function archiveRef(name, branch, archived) {
   return ref;
 }
 
-export function gatherBranches({ env, now, branchPulls = githubPulls, branchTransport = gitTransport(), deskScope = () => false }) {
+export function gatherBranches({ env, now, branchPulls = githubPulls, branchTransport = gitTransport(), deskScope = () => false, detachedScope = () => false }) {
   const targets = [];
   const kept = [];
   const repositories = new Map();
@@ -357,6 +357,14 @@ export function gatherBranches({ env, now, branchPulls = githubPulls, branchTran
       const byRef = new Map(branches.map((branch) => [branch.ref, branch]));
       const deskBranches = checkouts.flatMap(({ checkout, ref, head, unavailable }) => {
         const branch = byRef.get(ref);
+        // A desk worktree without a branch holds nothing of its own once main has its commit.
+        if (!ref && !unavailable && detachedScope(checkout)) {
+          try {
+            if (!ancestor(dir, head, main)) keepDesk(checkout, 'detached checkout: commit is not in main');
+            else desk.targets.push({ path: checkout, kind: 'branch', rule: 'Y', bytes: 0, checkout, tip: head, why: 'detached: commit is in main', identity, repo: dir });
+          } catch (error) { keepDesk(checkout, readFailed(error)); }
+          return [];
+        }
         if (!ref || unavailable || !branch || head !== branch.tip) {
           keepDesk(checkout, !ref ? 'detached checkout' : 'locked, missing or ambiguous worktree registration');
           return [];
@@ -480,7 +488,8 @@ export function applyDeskWorktrees(ready, repositories, release, {
               if (repositoryRoot(dir) !== repo.identity) throw new Error('repository changed since the list');
               return localHolds(dir, repo.name, env, goals, pulls);
             };
-            const hold = (local, checkout) => holdReason(branch.ref, local, checkout)
+            // Without a branch nothing holds it, and every other detached checkout would match its missing name.
+            const hold = (local, checkout) => (branch.ref && holdReason(branch.ref, local, checkout))
               || (branch.ref === origin.ref ? 'default branch' : null)
               || (open.open.has(branch.ref) ? 'open pull request' : null);
             const local = readLocal();

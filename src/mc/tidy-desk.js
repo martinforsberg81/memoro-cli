@@ -1,6 +1,6 @@
 /** (D) Release finished desk and runner checkouts and remove named residue. */
 import { createHash } from 'node:crypto';
-import { lstatSync, readFileSync, readdirSync, unlinkSync } from 'node:fs';
+import { existsSync, lstatSync, readFileSync, readdirSync, unlinkSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 
 import { SKIPPED_DIRECTORIES } from './backup-scope.js';
@@ -18,6 +18,45 @@ export function deskCheckoutScope(roots, path) {
   return typeof path === 'string' && path === resolve(path) &&
     ([roots.desk_work, roots.desk_curation].some((root) => under(root, path)) ||
       (under(roots.desk_jobs, path) && relative(roots.desk_jobs, path).includes(sep)));
+}
+
+/** The person's own desk worktrees, where age and cleanliness are read from the work alone. */
+export function deskWorkScope(roots, path) {
+  return deskCheckoutScope(roots, path) && under(roots.desk_work, path);
+}
+
+/** What a server or an install rewrites in a desk worktree: its age says nothing about the work. */
+function isRebuilt(name) {
+  const parts = name.split(sep);
+  return parts.includes('node_modules') || parts.includes('.wrangler') || (parts[0] === 'public' && parts[1] === 'dist');
+}
+
+/** An OpenTofu directory's own state file, if any, only names where the state really is. */
+function holdsNoState(file) {
+  let stat;
+  try { stat = lstatSync(file); }
+  catch (error) { if (absent(error)) return true; throw error; }
+  if (!stat.isFile()) return false;
+  let state;
+  try { state = JSON.parse(readFileSync(file, 'utf8')); } catch { return false; }
+  const empty = (value) => value === undefined || (value !== null && typeof value === 'object' && !Object.keys(value).length);
+  const backend = state?.backend?.type;
+  return typeof backend === 'string' && backend !== '' && backend !== 'local' && empty(state.resources) &&
+    (state.modules === undefined || (Array.isArray(state.modules) && state.modules.every((module) => module && empty(module.resources))));
+}
+
+/** The generated files a desk worktree may hold besides the rebuildable residue. */
+function generatedInWork(path, line) {
+  if (line === '!! node_modules') return lstatSync(join(path, 'node_modules')).isSymbolicLink();
+  if (line === '!! infra/google/.terraform/') return holdsNoState(join(path, 'infra', 'google', '.terraform', 'terraform.tfstate'));
+  return ['!! wrangler.staging.json', '!! tail-worker/wrangler.staging.json', '!! infra/google/.build/'].includes(line);
+}
+
+/** A rebase, bisect or merge waiting in a worktree that has no branch to hold it. */
+function operationIn(path) {
+  const admin = resolve(path, readFileSync(join(path, '.git'), 'utf8').replace(/^gitdir: /u, '').trim());
+  return ['rebase-merge', 'rebase-apply', 'sequencer', 'BISECT_START', 'MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD']
+    .some((name) => existsSync(join(admin, name)));
 }
 
 function jobOf(roots, path) {
@@ -39,17 +78,25 @@ function designFileIdentity(stat) {
   return identity(stat);
 }
 
-/** Include descendants (and symlink metadata, not their referents) in both age and identity. */
-function oldTree(path, stat, cutoff, days, { checkout = false } = {}) {
+/**
+ * Include descendants (and symlink metadata, not their referents) in both age and identity.
+ * With `work`, what is rebuilt counts in neither, only in the bytes a removal frees.
+ */
+function oldTree(path, stat, cutoff, days, { checkout = false, work = false } = {}) {
   const hash = createHash('sha256');
   let bytes = 0;
   const visit = (child, entry) => {
     if (entry.dev !== stat.dev) throw new Error('another filesystem within target');
-    if (entry.mtimeMs > cutoff || (checkout && entry.mtimeMs === cutoff)) throw new Error(`changed within ${days} days`);
-    hash.update(JSON.stringify([relative(path, child), ...identity(entry)]));
+    const name = relative(path, child);
+    const names = entry.isDirectory() ? readdirSync(child).sort() : [];
+    if (!(work && isRebuilt(name))) {
+      // A directory holding something rebuilt changes whenever the rebuild does.
+      const holder = work && names.some((item) => isRebuilt(join(name, item)));
+      if (!holder && (entry.mtimeMs > cutoff || (checkout && entry.mtimeMs === cutoff))) throw new Error(`changed within ${days} days`);
+      hash.update(JSON.stringify([name, ...(holder ? [entry.dev, entry.ino, entry.mode] : identity(entry))]));
+    }
     if (entry.isDirectory()) {
       // Unlinking a registered outer worktree must not take an inner one.
-      const names = readdirSync(child).sort();
       if (checkout && child !== path && names.includes('.git')) throw new Error('nested checkout');
       for (const name of names) visit(join(child, name), lstatSync(join(child, name)));
     } else if (entry.isFile() || entry.isSymbolicLink()) bytes += entry.size;
@@ -76,12 +123,14 @@ function checkoutFacts(roots, path, branch, { now, running, git, ignoredBeyondRe
   const stat = safePath(roots, path);
   if (!stat.isDirectory() || !lstatSync(join(path, '.git')).isFile()) throw new Error('not a linked worktree directory');
   idle(path, running);
-  const tree = oldTree(path, stat, now - 3 * DAY, 3, { checkout: true });
+  const work = deskWorkScope(roots, path);
+  const tree = oldTree(path, stat, now - 3 * DAY, 3, { checkout: true, work });
   const read = (args) => git(path, args, { readOnly: true });
   const common = read(['rev-parse', '--path-format=absolute', '--git-common-dir'])?.trim();
   const head = read(['rev-parse', '--verify', 'HEAD'])?.trim();
   const ref = read(['symbolic-ref', '-q', 'HEAD'])?.trim();
   if (common !== branch.repo || head !== branch.tip || ref !== branch.ref) throw new Error('owning Git directory, branch or tip changed');
+  if (!branch.ref && operationIn(path)) throw new Error('a git operation is in progress in it');
 
   // Neither porcelain nor unforced worktree removal proves cleanliness if
   // the index says to skip checking a file. Keep such checkouts without
@@ -98,7 +147,7 @@ function checkoutFacts(roots, path, branch, { now, running, git, ignoredBeyondRe
     'status', '--porcelain', '--ignored=matching', '--untracked-files=all', '--ignore-submodules=none',
   ]);
   if (status === null) throw new Error('Git could not establish cleanliness');
-  const changes = ignoredBeyondRebuildable(path, status);
+  const changes = ignoredBeyondRebuildable(path, status).filter((line) => !(work && generatedInWork(path, line)));
   if (changes.some((line) => !line.startsWith('!! '))) throw new Error('checkout has tracked or untracked changes');
   if (changes.length) throw new Error('checkout contains ignored files outside rebuildable directories');
   return tree;
@@ -206,7 +255,9 @@ export function applyDesk(listed, fresh, branches, { roots, remove, release, con
     const { path } = target;
     const again = current.get(path);
     if (target.rule !== 'D' || !again) { refuse(path, keeps.get(path) || 'rule D no longer holds'); continue; }
-    if (!same(again, target)) { refuse(path, 'target, branch or unit changed since the list'); continue; }
+    // What is rebuilt may grow between the list and its use; a desk worktree's stamp covers the work.
+    const judged = (item) => (deskWorkScope(roots, path) ? { ...item, bytes: 0 } : item);
+    if (!same(judged(again), judged(target))) { refuse(path, 'target, branch or unit changed since the list'); continue; }
     ready.push(again);
   }
   const checkUnit = (unit, running, stamp, days) => {
@@ -228,6 +279,11 @@ export function applyDesk(listed, fresh, branches, { roots, remove, release, con
     const now = checkoutFacts(roots, path, branch, { ...context, running });
     if (now.stamp !== stamp) throw new Error('checkout changed since the list');
     unopened(path);
+    // Without a branch there is no tip to pin and nothing but the checkout to remove.
+    if (!branch.ref) {
+      const removed = release({ path, git_common_dir: branch.repo });
+      return { path, ok: removed, checkout_removed: removed, branch_removed: false, why: removed ? why : 'git worktree remove refused' };
+    }
     const released = release({ path, git_common_dir: branch.repo, branch: branch.ref.slice('refs/heads/'.length) },
       { expectedTip: branch.tip, branchHold });
     return { path, ok: released.checkout, checkout_removed: released.checkout, branch_removed: released.branch,

@@ -11,7 +11,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs, {
-  chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync,
+  chmodSync, existsSync, linkSync, lstatSync, lutimesSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync,
   truncateSync, unlinkSync, utimesSync, writeFileSync,
 } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
@@ -997,7 +997,14 @@ describe('(P) automatic plan goal worktree release', () => {
       ageTree(residue.dir, OLD);
       const local = planGoalTree(m, { name: 'local', ignored: '!! .wrangler/\n!! .mc/local.json\n' });
       const venv = planGoalTree(m, { name: 'venv', ignored: '!! scripts/admin/_venv/\n' });
+      // What a desk worktree may also hold is still unknown in a goal worktree.
+      const generated = ['node_modules', 'wrangler.staging.json', 'tail-worker/wrangler.staging.json', 'infra/google/.terraform/', 'infra/google/.build/']
+        .map((entry, i) => [entry, planGoalTree(m, { name: `generated-${i}`, ignored: `!! ${entry}\n` })]);
+      symlinkSync(m.work, join(generated[0][1].path, 'node_modules'));
+      lutimesSync(join(generated[0][1].path, 'node_modules'), new Date(OLD), new Date(OLD));
+      utimesSync(generated[0][1].path, new Date(OLD), new Date(OLD));
       const facts = runTidy(residue.doors()).list;
+      for (const [entry, tree] of generated) assert.ok(keptOf(facts, tree.path).why.endsWith(`ignored files (${entry})`), keptOf(facts, tree.path).why);
       assert.deepEqual(paths(ruled(facts, 'P')), [residue.path], JSON.stringify(facts.kept.filter((item) => item.path.includes('/goals/'))));
       assert.match(keptOf(facts, local.path).why, /ignored files \(\.mc\/local\.json\)$/u);
       assert.doesNotMatch(keptOf(facts, local.path).why, /wrangler/u, 'the residue entry is not named');
@@ -4233,5 +4240,131 @@ describe('D — finished desk and runner checkouts', () => {
       tidy: () => ({ list: applied.list, listPath: dry.listPath, outcome: applied }),
     });
     assert.match(printed, /checkout removed, branch kept: fixture branch refusal/u);
+  });
+
+  it('reads a desk worktree’s age and cleanliness from the work, and removes a detached one whose commit is in main', (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'mc-tidy-work-'));
+    const home = join(root, 'home');
+    const env = {
+      HOME: home, MC_HOME: join(home, '.memoro', 'mc'), MC_WORK_ROOT: join(home, 'mc'),
+      CODEX_HOME: join(home, '.codex'), CLAUDE_CONFIG_DIR: join(home, '.claude'),
+    };
+    const roots = tidyRoots(env);
+    const model = fakeGitModel();
+    const restore = useGitRunner((cwd, args, opts) => args[0] === 'reflog' && args[1] === 'exists'
+      ? { status: 1, stdout: '' } : model.runner(cwd, args, opts));
+    t.after(() => { restore(); rmSync(root, { recursive: true, force: true }); });
+    const state = join(root, 'mc-state.git');
+    g(root, 'init', '-q', '--bare', state);
+    const { bare, work } = codeRepository({ root, env }, [], { withOrigin: true });
+    const local = model.repoByPath(bare);
+    const write = (path, body) => { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, body); };
+    write(join(work, '.gitignore'), 'node_modules\n.wrangler/\npublic/dist/\nwrangler.staging.json\n.terraform/\n.build/\nlocal.db\n');
+    for (const file of ['src/code.js', 'public/page.html', 'tail-worker/tail.js', 'infra/google/versions.tf']) write(join(work, file), `${file}\n`);
+    g(work, 'add', '-A');
+    g(work, 'commit', '-qm', 'A tree with generated places');
+    g(work, 'push', '-q', 'origin', 'main');
+    g(work, 'push', '-q', 'upstream', 'main');
+    g(bare, 'update-ref', 'refs/remotes/origin/main', g(work, 'rev-parse', 'HEAD'));
+    const main = g(bare, 'rev-parse', 'main');
+
+    const ignored = new Map();
+    const at = (path, days) => {
+      const when = new Date(NOW - days * DAY);
+      if (lstatSync(path).isDirectory()) for (const name of readdirSync(path)) at(join(path, name), days);
+      lutimesSync(path, when, when);
+    };
+    const add = (path, name, { detach = false } = {}) => {
+      if (!detach) g(bare, 'update-ref', `refs/heads/${name}`, main);
+      g(bare, 'worktree', 'add', '-q', ...(detach ? ['--detach', path, main] : [path, name]));
+      return path;
+    };
+    const desk = (name, options) => add(join(roots.desk_work, name, 'memoro'), name, options);
+    /** An ignored file written yesterday, and the line `git status --ignored=matching` names it by. */
+    const leave = (tree, file, body = 'generated\n', entry = file) => {
+      write(join(tree, file), body);
+      lutimesSync(join(tree, file), new Date(NOW - DAY), new Date(NOW - DAY));
+      ignored.set(tree, [...(ignored.get(tree) || []), `!! ${entry}`]);
+    };
+    const tfstate = 'infra/google/.terraform/terraform.tfstate';
+    const terraform = (tree, fields) => leave(tree, tfstate, JSON.stringify({ version: 3, ...fields }), 'infra/google/.terraform/');
+    const server = (tree) => leave(tree, '.wrangler/state/local.sqlite', 'rows', '.wrangler/');
+    const tracked = (tree) => utimesSync(join(tree, 'src', 'code.js'), new Date(NOW - DAY), new Date(NOW - DAY));
+
+    const dependencies = join(root, 'shared-deps');
+    write(join(dependencies, 'pkg', 'index.js'), 'a dependency');
+    const trees = {};
+    for (const name of ['rebuilt', 'generated', 'tracked', 'unknown', 'resource', 'local-backend', 'unlanded', 'open-pr']) trees[name] = desk(name);
+    for (const name of ['detached', 'detached-too', 'detached-ahead', 'detached-tracked']) trees[name] = desk(name, { detach: true });
+    // The model names a worktree's admin directory after its folder, so the one with a rebase waiting gets its own.
+    trees['detached-rebase'] = add(join(roots.desk_work, 'detached-rebase', 'rebasing'), 'detached-rebase', { detach: true });
+    trees.curation = add(join(roots.desk_curation, 'turn', 'memoro'), 'curation');
+    trees['curation-generated'] = add(join(roots.desk_curation, 'second', 'memoro'), 'curation-generated');
+    trees['curation-detached'] = add(join(roots.desk_curation, 'third', 'memoro'), 'curation-detached', { detach: true });
+    for (const name of ['unlanded', 'detached-ahead']) {
+      write(join(trees[name], 'new.txt'), 'not in main\n');
+      g(trees[name], 'add', '-A');
+      g(trees[name], 'commit', '-qm', `Work in ${name}`);
+    }
+    local.commits.get(g(trees.unlanded, 'rev-parse', 'HEAD')).at = (NOW - DAY) / 1000;
+    for (const tree of Object.values(trees)) at(tree, 4);
+
+    // Written after the ageing, so the directories they are made in are new too.
+    server(trees.rebuilt);
+    const built = trees.generated;
+    server(built);
+    leave(built, 'public/dist/app.js', 'bundle', 'public/dist/');
+    symlinkSync(dependencies, join(built, 'node_modules'));
+    lutimesSync(join(built, 'node_modules'), new Date(NOW - DAY), new Date(NOW - DAY));
+    ignored.set(built, [...ignored.get(built), '!! node_modules']);
+    leave(built, 'wrangler.staging.json');
+    leave(built, 'tail-worker/wrangler.staging.json');
+    leave(built, 'infra/google/.build/plan', 'plan', 'infra/google/.build/');
+    terraform(built, { backend: { type: 'gcs' }, modules: [{ path: ['root'], resources: {} }] });
+    // What OpenTofu and the deploy scripts wrote counts for age, unlike what a server rebuilds.
+    at(join(built, 'infra'), 4);
+    at(join(built, 'wrangler.staging.json'), 4);
+    at(join(built, 'tail-worker'), 4);
+    for (const name of ['tracked', 'curation']) server(trees[name]);
+    tracked(trees.tracked);
+    tracked(trees['detached-tracked']);
+    leave(trees.unknown, 'local.db', 'irreplaceable');
+    at(trees.unknown, 4);
+    terraform(trees.resource, { backend: { type: 'gcs' }, resources: [{ type: 'google_project' }] });
+    terraform(trees['local-backend'], { backend: { type: 'local' } });
+    for (const name of ['resource', 'local-backend']) at(join(trees[name], 'infra'), 4);
+    leave(trees['curation-generated'], 'wrangler.staging.json');
+    at(join(trees['curation-generated'], 'wrangler.staging.json'), 4);
+    at(trees['curation-generated'], 4);
+    const admin = readFileSync(join(trees['detached-rebase'], '.git'), 'utf8').replace('gitdir: ', '').trim();
+    mkdirSync(join(admin, 'rebase-merge'), { recursive: true });
+
+    const options = {
+      env, now: NOW, repos: [], branchTransport: stateTransport(state, model),
+      branchPulls: () => [{ number: 8, state: 'OPEN', headRefName: 'open-pr' }],
+      cwds: () => [{ cwd: home }], filesOpen: () => [], openIn: () => [], prune: () => {}, goalWorktreeLock: (fn) => fn(),
+      git: (cwd, args) => {
+        const result = model.runner(cwd, args, {});
+        if (result.status !== 0) return null;
+        return args.includes('status') ? `${result.stdout}${(ignored.get(cwd) || []).map((line) => `${line}\n`).join('')}` : result.stdout;
+      },
+    };
+    const dry = runTidy(options);
+    const releasable = ['rebuilt', 'generated', 'detached', 'detached-too'].map((name) => trees[name]);
+    assert.deepEqual(paths(ruled(dry.list, 'D')).sort(), [...releasable].sort(), JSON.stringify(dry.list.kept));
+    for (const [name, why] of [
+      ['tracked', /changed within 3 days/u], ['unknown', /ignored files/u], ['resource', /ignored files/u], ['local-backend', /ignored files/u],
+      ['unlanded', /changed within 14 days/u], ['open-pr', /open pull request/u], ['detached-ahead', /commit is not in main/u],
+      ['detached-rebase', /git operation is in progress/u], ['detached-tracked', /changed within 3 days/u],
+      ['curation', /changed within 3 days/u], ['curation-generated', /ignored files/u], ['curation-detached', /^detached checkout$/u],
+    ]) assert.match(keptOf(dry.list, trees[name])?.why || '', why, name);
+
+    // A server writing between the list and its use grows the bytes and changes no work.
+    write(join(trees.rebuilt, '.wrangler', 'state', 'local.sqlite'), 'more rows than before');
+    const applied = applyTidy({ ...options, listPath: dry.listPath, facts: dry.facts, daily: true });
+    assert.deepEqual(paths(applied.applied.filter(({ ok }) => ok)).sort(), [...releasable].sort(), JSON.stringify(applied.applied));
+    for (const [name, path] of Object.entries(trees)) assert.equal(existsSync(path), !releasable.includes(path), name);
+    assert.equal(local.refs.has('refs/heads/rebuilt'), false);
+    assert.equal(readFileSync(join(dependencies, 'pkg', 'index.js'), 'utf8'), 'a dependency', 'the link leaves, not what it names');
   });
 });
