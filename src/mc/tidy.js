@@ -121,7 +121,7 @@ import { CACHE_KIND_ROOT, cachePathAllowed, gatherCacheFacts, rebuildableCache }
 import { ENDED_PAIR_BATCH, gatherEnded, outsideEndedRoots, readPairOpenness, removeEnded, runnerScratchFinalized } from './tidy-ended.js';
 import { applyBranches, gatherBranches, outsideBranchRoots } from './tidy-branches.js';
 import { applyDesk, deskCheckoutScope, gatherDesk } from './tidy-desk.js';
-import { cwdsOfUser, openFilesIn, processesStandingIn } from './standing.js';
+import { cwdsOfUser, lsofDoubts, openFilesIn, openFilesReader, processesStandingIn } from './standing.js';
 import { pidAlive } from './status-collect.js';
 import { serversFor } from './test-environment.js';
 import {
@@ -299,7 +299,7 @@ function realGit(cwd, args, { encoding = 'utf8', timeoutMs, readOnly = false } =
 export function gatherTidyFacts({
   env = process.env, now = Date.now(), gh = null, git = realGit, cwds = cwdsOfUser,
   inspect = inspectWorktree, pullAtTip = null, repos = defaultRepos(env), command = commandOf, readDir = readdirSync,
-  servers = serversFor, openIn = openFilesIn, filesOpen = openFilesAmong, alive = pidAlive, commandLine = commandLineOf,
+  servers = serversFor, openIn = openFilesReader(), filesOpen = openFilesAmong, alive = pidAlive, commandLine = commandLineOf,
   ended = false, branches = false, branchPulls, branchTransport,
 } = {}) {
   const roots = tidyRoots(env);
@@ -1204,7 +1204,7 @@ export function openFilesAmong(paths, { run = spawnSync } = {}) {
       });
     } catch { return null; }
     const stdout = String(r.stdout || '');
-    if (r.error || String(r.stderr || '').trim()) return null;
+    if (r.error || lsofDoubts(r.stderr, [...canonical.keys()])) return null;
     if (r.status === 1 && !stdout.trim()) continue;
     // On macOS, a mixed batch returns 1 when some requested files are closed.
     // Actual errors/warnings are on stderr (lsof DIAGNOSTICS); valid matches still identify the open files.

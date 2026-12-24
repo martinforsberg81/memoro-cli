@@ -103,13 +103,14 @@ directory or any child was touched within 72 hours; in an old group only the
 image files are eligible. Metadata, other file types, and session directories
 are never removed. The exact 72-hour cutoff is retained. Unreadable or
 uncertain roots and process/open-file evidence fail closed. A cwd in the
-relevant subtree or an open file keeps candidates; lsof snapshots are bounded
-to the approved inventory root or Codex session group. These rules never read
+relevant subtree or an open file keeps candidates; the answer comes from the
+pass's one [open-file read](#recursive-open-file-evidence). These rules never read
 image contents or Wrangler log payloads and do not inspect credentials.
 MC screenshots use bounded batches of exact file paths in `lsof`, never a
 recursive open-file walk of the shots root. An unrelated inaccessible hidden
 browser profile cannot block closed screenshots. An opened file stays; failed,
-malformed or warning-bearing evidence keeps its entire batch. macOS `lsof`
+malformed or doubtful evidence keeps its entire batch (which warnings are a
+doubt: [below](#recursive-open-file-evidence)). macOS `lsof`
 returns exit 1 for a mixed batch of open and closed requested files; valid
 NUL-delimited matches with no diagnostics identify the open files. Other
 failures keep the batch.
@@ -329,7 +330,7 @@ stays with the first that is not:
   `refs/mc/retained-replay/<full-sha>` in the owning repository if no ref
   already contains it. An existing different value or failed retention keeps
   the tree; dry runs never create refs;
-- `lsof +D` on the candidate answers, and no process holds a file open in it.
+- the pass's open-file read answers, and no process holds a file open in the candidate.
 
 A worktree is removed with `git worktree remove` in its own repository,
 without `--force`, after apply rechecks registration, clean state, identity,
@@ -603,8 +604,21 @@ What it means in `src/mc/scratch.js` and `mc scratch` (the command help is `mc s
 The shared recursive check runs `lsof -nP +w -Fp +D <directory>`, keeping
 diagnostics visible. Only exit 1 with no records and no diagnostics clears a
 directory. Well-formed PID records on exit 0 or 1 identify open files;
-warnings, timeouts and malformed or otherwise ambiguous evidence keep the
-candidate.
+timeouts and malformed or otherwise ambiguous evidence keep the candidate.
+
+One diagnostic is not a doubt: `can't stat()` on a mount that neither holds
+the candidate nor lies in it. `lsof` prints it on every call while a Docker
+container runs, for namespaces and overlays the user may not read, and it says
+nothing about files elsewhere. Every other diagnostic keeps the candidate.
+
+A tidy plan asks about hundreds of directories, and an `lsof` per directory
+costs a scan of every process each time. The plan therefore reads every open
+file once, with `lsof -nP +w -F0pn`, and matches the names against each
+directory's real path. Apply gathers its facts, and so this read, again. A
+real path that `lsof` would print escaped (a backslash, or anything outside
+printable ASCII) gets its own recursive check. The checks made right before a
+removal, for a cache, a goal checkout and a source export, stay recursive and
+fresh.
 
 ## Disk pressure
 
