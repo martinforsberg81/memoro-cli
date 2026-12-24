@@ -5,7 +5,9 @@
  *                           first it syncs mc's skills (`../skills.js`)
  *   mc hook pre-tool        run the PreToolUse hooks of every worktree the session
  *                           did not start in, then turn a shell command that has
- *                           an mc verb to the verb
+ *                           an mc verb to the verb, then turn back a session's
+ *                           first change of a test file with the instructions for
+ *                           tests (`../test-instructions.js`)
  *   mc hook stop            a goal's review session refused its end while the goal is
  *                           in review or no proposal is written (`reviewStopDecision`)
  *   mc hook install [--check]
@@ -37,6 +39,7 @@ import {
 import { programsHome } from '../paths.js';
 import { syncSkills } from '../skills.js';
 import { commandUsage } from '../command-help.js';
+import { hookSession, testInstructionsDecision } from '../test-instructions.js';
 
 /** Each subcommand and the scan it is read with; '' is the bare verb, '*' a first word that names something. help-routes.test.js walks the help with it. */
 export const ROUTES = { 'session-start': { strictValues: ['--tool'] }, 'pre-tool': { strictValues: ['--tool'] }, stop: { strictValues: ['--tool'] }, install: { booleans: ['--check'] } };
@@ -114,7 +117,9 @@ export async function run(argv, deps = {}) {
       inRepo: (path) => (deps.pathInKnownRepo || pathInKnownRepo)(path, deps),
       programs: programsHome(env),
       env,
-    });
+    })
+      // Last, so a call that is refused anyway does not use up the session's one turn-back.
+      || testInstructionsDecision(seen, { session: hookSession(input), env, root: deps.canonRoot });
     if (decision) say(dialect.deny(`mc: ${decision.reason}`));
   } catch {
     // A hook that throws must not stand between a session and its work.

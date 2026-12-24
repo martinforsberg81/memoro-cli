@@ -874,3 +874,81 @@ describe('agy: its own hooks file and its own hook input', () => {
     assert.equal(await run(['pre-tool', '--tool', 'nobody'], { ...deps, stderr: { write() {} } }), 2);
   });
 });
+
+describe('mc hook pre-tool — the test instructions before a session changes a test', () => {
+  const CANON = new URL('../../canon/', import.meta.url);
+  const DOCUMENTS = ['tasks/writing-tests.md', 'tasks/references/test-strategy.md'].map((path) => readFileSync(new URL(path, CANON), 'utf8').trim());
+  const home = () => ({ MC_HOME: mkdtempSync(join(tmpdir(), 'mc-hook-tests-')) });
+  /** What the hook says to one call: the reason it was turned back with, or null when it goes through. */
+  const answer = async (env, input, { argv = ['pre-tool'], ...deps } = {}) => {
+    let said = '';
+    await run(argv, {
+      stdout: { write: (text) => { said += text; } }, stderr: { write() {} }, readStdin: async () => JSON.stringify(input), env,
+      inMcTerritory: () => true, repoHookDecision: () => null, pathInKnownRepo: () => true, ...deps,
+    });
+    if (!said) return null;
+    const parsed = JSON.parse(said);
+    return parsed.hookSpecificOutput?.permissionDecisionReason ?? parsed.reason;
+  };
+  const edit = (path, ids = {}) => ({ session_id: 's1', cwd: '/w', tool_name: 'Edit', tool_input: { file_path: path }, ...ids });
+  const shell = (command, session) => ({ session_id: session, cwd: '/w', ...bash(command) });
+
+  it('turns the first change of a test file back with both instructions in full, and lets the same change through', async () => {
+    const env = { ...home(), MC_ROLE: 'martin' };
+    const first = await answer(env, edit('/w/tests/a.test.js'));
+    assert.ok(first.startsWith('mc: before you change a test: the instructions for when and how tests exist follow. Read them, then make the change again.'), 'the desk too');
+    for (const document of DOCUMENTS) assert.ok(first.includes(document), 'the whole document');
+    assert.equal(await answer(env, edit('/w/tests/a.test.js')), null, 'the same change goes through');
+    assert.equal(await answer(env, edit('/w/tests/b.test.mjs')), null, 'once per session');
+    assert.ok(await answer(env, edit('/w/tests/b.test.mjs', { session_id: 's2' })), 'another session');
+    assert.ok(await answer(env, edit('/w/tests/b.test.mjs', { agent_id: 'sub' })), 'a subagent has read nothing its session read');
+  });
+
+  it('knows a shell command that writes a test file', async () => {
+    const env = home();
+    const writes = [
+      "cat > tests/a.test.js <<'EOF'\nx\nEOF", 'echo x >> tests/a.test.mjs', 'printf x | tee tests/a.test.js', "sed -i 's/a/b/' tests/a.test.js",
+      "perl -pi -e 's/a/b/' tests/a.test.js", 'cp /tmp/x.js tests/a.test.js', 'git mv tests/a.test.js tests/b.test.js', 'cd w && git rm tests/a.test.js',
+    ];
+    for (const [k, command] of writes.entries()) assert.match(await answer(env, shell(command, `w${k}`)) ?? '', /^mc: before you change a test/u, command);
+  });
+
+  it('lets through what changes no test file, without using up the session\'s turn-back', async () => {
+    const env = home();
+    assert.equal(await answer(env, edit('/w/src/a.js')), null);
+    assert.equal(await answer(env, edit('/w/tests/_helpers/fixture.js')), null);
+    assert.equal(await answer(env, { ...edit('/w/tests/a.test.js'), tool_name: 'Read' }), null);
+    for (const command of [
+      'cat tests/a.test.js', 'grep -n "=>" tests/a.test.js > /tmp/out', "sed -n '1,9p' tests/a.test.js", 'cp tests/a.test.js /tmp/copy.js',
+      'mc gate tests/a.test.js 2>&1', 'echo "rm tests/a.test.js"', 'wc -l < tests/a.test.js',
+    ]) assert.equal(await answer(env, shell(command, 's1')), null, command);
+    assert.ok(await answer(env, edit('/w/tests/a.test.js')), 'the turn-back is still to come');
+  });
+
+  it('a call refused for another reason does not use up the turn-back', async () => {
+    const env = home();
+    const call = shell('gh pr create > tests/a.test.js', 's1');
+    assert.doesNotMatch(await answer(env, call), /before you change a test/u);
+    assert.ok(await answer(env, edit('/w/tests/a.test.js')));
+  });
+
+  it('lets the change through when it cannot answer: no session, no instruction file, no place for the mark', async () => {
+    const env = home();
+    assert.equal(await answer(env, edit('/w/tests/a.test.js', { session_id: undefined })), null);
+    const half = mkdtempSync(join(tmpdir(), 'mc-hook-canon-'));
+    mkdirSync(join(half, 'tasks'));
+    writeFileSync(join(half, 'tasks', 'writing-tests.md'), DOCUMENTS[0]);
+    assert.equal(await answer(env, edit('/w/tests/a.test.js'), { canonRoot: half }), null, 'one document missing');
+    assert.ok(await answer(env, edit('/w/tests/a.test.js')), 'and nothing was marked');
+    const file = join(half, 'tasks', 'writing-tests.md');
+    assert.equal(await answer({ MC_HOME: file }, edit('/w/tests/a.test.js')), null, 'a mark that cannot be written');
+  });
+
+  it('turns back agy\'s edit too, once per conversation', async () => {
+    const env = home();
+    const input = { conversationId: 'c1', cwd: '/w', toolCall: { name: 'edit_file', args: { Path: '/w/tests/a.test.js' } } };
+    const agy = { argv: ['pre-tool', '--tool', 'agy'] };
+    assert.match(await answer(env, input, agy), /^mc: before you change a test/u);
+    assert.equal(await answer(env, input, agy), null);
+  });
+});

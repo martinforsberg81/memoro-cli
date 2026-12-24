@@ -387,9 +387,10 @@ function commandOf(words) {
 }
 
 /** Records one simple command, then the commands an `eval` or a shell's `-c` runs. False when one does not parse. */
-function addCommand(words, out) {
-  if (!words.length) return true;
+function addCommand(words, out, writes = []) {
+  if (!words.length && !writes.length) return true;
   const command = commandOf(words);
+  if (writes.length) command.writes = writes;
   out.push(command);
   const name = basename(command.words[0] ?? '');
   if (name === 'eval') return parseInto(command.words.slice(1).join(' '), out);
@@ -582,10 +583,12 @@ function scanLine(s, start, inSubst, out) {
   let i = start;
   let depth = 0;
   let words = [];
+  let writes = [];
   const heredocs = [];
   const endCommand = () => {
-    const ok = addCommand(words, out);
+    const ok = addCommand(words, out, writes);
     words = [];
+    writes = [];
     return ok;
   };
   while (i < s.length) {
@@ -631,6 +634,7 @@ function scanLine(s, start, inSubst, out) {
         if (isWordStart(s[j])) {
           const target = readWord(s, j, out);
           if (!target) return -1;
+          if (c === '>') writes.push(target.text);
           i = target.next;
         } else {
           i = j;
@@ -652,7 +656,8 @@ function scanLine(s, start, inSubst, out) {
 /**
  * The simple commands a shell line runs, each `{ words, assignments }` with
  * quotes removed and the prefix words (`env`, `sudo`, `timeout 600`, …) skipped
- * so `words[0]` is the command; `null` when the line does not parse.
+ * so `words[0]` is the command, and `writes` — the files it redirects into —
+ * when it has any; `null` when the line does not parse.
  */
 export function shellCommands(line) {
   const out = [];
