@@ -54,6 +54,8 @@ import { realLock } from '../../../src/mc/runner-lock.js';
 import { runSuites } from '../../../src/mc/test-environment.js';
 import { whyCell } from '../../../src/mc/take-back.js';
 import { bindRehearsal, readRehearsal, startingPoint, updateRehearsal } from '../../../src/mc/rehearsal.js';
+import { readStanding, standingPath } from '../../../src/mc/deploy-standing.js';
+import { readRounds } from '../../../src/mc/full-round-record.js';
 import { readChecks, readStagingDeploy } from '../../../src/mc/rehearsal-staging.js';
 
 const SHA = '1a2b3c4d5e6f70819293a4b5c6d7e8f900112233';
@@ -413,6 +415,8 @@ function deps(extra = {}) {
     takeBack: async () => CAN_BE_TAKEN_BACK,
     // The move of `production` is a push (production-branch.js, tested there): here it succeeds.
     pushProduction: () => ({ ok: true }),
+    // A deploy that stands on a round is carried by the runner: here its watching ends at once, unshipped.
+    followStanding: async () => 1,
     ...extra,
   };
 }
@@ -1912,70 +1916,32 @@ describe('mc deploy — the full run of exactly the commit that would ship', () 
     );
   });
 
-  it('a green run of an older commit is no answer: one is started for this commit, and followed', async () => {
-    const { code, out, calls, started } = await attempt([], { runs: [fullRunOf(OLDER)] });
+  // A typed deploy measures no full run of its own: with no recorded green to ship it stands on a round.
+  const notGreen = [
+    ['no run of the tip', []],
+    ['only an older commit green', [fullRunOf(OLDER)]],
+    ['a red run of the tip', [RED_RUN()]],
+    ['a stalled run', [fullRunOf(SHA, { outcome: 'stalled', red: null, stopped_at: 'stalled', reason: 'tests/slow.test.js never ended' })]],
+    ['a run that stopped before it measured anything', [fullRunOf(SHA, { outcome: 'failed', red: null, stopped_at: 'install', reason: 'npm ci failed' })]],
+  ];
+  for (const [name, runs] of notGreen) {
+    it(`${name} ships nothing: the deploy stands on a round`, async () => {
+      const { code, out, spawned, started, calls, row } = await attempt([], { runs });
+      assert.equal(code, 1, 'the fake follow ends without a deploy');
+      assert.deepEqual([spawned.length, started.length, calls.fullRun.length, calls.suites.length, row], [0, 0, 0, 0, null]);
+      assert.match(out.stdout, /^mc: nothing green is newer than live 9f8e7d6 — joining the round at 1a2b3c4, test 1 of 3; it ships by itself if it turns green$/mu);
+      assert.equal(readStanding({ root: work }).deploy.state, 'waiting');
+      assert.deepEqual(readRounds({ root: work }).map((round) => [round.commit, round.state]), [[SHA, 'open']]);
+    });
+  }
+
+  it('--dry-run says a round would be started, and starts nothing', async () => {
+    const { code, out, calls, spawned, started } = await attempt(['--dry-run'], { runs: [] });
     assert.equal(code, 0);
-    assert.deepEqual(calls.fullRun, [{ name: 'memoro', path: PATH }], 'the older commit\'s green was not accepted');
-    assert.match(out.stdout, /full run — none of 1a2b3c4; starting one/u);
-    assert.match(out.stdout, /measured whole just now: green/u);
-    assert.equal(started.length, 1);
-  });
-
-  it('a run that measured another commit than the one that would ship refuses, naming both', async () => {
-    const { code, out, spawned, started, row } = await attempt([], { runs: [], started: fullRunOf(OLDER) });
-    assert.equal(code, 1);
-    assert.equal(spawned.length, 0, 'the deploy script was not started');
-    assert.equal(started.length, 0, 'and no deployer started');
-    assert.match(out.stderr, /measured 0123456, not 1a2b3c4: main moved while it ran/u);
-    assert.equal(row.outcome, 'refused');
-    assert.match(row.note, /the full run measured 0123456, not 1a2b3c4/u);
-    assert.equal(row.full_commit, OLDER);
-  });
-
-  it('a red run refuses, naming the commit, the red files and commands and the mend that holds them', async () => {
-    const { code, out, spawned, started, row } = await attempt([], { runs: [RED_RUN()], mends: [MEND(), MEND({ id: 'm2', file: 'command:lint', state: 'running', pr: 77 })] });
-    assert.equal(code, 1);
-    assert.equal(spawned.length, 0, 'the deploy script was not started');
-    assert.equal(started.length, 0);
-    assert.doesNotMatch(out.stdout, /mc: deploying /u, 'the start line is not said before a refusal');
-    assert.match(out.stderr, /1a2b3c4 measured whole: RED, 2 red/u);
-    assert.match(out.stderr, /red files and commands: tests\/lib\/money\.test\.js, command:lint/u);
-    assert.match(out.stderr, /main-red mend: tests\/lib\/money\.test\.js \(queued\), command:lint \(running #77\)/u);
-    assert.match(out.stderr, /nothing goes past a red/u);
-    assert.equal(row.outcome, 'refused');
-    assert.deepEqual([row.full_commit, row.full_verdict, row.suites], [SHA, 'red', ''], 'the suites were not run for a deploy already refused');
-  });
-
-  it('a red run no mend names says so instead of pretending one holds it', async () => {
-    const { out, spawned } = await attempt([], { runs: [RED_RUN()] });
-    assert.equal(spawned.length, 0);
-    assert.match(out.stderr, /red tests: tests\/lib\/money\.test\.js, command:lint/u);
-    assert.match(out.stderr, /no main-red mend holds it/u);
-  });
-
-  it('a red full run no mend holds is queued by the refusal as its command members, once per stop', async () => {
-    const red = () => RED_RUN({ red: ['command:lint'] });
-    const first = await attempt([], { runs: [red()] });
-    assert.equal(first.code, 1);
-    assert.match(first.out.stderr, /mc: repair queued — main-red mend /u);
-    const queuedNow = () => readMainMends({ root: work, repo: 'memoro' }).map((entry) => [entry.file, entry.state]).sort();
-    assert.deepEqual(queuedNow(), [['command:lint', 'queued']]);
-    const second = await attempt([], { runs: [red()] });
-    assert.equal(second.code, 1);
-    assert.match(second.out.stderr, /mc: repair already queued — main-red mend /u);
-    assert.doesNotMatch(second.out.stderr, /repair queued —/u, 'the second preparation says it queued none');
-    assert.deepEqual(queuedNow(), [['command:lint', 'queued']], 'and queued none');
-  });
-
-  it('a red full run that names nothing a mend can take is queued as full-run:<commit>, once', async () => {
-    const red = () => RED_RUN({ red: ['tests/lib/money.test.js'] });
-    const first = await attempt([], { runs: [red()] });
-    assert.match(first.out.stderr, /mc: repair queued — main-red mend /u);
-    const [entry, ...rest] = readMainMends({ root: work, repo: 'memoro' });
-    assert.equal(rest.length, 0);
-    assert.deepEqual([entry.file, entry.state], [`full-run:${SHA}`, 'queued']);
-    await attempt([], { runs: [red()] });
-    assert.equal(readMainMends({ root: work, repo: 'memoro' }).length, 1, 'the second preparation queued none');
+    assert.deepEqual([calls.fullRun.length, calls.suites.length, spawned.length, started.length], [0, 0, 0, 0]);
+    assert.match(out.stdout, /^mc: nothing green is newer than live 9f8e7d6 — mc deploy would start a round at 1a2b3c4; it ships by itself if it turns green$/mu);
+    assert.match(out.stdout, /^mc: --dry-run — nothing was started$/mu);
+    assert.deepEqual([readStanding({ root: work }).deploy, readRounds({ root: work })], [null, []]);
   });
 
   it('a red suite is queued by the refusal as suite:<name> with its verdict and where its whole output is, once per stop', async () => {
@@ -1989,8 +1955,11 @@ describe('mc deploy — the full run of exactly the commit that would ship', () 
     assert.deepEqual([entry.file, entry.state], ['suite:perf', 'queued']);
     assert.deepEqual(entry.suite, { name: 'perf', exit: 1, verdict: ['long task 60 ms, bound 50 ms'], output_path: `${dir}/perf.log`, sha: SHA });
     const second = await attempt([], { suites: ['smoke', 'perf'], outcomes });
-    assert.match(second.out.stderr, /mc: repair already queued — main-red mend /u);
-    assert.equal(readMainMends({ root: work, repo: 'memoro' }).length, 1, 'the second preparation queued none');
+    assert.equal(second.code, 0);
+    assert.deepEqual([second.calls.suites.length, second.started.length], [0, 0], 'the second command reports the standing deploy and prepares nothing');
+    assert.match(second.out.stdout, /^mc: suites of 1a2b3c4 red: perf — production unchanged; repaired on main and tested again, test 1 of 3$/mu);
+    assert.equal(readMainMends({ root: work, repo: 'memoro' }).length, 1, 'and no second repair is queued');
+    assert.deepEqual(readStanding({ root: work }).refused.map((one) => [one.sha, one.by]), [[SHA, 'suites']]);
   });
 
   it('a refusal keeps every earlier preparation\'s whole output; a gate that passes removes them, except what an unfinished repair names', async () => {
@@ -2004,59 +1973,12 @@ describe('mc deploy — the full run of exactly the commit that would ship', () 
 
     const held = join(dirs[2], 'journeys.log');
     requestMainRepair({ root: work, repo: 'memoro', base: SHA, files: [], suites: [{ name: 'journeys', exit: 1, verdict: [], output_path: held, sha: SHA }] });
-    rmSync(preparationPath(work), { force: true }); // the red suite is mended: measured again, and it ships
+    // The refused version is cleared as a fixture step: what is tested here is what a gate that passes removes.
+    rmSync(preparationPath(work), { force: true });
+    rmSync(standingPath(work), { force: true });
     const shipped = await attempt([]);
     assert.equal(shipped.code, 0, shipped.out.stderr);
     assert.deepEqual(dirs.map(existsSync), [false, false, true], 'the earlier ones are removed; the one an unfinished repair holds stays');
-  });
-
-  it('a mend a person dropped is not named as holding the red', async () => {
-    const { out } = await attempt([], { runs: [RED_RUN()], mends: [MEND({ state: 'dropped' }), MEND({ id: 'm2', file: 'command:lint', state: 'running', pr: 77 })] });
-    assert.match(out.stderr, /main-red mend: command:lint \(running #77\)/u);
-    assert.doesNotMatch(out.stderr, /dropped|money\.test\.js \(/u);
-    const alone = await attempt([], { runs: [RED_RUN()], mends: [MEND({ state: 'dropped' })] });
-    assert.match(alone.out.stderr, /no main-red mend holds it/u);
-  });
-
-  it('a stalled run refuses, naming the stalled file and its mend', async () => {
-    const stalled = fullRunOf(SHA, { outcome: 'stalled', red: null, stopped_at: 'stalled', reason: 'tests/slow.test.js never ended' });
-    const { code, out, spawned, started, row } = await attempt([], { runs: [stalled], mends: [MEND({ file: 'tests/slow.test.js', state: 'running' })] });
-    assert.equal(code, 1);
-    assert.equal(spawned.length, 0, 'the deploy script was not started');
-    assert.equal(started.length, 0);
-    assert.match(out.stderr, /1a2b3c4 STALLED: tests\/slow\.test\.js never ended/u);
-    assert.match(out.stderr, /red files and commands: tests\/slow\.test\.js/u);
-    assert.match(out.stderr, /main-red mend: tests\/slow\.test\.js \(running\)/u);
-    assert.equal(row.full_verdict, 'stalled');
-  });
-
-  it('a run that stopped before it measured anything is never green', async () => {
-    const stopped = fullRunOf(SHA, { outcome: 'failed', red: null, stopped_at: 'install', reason: 'npm ci failed' });
-    const { code, out, spawned } = await attempt([], { runs: [stopped] });
-    assert.equal(code, 1);
-    assert.equal(spawned.length, 0);
-    assert.match(out.stderr, /stopped at install and measured nothing: npm ci failed/u);
-    assert.doesNotMatch(out.stderr, /--accept-red/u, 'a run that measured nothing is not a red to accept');
-    assert.match(out.stderr, /nothing to accept — mc test memoro --full measures 1a2b3c4 again and writes the history this reads/u, 'the refusal names the way out');
-  });
-
-  it('no run of the commit: one is started and followed, and a red from it refuses', async () => {
-    const { code, out, spawned, calls } = await attempt([], { runs: [], started: RED_RUN(), mends: [MEND()] });
-    assert.equal(calls.fullRun.length, 1);
-    assert.match(out.stdout, /starting one \(mc test memoro --full, the round the daily run takes\) and following it/u);
-    assert.equal(code, 1);
-    assert.equal(spawned.length, 0);
-    assert.match(out.stderr, /main-red mend: tests\/lib\/money\.test\.js \(queued\)/u);
-  });
-
-  it('--dry-run starts nothing and says a full run is needed', async () => {
-    const { code, out, calls, spawned, started } = await attempt(['--dry-run'], { runs: [] });
-    assert.equal(code, 0);
-    assert.equal(calls.fullRun.length, 0, 'no full run is started by a reading');
-    assert.equal(spawned.length, 0);
-    assert.equal(started.length, 0);
-    assert.match(out.stdout, /full run — none of 1a2b3c4: one is needed, and starts when you deploy/u);
-    assert.match(out.stdout, /nothing was deployed/u);
   });
 
   it('--accept-red is gone: exit 2 names the round instead, and nothing is read, measured or started', async () => {
@@ -2219,11 +2141,11 @@ describe('mc deploy — the app, used, before the deployer starts', () => {
   });
 
   it('--dry-run --json carries the gate in the one document', async () => {
-    const { code, out } = await attempt(['--dry-run', '--json'], { runs: [] });
+    const { code, out } = await attempt(['--dry-run', '--json']);
     assert.equal(code, 0);
     const doc = JSON.parse(out.stdout);
     assert.equal(doc.dry_run, true);
-    assert.equal(doc.gate.full_run.state, 'needed');
+    assert.equal(doc.gate.full_run.state, 'green');
     assert.deepEqual(doc.gate.suites.results.map((suite) => [suite.name, suite.state]), [['smoke', 'ok']]);
   });
 });
@@ -2308,7 +2230,7 @@ function detachedPreparer(fake, { prepareWith = {} } = {}) {
 
 describe('mc deploy — the preparation, in a process of its own', () => {
   it('a cut follow leaves the preparation running; the next mc deploy joins it, measures nothing twice and reaches the admission', async () => {
-    const fake = gateFake({ runs: [] });
+    const fake = gateFake();
     const { state, extra } = detachedPreparer(fake);
     // The second and third runs stop at a refusing admission (refusingAdmission):
     // what is asserted is the join and the one measurement, not the shipping.
@@ -2323,7 +2245,7 @@ describe('mc deploy — the preparation, in a process of its own', () => {
     assert.equal(cut, 130);
     assert.match(first.out.stdout, /preparing 1a2b3c4 in its own process \(pid 31337\).*a lost terminal does not stop it/u);
     assert.match(first.out.stdout, /stopped watching — the preparation goes on \(pid 31337\); mc deploy joins it/u);
-    assert.equal(fake.calls.fullRun.length, 0, 'the watcher measured nothing: the full run is the other process\'s');
+    assert.equal(fake.calls.suites.length, 0, 'the watcher measured nothing: the suites are the other process\'s');
     const record = readPreparation(work);
     assert.deepEqual([record.sha, record.pid, record.stage], [SHA, 31337, 'starting']);
     assert.equal(readDeploys({ MC_WORK_ROOT: work }).length, 0, 'no deploy row: the cut watcher shipped nothing');
@@ -2339,7 +2261,7 @@ describe('mc deploy — the preparation, in a process of its own', () => {
     assert.equal(joined, 1, 'stopped at the refusing admission');
     assert.equal(stop.raced.ran, 1, 'the joined preparation passed its gate and reached the admission');
     assert.equal(state.starts, 1, 'no second preparation was started');
-    assert.deepEqual(fake.calls.fullRun, [{ name: 'memoro', path: PATH }], 'the full run was called once, in the preparer');
+    assert.equal(fake.calls.suites.length, 1, 'the suites were run once, in the preparer');
     assert.match(second.out.stdout, /1a2b3c4 is already being prepared \(.*pid 31337.*\) — following it, not starting a second/u);
     assert.match(second.out.stderr, /a language run of stop-at-admission is running since/u);
     assert.equal(stop.started.length, 0, 'the refusing admission started no deployer');
@@ -2355,32 +2277,30 @@ describe('mc deploy — the preparation, in a process of its own', () => {
     assert.equal(again, 1, 'stopped at the refusing admission');
     assert.equal(stop.raced.ran, 2, 'the third run reached the admission too');
     assert.equal(state.starts, 1);
-    assert.equal(fake.calls.fullRun.length, 1, 'nothing was measured again');
+    assert.equal(fake.calls.suites.length, 1, 'nothing was measured again');
     assert.match(third.out.stdout, /1a2b3c4 was prepared .* — the gate's answer is read from that, nothing is measured again/u);
     assert.equal(stop.started.length, 0);
     assert.deepEqual(readDeploys({ MC_WORK_ROOT: work }).map((row) => row.outcome), ['refused', 'refused'], 'two refused rows, nothing shipped');
   });
 
   it('while it measures, the log — and so mc deploy, --follow and the page — has a line at least each minute', async () => {
-    // A fixture round on a simulated clock: it reports its progress in minutes 1 and
-    // 2, then says nothing for three minutes. The preparation's own beat fills them.
+    // Fixture suites on a simulated clock: they report in minutes 1 and 2, then
+    // say nothing for three minutes. The preparation's own beat fills them.
     const T0 = Date.parse('2026-11-14T10:00:00.000Z');
     let clock = 0;
     let tick = null;
     const lines = [];
-    const fake = gateFake({ runs: [] });
-    const gate = {
-      ...fake.gate,
-      fullRun: async (repo, { say }) => {
+    const fake = gateFake({
+      runner: async (options, resultOf) => {
         for (let minute = 1; minute <= 5; minute += 1) {
           clock += 60_000;
-          if (minute <= 2) say(`progress — ${minute * 40} of ~250 test files done, 3 running, ${minute - 1} red so far, ${minute} min 0 s elapsed`);
+          if (minute <= 2) options.onEnd(resultOf('smoke'));
           else tick();
         }
-        return fullRunOf(SHA);
+        return { results: [resultOf('smoke')], gone: [], skipped: [] };
       },
-    };
-    const { state, extra } = detachedPreparer({ gate, suites: fake.suites }, {
+    });
+    const { state, extra } = detachedPreparer(fake, {
       prepareWith: {
         now: () => new Date(T0 + clock),
         beat: (fn) => { tick = fn; return () => {}; },
@@ -2399,44 +2319,43 @@ describe('mc deploy — the preparation, in a process of its own', () => {
     assert.equal(code, 1, 'stopped at the refusing admission');
     assert.equal(stop.raced.ran, 1, 'the preparation passed its gate and reached the admission');
     assert.equal(stop.started.length, 0, 'no deployer');
-    const said = lines.filter((line) => /progress —|still preparing —/u.test(line.text));
+    const said = lines.filter((line) => /ok {3}smoke 3s|still preparing —/u.test(line.text));
     assert.deepEqual(said.map((line) => line.at / 60_000), [1, 2, 3, 4, 5], 'a line in each of the five minutes');
-    assert.match(said[0].text, /^mc:   progress — 40 of ~250 test files done, 3 running, 0 red so far, 1 min 0 s elapsed$/u);
-    assert.match(said[2].text, /^mc: still preparing — the full run, 3 min so far$/u);
-    assert.match(said[4].text, /^mc: still preparing — the full run, 5 min so far$/u);
+    assert.match(said[0].text, /^mc: {3}ok {3}smoke 3s$/u);
+    assert.match(said[2].text, /^mc: still preparing — the suites against a local server, 3 min so far$/u);
+    assert.match(said[4].text, /^mc: still preparing — the suites against a local server, 5 min so far$/u);
     // What the watcher shows is that log.
     for (const line of said) assert.ok(watched.out.stdout.includes(line.text), `the watcher shows: ${line.text}`);
     // No gap between lines reaches a minute and a bit.
     for (let i = 1; i < lines.length; i += 1) assert.ok(lines[i].at - lines[i - 1].at <= 60_000, `a gap of ${(lines[i].at - lines[i - 1].at) / 1000} s before: ${lines[i].text}`);
   });
 
-  it('a finished red preparation refuses as before, and a second mc deploy refuses from it without measuring', async () => {
-    const fake = gateFake({ runs: [], started: RED_RUN() });
+  it('a finished red preparation refuses the version for good: a second mc deploy reports the deploy that stands and prepares nothing', async () => {
+    const fake = gateFake({ outcomes: { smoke: 'red' } });
     const { state, extra } = detachedPreparer(fake);
-    const attemptOnce = async (argv, over = {}) => {
+    const attemptOnce = async () => {
       const { out, stdout, stderr } = io();
       const started = [];
-      const code = await run(argv, {
-        ...deps({ ...extra, startDeployer: (job) => { started.push(job); return { pid: 1 }; }, sleep: async () => { await state.pending(); }, ...over }),
+      const code = await run([], {
+        ...deps({ ...extra, startDeployer: (job) => { started.push(job); return { pid: 1 }; }, sleep: async () => { await state.pending(); } }),
         stdout, stderr,
       });
       return { code, out, started };
     };
-    const first = await attemptOnce([]);
+    const first = await attemptOnce();
     assert.equal(first.code, 1);
-    assert.match(first.out.stderr, /1a2b3c4 measured whole: RED, 2 red/u);
+    assert.match(first.out.stderr, /mc: repair queued — main-red mend /u);
+    assert.match(first.out.stdout, /^mc: suites of 1a2b3c4 red: smoke — production unchanged; repaired on main and tested again, test 1 of 3$/mu);
     assert.equal(first.started.length, 0);
-    const second = await attemptOnce([]);
-    assert.equal(second.code, 1);
-    assert.match(second.out.stderr, /1a2b3c4 measured whole: RED, 2 red/u);
-    assert.equal(second.started.length, 0);
-    assert.equal(state.starts, 1);
-    assert.equal(fake.calls.fullRun.length, 1);
     assert.equal(lastAttempt({ MC_WORK_ROOT: work }).outcome, 'refused');
+    const second = await attemptOnce();
+    assert.equal(second.code, 0);
+    assert.match(second.out.stdout, /it ships by itself when it is green; mc deploy --follow watches it/u);
+    assert.deepEqual([second.started.length, state.starts, fake.calls.suites.length], [0, 1, 1]);
   });
 
   it('main moved while a preparation is still running: leaves it alone and refuses rather than replacing it', async () => {
-    const fake = gateFake({ runs: [] });
+    const fake = gateFake();
     const { state, extra } = detachedPreparer(fake);
     writePreparation(work, { sha: OLDER, pid: 31337, started: new Date().toISOString(), stage: 'full-run', log: join(work, 'runner', 'log', 'old.log') });
     const { out, stdout, stderr } = io();
@@ -2452,7 +2371,7 @@ describe('mc deploy — the preparation, in a process of its own', () => {
   });
 
   it('main moved after a preparation ended: starts a new preparation of the new commit', async () => {
-    const fake = gateFake({ runs: [] });
+    const fake = gateFake();
     const { state, extra } = detachedPreparer(fake);
     writePreparation(work, {
       sha: OLDER, pid: 31337, started: '2026-11-14T10:00:00Z', ended: '2026-11-14T10:20:00Z',
@@ -2477,7 +2396,7 @@ describe('mc deploy — the preparation, in a process of its own', () => {
   });
 
   it('a preparation whose process is gone is interrupted: said, and a new one starts', async () => {
-    const fake = gateFake({ runs: [] });
+    const fake = gateFake();
     const { state, extra } = detachedPreparer(fake);
     state.up = false;
     writePreparation(work, { sha: SHA, pid: 4242, started: '2026-11-14T10:00:00Z', stage: 'suites', log: join(work, 'runner', 'log', 'x.log') });
@@ -2496,7 +2415,7 @@ describe('mc deploy — the preparation, in a process of its own', () => {
     assert.equal(stop.started.length, 0, 'no deployer');
     assert.match(out.stdout, /the preparation of 1a2b3c4 started 2026-11-14 10:00 was interrupted at the suites against a local server — starting a new one/u);
     assert.equal(state.starts, 1);
-    assert.equal(fake.calls.fullRun.length, 1);
+    assert.equal(fake.calls.suites.length, 1);
   });
 
   it('the real start: detached, the job as its argument, its output in deploy-prepare.log', () => {
@@ -2573,7 +2492,7 @@ describe('mc deploy --stop-preparation — a preparation stopped on purpose', ()
   });
 
   it('a watched preparation stopped mid-run is stopped, not interrupted: no deploy mend, and the next mc deploy starts a new one', async () => {
-    const fake = gateFake({ runs: [] });
+    const fake = gateFake();
     const { state, extra } = detachedPreparer(fake);
     const stopper = io();
     let stopCode = null;
@@ -2596,7 +2515,7 @@ describe('mc deploy --stop-preparation — a preparation stopped on purpose', ()
     assert.match(watched.out.stderr, /^mc: the preparation of 1a2b3c4 was stopped: main is about to move — nothing was deployed; mc deploy starts a new one$/mu);
     assert.doesNotMatch(watched.out.stderr + watched.out.stdout, /interrupted/u);
     assert.equal(preparationState(readPreparation(work), { alive: () => false }), 'stopped');
-    assert.equal(fake.calls.fullRun.length, 0, 'the stopped preparer measured nothing');
+    assert.equal(fake.calls.suites.length, 0, 'the stopped preparer measured nothing');
     const row = lastAttempt({ MC_WORK_ROOT: work });
     assert.equal(row.outcome, 'refused');
     assert.match(row.note, /the preparation of 1a2b3c4 was stopped: main is about to move/u);
@@ -2615,12 +2534,12 @@ describe('mc deploy --stop-preparation — a preparation stopped on purpose', ()
     assert.equal(stop.raced.ran, 1, 'the new preparation passed its gate and reached the admission');
     assert.match(next.out.stdout, /^mc: the preparation of 1a2b3c4 started \d{4}-\d\d-\d\d \d\d:\d\d was stopped: main is about to move — starting a new one$/mu);
     assert.equal(state.starts, 2);
-    assert.equal(fake.calls.fullRun.length, 1);
+    assert.equal(fake.calls.suites.length, 1);
     assert.deepEqual(readDeployMends({ root: work }), []);
   });
 
   it('a preparer killed with no end record is still interrupted, and its watcher queues a mend with that preparation\'s own log', async () => {
-    const fake = gateFake({ runs: [] });
+    const fake = gateFake();
     const { state, extra } = detachedPreparer(fake);
     const { out, stdout, stderr } = io();
     // The process dies under the watcher (SIGKILL, OOM): no stop was written.
@@ -2792,7 +2711,7 @@ describe('mc deploy --stop-preparation — a preparation stopped on purpose', ()
 
 describe('mc deploy — each preparation writes a log of its own', () => {
   it('two preparations write two log files, each named in its record', async () => {
-    const fake = gateFake({ runs: [] });
+    const fake = gateFake();
     const { state, extra } = detachedPreparer(fake);
     const signals = new EventEmitter();
     await run([], { ...deps({ ...extra, signals, sleep: async () => { signals.emit('SIGINT'); } }), ...io() });
@@ -3812,34 +3731,28 @@ describe('mc deploy — the take-back floor', () => {
 });
 
 describe('mc deploy — a preparation is reused only while the history still says what it recorded', () => {
-  it('a full run written since — a red where it read green — makes it a measurement of an older state: prepared again, and refused on the red', async () => {
+  it('a full run written since — a red where it read green — leaves nothing green: nothing is prepared again and nothing ships', async () => {
     const runs = [fullRunOf(SHA)];
     const fake = gateFake({ runs });
     const { state, extra } = detachedPreparer(fake);
     const started = [];
     const startDeployer = (job, d) => { started.push(job); return { pid: process.pid, inline: () => ship(job, d) }; };
-    const first = io();
-    const one = await run([], {
-      ...deps({ ...extra, startDeployer, sleep: async () => { await state.pending(); } }),
-      stdout: first.stdout,
-      stderr: first.stderr,
-    });
-    assert.equal(one, 0, first.out.stderr);
+    const attemptOnce = async () => {
+      const { out, stdout, stderr } = io();
+      const code = await run([], { ...deps({ ...extra, startDeployer, sleep: async () => { await state.pending(); } }), stdout, stderr });
+      return { code, out };
+    };
+    const one = await attemptOnce();
+    assert.equal(one.code, 0, one.out.stderr);
     assert.equal(state.starts, 1);
     assert.equal(readPreparation(work).result.full.state, 'green');
 
     // The same commit's run is judged red afterwards (the nightly measured it again).
     runs.push(RED_RUN());
-    const second = io();
-    const two = await run([], {
-      ...deps({ ...extra, startDeployer, sleep: async () => { await state.pending(); } }),
-      stdout: second.stdout,
-      stderr: second.stderr,
-    });
-    assert.match(second.out.stdout, /mc: the preparation of 1a2b3c4 read the full run as green, the history says red now — preparing again/u);
-    assert.equal(state.starts, 2, 'it was prepared again, not reused');
-    assert.equal(two, 1, 'and the red refuses');
-    assert.equal(started.length, 1, 'no second deployer: the red refused');
+    const two = await attemptOnce();
+    assert.equal(two.code, 1);
+    assert.match(two.out.stdout, /^mc: nothing green is newer than live 9f8e7d6 — joining the round at 1a2b3c4, test 1 of 3/mu);
+    assert.deepEqual([state.starts, started.length], [1, 1], 'no second preparation and no second deployer');
   });
 
   it('while the history says what it recorded, it is reused', async () => {
@@ -4444,12 +4357,14 @@ describe('mc deploy — whether the release can be taken back', () => {
 
   it('a refusal after the reading carries both cells: a red gate, and a deploy already running', async () => {
     const reading = cannot(1);
-    const red = await attempt([], { runs: [RED_RUN()], extra: { takeBack: async () => reading } });
+    const red = await attempt([], { outcomes: { smoke: 'red' }, extra: { takeBack: async () => reading } });
     assert.equal(red.code, 1);
     assert.equal(red.row.outcome, 'refused');
     assert.equal(red.row.take_back, 'no');
     assert.equal(red.row.take_back_why, reading.why);
 
+    // A register of its own: the red refused that version for good.
+    work = mkdtempSync(join(tmpdir(), 'mc-deploy-work-'));
     recordStart({ sha: OLDER, holder: 'martin', pid: process.pid, started: new Date().toISOString() }, { MC_WORK_ROOT: work });
     const busy = await attempt([], { extra: { takeBack: async () => CAN_BE_TAKEN_BACK, alive: () => true } });
     assert.equal(busy.code, 1);
@@ -4743,29 +4658,6 @@ describe('mc deploy — a stop by a technical fault is queued for repair', () =>
     assert.equal(requests[0].rows.length, 2);
   });
 
-  const heldRun = (extra = {}) => fullRunOf(SHA, {
-    outcome: 'failed', red: null, stopped_at: 'worktree', reason: 'its checkout is held by a live process',
-    holders: [{ pid: 4242, command: 'secret-tool lookup service memoro', cwd: '/work/memoro' }], ...extra,
-  });
-
-  it('a typed deploy whose full run could not start queues one deploy-mend request naming who held it, stays a deploy, and its one retry applies (D14)', async () => {
-    const first = await attempt([], { runs: [], started: heldRun() });
-    assert.equal(first.code, 1);
-    assert.equal(first.spawned.length, 0);
-    assert.match(first.out.stderr, /a repair of the deploy .* is queued/u);
-    const [request, ...others] = queued();
-    assert.equal(others.length, 0);
-    assert.equal(request.state, 'queued');
-    assert.equal(request.rows[0].origin, undefined, 'a typed deploy\'s row is a deploy\'s, not a full run\'s');
-    assert.equal(request.rows[0].repo, 'memoro');
-    assert.deepEqual(request.rows[0].holders, [{ pid: 4242, command: 'secret-tool lookup service memoro', cwd: '/work/memoro' }]);
-    assert.equal(first.row.outcome, 'refused');
-    await attempt([], { runs: [], started: heldRun() });
-    assert.equal(queued().length, 1, 'a second attempt joins the open request');
-    const verdict = retryVerdict({ entry: queued()[0], now: new Date(Date.parse(queued()[0].rows.at(-1).started) + 60_000) });
-    assert.deepEqual(verdict, { retry: true }, 'the existing retry of a technical stop applies unchanged');
-  });
-
   it('a refusal on the code red is never technical, whatever else is queued', () => {
     assert.equal(classifyStop({ outcome: 'refused', code: 'red' }), false);
     assert.equal(classifyStop({ outcome: 'refused', code: 'suites' }), true);
@@ -4845,11 +4737,11 @@ describe('mc deploy — a stop by a technical fault is queued for repair', () =>
       assert.ok(calls.suites.length > 0, 'the suites ran for the retry');
     });
 
-    it('a red run of the commit refuses the retry as it refuses a typed deploy, and never accepts it', async () => {
+    it('a red run of the commit leaves the retry nothing green: it stands on a round as the retry, and spawns nothing', async () => {
       const r = retrying();
-      const { spawned, row } = await attempt([], { runs: [RED_RUN()], extra: r.extra });
+      const { spawned } = await attempt([], { runs: [RED_RUN()], extra: r.extra });
       assert.equal(spawned.length, 0);
-      assert.equal(row.outcome, 'refused');
+      assert.equal(readStanding({ root: work }).deploy.retry, true);
     });
 
     it('a retry that ships is one ordinary deployed row', async () => {
@@ -5456,15 +5348,15 @@ describe('mc deploy — cutting a measured release', () => {
     assert.deepEqual([f.calls.full, f.calls.ship, f.calls.prepare], [[], [], 0]);
   });
 
-  it('cuts no release by default: a red tip is refused', async (t) => {
+  it('cuts no release by default: with a red tip the deploy stands on a round', async (t) => {
     const f = releaseFixture(t);
     f.record(f.tip, { red: reds });
     const { releaseCutting: _, ...shipped } = f.d;
-    assert.equal(await run([], shipped), 1);
-    assert.match(f.output.out.stderr, /refused — .* is not measured whole and exercised/u);
+    assert.equal(await run([], { ...shipped, followStanding: async () => 1 }), 1);
+    assert.match(f.output.out.stdout, /^mc: nothing green is newer than live /mu);
     assert.deepEqual(f.remoteReleases(), []);
     assert.equal(readRelease(f.root), null);
-    assert.deepEqual(readDeploys(f.env).map(({ full_verdict, outcome }) => [full_verdict, outcome]), [['red', 'refused']]);
+    assert.deepEqual(readDeploys(f.env), []);
   });
 
   function repairCommit(f) {
@@ -6021,19 +5913,28 @@ function stagingWorld({ applied = ['0001'], failure = null, schedule = [] } = {}
 const rehearsalInUse = () => bindRehearsal(work, SHA);
 
 /** `mc deploy` against a fake staging, with what reached the repair. */
-async function rehearsed(argv, world, extra = {}) {
+async function rehearsed(argv, world, extra = {}, fakeOptions = {}) {
   const repairs = [];
   const result = await attempt(argv, {
+    ...fakeOptions,
     extra: {
       missingStagingKeys: () => [],
       stagingOps: world.ops,
-      mainRepair: (request) => { repairs.push(request); return { created: ['m1'], open: [] }; },
+      mainRepair: (request) => { repairs.push(request); return { created: ['m1'], open: [], member_results: [{ id: 'm1', file: 'rehearsal' }] }; },
       readMainMends: () => [{ id: 'm1', state: 'queued' }],
       ...extra,
     },
   });
   return { ...result, repairs };
 }
+
+/** The same after main has moved to a newer green version: a refused one is never picked again. */
+const NEWER = '7c8d9e0f1a2b3c4d5e6f708192a3b4c5d6e7f809';
+const rehearsedNewer = (argv, world, extra = {}) => rehearsed(argv, world,
+  { git: fakeGit({ sha: NEWER, counts: { [`${LIVE}..${NEWER}`]: 7 } }), ...extra },
+  { runs: [fullRunOf(NEWER)], served: NEWER, head: NEWER });
+
+const withdrawn = async (world) => assert.equal((await rehearsed(['--stop-preparation', 'looking at it'], world)).code, 0);
 
 describe('mc deploy — staging starts where production stands', () => {
   const production = ['0001', '0002'];
@@ -6163,16 +6064,21 @@ describe('mc deploy — the rehearsal before production', () => {
     });
   }
 
-  it('a schedule error that is not on the desk\'s list is red every time, and the rehearsal adds nothing', async () => {
+  it('a schedule error that is not on the desk\'s list is red and refuses the version; listed, the version may ship', async () => {
     rehearsalInUse();
     const world = stagingWorld({ schedule: ['nightly: sweep'] });
-    for (let time = 0; time < 2; time += 1) {
-      const result = await rehearsed([], world);
-      assert.deepEqual([result.code, result.started.length, result.row.rehearsal], [1, 0, 'red']);
-      assert.deepEqual(readRehearsal(work).known_schedule_errors, []);
-    }
+    const first = await rehearsed([], world);
+    assert.deepEqual([first.code, first.started.length, first.row.rehearsal], [1, 0, 'red']);
+    assert.deepEqual(readRehearsal(work).known_schedule_errors, []);
+    const tried = world.deploys.length;
+    await withdrawn(world);
+    const again = await rehearsed([], world);
+    assert.deepEqual([again.started.length, world.deploys.length], [0, tried], 'the refused version is not rehearsed again');
+    await withdrawn(world);
+
     const listed = await rehearsed(['--known-schedule-error', 'nightly: sweep', '--reason', 'no mail on staging'], world);
     assert.equal(listed.code, 0, listed.out.stderr);
+    assert.match(listed.out.stdout, /^mc: 1a2b3c4 is no longer refused$/mu);
     const after = await rehearsed([], world);
     assert.deepEqual([after.code, after.started.length], [0, 1], after.out.stderr);
   });
@@ -6184,12 +6090,13 @@ describe('mc deploy — the rehearsal before production', () => {
     const first = await rehearsed([], world);
     assert.equal(first.started.length, 0);
     assert.deepEqual(first.repairs.map(({ checks }) => checks.map(({ key }) => key)), [['rehearsal:main/0002']]);
+    await withdrawn(world);
 
     world.failure = null;
-    const waiting = await rehearsed([], world);
+    const waiting = await rehearsedNewer([], world);
     assert.deepEqual([waiting.code, waiting.started.length], [1, 0]);
     assert.match(waiting.out.stderr, /waits until the repair of migration main\/0002/u);
-    const landed = await rehearsed([], world, { readMainMends: () => [{ id: 'm1', state: 'landed' }] });
+    const landed = await rehearsedNewer([], world, { readMainMends: () => [{ id: 'm1', state: 'landed' }] });
     assert.deepEqual([landed.code, landed.started.length], [0, 1], landed.out.stderr);
   });
 
@@ -6198,6 +6105,7 @@ describe('mc deploy — the rehearsal before production', () => {
     const failure = { ok: false, provider: false, step: 'migrations', reason: 'no such column: x', migration: 'main/0002' };
     const world = stagingWorld({ failure });
     await rehearsed([], world);
+    await withdrawn(world);
     const tried = world.deploys.length;
 
     const unattended = await rehearsed(['--rehearsal', 'off', '--reason', 'staging is slow'], world,
@@ -6206,12 +6114,12 @@ describe('mc deploy — the rehearsal before production', () => {
     assert.equal((await rehearsed(['--rehearsal', 'off'], world)).code, 2, 'off says why');
 
     assert.equal((await rehearsed(['--rehearsal', 'off', '--reason', 'staging is slow'], world)).code, 0);
-    const off = await rehearsed([], world);
+    const off = await rehearsedNewer([], world);
     assert.deepEqual([off.code, off.started.length, world.deploys.length], [0, 1, tried], off.out.stderr);
     assert.match(off.out.stdout, /switched off since .* \(staging is slow\) — mc deploy --rehearsal on/u);
 
     assert.equal((await rehearsed(['--rehearsal', 'on'], world)).code, 0);
-    const on = await rehearsed([], world);
+    const on = await rehearsedNewer([], world);
     assert.deepEqual([on.code, on.started.length], [1, 0]);
     assert.match(on.out.stderr, /waits until the repair of migration main\/0002/u);
   });
@@ -6238,10 +6146,15 @@ describe('mc deploy — the rehearsal before production', () => {
     rehearsalInUse();
     const world = stagingWorld({ failure: { ok: false, provider: false, step: 'wrangler deploy', reason: 'startup limit' } });
     await rehearsed([], world);
+    await withdrawn(world);
     const pastRed = await rehearsed(['--without-rehearsal', 'in a hurry'], world);
     assert.deepEqual([pastRed.code, pastRed.started.length], [1, 0]);
     assert.match(pastRed.out.stderr, /does not go past a red/u);
+    assert.equal(readStanding({ root: work }).deploy.state, 'withdrawn', 'and nothing stands on the repair');
 
+    // A register of its own: the red refused that version for good.
+    work = mkdtempSync(join(tmpdir(), 'mc-deploy-work-'));
+    rehearsalInUse();
     world.failure = { ...world.failure, provider: true };
     await rehearsed([], world);
     const unattended = await rehearsed(['--without-rehearsal', 'the provider is down'], world,

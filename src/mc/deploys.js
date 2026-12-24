@@ -330,6 +330,19 @@ export function recordStart({
   return { started, sha };
 }
 
+/** Name the deployer's own process on the row `recordStart` wrote before the deployer was started. */
+export function recordPid(key, pid, env = process.env) {
+  return withDeploysLock(env, () => {
+    const text = readFile(env);
+    const rows = parseDeploys(text);
+    const index = rows.findLastIndex((row) => row.started === key.started && row.sha === key.sha);
+    if (index === -1) return null;
+    rows[index] = { ...rows[index], pid };
+    rewrite(env, fileHeader(text), rows);
+    return rows[index];
+  });
+}
+
 /**
  * Complete the row `recordStart` wrote: how it ended, what production says it
  * is now, and — when it failed — the step of `deploy.mjs` it stopped at.

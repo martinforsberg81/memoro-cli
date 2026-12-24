@@ -9,6 +9,11 @@
  * a red that asks for no repair, and two tests in a row that could not be
  * measured.
  *
+ * A round a deploy stands on (`deploy-standing.js`) does not end at a green: it
+ * ends when that version has shipped or its three tests are used. A version the
+ * suites or the rehearsal refuse counts as a test used and is repaired and
+ * tested again, like a red one.
+ *
  * The record (`<mc home>/full-rounds.json`) is the whole truth of a round: the
  * runner takes the next step from it (`advanceRound`), a follower prints it
  * (`followRound`), and the page and the desk read it. After a restart the round
@@ -75,6 +80,45 @@ export function startRound(repo, { root = mcHome(), commit, now = () => new Date
   });
 }
 
+/* -------------------------------------------------------- a deploy stands on it */
+
+/**
+ * The open round of `repo`, held for the deploy that stands, or a new one.
+ * `after` is a version the suites or the rehearsal refused outside a round: the
+ * new round waits for its repair and measures the repaired version as test 1.
+ */
+export function joinRound(repo, { root = mcHome(), commit, after = null, deploy, now = () => new Date(), lock } = {}) {
+  return updateRounds({ root, lock }, (rounds) => {
+    const open = openRound(rounds, repo.name);
+    if (open) {
+      open.deploy = deploy;
+      return { round: structuredClone(open), started: false };
+    }
+    const round = { ...newRound(repo, { commit, now }), deploy, ...(after ? { after } : {}) };
+    rounds.push(round);
+    return { round: structuredClone(round), started: true };
+  });
+}
+
+/** The deploy lets go of its round: a shipped version ends it green, anything else leaves it to end by itself. */
+export function releaseRound(id, { root = mcHome(), shipped = false, now, lock } = {}) {
+  return updateRound({ root, lock }, id, (round) => {
+    delete round.deploy;
+    if (shipped && round.tests.at(-1)?.result === 'green') ended(round, roundEnd(round, { now }));
+  });
+}
+
+/** The green test's version was refused: it counts as a test used, and its repair is what the next one waits for. */
+export function refuseRoundTest(id, refusal, { root = mcHome(), lock } = {}) {
+  return updateRound({ root, lock }, id, (round) => {
+    const test = round.tests.at(-1);
+    if (test?.result !== 'green' || test.commit !== refusal.sha) return;
+    Object.assign(test, {
+      result: 'refused', by: refusal.by, why: refusal.why, red: [refusal.why], mends: refusal.mends || [], unrepaired: [],
+    });
+  });
+}
+
 /* ----------------------------------------------------------------- the night */
 
 /** The hour, Swedish time, from which a night's round starts, and the one from which a missed night is skipped. */
@@ -131,22 +175,27 @@ export function startNightRound(repo, {
 
 const minutes = (from, to) => Math.max(0, Math.round((Date.parse(to) - Date.parse(from)) / 60_000));
 
+/** The last thing that was decided: the last test, or the refused version a round without a test yet waits on. */
+const lastOutcome = (round) => round.tests.at(-1) || (round.after ? { ...round.after, commit: round.after.sha, result: 'refused' } : null);
+
 /**
  * Why the round is over after its last finished test, or null while it is not.
  * `mends` are main's repair entries, read by the caller.
  */
 export function roundEnd(round, { mends = [], now = () => new Date() } = {}) {
   const at = now().toISOString();
-  const last = round.tests.at(-1);
+  const last = lastOutcome(round);
   if (!last?.result) return null;
   const tests = round.tests.length;
   const notGreen = (reason, line) => ({ at, green: false, reason, line });
   if (last.result === 'green') {
+    if (round.deploy) return null; // The deploy that stands on it ships or refuses this version first.
     return { at, green: true, reason: null, line: `round green at ${shortSha(last.commit)} after ${testCount(tests)}, ${minutes(round.started_at, at)} min` };
   }
   if (tests >= ROUND_TESTS) {
-    const what = last.result === 'red' ? memberList(last.red) : `the last test could not be measured (${last.reason})`;
-    const then = last.result === 'red' ? ' — repaired on main as usual, not tested again;' : ' —';
+    const red = last.result === 'red' || last.result === 'refused';
+    const what = red ? memberList(last.red) : `the last test could not be measured (${last.reason})`;
+    const then = red ? ' — repaired on main as usual, not tested again;' : ' —';
     return notGreen(what, `round ended without green after ${testCount(tests)}: ${what}${then} mc test ${round.repo} --full starts a new round`);
   }
   if (last.result === 'unmeasured') {
@@ -264,28 +313,31 @@ export function advanceRound({
   if (last && !last.result && heldElsewhere(last, { pid, alive, bootedAt })) return { step: 'wait' };
 
   let next;
-  if (!last) next = { n: 1, commit: current.commit };
-  else if (!last.result) next = { n: last.n, commit: last.commit }; // Cut by a stop: the same test again.
+  const prior = lastOutcome(current);
+  if (!prior) next = { n: 1, commit: current.commit };
+  else if (last && !last.result) next = { n: last.n, commit: last.commit }; // Cut by a stop: the same test again.
   else {
-    const mends = last.result === 'red' ? readMends({ root: mendRoot, repo: current.repo }) : [];
+    const repairs = prior.result === 'red' || prior.result === 'refused';
+    const mends = repairs ? readMends({ root: mendRoot, repo: current.repo }) : [];
     const end = roundEnd(current, { mends, now });
     if (end) {
       updateRound(store, current.id, (one) => ended(one, end));
       say(end.line);
       return { step: 'ended', end };
     }
-    if (last.result === 'unmeasured') next = { n: last.n + 1, commit: last.commit };
+    if (prior.result === 'green') return { step: 'wait' }; // The deploy that stands on it has the next word.
+    if (prior.result === 'unmeasured') next = { n: prior.n + 1, commit: prior.commit };
     else {
-      const entries = last.mends.map((asked) => mends.find((one) => one.id === asked.id));
+      const entries = prior.mends.map((asked) => mends.find((one) => one.id === asked.id));
       if (entries.some((entry) => entry.state !== 'landed')) return { step: 'wait' };
       let commit;
       try {
-        commit = newest(current.path, [last.commit, ...entries.map((entry) => entry.landed_commit)]);
+        commit = newest(current.path, [prior.commit, ...entries.map((entry) => entry.landed_commit)]);
       } catch (error) {
         say(`the round's next commit could not be found — ${error?.message || error}`);
         return { step: 'wait' };
       }
-      next = { n: last.n + 1, commit };
+      next = { n: current.tests.length + 1, commit };
     }
   }
 

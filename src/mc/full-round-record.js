@@ -51,6 +51,10 @@ export function testLine(test, before) {
     const repairs = test.n < ROUND_TESTS && test.mends?.length && !test.unrepaired?.length ? ' — repairs are on their way' : '';
     return `${head} ${sha} RED (${test.red.length}): ${memberList(test.red)}${repairs}`;
   }
+  if (test.result === 'refused') {
+    const again = test.n < ROUND_TESTS && test.mends?.length ? ' — repaired on main and tested again' : '';
+    return `${head} ${sha} green, refused by the ${test.by} (${test.why})${again}`;
+  }
   if (test.result === 'unmeasured') return `${head} ${sha} could not be measured (${test.reason})`;
   if (test.result === 'green') return null; // The round's end says it.
   if (!before) return `${head} ${sha} — measuring`;
@@ -62,7 +66,8 @@ export function testLine(test, before) {
 /** The round as text: one line per thing that has happened, the same in a terminal and on the page. */
 export function roundLines(round) {
   const lines = [`round started for ${round.repo} at ${shortSha(round.commit)} — at most ${ROUND_TESTS} whole tests; main stays open`];
-  if (round.waiting && !round.tests.length) lines.push(`test 1 of ${ROUND_TESTS}: ${shortSha(round.commit)} — waiting for the test of main already running`);
+  if (round.after && !round.tests.length && !round.end) lines.push(`test 1 of ${ROUND_TESTS}: waiting for the repair of ${shortSha(round.after.sha)} to land`);
+  else if (round.waiting && !round.tests.length) lines.push(`test 1 of ${ROUND_TESTS}: ${shortSha(round.commit)} — waiting for the test of main already running`);
   round.tests.forEach((test, index) => {
     const line = testLine(test, round.tests[index - 1]);
     if (line) lines.push(line);

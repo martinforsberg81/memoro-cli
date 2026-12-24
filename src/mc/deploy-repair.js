@@ -38,7 +38,7 @@ export const REPOS = ['memoro-cli', 'memoro'];
  */
 export const NOT_TECHNICAL = Object.freeze([
   'usage', 'headless', 'dry-run', 'running', 'language', 'backwards', 'taken-back', 'unmeasured', 'red', 'dirty', 'ahead', 'replaced',
-  'stopped', 'rehearsal',
+  'stopped', 'rehearsal', 'standing',
 ]);
 
 /**
