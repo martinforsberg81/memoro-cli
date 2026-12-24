@@ -169,10 +169,12 @@ function ending(output) {
 }
 
 async function realRepair(args, deps) {
-  const { logRun, ...ctx } = deps;
-  const judge = options => judgeRepair(options, { logRun });
+  // `judgeSession`: how the runner starts the two judging turns, behind the whole test.
+  const { logRun, judgeSession, ...ctx } = deps;
+  const judge = options => judgeRepair(options, { logRun,
+    ...(judgeSession ? { session: (bin, argv, opts) => judgeSession({ bin, args: argv, ...opts }) } : {}) });
   return runRepairDraft(args, { ...ctx, judge, finish: result => finishRepair(result, {
-    ...ctx, revise: judge, programmeReview: { review: { logRun } },
+    ...ctx, revise: judge, programmeReview: { review: { logRun, ...(judgeSession ? { session: judgeSession } : {}) } },
   }) });
 }
 
@@ -193,7 +195,8 @@ async function deliverRepairs({ env, now, state, deps, passes = signalsPasses(st
     const logRun = row => (deps.logRun || (row => appendRun(row, env)))({ ...row, name: `signals-repair:${proposal.file}`, kind: 'repair' });
     const args = mark.programme ? ['--resume', mark.programme] : ['--proposal', proposal.path];
     try {
-      const code = await (deps.repair || realRepair)(args, { env, now, stdout: capture, stderr: capture, logRun });
+      const code = await (deps.repair || realRepair)(args, { env, now, stdout: capture, stderr: capture, logRun,
+        ...(deps.judgeSession ? { judgeSession: deps.judgeSession } : {}) });
       mark.outcome = code === 0 ? ending(output) : null;
     } catch (error) { output += error.message; }
     mark.note = output.trim();

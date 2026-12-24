@@ -14,7 +14,7 @@ import { listDeskItems } from './desk-items.js';
 import { readDeskText } from './desk-budget.js';
 import { dueFollowUps } from './follow-ups.js';
 import {
-  costReading, ledgerAsks, openingActs, openingDecided, openingNotReady, openingSince, openingStuck, openingTexts, readLastOpen,
+  costReading, ledgerAsks, openingActs, openingDecided, openingNotReady, openingRounds, openingSince, openingStuck, openingTexts, readLastOpen,
 } from './desk-opening.js';
 import { programsGoals } from './goals.js';
 import { detail, panelEnd, panelHeading } from './page-operations.js';
@@ -48,7 +48,7 @@ const row = (item, now) => ({
  */
 export function readPageDesk({ env = process.env, home = programsHome(env), now = new Date(), read = readDeskText } = {}) {
   const empty = (error) => ({
-    since: null, last_opened: null, waiting: 0, texts: [], acts: [], follow_ups: [],
+    since: null, last_opened: null, waiting: 0, texts: [], acts: [], follow_ups: [], rounds: [],
     decided: { since: null, asks: null, against: null, closed_for_you: null, unreadable_lines: 0, error: null },
     not_ready: { count: 0, oldest_age_hours: null, failed: 0, stuck: 0 },
     cost: { day: now.toISOString().slice(0, 10), today: null, ceiling: null, error: null },
@@ -66,6 +66,7 @@ export function readPageDesk({ env = process.env, home = programsHome(env), now 
     const acts = openingActs({ items, env, home, goals });
     const followUps = dueFollowUps(items, now);
     const stuck = openingStuck(items);
+    const rounds = openingRounds(items);
     const notReady = openingNotReady({ items, stuck, now });
     const cost = costReading({ env, now, read });
 
@@ -76,9 +77,10 @@ export function readPageDesk({ env = process.env, home = programsHome(env), now 
       catch (error) { decided.error = `jev ledger unreadable — ${error.message}`; }
     }
     return {
-      since, last_opened: last, waiting: texts.length + acts.length + followUps.length,
+      since, last_opened: last, waiting: texts.length + acts.length + followUps.length + rounds.length,
       texts: texts.map((item) => ({ ...row(item, now), text: item.text, goal: item.goal, brief_line: briefLineOf(item.brief) })),
       acts: acts.map((item) => ({ ...row(item, now), brief_line: briefLineOf(item.brief) })),
+      rounds: rounds.map(({ id, title }) => ({ id, title })),
       follow_ups: followUps.map(({ id, programme, act, due_since, latest, late, line }) => ({ id, programme, act, due_since, latest, late, line })),
       decided,
       not_ready: { count: notReady.count, oldest_age_hours: notReady.oldest?.age_hours ?? null, failed: notReady.failed.length, stuck: stuck.length },
@@ -93,7 +95,7 @@ export function deskKey(desk) {
   if (!desk) return '';
   const d = desk.decided || {}, n = desk.not_ready || {};
   return [
-    'desk', [...(desk.texts || []), ...(desk.acts || []), ...(desk.follow_ups || [])].map((item) => item.id).join(','),
+    'desk', [...(desk.texts || []), ...(desk.acts || []), ...(desk.follow_ups || []), ...(desk.rounds || [])].map((item) => item.id).join(','),
     n.count, n.failed, n.stuck, d.asks, d.against, d.closed_for_you, d.error || desk.error ? 'error' : '',
   ].join(':');
 }
@@ -117,7 +119,7 @@ export function deskLines(lines, c, wide, desk, { deskSessions = null } = {}) {
   if (!desk) return;
   const indent = 4, room = wide - indent;
   const put = (text, ...tones) => lines.push(`${' '.repeat(indent)}${c(clip(text, room), ...tones)}`);
-  const waiting = (desk.texts?.length || 0) + (desk.acts?.length || 0) + (desk.follow_ups?.length || 0);
+  const waiting = (desk.texts?.length || 0) + (desk.acts?.length || 0) + (desk.follow_ups?.length || 0) + (desk.rounds?.length || 0);
   const sessionWords = deskSessions ? `${deskSessions} desk session${deskSessions === 1 ? '' : 's'} open` : '';
   panelHeading(lines, c, wide, 'DESK', desk.error ? '' : [waiting ? `${waiting} waiting for you` : 'Nothing waits for you.', sessionWords].filter(Boolean).map((text) => ({ text, styles: ['grey'] })), 'd  mc martin');
   if (desk.error) {
@@ -142,6 +144,7 @@ export function deskLines(lines, c, wide, desk, { deskSessions = null } = {}) {
     lines.push(`${' '.repeat(indent)}${c(first.slice(0, 4), 'bold')}${first.slice(4)}${rest.map((part) => `${c(' · ', 'grey')}${part}`).join('')}`);
   }
   if (rows.length > DESK_ROWS) put(`+${rows.length - DESK_ROWS} more — d opens the desk`, 'grey');
+  for (const { title } of desk.rounds || []) detail(lines, c, wide, indent, title, ['red']);
   // Every due follow-up, in the opening's own words; the day it is due by leads the line, so clipping keeps it.
   for (const { line } of desk.follow_ups || []) put(line);
 

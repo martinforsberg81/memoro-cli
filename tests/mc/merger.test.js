@@ -1305,6 +1305,12 @@ describe('the pid file', () => {
     assert.equal(spawned[0].options.env.MC_WORKAREA, undefined);
     assert.equal(spawned[0].options.env.PATH, '/bin');
     assert.equal(spawned[0].options.env.MC_WORK_ROOT, root);
+
+    // A runner's session runs at a lower priority, which a merger started from it would keep.
+    const headless = { PATH: '/bin', MC_HEADLESS: '1' };
+    assert.deepEqual(startMerger({ root, spawn, alive: () => false, env: headless, behind: () => true }), { pid: null, started: false, left: true });
+    assert.equal(spawned.length, 1);
+    assert.equal(startMerger({ root, spawn, alive: () => false, env: headless, behind: () => false }).started, true);
   });
 
   // merger-hardening step 1: on 2026-10-10 a step session's `node src/mc-cli.js

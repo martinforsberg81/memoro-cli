@@ -57,7 +57,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { StringDecoder } from 'node:string_decoder';
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from 'node:fs';
-import { basename, dirname, join } from 'node:path';
+import { basename, delimiter, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { adapterOfProvider, billingProviders, declared, requireCapability, resolveLaunch } from '../adapters/index.js';
@@ -80,6 +80,9 @@ import { drainingOwners, drainState, drainWaiting, fullRunWords, handOver, mcChe
 import { collectHelper, describeDigest, HELPER_REPOS, unreadableSections } from './helper-collect.js';
 import { describeTurn, drainIntake, PROMPT_LIMIT_BYTES, runHelperTurn } from './helper-turn.js';
 import { loggedTick, repairReleaseRun, sweepTick } from './nightly-loop.js';
+import { ROUND_POLL_MS, loggedRound, openRound, readRounds } from './full-round.js';
+import { SESSION_CARE_MS, lowerBrowserScopes, lowerPriority, sessionShims } from './session-priority.js';
+import { realSession as headlessTurn } from './desk-learning.js';
 import { readNightlyHistory } from './nightly-history.js';
 import { canRepairRelease, openRelease, releaseHolder, releaseRef } from './deploy-release.js';
 import { changeRelease } from './release-return.js';
@@ -546,6 +549,12 @@ export function streamSession({ bin, args, cwd, env, unsetEnv = [], prompt = nul
   });
 }
 
+/**
+ * A headless turn the runner starts beside its lanes (intake, signals,
+ * learning) is a session too: it starts behind the whole test (session-priority.js).
+ */
+const turnBehind = (options) => headlessTurn({ ...options, onSpawn: lowerPriority });
+
 export function realDeps(env = process.env) {
   return {
     env,
@@ -643,13 +652,18 @@ export function realDeps(env = process.env) {
     // test's filesystem is the one it archives into and the loop is measured
     // rather than replaced.
     collect: (options) => collectHelper({ env, ...options }),
-    deskSignals: {},
-    helperTurn: (options) => runHelperTurn({ env, ...options }),
+    deskSignals: { session: turnBehind, judgeSession: turnBehind },
+    deskLearning: { session: turnBehind },
+    helperTurn: (options) => runHelperTurn({ env, ...options, deps: { session: turnBehind, ...(options.deps || {}) } }),
     // The full runs' pass — each due repository's whole suite started beside
     // the merge lane — with its narration in `~/.memoro/mc/nightly/nightly.log`.
     // A dependency so a test can drive the chore without a suite behind it.
     nightlyTick: (options) => loggedTick({ env, ...options }),
     sweepTick: (options) => sweepTick({ env, ...options }),
+    // A step of the round of whole tests (`full-round.js`), and whether one is
+    // open. Dependencies for the same reason.
+    roundTick: (options) => loggedRound({ env, ...options }),
+    roundOpen: () => Boolean(openRound(readRounds({ root: mcHome(env) }))),
     // The check after a deploy (`deploy-check.js`): started detached for a
     // deployed row without a verdict. A dependency so a test drives the chore
     // without a process behind it and without writing under the real home.
@@ -692,10 +706,19 @@ export function realDeps(env = process.env) {
     // which goal they are on, and `MC_SCRATCH`, a directory outside the
     // worktree for its probes. `options.unsetEnv` is taken out of the merged
     // environment by `streamSession`.
-    session: (options) => streamSession({
-      ...options,
-      env: { ...withoutSessionIdentity(env), BASH_DEFAULT_TIMEOUT_MS: '600000', BASH_MAX_TIMEOUT_MS: '600000', ...(options.env || {}) },
-    }),
+    // Behind the whole test (session-priority.js): nice 10 from the start, and
+    // a `docker` on PATH that gives its containers a smaller share.
+    session: (options) => {
+      const merged = { ...withoutSessionIdentity(env), BASH_DEFAULT_TIMEOUT_MS: '600000', BASH_MAX_TIMEOUT_MS: '600000', ...(options.env || {}) };
+      const shims = sessionShims(mcHome(env));
+      if (shims) merged.PATH = `${shims}${delimiter}${merged.PATH || ''}`;
+      return streamSession({
+        ...options,
+        env: merged,
+        onSpawn: (pid) => { lowerPriority(pid); options.onSpawn?.(pid); },
+      });
+    },
+    lowerBrowsers: () => lowerBrowserScopes(),
     // `mc run --update`: this runner's replacement, on the code that is on
     // disk now. Node read its whole module graph at process start, so the only
     // way to run new code is to be a new process — the same argument list,
@@ -1429,6 +1452,39 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
     } catch (error) { say(`sweep: pass failed — ${error.message}; trying again at the next pass`); }
   }
 
+  // The round of whole tests of memoro: the runner takes its next step, so it
+  // goes on with no terminal (`full-round.js`). Its test is held with the other
+  // full runs, so STOP ends it and UPDATE finishes it.
+  function runRound() {
+    if (!deps.roundTick || stopRequested() || updateRequested()) return null;
+    try {
+      return deps.roundTick({
+        running: fullRuns, signal: fullRunsAbort.signal, handover: handoverAbort.signal,
+        shouldStop: () => stopRequested() || updateRequested(), say: (message) => say(`round: ${message}`),
+      });
+    } catch (error) {
+      say(`round: the pass failed — ${error?.message || error}; asked again at the next pass`);
+      return null;
+    }
+  }
+
+  /** Whether a round is open: its tests are the only whole tests of memoro until it ends. */
+  function roundUnderWay() {
+    try { return Boolean(deps.roundOpen?.()); } catch (error) { say(`round: its record could not be read — ${error?.message || error}`); return false; }
+  }
+
+  /**
+   * The runner's own care for its sessions, on a short timer: their browsers'
+   * scopes get the lower weight, and a merger a session left queued is started
+   * here, at the runner's priority and not the session's.
+   */
+  async function sessionCare() {
+    try {
+      wakeMerger();
+      for (const name of await deps.lowerBrowsers?.() || []) say(`sessions: ${name} at a lower CPU weight`);
+    } catch (error) { say(`sessions: care pass failed — ${error?.message || error}`); }
+  }
+
   async function runNightly() {
     if (stopRequested() || updateRequested()) return null;
     // No once-a-day gate (Martin, 2026-11-15): every pass asks `fullRunDue` of
@@ -1446,7 +1502,7 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
         running: fullRuns,
         signal: fullRunsAbort.signal,
         handover: handoverAbort.signal,
-        ...(['measuring', 'sweeping'].includes(release?.state) && !release.stop && !release.drop_reason ? { deferRepo: 'memoro' } : {}),
+        ...(roundUnderWay() || (['measuring', 'sweeping'].includes(release?.state) && !release.stop && !release.drop_reason) ? { deferRepo: 'memoro' } : {}),
       });
       const started = tick?.started || [];
       if (started.length) {
@@ -4170,6 +4226,7 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
     // for. The deps reading goes first: a minute a repository.
     await runDepsDaily();
     runRelease();
+    runRound();
     await runNightly();
     await runSweep();
     await runDeployCheck();
@@ -4324,7 +4381,7 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
   };
 
   return {
-    paths, repos, say, pass, nextWork, decisionOne, mainMendTicket, deployMendTicket, settleDeployMends, claims, chores, diskTick, disk, runHelperDay, runIntakeDrain, runDepsDaily, runTidyDaily, runNightly, runRelease, runDeployCheck, runTakeBackFallback, settleFullRuns, fireHandover, fullRunsMeasuring, askGithub, stopRequested, startCapacityTicker,
+    paths, repos, say, pass, nextWork, decisionOne, mainMendTicket, deployMendTicket, settleDeployMends, claims, chores, diskTick, disk, runHelperDay, runIntakeDrain, runDepsDaily, runTidyDaily, runNightly, runRound, sessionCare, runRelease, runDeployCheck, runTakeBackFallback, settleFullRuns, fireHandover, fullRunsMeasuring, askGithub, stopRequested, startCapacityTicker,
     updateRequested, holdUpdate, replaced, stillHeld, stepsHeld, laneHolder, pid, generation: () => marked?.generation, markRunner, dropPredecessor, clearRunner, retireOwner,
   };
 }
@@ -4577,6 +4634,10 @@ export async function runLoop({
   // The disk monitor (disk-pressure.js): every minute while this runner
   // runs, on its own timer, whatever the lanes and chores are in.
   const stopMonitor = !once && deps.every ? deps.every(DISK_POLL_MS, () => runner.diskTick()) : null;
+  // The round's next step is taken on its own timer: a repair that lands starts
+  // the next test without waiting out the chores' sleep.
+  const stopRounds = !once && deps.every && deps.roundTick ? deps.every(ROUND_POLL_MS, () => runner.runRound()) : null;
+  const stopCare = !once && deps.every && deps.lowerBrowsers ? deps.every(SESSION_CARE_MS, () => runner.sessionCare()) : null;
   try {
     if (!once) {
       stopCapacityTicker = runner.startCapacityTicker();
@@ -4778,6 +4839,8 @@ export async function runLoop({
   } finally {
     stopCapacityTicker();
     stopMonitor?.();
+    stopRounds?.();
+    stopCare?.();
     if (!handedOver) await runner.clearRunner();
   }
 }

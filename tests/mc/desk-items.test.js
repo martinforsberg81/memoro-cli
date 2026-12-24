@@ -17,6 +17,8 @@ import { repairSnapshot } from '../../src/mc/repair-manifest.js';
 import { DEPLOYS_HEADER, deploysPath, tsvRow } from '../../src/mc/deploys.js';
 import { dueFollowUps, followUpRound } from '../../src/mc/follow-ups.js';
 import { archivedProgramsHome } from '../../src/mc/paths.js';
+import { ROUNDS_SCHEMA, roundsPath } from '../../src/mc/full-round-record.js';
+import { recordNightlyRun } from '../../src/mc/nightly-history.js';
 import { run as programs } from '../../src/mc/commands/programs.js';
 
 const roots=[]; after(()=>roots.forEach(x=>rmSync(x,{recursive:true,force:true})));
@@ -181,6 +183,23 @@ test('decision rows open only when decided and flagged by a different chosen key
   const items=syncDeskItems({env:f.env,home:f.home,now:()=>new Date(stamp),read:fixtureRead});
   assert.deepEqual(items.map(x=>x.reference).sort(),['decision:2026-11-14T10:01:00Z','decision:2026-11-14T10:02:00Z']);
   assert.equal(listDeskItems({env:f.env}).length,2);
+});
+
+test('a round that ended without green is one item at the desk, closed by the next green whole test of main',()=>{
+  const f=fixture(); const mc=f.env.MC_HOME; const path='/repos/memoro'; const dep={env:f.env,home:f.home,now:()=>new Date(stamp),read:fixtureRead};
+  const whole=(at,commit,fields={})=>recordNightlyRun({repo:'memoro',path,started_at:at,commit,red:[],...fields},{root:mc});
+  whole('2027-01-04T12:00:00Z','a'.repeat(40));
+  mkdirSync(mc,{recursive:true});
+  writeJsonAtomic(roundsPath(mc),{schema:ROUNDS_SCHEMA,version:1,rounds:[{id:'r1',repo:'memoro',path,started_at:'2027-01-05T12:00:00Z',commit:'b'.repeat(40),tests:[{n:1}],state:'not-green',end:{at:'2027-01-05T13:00:00Z',green:false,reason:'tests/money.test.js',line:'round ended'}}]});
+  const rounds=()=>syncDeskItems(dep).filter((item)=>item.kind==='full-round');
+  const [item,...more]=rounds();
+  assert.deepEqual([more.length,item.state],[0,'for-martin']);
+  assert.match(item.title,/^memoro has no green version since 2027-01-0[45] \d\d:\d\d — the round of 2027-01-0[56] \d\d:\d\d ended after 1 test: tests\/money\.test\.js$/u);
+  whole('2027-01-05T14:00:00Z','c'.repeat(40),{ref:'release/7'});
+  whole('2027-01-05T15:00:00Z','d'.repeat(40),{red:['tests/money.test.js']});
+  assert.deepEqual(rounds().map((one)=>[one.id,one.state]),[[item.id,'for-martin']],'neither another tree\'s green nor a red of main closes it');
+  whole('2027-01-05T16:00:00Z','e'.repeat(40));
+  assert.deepEqual(rounds().map((one)=>[one.state,one.outcome.summary]),[['closed','The whole test is green again at eeeeeee.']]);
 });
 
 test('stable item identity includes source time so a later question is a distinct item',()=>{

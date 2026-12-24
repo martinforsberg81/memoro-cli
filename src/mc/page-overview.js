@@ -184,6 +184,10 @@ export function maintenanceItems(data) {
       add(`main:${repo.repo}:${entry.file}`, `${repo.repo} · ${entry.file}`, `main red waits on Martin${entry.pr ? ` · #${entry.pr}` : ''} — ${entry.reason || 'mc martin get'} · mc martin get`);
     }
   }
+  // A round under way, and one that ended without green until a whole test is green again.
+  const round = data.checks?.round;
+  if (round?.state === 'open') add(`round:${round.repo}`, round.repo, round.lines.at(-1), ['yellow']);
+  if (round?.state === 'not-green') add(`round:${round.repo}`, round.repo, round.lines.at(-1));
   const repair = data.checks?.deploy_mend;
   if (repair?.error) add('deploy:repair:error', 'deploy', `repair unreadable — ${repair.error}`);
   if (repair?.state === 'Martin') add('deploy:repair', 'deploy', `repair waits on Martin — ${[repair.line, repair.reason].filter(Boolean).join(' — ')} · mc martin get`);

@@ -36,6 +36,8 @@ import { fullRunLanes, runGate, verdictHeadline } from '../repo-gate.js';
 import { addClaimGroup, awaitClaim, claimFullRun, claimHolder, releaseClaim } from '../full-run-claim.js';
 import { earlyHandoffs, repairFromRun, runOfReport } from '../nightly-loop.js';
 import { readNightlyHistory, recordNightlyRun } from '../nightly-history.js';
+import { ROUND_REPO, roundByHand } from '../full-round.js';
+import { controlPaths, readRunner, realControlDeps, wakeRunner } from '../run-control.js';
 import { slowTestLines } from '../test-times.js';
 import { runMergeRound } from '../repo-merge.js';
 import { countRounds, readRounds, recordRound, recordRoundStart } from '../repo-round-log.js';
@@ -409,6 +411,18 @@ export async function gate(opts, { stdout, stderr, ...deps }) {
   const historyRoot = deps.historyRoot || mcHome();
   const claims = deps.claims || {};
   const repoRef = { name: repoNameOf(repoPath), path: repoPath };
+  // memoro's whole test by hand is a round the runner carries (`full-round.js`):
+  // this shell starts it, or follows the one under way, and may be closed.
+  if (alone && repoRef.name === ROUND_REPO) {
+    const env = deps.env || process.env;
+    const control = realControlDeps(env);
+    return roundByHand(repoRef, {
+      env, root: historyRoot, json: Boolean(opts.json), stdout, stderr,
+      wake: () => wakeRunner(workRoot(env)),
+      runnerAlive: () => Boolean(readRunner({ paths: controlPaths(workRoot(env)), read: control.read, alive: control.alive, identity: control.identity })?.alive),
+      ...(deps.round || {}),
+    });
+  }
   let claim = null;
   const holderOf = (one) => claimHolder(one, { root: historyRoot, ...claims });
   if (alone) {
@@ -593,6 +607,7 @@ async function queueForMerger({ repoPath, opts, holder, mode, root, stdout, stde
     : (place === 0 ? 'it is next' : `${place} ahead of it`);
   stdout.write(`mc: #${opts.pr} is queued for the merger — ${where}\n`);
   if (merger?.pid) stdout.write(`mc: the merger (pid ${merger.pid}${merger.started ? ', just started' : ''}) lands it; follow it in ${mergerLogPath(root)}\n`);
+  else if (merger?.left) stdout.write('mc: the runner starts the merger\n');
   else stdout.write(`mc: no merger could be started${merger?.error ? ` (${merger.error})` : ''} — the job waits in the queue for the next mc merge or runner round\n`);
   return 0;
 }
