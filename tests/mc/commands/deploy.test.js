@@ -4820,6 +4820,13 @@ describe('mc deploy — the check after a deploy: its verdict in the plan, the b
     }
   });
 
+  it('a row written with a release branch before the branch was removed is still read and shown', async () => {
+    lastRow({ release_branch: 'release/426410d', check: 'green' });
+    const { text } = await plan();
+    assert.match(text, /^mc: live now 1a2b3c4 \(build 900\) — deploys\.tsv, 2026-11-14 08:09.* · checked green$/mu);
+    assert.equal(readDeploys(env()).at(-1).release_branch, 'release/426410d');
+  });
+
   it('an attempt whose process is alive reads "checking"; one whose process is gone reads "not checked"', async () => {
     const key = lastRow();
     const state = (pid) => {
