@@ -4,7 +4,8 @@ import { lstatSync, readFileSync, readdirSync, unlinkSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 
 import { SKIPPED_DIRECTORIES } from './backup-scope.js';
-import { standsIn } from './standing.js';
+import { beat } from './cleanup.js';
+import { openFilesReader, standsIn } from './standing.js';
 import { applyDeskWorktrees } from './tidy-branches.js';
 import { checkedPath, endedFileClass, identity, treeIdentity } from './tidy-ended.js';
 
@@ -186,7 +187,12 @@ export function gatherDesk(roots, branches, context) {
 }
 
 /** The fresh list re-proves whole-unit age, then recheck the selected path immediately before removal. */
-export function applyDesk(listed, fresh, branches, { roots, remove, release, context, cwds, ...doors }) {
+export function applyDesk(listed, fresh, branches, { roots, remove, release, context, cwds, openIn = openFilesReader(), ...doors }) {
+  const unopened = (path) => {
+    const pids = openIn(path);
+    if (!Array.isArray(pids)) throw new Error('could not tell whether a file in it is open');
+    if (pids.length) throw new Error(`process ${pids.join(', ')} holds a file open in it`);
+  };
   const current = new Map(fresh?.targets.map((item) => [item.path, item]));
   const keeps = new Map(fresh?.kept.map((item) => [item.path, item.why]));
   const applied = new Map();
@@ -218,6 +224,7 @@ export function applyDesk(listed, fresh, branches, { roots, remove, release, con
     }
     const now = checkoutFacts(roots, path, branch, { ...context, running });
     if (now.stamp !== stamp) throw new Error('checkout changed since the list');
+    unopened(path);
     const released = release({ path, git_common_dir: branch.repo, branch: branch.ref.slice('refs/heads/'.length) },
       { expectedTip: branch.tip, branchHold });
     return { path, ok: released.checkout, checkout_removed: released.checkout, branch_removed: released.branch,
@@ -230,10 +237,12 @@ export function applyDesk(listed, fresh, branches, { roots, remove, release, con
   // itself change the unit's mtime, so compare the target (and job state), not the unit again.
   const residue = ready.filter(({ method }) => method !== 'checkout');
   if (residue.length) {
-    let running = null;
-    try { running = cwds(); } catch { /* fail closed */ }
     for (const { path, unit, method, why, stamp, receipt } of residue) {
+      beat();
       try {
+        // Asked for each target: a cleanup lasts long enough for someone to have moved in.
+        let running = null;
+        try { running = cwds(); } catch { /* fail closed */ }
         const job = method === 'job-tmp';
         checkUnit(unit, running, job ? receipt.stamp : receipt, job ? 7 : 30);
         const stat = safePath(roots, path);
@@ -241,6 +250,7 @@ export function applyDesk(listed, fresh, branches, { roots, remove, release, con
         const base = job ? dirname(roots.desk_jobs) : roots.root;
         const actual = method === 'design-file' ? designFileIdentity(stat) : treeIdentity(base, path).stamp;
         if (!same(stamp, actual)) throw new Error('target changed since the list');
+        unopened(path);
         // A standalone file needs no chmod. In particular, never change the
         // mode of another name for its inode, even if a link just appeared.
         if (method === 'design-file') unlinkSync(path);

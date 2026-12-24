@@ -144,8 +144,9 @@ function everyOpenFile(run) {
 /**
  * `openFilesIn` for many directories: one read of every open file, made at the
  * first question and matched by path here. A scan per directory costs a whole
- * lsof each and held the runner for hours over a full inventory. For a plan's
- * inventory only: a check right before a removal asks `openFilesIn` afresh.
+ * lsof each and held the runner for hours over a full inventory. One reader
+ * serves a plan's inventory; the last question before a removal makes a new one
+ * every ten seconds (`LAST_READ_MS` in tidy.js).
  */
 export function openFilesReader({ run = spawnSync } = {}) {
   let read;

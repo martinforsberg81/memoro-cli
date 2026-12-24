@@ -104,6 +104,7 @@ import { run as runGit } from './git.js';
 import { repoFileSlug } from './repo-snapshot.js';
 import { repositoryDir } from './repos.js';
 import { SESSION_ID, claudeHome, readHead, treeBytes } from './conversations.js';
+import { beat } from './cleanup.js';
 import { currentPhase, FINISHED, GOAL_FILE, GOALS_DIR, parseGoal, phaseOpen, programmeOrder, programsGoals } from './goals.js';
 import { log } from './logger.js';
 import {
@@ -323,6 +324,7 @@ export function gatherTidyFacts({
   for (const programme of listNames(roots.plan)) {
     const area = join(roots.plan, programme);
     for (const name of listNames(area)) {
+      beat();
       const path = join(area, name);
       if (!present(join(path, '.git'))) continue;
       if (PLAN_CHECKOUTS.has(name)) {
@@ -363,23 +365,7 @@ export function gatherTidyFacts({
 
   // (W) and (U): an area read the way the release verdict reads one — its
   // checkouts, whatever else it holds, and who stands in it.
-  const readArea = (item) => {
-    try {
-      if (!running) throw new Error('lsof could not say who stands in it');
-      for (const entry of readdirSync(item.path, { withFileTypes: true })) {
-        if (WORK_AREA_OWN.has(entry.name)) continue;
-        const child = join(item.path, entry.name);
-        if (!entry.isDirectory() || !present(join(child, '.git'))) { item.others.push(entry.name); continue; }
-        const wt = inspect(child, entry.name);
-        if (!wt.is_git) { item.others.push(entry.name); continue; }
-        const pids = [...new Set(processesStandingIn([child], { cwds: running }).map((p) => p.pid))];
-        item.worktrees.push({ path: child, repo: entry.name, wt, verdict: releaseVerdict(wt, { inUse: [...new Set(pids.map(command))], pullAtTip: tip }) });
-      }
-      item.live = [...new Set(processesStandingIn([item.path], { cwds: running }).map((p) => p.pid))];
-      if (workArea(item, { person: true }).target) item.bytes = treeBytes(item.path);
-    } catch (error) { item.error = message(error); }
-    return item;
-  };
+  const readArea = (item) => { beat(); return readWorkArea(item, { running, inspect, command, tip }); };
   // (W) every directory under `~/mc/work/`.
   for (const name of listNames(roots.work)) {
     facts.work_areas.push(readArea({ path: join(roots.work, name), name, worktrees: [], others: [], live: null, bytes: 0 }));
@@ -397,6 +383,7 @@ export function gatherTidyFacts({
   const known = knownSlugs(repos);
   for (const [key, kind] of SLUG_ROOTS) {
     for (const name of listDirs(roots[key])) {
+      beat();
       const path = join(roots[key], name);
       // A gate's `<slug>-freshen` is known by its `<slug>`.
       const isKnown = known.has(key === 'gate' ? name.replace(/-freshen$/u, '') : name);
@@ -419,6 +406,7 @@ export function gatherTidyFacts({
   for (const name of listDirs(roots.gate_cache)) {
     if (!known.has(name)) continue;
     for (const key of listDirs(join(roots.gate_cache, name))) {
+      beat();
       const path = join(roots.gate_cache, name, key);
       const item = { path, key, staging: key.includes('.tmp-'), at: null, newest_ms: null, bytes: 0 };
       facts.gate_cache_entries.push(item);
@@ -440,6 +428,7 @@ export function gatherTidyFacts({
 
   // (S) A runner session's scratch directory: its record read once, its worktrees and DerivedData judged.
   for (const stem of scratchStems) {
+    beat();
     const dir = join(roots.scratch, stem);
     const { marker, error: markerError, absent: markerAbsent } = scratchRecord(dir);
     let entries = [];
@@ -512,6 +501,7 @@ export function gatherTidyFacts({
     try { return runnerGone(marker, { alive, commandLine }); } catch { return null; }
   };
   for (const stem of listNames(roots.scratch)) {
+    beat();
     const dir = join(roots.scratch, stem);
     try {
       facts.scratch_exports.push(...gatherExports({ stemDir: dir, env, git: exportGit, repos, standing: standingOf, openIn, runnerGone: runnerEnded }));
@@ -542,6 +532,7 @@ export function gatherTidyFacts({
     try { entries2 = readdirSync(directory, { withFileTypes: true }); } catch { continue; }
     const names = new Set(entries2.map((entry) => entry.name));
     for (const entry of entries2) {
+      beat();
       const path = join(directory, entry.name);
       const id = TRANSCRIPT.exec(entry.name)?.[1];
       if (id && SESSION_ID.test(id) && entry.isFile()) {
@@ -581,6 +572,28 @@ export function gatherTidyFacts({
     facts.foreign = facts.foreign.filter(({ path }) => !deskPaths.has(path));
   }
   return facts;
+}
+
+/**
+ * (W) and (U): one area's checkouts, whatever else it holds, and who stands in
+ * it — the plan's reading, and the last question before its removal.
+ */
+function readWorkArea(item, { running, inspect, command, tip }) {
+  try {
+    if (!running) throw new Error('lsof could not say who stands in it');
+    for (const entry of readdirSync(item.path, { withFileTypes: true })) {
+      if (WORK_AREA_OWN.has(entry.name)) continue;
+      const child = join(item.path, entry.name);
+      if (!entry.isDirectory() || !present(join(child, '.git'))) { item.others.push(entry.name); continue; }
+      const wt = inspect(child, entry.name);
+      if (!wt.is_git) { item.others.push(entry.name); continue; }
+      const pids = [...new Set(processesStandingIn([child], { cwds: running }).map((p) => p.pid))];
+      item.worktrees.push({ path: child, repo: entry.name, wt, verdict: releaseVerdict(wt, { inUse: [...new Set(pids.map(command))], pullAtTip: tip }) });
+    }
+    item.live = [...new Set(processesStandingIn([item.path], { cwds: running }).map((p) => p.pid))];
+    if (workArea(item, { person: true }).target) item.bytes = treeBytes(item.path);
+  } catch (error) { item.error = message(error); }
+  return item;
 }
 
 /**
@@ -991,6 +1004,7 @@ function unregisteredExports(dir) {
 function gatherScratchSessions(facts, { roots, running, now, alive, commandLine, openIn, scratchStems }) {
   const refs = facts.scratch_refs;
   for (const stem of scratchStems) {
+    beat();
     const dir = join(roots.scratch, stem);
     const item = {
       path: dir, stem, marker: null, marker_error: null, marker_absent: false, runner_gone: null, newest_ms: null,
@@ -1331,6 +1345,7 @@ function directoryExists(path) {
 
 /** The newest mtime anywhere under a path. Throws on anything unreadable. */
 function newestMtime(path) {
+  beat();
   const stat = lstatSync(path);
   let newest = stat.mtimeMs;
   if (!stat.isDirectory()) return newest;
@@ -1970,9 +1985,10 @@ export function outsideRoots(target, roots) {
  */
 export function runTidy({
   apply = false, days = DEFAULT_DAYS, person = false, pressure = false, daily = false,
-  env = process.env, now = Date.now(), write = writeJsonAtomic, ...doors
+  env = process.env, now = Date.now(), write = writeJsonAtomic, progress = null, ...doors
 } = {}) {
   const roots = tidyRoots(env);
+  progress?.({ phase: 'looking' });
   const routine = !pressure && (!apply || daily);
   const plan = tidyPlan(gatherTidyFacts({ env, now, ...doors, ended: routine, branches: routine }), { days, person, pressure });
   const list = { at: new Date(now).toISOString(), rules_version: RULES_VERSION, days, person, pressure, targets: plan.targets, kept: plan.kept };
@@ -1980,7 +1996,7 @@ export function runTidy({
   for (let n = 2; present(listPath); n += 1) listPath = join(roots.tidy, `${listStamp(now)}-${n}.json`);
   write(listPath, list);
   if (!apply) return { list, listPath, outcome: null };
-  const outcome = applyTidy({ listPath, env, now, write, pressure, daily, ...doors });
+  const outcome = applyTidy({ listPath, env, now, write, pressure, daily, progress, ...doors });
   return { list: outcome.list, listPath, outcome };
 }
 
@@ -1992,13 +2008,24 @@ export function runTidy({
  */
 export function applyTidy({
   listPath, env = process.env, now = Date.now(), write = writeJsonAtomic, pressure = false, daily = false,
-  remove = realRemove, release = releaseWorktree, prune = pruneWorktrees, removeWorktree = realRemoveWorktree, ...doors
+  remove = realRemove, release = releaseWorktree, prune = pruneWorktrees, removeWorktree = realRemoveWorktree,
+  progress = null, clock = Date.now, ...doors
 } = {}) {
   const roots = tidyRoots(env);
   const list = JSON.parse(readFileSync(listPath, 'utf8'));
   const targets = Array.isArray(list.targets) ? list.targets : [];
   const routine = daily && !pressure && list.pressure !== true;
-  const facts = gatherTidyFacts({ env, now, ...doors, ended: routine, branches: routine });
+  // What each target is now, as listed: the last question compares against it.
+  const seen = new Map(targets.filter((item) => typeof item?.path === 'string').map((item) => [item.path, seenNow(item)]));
+  // What GitHub says of a branch is read once in this apply, before the removals.
+  const pulls = new Map();
+  const readPull = doors.pullAtTip || ((wt) => mergedPullAtTip(wt.path, wt.branch, doors.gh ? { gh: doors.gh } : {}));
+  const tip = (wt) => {
+    const key = `${wt.path}\0${wt.branch}\0${wt.head}`;
+    if (!pulls.has(key)) pulls.set(key, readPull(wt));
+    return pulls.get(key);
+  };
+  const facts = gatherTidyFacts({ env, now, ...doors, pullAtTip: tip, ended: routine, branches: routine });
   const pressurePass = pressure === true && list.pressure === true;
   const fresh = tidyPlan(facts, { days: Number.isInteger(list.days) && list.days >= 1 ? list.days : DEFAULT_DAYS, person: list.person === true, pressure: pressurePass });
   const holds = new Map(fresh.targets.map((item) => [item.path, item]));
@@ -2010,18 +2037,21 @@ export function applyTidy({
   const caches = new Map((facts.cache_items || []).map((item) => [item.path, item]));
 
   const deskTargets = targets.filter((item) => item?.kind === 'desk');
+  const question = lastQuestion({ roots, env, now, clock, facts, list, pressure: pressurePass, tip, seen, doors });
   const deskOutcome = applyDesk(deskTargets, facts.desk, facts.branches, {
-    roots, remove, release, context: { now, git: doors.git || realGit, ignoredBeyondRebuildable }, cwds: doors.cwds || cwdsOfUser,
-    env, ...doors,
+    roots, remove, release, context: { now, git: doors.git || realGit, ignoredBeyondRebuildable },
+    env, ...doors, cwds: question.cwds, openIn: question.openIn,
   });
   const branchOutcome = applyBranches(targets.filter((item) => item?.kind === 'branch'), facts.branches, { env, now, ...doors });
   const applied = [...deskOutcome.values(), ...branchOutcome.applied];
   let freed = deskTargets.reduce((bytes, { path }) => bytes + (deskOutcome.get(path)?.ok ? holds.get(path).bytes : 0), 0);
   let pairOpenThrough = 0;
+  let pairOpenAt = 0;
   let pairOpen = null;
   for (const [index, target] of targets.entries()) {
     if (target?.kind === 'branch' || target?.kind === 'desk') continue; // Handled above.
     const path = target?.path;
+    progress?.({ phase: 'removing', total: targets.length, removed: applied.filter((item) => item.ok).length });
     try {
       const refused = outsideRoots(target, roots);
       if (refused) { applied.push({ path, ok: false, why: `refused: ${refused}` }); continue; }
@@ -2043,8 +2073,14 @@ export function applyTidy({
         applied.push({ path, ok: false, why: 're-check: its worktree identity, HEAD or runner receipts changed since the list' });
         continue;
       }
+      // Asked again right before the removal. Caches, goal worktrees and
+      // source exports keep the fresh check of their own below.
+      if (!asksItself(target.kind)) {
+        const why = question.ask(target, again);
+        if (why) { applied.push({ path, ok: false, why: `re-check: ${why}` }); continue; }
+      }
       if (target.kind === 'ended') {
-        if (again.method === 'pair' && index >= pairOpenThrough) {
+        if (again.method === 'pair' && (index >= pairOpenThrough || clock() - pairOpenAt >= LAST_READ_MS)) {
           // Check a bounded run of consecutive pairs immediately before unlinking;
           // no unrelated removal may run on this open-file evidence.
           const files = [];
@@ -2057,6 +2093,7 @@ export function applyTidy({
             pairOpenThrough += 1;
           }
           pairOpen = readPairOpenness(files, doors.filesOpen || openFilesAmong);
+          pairOpenAt = clock();
         }
         const why = removeEnded(target, again, {
           root: roots.root, git: doors.git || realGit, remove, removeWorktree, pairOpen,
@@ -2133,7 +2170,7 @@ export function applyTidy({
       } else if (target.kind === 'work-area' || target.kind === 'orphan-step-area') {
         // Its checkouts read now, each handed back to git without --force —
         // git refuses one that changed since — and then the directory.
-        const item = workAreas.get(path);
+        const item = question.area(path) || workAreas.get(path);
         const refused = (item?.worktrees || []).find((worktree) => !release(worktree.wt));
         if (!item || refused) { applied.push({ path, ok: false, why: `git worktree remove refused${refused ? ` for ${refused.repo}` : ''}` }); continue; }
         remove(path);
@@ -2188,6 +2225,264 @@ export function applyTidy({
   const kept = applied.length - removed;
   log('tidy', { removed, kept, bytes: freed, ...(branchOutcome.gc.length ? { gc: branchOutcome.gc } : {}) });
   return { list: done, applied, freed, removed, kept, gc: branchOutcome.gc };
+}
+
+/** For this long one read of open files or of processes may serve several removals. */
+export const LAST_READ_MS = 10 * 1000;
+
+const asksItself = (kind) => kind === 'plan-goal-worktree' || kind === 'scratch-export' || Object.hasOwn(CACHE_KIND_ROOT, kind);
+
+/** `read()`, made again once the last one is `LAST_READ_MS` old. */
+function recently(read, clock) {
+  let at = null;
+  let value;
+  return () => {
+    const time = clock();
+    if (at === null || time - at >= LAST_READ_MS || time < at) { value = read(); at = time; }
+    return value;
+  };
+}
+
+/** The newest mtime of anything but a directory under `path`: what was written, not what a removal touched. */
+function newestFile(path) {
+  beat();
+  const stat = lstatSync(path);
+  if (!stat.isDirectory()) return stat.mtimeMs;
+  return readdirSync(path).reduce((newest, name) => Math.max(newest, newestFile(join(path, name))), 0);
+}
+
+/** Every file under `path`; a symbolic link is not followed. */
+function filesUnder(path) {
+  const stat = lstatSync(path);
+  if (stat.isDirectory()) return readdirSync(path).flatMap((name) => filesUnder(join(path, name)));
+  return stat.isFile() ? [path] : [];
+}
+
+/**
+ * Which file or directory a listed target is — a file also its size and mtime —
+ * and, for the two that are judged by what is written in them, the newest of
+ * that. Null when it cannot be read.
+ */
+function seenNow(target) {
+  try {
+    const stat = lstatSync(target.path);
+    return {
+      id: JSON.stringify(stat.isDirectory() ? [stat.dev, stat.ino] : [stat.dev, stat.ino, stat.size, stat.mtimeMs]),
+      written: target.kind === 'scratch-session' || target.kind === 'agy-system-generated' ? newestFile(target.path) : null,
+    };
+  } catch { return null; }
+}
+
+/**
+ * The last question before a removal. A cleanup lasts long and the runner goes
+ * on beside it, so each target is asked its own rule again here: the same file
+ * or directory, nobody standing in it or holding a file open in it, and its
+ * session, goal, branch or pull request still allowing it. `ask` returns why it
+ * stays, or null. What cannot be established keeps it, by a reason or a throw.
+ */
+function lastQuestion({ roots, env, now, clock, facts, list, pressure, tip, seen, doors }) {
+  const git = doors.git || realGit;
+  const inspect = doors.inspect || inspectWorktree;
+  const command = doors.command || commandOf;
+  const alive = doors.alive || pidAlive;
+  const commandLine = doors.commandLine || commandLineOf;
+  const days = Number.isInteger(list.days) && list.days >= 1 ? list.days : DEFAULT_DAYS;
+
+  const cwds = recently(() => {
+    let running = null;
+    try { running = (doors.cwds || cwdsOfUser)(); } catch { return []; }
+    return !running?.length || running.complete === false ? [] : running;
+  }, clock);
+  const snapshot = recently(() => doors.openIn || openFilesReader(), clock);
+  const openIn = (path) => snapshot()(path);
+  const references = recently(() => gatherScratchReferences(roots), clock);
+  // Shots and Codex transcripts are asked file by file, as their plan asks them:
+  // one read for all of them that are left, made again when it is ten seconds old.
+  const filesOpen = doors.filesOpen || openFilesAmong;
+  const fileScoped = [
+    ...(facts.generated_files || []).filter((item) => item.kind === 'mc-shot' && !item.error && !item.active && item.mtime_ms < now - GENERATED_KEEP_MS),
+    ...(facts.codex_transcripts || []),
+  ].map((item) => item.path);
+  const openFiles = recently(() => filesOpen(fileScoped.filter((path) => present(path))), clock);
+  const whoHolds = (kind, path) => {
+    if (kind === 'mc-shot' || kind === 'codex-transcript') return openFiles()?.get(path);
+    if (kind === 'agy-system-generated') {
+      const files = filesUnder(path);
+      const opened = files.length ? filesOpen(files) : new Map();
+      const holders = files.map((file) => opened?.get(file));
+      return holders.every(Array.isArray) ? [...new Set(holders.flat())] : null;
+    }
+    return openIn(path);
+  };
+
+  const standing = (paths) => {
+    const running = cwds();
+    if (!running.length) return 'could not tell whether a process stands in it';
+    const pids = [...new Set(processesStandingIn(paths, { cwds: running }).map((p) => p.pid))];
+    return pids.length ? `process ${pids.join(', ')} stands in it` : null;
+  };
+  const held = (path, kind = null) => {
+    const pids = whoHolds(kind, path);
+    if (!Array.isArray(pids)) return 'could not tell whether a file in it is open';
+    return pids.length ? `process ${pids.join(', ')} holds a file open in it` : null;
+  };
+
+  // The transcripts newer than each, of its directory (G) or its workarea (T4): one must still be there.
+  const newerThan = (item, rule) => {
+    const group = rule === 'G' ? (other) => dirname(other.path) === dirname(item.path)
+      : (other) => other.cwd && areaOf(other.cwd, facts.work_root) === areaOf(item.cwd, facts.work_root);
+    return (facts.transcripts || []).filter((other) => other !== item && other.mtime_ms >= item.mtime_ms && group(other));
+  };
+  const transcripts = new Map((facts.transcripts || []).map((item) => [item.path, item]));
+  const checkouts = new Map([...(facts.plan_checkouts || []), ...(facts.plan_worktrees || [])].map((item) => [item.path, item]));
+  const areas = new Map([...(facts.work_areas || []), ...(facts.step_areas || []).filter((item) => item.worktrees)].map((item) => [item.path, item]));
+  const scratch = new Map((facts.scratch_items || []).map((item) => [item.path, item]));
+  const generated = new Map((facts.generated_files || []).map((item) => [item.path, item]));
+  const reread = new Map();
+  const slugs = recently(() => knownSlugs(doors.repos || defaultRepos(env)), clock);
+
+  const ownerGone = (marker) => !marker || Boolean(marker.ended) || Boolean(runnerGone(marker, { alive, commandLine }));
+  const named = (stem) => {
+    const refs = references();
+    if (refs.unreadable) return `a goal or proposal that may name it cannot be read (${refs.unreadable})`;
+    const by = namedBy(refs, stem);
+    return by.length ? `named by ${by[0]}` : null;
+  };
+  const verdictWhy = (verdict) => (verdict.target ? null : verdict.why);
+
+  function planTree(target, path) {
+    const item = checkouts.get(path);
+    if (!item?.wt) return 'its checkout could not be read';
+    const wt = inspect(path, item.name);
+    if (!wt.is_git) return 'not a git worktree';
+    if (wt.head !== item.wt.head || wt.branch !== item.wt.branch) return 'its branch or HEAD changed since the list';
+    const verdict = releaseVerdict(wt, { inUse: [], pullAtTip: tip });
+    if (target.kind === 'plan-worktree') return verdictWhy(planWorktree({ verdict }));
+    const active = runningPlanSessions(roots.root).get(item.programme) ?? null;
+    return verdictWhy(idlePlanCheckout({ verdict, active, activity: active ? null : newestMtime(path) }, { now, pressure }));
+  }
+
+  function workTree(target, path) {
+    const old = areas.get(path);
+    if (!old) return 'it could not be read';
+    const running = cwds();
+    const item = readWorkArea({ path, name: old.name, worktrees: [], others: [], live: null, bytes: 0 }, {
+      running: running.length ? running : null, inspect, command, tip,
+    });
+    reread.set(path, item);
+    return verdictWhy(workArea(item, { person: list.person === true }));
+  }
+
+  function scratchTree(target, path) {
+    const item = scratch.get(path);
+    if (!item) return 'it could not be read';
+    const { marker, error } = scratchRecord(item.session_dir);
+    if (error) return `its scratch directory's ownership record cannot be read (${error})`;
+    if (scratchOwner(marker) !== target.owner_id) return 'its scratch directory\'s owner changed since the list';
+    if (!ownerGone(marker)) return `${marker.session} has not recorded an end`;
+    if (!marker) { const why = held(item.session_dir); if (why) return why; }
+    if (target.kind !== 'scratch-worktree') return null;
+    const status = git(path, ['status', '--porcelain', '--untracked-files=all']);
+    if (status === null) return 'git status could not be read';
+    if (status.trim()) return 'it has uncommitted changes';
+    return git(path, ['rev-parse', '--verify', 'HEAD'])?.trim() === target.head ? null : 'its HEAD changed since the list';
+  }
+
+  function scratchSession(path) {
+    const { marker, error } = scratchRecord(path);
+    if (error) return `its scratch directory's ownership record cannot be read (${error})`;
+    if (!ownerGone(marker)) return `${marker.session} has not recorded an end`;
+    const why = named(basename(path));
+    if (why) return why;
+    if (unregisteredExports(path).length) return 'an export no receipt names is kept';
+    return newestFile(path) > seen.get(path).written ? 'it was written to since the list' : null;
+  }
+
+  function endedPair(again, path) {
+    if (again.owner) {
+      const [kind, name] = again.owner.split(':');
+      const [programme, goal] = name.split('/');
+      const live = kind === 'goal' ? join(roots.ended_programs, programme, 'goals', goal) : join(roots.ended_programs, programme);
+      if (present(live)) return 'live owner';
+    }
+    return named(basename(path).replace(/\.jsonl(?:\.gz)?$/u, ''));
+  }
+
+  /** What still allows this kind of target, by its rule. */
+  function allowed(target, again, path) {
+    switch (target.kind) {
+      case 'transcript': {
+        const item = transcripts.get(path);
+        if (!item) return 'it could not be read';
+        if (target.rule === 'T3') return directoryExists(item.cwd) ? 'its directory is back' : null;
+        return newerThan(item, target.rule).some((other) => present(other.path)) ? null : 'it is now the newest beside it';
+      }
+      case 'leftover':
+        if (present(`${path}.jsonl`)) return 'a transcript is beside it again';
+        return verdictWhy(leftover({ newest_ms: newestMtime(path) }, { cutoff: now - days * DAY_MS, days }));
+      case 'plan-checkout':
+      case 'plan-worktree': return planTree(target, path);
+      case 'work-area':
+      case 'orphan-step-area': return workTree(target, path);
+      case 'gate-cache-entry':
+        return verdictWhy(staleGateCacheEntry({ staging: basename(path).includes('.tmp-'), at: entryUsedAt(path), newest_ms: statSync(path).mtimeMs }, now));
+      case 'scratch-worktree':
+      case 'scratch-derived': return scratchTree(target, path);
+      case 'scratch-session': return scratchSession(path);
+      case 'agy-system-generated': return newestFile(path) > seen.get(path).written ? 'it was written to since the list' : null;
+      case 'codex-image':
+        return readdirSync(dirname(path)).some((name) => lstatSync(join(dirname(path), name)).mtimeMs >= now - GENERATED_KEEP_MS)
+          ? 'its Codex image session group was touched in the last 72 hours' : null;
+      case 'ended': return again.method === 'pair' ? endedPair(again, path) : null;
+      case 'wrangler-log':
+      case 'mc-shot':
+      case 'codex-transcript':
+      case 'codex-session-day': return null;
+      default:
+        if (target.rule !== 'K') return `no last question is known for ${target.kind}`;
+        return verdictWhy(orphanSlug({
+          slug: basename(path), live: [], newest_ms: newestMtime(path),
+          known: slugs().has(target.kind === 'gate' ? basename(path).replace(/-freshen$/u, '') : basename(path)),
+        }, now));
+    }
+  }
+
+  /** Where a process must not stand, and what must have no file open, for this target. */
+  function places(target, path) {
+    if (target.kind === 'plan-checkout') return { stand: [dirname(path)], open: [path] };
+    if (target.kind === 'scratch-worktree' || target.kind === 'scratch-derived') return { stand: [scratch.get(path)?.session_dir ?? path], open: [path] };
+    if (generated.has(path) && target.kind === 'wrangler-log') return { stand: [roots.wrangler_logs], open: [path] };
+    if (target.kind === 'mc-shot') return { stand: [roots.shots], open: [path] };
+    if (target.kind === 'codex-image') return { stand: [dirname(path)], open: [path] };
+    if (target.kind === 'transcript') {
+      const sibling = path.replace(/\.jsonl$/u, '');
+      return { stand: [sibling], open: present(sibling) ? [path, sibling] : [path] };
+    }
+    return { stand: [path], open: [path] };
+  }
+
+  return {
+    cwds,
+    openIn,
+    /** The workarea as `ask` last read it. */
+    area: (path) => reread.get(path),
+    ask(target, again) {
+      const path = target.path;
+      const before = seen.get(path);
+      const current = seenNow({ path, kind: null });
+      if (!before || !current) return 'it could not be read';
+      if (current.id !== before.id) return 'it was replaced or changed since the list';
+      const { stand, open } = places(target, path);
+      const occupied = standing(stand);
+      if (occupied) return occupied;
+      // A transcript pair's open files are read in their own batch (`removeEnded`),
+      // and an empty Codex day holds none.
+      if (!(target.kind === 'ended' && again.method === 'pair') && target.kind !== 'codex-session-day') {
+        for (const each of open) { const why = held(each, target.kind); if (why) return why; }
+      }
+      return allowed(target, again, path);
+    },
+  };
 }
 
 /** The newest `LIST_KEEP` list files stay, `keep` among them; older ones go. */

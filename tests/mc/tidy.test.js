@@ -3618,7 +3618,7 @@ describe('D — finished desk and runner checkouts', () => {
         const result = model.runner(cwd, args, {});
         return result.status === 0 ? result.stdout : null;
       },
-      filesOpen: () => [], prune: () => {}, goalWorktreeLock: (fn) => fn(),
+      filesOpen: () => [], openIn: () => [], prune: () => {}, goalWorktreeLock: (fn) => fn(),
       release(wt, { expectedTip, branchHold }) {
         const { path, branch } = wt;
         assert.equal(local.refs.get(`refs/heads/${branch}`), expectedTip);
