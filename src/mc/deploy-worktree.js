@@ -37,7 +37,6 @@ import { tryGit } from './git.js';
 import { processAlive } from './lease-owner.js';
 import { mcHome, workRoot } from './paths.js';
 import { realLock } from './runner-lock.js';
-import { releaseRef } from './deploy-release.js';
 
 const REPO = 'memoro';
 const short = (sha) => (sha ? String(sha).slice(0, 7) : 'unknown');
@@ -73,15 +72,6 @@ export function worktreeState({ worktree, git = tryGit, ref = 'origin/main' }) {
   };
   // A status git could not give is not a clean tree: the caller refuses it.
   return { dirty, unreadable: status === null, ahead: count(`${ref}..HEAD`), behind: count(`HEAD..${ref}`) };
-}
-
-/** A release never uses an existing checkout of main. Start detached so
- * placing it cannot advance somebody's main, even when nobody has it out. */
-export function ensureReleaseWorktree({ path, env, git = tryGit, branch }) {
-  const worktree = deployWorktreePath(env);
-  if (git(worktree, ['rev-parse', '--show-toplevel']) === worktree) return true;
-  mkdirSync(dirname(worktree), { recursive: true });
-  return git(path, ['worktree', 'add', '--detach', worktree, releaseRef(branch)]) !== null;
 }
 
 /** Whether `worktree` is the one mc made for itself — the only `main` whose
@@ -159,8 +149,8 @@ function pathsWords(paths) {
  * or a HEAD off origin/main's line is a stop, because in this tree it means
  * something went wrong that is worth seeing.
  */
-export function placeWorktree({ worktree, sha, git = tryGit, branch = null, checkoutBranch = false, ref = null }) {
-  if (branch) return placeRelease({ worktree, sha, git, branch, checkoutBranch, ref: ref || releaseRef(branch) });
+export function placeWorktree({ worktree, sha, git = tryGit, branch = null }) {
+  if (branch) return placeOnBranch({ worktree, sha, git, branch });
   const head = git(worktree, ['rev-parse', '--verify', 'HEAD']);
   const state = worktreeState({ worktree, git });
   const stop = (stopped_at, reason, lines = []) => ({ ok: false, stopped_at, reason, head: head || null, lines });
@@ -228,15 +218,15 @@ export function placeWorktree({ worktree, sha, git = tryGit, branch = null, chec
   return { ok: true, moved: how !== null, how, strays, restored: restore, from: head };
 }
 
-/** Put the deploy worktree on `branch` at `sha`; `ref` is what the branch may hold commits of. */
-function placeRelease({ worktree, sha, git, branch, checkoutBranch, ref }) {
+/** Put the deploy worktree on `branch` at `sha`, a commit of origin/main. */
+function placeOnBranch({ worktree, sha, git, branch }) {
   const head = git(worktree, ['rev-parse', '--verify', 'HEAD']);
-  const state = worktreeState({ worktree, git, ref });
+  const state = worktreeState({ worktree, git });
   const stop = (reason) => ({ ok: false, stopped_at: 'moved', reason, head, lines: [] });
-  const contains = (tip, commit) => git(worktree, ['merge-base', '--is-ancestor', commit, tip]) !== null;
+  const onMain = (commit) => git(worktree, ['merge-base', '--is-ancestor', commit, 'origin/main']) !== null;
   if (!head || state.unreadable) return stop(`could not read the deploy worktree at ${worktree}`);
-  if (!contains('origin/main', head) && !contains(ref, head)) return stop(`the deploy worktree holds ${short(head)}, which neither main nor ${branch} contains`);
-  if (!contains('origin/main', sha) && !contains(ref, sha)) return stop(`${short(sha)} is not on main or ${branch}`);
+  if (!onMain(head)) return stop(`the deploy worktree holds ${short(head)}, which origin/main does not contain`);
+  if (!onMain(sha)) return stop(`${short(sha)} is not on origin/main`);
   const tracked = state.dirty.filter((line) => !line.startsWith('?? '));
   if (tracked.length) {
     if (!leftoverStamps({ worktree, dirty: tracked, git })) return stop(`${worktree} has modified tracked files (${pathsWords(tracked)})`);
@@ -245,14 +235,13 @@ function placeRelease({ worktree, sha, git, branch, checkoutBranch, ref }) {
     }
   }
   const current = git(worktree, ['symbolic-ref', '--quiet', '--short', 'HEAD']);
-  const local = checkoutBranch && git(worktree, ['rev-parse', '--verify', `refs/heads/${branch}`]);
-  if (local && !contains(ref, local)) return stop(`local ${branch} holds commits not on ${ref}`);
-  if (checkoutBranch && !contains(ref, sha)) return stop(`${short(sha)} is not on ${ref}`);
-  const changed = checkoutBranch ? current !== branch || head !== sha : Boolean(current) || head !== sha;
-  if (changed && git(worktree, checkoutBranch ? ['switch', '-C', branch, sha] : ['switch', '--detach', sha]) === null) {
-    return stop(`could not place ${worktree} at ${short(sha)}${checkoutBranch ? ` on ${branch}` : ''}`);
+  const local = git(worktree, ['rev-parse', '--verify', `refs/heads/${branch}`]);
+  if (local && !onMain(local)) return stop(`local ${branch} holds commits not on origin/main`);
+  const changed = current !== branch || head !== sha;
+  if (changed && git(worktree, ['switch', '-C', branch, sha]) === null) {
+    return stop(`could not place ${worktree} at ${short(sha)} on ${branch}`);
   }
-  const after = worktreeState({ worktree, git, ref });
+  const after = worktreeState({ worktree, git });
   const strays = strayPaths(after.dirty) || [];
   if (after.unreadable || (after.dirty.length && !strays.length) || (strays.length && git(worktree, ['clean', '-fd']) === null)) {
     return stop(`could not cleanly place ${worktree} at ${short(sha)}`);

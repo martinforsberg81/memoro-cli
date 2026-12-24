@@ -27,7 +27,7 @@
  * the mends, the servers, the suites — is on `deps`, so the whole gate runs in
  * a test with nothing real behind it.
  */
-import { deployWorktreePath, ensureReleaseWorktree, placeWorktree, strayLines, takeHolder } from './deploy-worktree.js';
+import { deployWorktreePath, placeWorktree, strayLines, takeHolder } from './deploy-worktree.js';
 import { setTimeout as delay } from 'node:timers/promises';
 import { KEPT_HOLD_SECONDS, mainIdleSecondsOf, stopServer, waitingLine } from './dev-servers.js';
 import { slotCapOf } from './dev-reservations.js';
@@ -35,7 +35,6 @@ import { detailsOfRun, redDetailLines } from './red-explanation.js';
 import { verdictOf } from './gate-output.js';
 import { run as runGit } from './git.js';
 import { readMainMends } from './main-repair.js';
-import { releaseRef } from './deploy-release.js';
 import { fullRun, RETRY_LATER, RETRY_NOW } from './nightly-loop.js';
 import { readNightlyHistory } from './nightly-history.js';
 import { nightlyLogPath } from './nightly.js';
@@ -182,11 +181,11 @@ function mendWords(entries) {
  */
 export async function measureFull({
   sha, path, env = process.env, dryRun = false, say = () => {}, deps = {}, root = mcHome(env), mendRoot = workRoot(env),
-  branch = null, recorded = null, deferMainRepair = false, signal = null, preparation = null,
+  signal = null, preparation = null,
 }) {
   signal?.throwIfAborted();
   const history = deps.history || readNightlyHistory;
-  const found = fullRunVerdict(recorded ? [recorded] : history(path, { root }).runs, sha);
+  const found = fullRunVerdict(history(path, { root }).runs, sha);
   let { state, run } = found;
   let started = false;
 
@@ -199,8 +198,7 @@ export async function measureFull({
     }
     say(`mc: full run — none of ${short(sha)}; starting one (mc test memoro --full, the round the daily run takes) and following it`);
     const start = () => (deps.fullRun || fullRun)({ name: REPO, path }, {
-      root, env, sha, deploy: true, ...(branch ? { ref: releaseRef(branch) } : {}),
-      ...(deferMainRepair ? { deferMainRepair: true } : {}),
+      root, env, sha, deploy: true,
       // A stopped preparation (`--stop-preparation`) ends its round, or its wait for another.
       ...(signal ? { signal, handover: signal } : {}),
       ...(preparation ? { preparation } : {}),
@@ -256,19 +254,19 @@ export function withMendsNow(full, { env = process.env, deps = {} } = {}) {
  */
 export async function measureGate({
   sha, path, dryRun = false, env = process.env, say = () => {}, deps = {}, suites = {}, stage = () => {}, own = false,
-  outputDir = null, branch = null, recorded = null, deferMainRepair = false, signal = null, preparation = null, onLocalSpawn = null,
+  outputDir = null, signal = null, preparation = null, onLocalSpawn = null,
 }) {
   stage('full-run');
   const full = await measureFull({
-    sha, path, env, dryRun, say, deps, root: deps.root, mendRoot: deps.mendRoot, branch, recorded, deferMainRepair, signal, preparation,
+    sha, path, env, dryRun, say, deps, root: deps.root, mendRoot: deps.mendRoot, signal, preparation,
   });
   if (signal?.aborted) throw new Error('the preparation was stopped');
   const unmeasured = full.state === 'unmeasured' || full.state === 'moved';
   const redFull = full.state === 'red' || full.state === 'stalled';
   if (unmeasured || (redFull && !dryRun)) return { full, exercise: null };
-  if (stage('suites', full) === false) return { full, exercise: null, superseded: true };
+  stage('suites', full);
   say(`mc: suites — starting a local server of ${short(sha)} and running what .mc/test.json declares`);
-  const exercise = await exerciseApp({ sha, env, say, deps: suites, own, outputDir, gateRef: branch ? sha : GATE_REF, branch, path, signal, onLocalSpawn });
+  const exercise = await exerciseApp({ sha, env, say, deps: suites, own, outputDir, signal, onLocalSpawn });
   return { full, exercise };
 }
 
@@ -413,7 +411,7 @@ function gitIn(worktree, args) {
  * `not_on_tip` the names of the commit's suites the tip does not declare.
  */
 export async function exerciseApp({
-  sha, env = process.env, say = () => {}, deps = {}, own = false, outputDir = null, gateRef = GATE_REF, branch = null, path = null,
+  sha, env = process.env, say = () => {}, deps = {}, own = false, outputDir = null,
   signal = null, onLocalSpawn = null,
 }) {
   signal?.throwIfAborted();
@@ -421,11 +419,11 @@ export async function exerciseApp({
   const d = {
     sharedWorktree, readDeclaration, ensureAppServer, ensureDevServer, runSuites, tokenFor, head: headOf, dirty: dirtyOf,
     gitIn, servingWorktree, mainHold, now: () => Date.now(), sleep: (ms) => delay(ms, undefined, signal ? { signal } : {}),
-    takeHolder, placeWorktree, ensureReleaseWorktree, serversFor, stopServer, deployWorktree: deployWorktreePath, alive: processAlive,
+    takeHolder, placeWorktree, serversFor, stopServer, deployWorktree: deployWorktreePath, alive: processAlive,
     ...deps,
   };
   const cancellation = { signal, onLocalSpawn, startedServers };
-  if (own) return exerciseOwn({ sha, env, say, deps, d, outputDir, gateRef, branch, path, ...cancellation });
+  if (own) return exerciseOwn({ sha, env, say, deps, d, outputDir, ...cancellation });
   const worktree = d.sharedWorktree(env);
   if (!worktree) return cannot(NO_SHARED_WORKTREE);
   const dirtyNow = d.dirty(worktree);
@@ -449,7 +447,7 @@ export async function exerciseApp({
 
   // Every ensure pins: the checkout is where it was placed, and following main would move it.
   try {
-    return await runDeclared({ d, deps, worktree, sha, env, say, pinned: true, outputDir, gateRef, ...cancellation });
+    return await runDeclared({ d, deps, worktree, sha, env, say, pinned: true, outputDir, ...cancellation });
   } finally {
     if (signal?.aborted) for (const server of startedServers) {
       if (d.alive(server.pid)) stopExerciseServer(server, d, say);
@@ -475,7 +473,7 @@ function stopExerciseServer(server, d, say) {
  * 4. whatever happened, the servers the exercise started are stopped and the holder is released;
  *    a server that was already there is left.
  */
-async function exerciseOwn({ sha, env, say, deps, d, outputDir, gateRef, branch, path, signal, onLocalSpawn, startedServers }) {
+async function exerciseOwn({ sha, env, say, deps, d, outputDir, signal, onLocalSpawn, startedServers }) {
   const worktree = d.deployWorktree(env);
   // No bound on the wait: a holder that is alive is waited for and said each minute (`takeHolder`), a holder
   // that is gone is taken over, and elapsed time is never the reason the suites do not run (D6, D16).
@@ -490,13 +488,12 @@ async function exerciseOwn({ sha, env, say, deps, d, outputDir, gateRef, branch,
       const asked = d.gitIn(cwd, args);
       return asked.status === 0 ? String(asked.stdout || '').trim() : null;
     });
-    if (branch && !d.ensureReleaseWorktree({ path, env, git, branch })) return cannot(`could not create mc's deploy worktree at ${worktree}`);
-    const placed = d.placeWorktree({ worktree, sha, git, ...(branch ? { branch } : {}) });
+    const placed = d.placeWorktree({ worktree, sha, git });
     if (!placed.ok) return cannot(`mc's own deploy worktree ${worktree} cannot be placed at ${short(sha)}, so no suite ran — ${placed.reason}`);
     if (placed.moved) say(`mc: suites — the deploy worktree ${worktree} stands at ${short(sha)} now (${placed.how === 'reset' ? 'moved back from' : 'fast-forwarded from'} ${short(placed.from)})`);
     for (const line of strayLines(placed.strays)) say(line);
     already = new Set(d.serversFor(worktree, { root: d.root }).map((server) => server.instance_id));
-    return await runDeclared({ d, deps, worktree, sha, env, say, pinned: false, outputDir, gateRef, signal, onLocalSpawn, startedServers });
+    return await runDeclared({ d, deps, worktree, sha, env, say, pinned: false, outputDir, signal, onLocalSpawn, startedServers });
   } finally {
     // Its own servers only: one that was there before the exercise is somebody's, and left.
     try {
@@ -512,12 +509,12 @@ async function exerciseOwn({ sha, env, say, deps, d, outputDir, gateRef, branch,
  * themselves — the same on both routes. `pinned` is the shared checkout's: it is placed once and no
  * ensure may follow main, which would move it.
  */
-async function runDeclared({ d, deps, worktree, sha, env, say, pinned, outputDir = null, gateRef, signal, onLocalSpawn, startedServers }) {
+async function runDeclared({ d, deps, worktree, sha, env, say, pinned, outputDir = null, signal, onLocalSpawn, startedServers }) {
   const read = d.readDeclaration(worktree);
   if (!read.ok) return cannot(read.error);
   const { declaration } = read;
   // Which suites gate is main's tip's to say, never the shipped commit's (Martin, 2026-11-15).
-  const tip = tipDeclaration(d, worktree, gateRef);
+  const tip = tipDeclaration(d, worktree);
   if (!tip.ok) return cannot(tip.error);
   const { gating, notGate, notInCommit, notOnTip } = gateSet({ tip: tip.declaration, shipped: declaration });
   const gated = { ...declaration, suites: gating };
@@ -660,13 +657,12 @@ export const GATE_REF = 'origin/main';
  * fetched in). One that cannot be read or is not valid refuses: without it
  * nothing says which suites gate, and the shipped commit's is never asked.
  */
-function tipDeclaration(d, worktree, ref) {
-  const shown = d.gitIn(worktree, ['show', `${ref}:.mc/test.json`]);
+function tipDeclaration(d, worktree) {
+  const shown = d.gitIn(worktree, ['show', `${GATE_REF}:.mc/test.json`]);
   if (shown.status !== 0) {
-    const source = ref === GATE_REF ? "main's tip" : 'the release head';
-    return { ok: false, error: `${source} (${ref}) does not declare .mc/test.json (${lastLines(shown.stderr, 1) || 'git show failed'}) — it is what says which suites gate a deploy` };
+    return { ok: false, error: `main's tip (${GATE_REF}) does not declare .mc/test.json (${lastLines(shown.stderr, 1) || 'git show failed'}) — it is what says which suites gate a deploy` };
   }
-  return parseDeclaration(shown.stdout, `${ref}:.mc/test.json`);
+  return parseDeclaration(shown.stdout, `${GATE_REF}:.mc/test.json`);
 }
 
 /**

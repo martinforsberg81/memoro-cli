@@ -99,24 +99,18 @@ import { stampedCommit } from '../same-commit.js';
 import { DEPLOY_MODE, holdName } from '../await-deploy.js';
 import { branchNamed, openBranchPr, pinNote } from '../deploy-branch.js';
 import { deployProgress } from '../deploy-progress.js';
-import {
-  beginCut, cutTipOnMain, openRelease, readClosedRelease, readRelease, releaseHolder as releaseAuthority, releaseRedNames, releaseRef,
-  releaseCutLines, releaseOpenLine, releaseDetails, releaseRedLines, releaseShippedLines, releaseStateLine, releaseSummary, releaseWaitLine, sameRelease, settleCut, RELEASE_CUTTING,
-} from '../deploy-release.js';
-import { changeRelease, ensureMergeBack, finishReleaseRow, settleReleaseReturn } from '../release-return.js';
-import { awaitClaim, claimsOf, liveClaims, overlaps, recordedGroupState } from '../full-run-claim.js';
+import { claimsOf, recordedGroupState } from '../full-run-claim.js';
 import {
   classifyStop, closeInterrupted, deployMendLine, deployMendReading, FINISHED, gateStopCode, readDeployMends, requestDeployRepair,
 } from '../deploy-repair.js';
 import {
-  deployWorktreePath, ensureReleaseWorktree, isOwnWorktree, leftoverStamps, placeWorktree, STAMP_FILES, strayLines, strayPaths, takeHolder, worktreeState,
+  deployWorktreePath, isOwnWorktree, leftoverStamps, placeWorktree, STAMP_FILES, strayLines, strayPaths, takeHolder, worktreeState,
 } from '../deploy-worktree.js';
 import { fullRunVerdict, gateRecord, measureGate, redDetailsForRun, pickCommit, reds, suiteLines, suiteWords, withMendsNow } from '../deploy-gate.js';
 import { outputRoot, settleOutputs } from '../gate-output.js';
-import { endReleaseMends, FINISHED as MAIN_FINISHED, readMainMends, requestMainRepair } from '../main-repair.js';
-import { repairFromStop, repairReleaseRun } from '../nightly-loop.js';
-import { detailsOfRun, explainRed, mergeRedDetails, redDetail, redDetailLines } from '../red-explanation.js';
-import { mainRecord } from '../selector-miss.js';
+import { FINISHED as MAIN_FINISHED, readMainMends, requestMainRepair } from '../main-repair.js';
+import { repairFromStop } from '../nightly-loop.js';
+import { detailsOfRun, redDetailLines } from '../red-explanation.js';
 import {
   archivePreparationStop, preparationDetails, preparationLogPath, preparationServes, preparationState, patchPreparation, readPreparation, recordLogPath, STAGE_WORDS,
   writePreparation, rehearsalStands,
@@ -168,6 +162,7 @@ const short = (sha) => (sha ? String(sha).slice(0, 7) : null);
 const liveCommitOf = (ref) => (ref ? stampedCommit(ref).sha : ref);
 
 const ACCEPT_RED_GONE = '--accept-red is gone: only a green version ships. mc deploy starts a round when there is none';
+const DROP_RELEASE_GONE = 'there is no release branch to drop — mc deploy --stop-preparation "<reason>" withdraws a standing deploy';
 
 export function parseDeployArgs(argv) {
   // `mc deploy take-back …` is a verb of its own (deploy-take-back.js); `mc deploy` itself gains no flag.
@@ -179,16 +174,16 @@ export function parseDeployArgs(argv) {
   if (argv.some((arg) => arg === '--accept-red' || arg.startsWith('--accept-red='))) {
     return { dryRun: false, json: false, follow: false, error: ACCEPT_RED_GONE };
   }
+  if (argv.some((arg) => arg === '--drop-release' || arg.startsWith('--drop-release='))) return { dryRun: false, json: false, follow: false, error: DROP_RELEASE_GONE };
   const scanned = scanArgs(argv, {
     booleans: ['--dry-run', '--json', '--follow', '--rehearse'],
-    strictValues: ['--drop-release', '--stop-preparation', '--without-rehearsal', '--known-schedule-error', '--reason', '--rehearsal'],
+    strictValues: ['--stop-preparation', '--without-rehearsal', '--known-schedule-error', '--reason', '--rehearsal'],
   });
   const opts = { dryRun: false, json: false, follow: false };
   if (scanned.error) return { ...opts, error: scanned.error };
   if (scanned.positional.length) {
     return { ...opts, error: `mc deploy takes no arguments (${scanned.positional[0]}) — it deploys memoro's main, and nothing else` };
   }
-  const dropped = scanned.flags['drop-release'];
   const stopping = scanned.flags['stop-preparation'];
   const without = scanned.flags['without-rehearsal'];
   const known = scanned.flags['known-schedule-error'];
@@ -198,7 +193,7 @@ export function parseDeployArgs(argv) {
   if (switched !== null) {
     const off = switched === 'off';
     if ((!off && switched !== 'on') || off !== Boolean(reason?.trim()) || rehearseOnly || scanned.flags['dry-run'] || scanned.flags.follow
-      || scanned.flags.json || [dropped, stopping, without, known].some((flag) => flag !== null)) {
+      || scanned.flags.json || [stopping, without, known].some((flag) => flag !== null)) {
       return { ...opts, error: '--rehearsal takes on, or off with --reason "<why>", and no other flag' };
     }
     return { ...opts, rehearsal: { on: !off, reason: off ? reason.trim() : null } };
@@ -207,28 +202,24 @@ export function parseDeployArgs(argv) {
   if (known === null && reason !== null) return { ...opts, error: 'unknown flag: --reason' };
   if (known !== null) {
     if (!known?.trim() || !reason?.trim() || rehearseOnly || scanned.flags['dry-run'] || scanned.flags.follow || scanned.flags.json
-      || [dropped, stopping, without].some((flag) => flag !== null)) {
+      || [stopping, without].some((flag) => flag !== null)) {
       return { ...opts, error: '--known-schedule-error "<schedule>: <task>" needs --reason "<why>" and takes no other flag' };
     }
     return { ...opts, knownScheduleError: { name: known.trim(), reason: reason.trim() } };
   }
-  if ((rehearseOnly || without !== null) && (stopping !== null || dropped !== null || scanned.flags.follow || scanned.flags['dry-run'])) {
-    return { ...opts, error: '--rehearse and --without-rehearsal cannot be combined with --dry-run, --follow, --drop-release or --stop-preparation' };
+  if ((rehearseOnly || without !== null) && (stopping !== null || scanned.flags.follow || scanned.flags['dry-run'])) {
+    return { ...opts, error: '--rehearse and --without-rehearsal cannot be combined with --dry-run, --follow or --stop-preparation' };
   }
   if (without !== null && (rehearseOnly || !without.trim())) {
     return { ...opts, error: '--without-rehearsal needs a reason and cannot be combined with --rehearse' };
   }
-  if (stopping !== null && (!stopping.trim() || dropped !== null
+  if (stopping !== null && (!stopping.trim()
     || scanned.flags.follow || scanned.flags['dry-run'] || scanned.flags.json)) {
     return { ...opts, error: '--stop-preparation needs a reason and takes no other flag' };
   }
   if (stopping !== null) return { ...opts, stopPreparation: stopping.trim() };
-  if (dropped !== null && (!dropped.trim() || scanned.flags.follow || scanned.flags['dry-run'])) {
-    return { ...opts, error: '--drop-release needs a reason and cannot be combined with --follow or --dry-run' };
-  }
   return {
     dryRun: scanned.flags['dry-run'], json: scanned.flags.json, follow: scanned.flags.follow,
-    ...(dropped === null ? {} : { dropRelease: dropped.trim() }),
     ...(rehearseOnly ? { rehearseOnly: true } : {}),
     ...(without === null ? {} : { withoutRehearsal: without.trim() }),
   };
@@ -493,8 +484,7 @@ export function productionSource({ path, git = tryGit, env = process.env, create
  * one whose full run is green (`pickCommit`) — main's tip when that is green,
  * and an older one when the tip's run is red, stalled or missing and an older
  * commit's is green. `plan.tip` is main's tip either way, and `plan.pick` says
- * what was passed over and why; `atTip` plans the tip whatever the pick says
- * (an open release, which ships its own head). Nothing newer than the live commit — the live commit itself, or
+ * what was passed over and why. Nothing newer than the live commit — the live commit itself, or
  * one that does not descend from it — is `plan.backwards`: production never
  * moves backwards, and a refusal names the live commit.
  *
@@ -504,11 +494,10 @@ export function productionSource({ path, git = tryGit, env = process.env, create
 export async function deployPlan({
   path, env = process.env, git = tryGit, fetchVersion = fetchVersionDefault,
   lastDeploy = lastDeployRow, nightly = nightlyReading, offline = false,
-  languageState = readLanguageState, atTip = false, history = null, takenBack = takenBackRead, branch = null, tipRef = 'origin/main',
+  languageState = readLanguageState, history = null, takenBack = takenBackRead, tipRef = 'origin/main',
 }) {
-  const ref = branch ? releaseRef(branch) : tipRef;
-  const tipWords = branch ? `${branch}'s head` : "main's tip";
-  const fetched = offline ? false : git(path, ['fetch', 'origin', branch || 'main', '--quiet']) !== null;
+  const ref = tipRef;
+  const fetched = offline ? false : git(path, ['fetch', 'origin', 'main', '--quiet']) !== null;
   const tip = git(path, ['rev-parse', '--verify', ref]);
   if (!tip) return { repo: REPO, path, sha: null, fetched, reason: 'no-checkout' };
 
@@ -555,15 +544,15 @@ export async function deployPlan({
     const listed = git(path, ['rev-list', '--first-parent', `${liveFull}..${tip}`]);
     if (listed === null) backwards = `git could not list the commits between the live commit ${last.short} and ${ref}`;
     else chain = String(listed).split('\n').map((line) => line.trim()).filter(Boolean);
-    if (!backwards && liveFull === tip) backwards = `the live commit ${last.short} is ${tipWords} — nothing newer can ship`;
-    else if (!backwards && !descends(tip)) backwards = `${tipWords} ${short(tip)} does not descend from the live commit ${last.short} — shipping it would move production backwards, and nothing newer can ship`;
+    if (!backwards && liveFull === tip) backwards = `the live commit ${last.short} is main's tip — nothing newer can ship`;
+    else if (!backwards && !descends(tip)) backwards = `main's tip ${short(tip)} does not descend from the live commit ${last.short} — shipping it would move production backwards, and nothing newer can ship`;
   }
 
   // The floor (D7): a commit that was taken back, or comes before one, is no pick.
   const floor = takenBackFloor({ path, git, shas: takenBack(env) });
   let takenBackTip = null;
   if (!backwards && floor.covers(tip)) {
-    takenBackTip = `${tipWords} ${short(tip)} ${floor.names(tip)} after its check was red; nothing after it is green yet, so nothing ships`;
+    takenBackTip = `main's tip ${short(tip)} ${floor.names(tip)} after its check was red; nothing after it is green yet, so nothing ships`;
   }
   const runs = history ? history() : readNightlyHistory(path, { root: mcHome(env) }).runs;
   const found = backwards || takenBackTip
@@ -571,7 +560,7 @@ export async function deployPlan({
     : pickCommit({ chain, live: liveFull, runs, descends, takenBack: floor.covers });
   const tipVerdict = fullRunVerdict(runs, tip);
   // Without a green commit the tip is what the plan reads.
-  const sha = atTip || !found.pick ? tip : found.pick;
+  const sha = found.pick || tip;
   const older = Boolean(found.pick) && found.pick !== tip;
   const pick = {
     tip, green: found.pick, older, passed: found.passed,
@@ -596,7 +585,6 @@ export async function deployPlan({
   return {
     repo: REPO,
     path,
-    ...(branch ? { branch } : {}),
     sha,
     short: short(sha),
     tip,
@@ -674,24 +662,14 @@ function languageLines(language, now = Date.now()) {
  */
 function sourceLine(plan) {
   const from = `mc: from ${plan.worktree} — `;
-  if (plan.on) {
-    const own = `${from}mc's own deploy worktree, on branch ${plan.on}`;
-    if (plan.worktree_failed) return `${own}, which git worktree add would not make`;
-    if (plan.worktree_absent) return `${own}, made before the script runs`;
-    if (plan.stamps) return `${own}, with the stamps a stopped deploy left in ${STAMP_FILES.join(' and ')} — restored first`;
-    if (plan.strays?.length) return `${own}, ${plan.strays.length} untracked path${plan.strays.length === 1 ? '' : 's'} removed before the script runs`;
-    if (plan.dirty?.length) return `${own}, ${plan.dirty.length} uncommitted file${plan.dirty.length === 1 ? '' : 's'}`;
-    if (plan.ahead) return `${own}, ${plan.ahead} commit${plan.ahead === 1 ? '' : 's'} not on origin/main`;
-    return own;
-  }
-  if (plan.worktree_failed) return `${from}mc's own main worktree, which git worktree add would not make`;
-  if (plan.worktree_absent) return `${from}mc's own main worktree, made before the script runs`;
-  if (plan.stamps) return `${from}main, with the stamps a stopped deploy left in ${STAMP_FILES.join(' and ')} — the script restores them first`;
-  if (plan.strays?.length) return `${from}mc's own main, ${plan.strays.length} untracked path${plan.strays.length === 1 ? '' : 's'} removed before the script runs`;
-  if (plan.dirty?.length) return `${from}main, ${plan.dirty.length} uncommitted file${plan.dirty.length === 1 ? '' : 's'}`;
-  if (plan.ahead) return `${from}main, ${plan.ahead} commit${plan.ahead === 1 ? '' : 's'} not on origin/main`;
-  if (plan.behind) return `${from}main, ${plan.behind} behind origin/main, fast-forwarded before the script runs`;
-  return `${from}main at origin/main`;
+  const own = `${from}mc's own deploy worktree, on branch ${plan.on}`;
+  if (plan.worktree_failed) return `${own}, which git worktree add would not make`;
+  if (plan.worktree_absent) return `${own}, made before the script runs`;
+  if (plan.stamps) return `${own}, with the stamps a stopped deploy left in ${STAMP_FILES.join(' and ')} — restored first`;
+  if (plan.strays?.length) return `${own}, ${plan.strays.length} untracked path${plan.strays.length === 1 ? '' : 's'} removed before the script runs`;
+  if (plan.dirty?.length) return `${own}, ${plan.dirty.length} uncommitted file${plan.dirty.length === 1 ? '' : 's'}`;
+  if (plan.ahead) return `${own}, ${plan.ahead} commit${plan.ahead === 1 ? '' : 's'} not on origin/main`;
+  return own;
 }
 
 /** Why main's tip was passed over, in the words of its own full run — every red name, none cut. */
@@ -834,7 +812,7 @@ function failureLine(code, said, interrupted) {
  */
 export async function gateStage({ plan, opts, env, say, deps = {}, own = false }) {
   const measured = await measureGate({
-    sha: plan.sha, path: plan.path, branch: plan.branch, dryRun: opts.dryRun, env, say, own,
+    sha: plan.sha, path: plan.path, dryRun: opts.dryRun, env, say, own,
     deps: deps.gate || {}, suites: deps.suites || {},
   });
   return judgeGate({ ...measured, plan, opts });
@@ -894,9 +872,6 @@ function gateSummary(gate) {
   };
 }
 
-// A cut release ships by itself, so --rehearse, which ships nothing, cuts none.
-const branchable = (plan, opts) => Boolean(plan.live) && !opts.rehearseOnly && !plan.pick.green && !plan.backwards && !plan.taken_back;
-const isRed = ({ state }) => state === 'red' || state === 'stalled';
 
 const standsDown = (root, deps) => rehearsalStandsDown(root, {
   env: deps.env || process.env, ...(deps.missingStagingKeys ? { missingKeys: deps.missingStagingKeys } : {}),
@@ -906,7 +881,7 @@ const standsDown = (root, deps) => rehearsalStandsDown(root, {
 const rehearsalWanted = (root, { rehearseOnly = false, withoutRehearsal = '' }, deps) =>
   !withoutRehearsal && Boolean(rehearseOnly || !standsDown(root, deps));
 
-/** Why no deploy goes on now, or null: a migration that failed in a rehearsal, whose repair has not landed. Asked before a deploy ships, cuts a release or ships one. */
+/** Why no deploy goes on now, or null: a migration that failed in a rehearsal, whose repair has not landed. Asked before a deploy ships. */
 function repairWait(root, deps) {
   // Switched off or without its keys, the rehearsal holds nothing, its own findings included.
   if (['off', 'keys'].includes(standsDown(root, deps)?.why)) return null;
@@ -939,22 +914,13 @@ function withoutRefusal({ root, sha, path, git, deps }) {
 }
 
 /**
- * A migration that failed on staging cannot be repaired on a release branch: the
- * release is dropped by mc itself, a main-red repair named for the migration is
- * queued, and the next deploy waits until it has landed.
+ * A migration that failed on staging is repaired on main: a main-red repair
+ * named for the migration is queued, and the next deploy waits until it has
+ * landed.
  */
-async function migrationRed({ rehearsal, release = null, root, base, deps }) {
+async function migrationRed({ rehearsal, root, base, deps }) {
   const reason = `migration ${rehearsal.migration} failed in the rehearsal: ${rehearsal.reason}`;
   const lines = [];
-  if (release) {
-    const dropped = changeRelease(release, deps, (r) => r.state !== 'deploying' && r.state !== 'deployed' && !r.drop_reason
-      ? { ...r, activity: null, drop_reason: reason } : null);
-    if (dropped) {
-      endReleaseMends({ release: dropped, root, reason, ...deps.mend });
-      await settleReleaseReturn(dropped, deps);
-      lines.push(`mc: ${dropped.branch} dropped — ${reason}`);
-    }
-  }
   const key = `rehearsal:${rehearsal.migration}`;
   const queued = (deps.mainRepair || requestMainRepair)({
     repo: REPO, root, base, ...deps.mend,
@@ -966,307 +932,6 @@ async function migrationRed({ rehearsal, release = null, root, base, deps }) {
     ? `mc: repair ${key} queued on main — the next deploy waits until it has landed`
     : `mc: the repair ${key} could not be queued (${queued?.skipped || 'no entry'}) — the next deploy waits`);
   return { lines, mends: repair.map((id) => ({ member: key, id })) };
-}
-
-function releasePreparationStop(root, release) {
-  if (release.stop) return release.stop.code === 'stopped'
-    ? release.stop.note || `the preparation of ${short(release.head)} was stopped` : null;
-  const prep = readPreparation(root);
-  return prep?.release === release.cut.at && prep.result === 'stopped' ? preparationStopNote(prep) : null;
-}
-
-function reportOpenRelease(release, { stdout, opts, root, deps }) {
-  const stopped = releasePreparationStop(root, release);
-  const waits = repairWait(root, deps);
-  if (opts.json) stdout.write(`${JSON.stringify({ release: releaseSummary(release), ...(stopped ? { preparation_stop: stopped } : {}), ...(waits ? { waits } : {}) }, null, 2)}\n`);
-  else {
-    stdout.write([releaseOpenLine(release), releaseStateLine(release), ...releaseRedLines(release)].join('\n') + '\n');
-    stdout.write(waits ? `mc: ${waits}\n`
-      : stopped ? `mc: ${stopped}; mc deploy starts a new one\n`
-      : release.stop?.retry
-        ? 'mc: the automatic retry stopped; mc deploy --drop-release "<reason>" drops it\n'
-        : 'mc: it ships by itself when it is green; mc deploy --follow watches it\n');
-  }
-  return 0;
-}
-
-function releaseBusy(record, { root, alive = processAlive, env, gate }) {
-  if (record.activity?.pid && alive(record.activity.pid)) return true;
-  const prep = readPreparation(root);
-  if (prep?.release === record.cut.at && preparationState(prep, { alive }) === 'running') return true;
-  return liveClaims({ root: gate?.root ?? mcHome(env), alive, kind: 'all' }).some((claim) =>
-    claim.repo === REPO && (claim.ref === releaseRef(record.branch) || overlaps(claim, { repo: REPO, sha: record.head })));
-}
-
-async function releaseCommand(release, opts, deps) {
-  const { root, env, stdout, stderr } = deps;
-  const refuse = (line) => {
-    if (!opts.dryRun) recordRefusal({ sha: release.head, holder: deps.holder?.name || currentHolder().name, note: line }, env);
-    const sink = opts.dryRun ? stdout : stderr;
-    sink.write(`${opts.json ? JSON.stringify({ release: releaseSummary(release), refusal: line }) : line}\n`);
-    return opts.dryRun ? 0 : 1;
-  };
-  if (release.state === 'deployed' || release.drop_reason) return refuse(releaseWaitLine(release));
-  if (opts.rehearseOnly) return refuse(`mc: ${release.branch} is open and ships by itself — --rehearse ships nothing, so it runs once the release has shipped or been dropped; nothing was rehearsed`);
-  if (opts.dropRelease) {
-    const deploying = () => refuse(`mc: ${release.branch} is deploying ${short(release.head)} — it cannot be dropped now; mc deploy --follow watches it`);
-    if (release.state === 'deploying') return deploying();
-    const dropped = changeRelease(release, deps, (r) => r.state !== 'deploying' && r.state !== 'deployed' && !r.drop_reason
-      ? { ...r, activity: null, drop_reason: opts.dropRelease } : null);
-    if (!dropped) {
-      const current = openRelease(root);
-      if (current?.state === 'deploying') return deploying();
-      return refuse('mc: the release changed — read it again with mc deploy');
-    }
-    endReleaseMends({ release: dropped, root, reason: opts.dropRelease, ...deps.mend });
-    const returned = await settleReleaseReturn(dropped, deps);
-    const tail = returned.merge_back ? `; its ${dropped.repairs.length} repair${dropped.repairs.length === 1 ? '' : 's'} go back to main through memoro#${returned.merge_back}`
-      : returned.closed ? '; the branch was deleted' : '; the runner will finish returning it to main';
-    stdout.write(`mc: ${dropped.branch} dropped — ${opts.dropRelease}${tail}\n`);
-    if (returned.closed) repairDroppedRelease(returned, deps);
-    return 0;
-  }
-  const restartStopped = Boolean(releasePreparationStop(root, release));
-  // A release stopped because its rehearsal could not run is tried again by whoever types the deploy.
-  const again = release.stop?.code === 'rehearsal';
-  if (opts.dryRun || (!restartStopped && !again)) return reportOpenRelease(release, { stdout, opts, root, deps });
-  const waits = repairWait(root, deps);
-  if (waits) return refuse(`mc: ${waits}; nothing was deployed`);
-  const running = runningDeploy(env, { alive: deps.alive || processAlive });
-  if (running) return refuse(`mc: a deploy of ${short(running.sha)} has been running since ${running.started.slice(0, 16).replace('T', ' ')} (${running.holder || 'holder unknown'}, pid ${running.pid}) — one deploy at a time; nothing was deployed`);
-  if (release.state === 'deploying' || (!restartStopped && releaseBusy(release, deps))) {
-    return refuse(`mc: ${release.branch} is being prepared — wait for its full run or suites; mc deploy --follow watches it`);
-  }
-  if (opts.withoutRehearsal) {
-    const why = withoutRefusal({ root, sha: release.head, path: deps.path, git: deps.git || tryGit, deps });
-    if (why) return refuse(`mc: ${why}`);
-  }
-  const result = await attemptRelease(release, {
-    ...deps, json: opts.json, restartStopped, retry: again,
-    withoutRehearsal: opts.withoutRehearsal,
-  });
-  return result.code === 130 ? 130
-    : result.result === 'deployed' || result.result === 'running' ? 0
-      : result.result === 'busy' ? refuse(`mc: ${release.branch} is busy; mc deploy --follow watches it`) : 1;
-}
-
-function repairDroppedRelease(release, deps) {
-  const { path, root, env } = deps;
-  if (!release.claimed_reds?.length) return;
-  const historyRoot = deps.gate?.root ?? mcHome(env);
-  const git = deps.git || tryGit;
-  const main = git(path, ['rev-parse', '--verify', 'origin/main']);
-  const runs = (deps.gate?.history || readNightlyHistory)(path, { root: historyRoot }).runs;
-  const full = fullRunVerdict(runs.filter((run) => !run.ref), main);
-  if (!isRed(full)) return; // The next run of main will queue any new red normally.
-  const claimed = new Set(release.claimed_reds);
-  repairFromStop({ name: REPO, path }, full, {
-    root: historyRoot, release: release.branch, // Accept file names from the claimed observation even without a retained selector record.
-    repair: ({ files = [], commands = [], checks = [], ...request }) => (deps.mainRepair || requestMainRepair)({
-      ...request, root, ...deps.mend, files: files.filter((file) => claimed.has(file)),
-      commands: commands.filter(({ packageScript }) => claimed.has(`command:${packageScript}`)),
-      checks: checks.filter(({ key }) => claimed.has(key)),
-    }),
-  });
-}
-
-/** The runner's sole entry. A cut authorizes its own exact head only;
- * this entry cannot fall back to the main pick or cut a release. */
-export async function continueRelease(deps) {
-  const { root, path, env } = deps;
-  const pending = readRelease(root);
-  if (pending?.push_pending && path && !(deps.alive || processAlive)(pending.push_pid)) {
-    const lock = deps.lock || realLock;
-    settleCut(pending, { root, env, path, git: deps.git || tryGit,
-      admit: (fn) => withDeploysLock(env, fn, { root, lock, strict: true, name: 'release' }) });
-  }
-  const release = openRelease(root);
-  if (!release) return null;
-  if (release.drop_reason || release.state === 'deployed') {
-    if (release.deployer?.pid && (deps.alive || processAlive)(release.deployer.pid)) return null;
-    const closed = await settleReleaseReturn(release, deps);
-    if (closed.closed === 'dropped') repairDroppedRelease(closed, deps);
-    return null;
-  }
-  if (release.state === 'deploying') {
-    if ((deps.alive || processAlive)(release.deployer?.pid)) return null;
-    const [row] = closeInterrupted({ alive: deps.alive || processAlive, root, repair: deps.queueRepair, mend: deps.mend }, env).filter((row) => row.started === release.deployer.key.started);
-    const failed = row || readDeploys(env).find((row) => row.started === release.deployer.key.started);
-    if (failed) stopRelease(release, { ...deps, retry: release.deployer.retry }, failed, 'deployer');
-    return null;
-  }
-  if (release.stop || releasePreparationStop(root, release) || !path) return null;
-  if (release.state === 'red') {
-    if (release.activity && !releaseBusy(release, deps)) changeRelease(release, deps, (r) => r.activity?.at === release.activity.at
-      ? { ...r, activity: null } : null);
-    return null;
-  }
-  if (release.activity?.pid && (deps.alive || processAlive)(release.activity.pid)) return null;
-  // A preparer can outlive the runner that started it, as can its child groups.
-  const prep = readPreparation(root);
-  if (prep?.release === release.cut.at && preparationState(prep, { alive: deps.alive || processAlive }) === 'running') return null;
-  if (liveClaims({ root: deps.gate?.root ?? mcHome(env), alive: deps.alive || processAlive, kind: 'all' })
-    .some(claim => claim.repo === REPO && claim.ref === releaseRef(release.branch))) return null;
-  return attemptRelease(release, { ...deps, follow: false });
-}
-
-function stopRelease(release, deps, row, code, full) {
-  const { root, retry } = deps;
-  const current = openRelease(root);
-  if (!sameRelease(current, release) || current.head !== release.head || current.drop_reason) return;
-  if (!retry && classifyStop({ outcome: row.outcome, code })) {
-    // Queue first. A process lost before the stop marker can requeue from
-    // this same row, which the mend register deduplicates.
-    queueRepair({ row, code, holder: releaseAuthority(release), deps, root, full, release });
-  }
-  changeRelease(release, deps, (r) => r.drop_reason || r.state === 'deployed' ? null : {
-    ...r, state: r.state === 'deploying' || r.state === 'green' ? 'measuring' : r.state, activity: null, deployer: null,
-    stop: { row: row.started, code, retry: Boolean(retry), ...(code === 'stopped' ? { note: row.note } : {}) },
-  });
-}
-
-export async function attemptRelease(release, deps) {
-  const { root, path, env, retry = false, json = false, restartStopped = false, withoutRehearsal = '' } = deps;
-  // The runner's pass and its retry come here too: they wait, and the release goes on once the repair has landed.
-  if (repairWait(root, deps)) return { result: 'busy' };
-  const git = deps.git || tryGit;
-  const stdout = deps.stdout || process.stdout;
-  const stderr = deps.stderr || process.stderr;
-  deps = { ...deps, git, stdout, stderr };
-  const alive = deps.alive || processAlive;
-  const now = () => new Date(deps.clock?.() ?? Date.now()).toISOString();
-  const holder = { name: releaseAuthority(release) };
-  const attempt = { pid: process.pid, at: now(), head: release.head, kind: retry ? 'exclusive' : 'measurement' };
-  const owns = (r) => r.activity?.pid === attempt.pid && r.activity?.at === attempt.at && !r.drop_reason;
-  const clear = () => {
-    // Landing preserves the activity until the old preparation really ends.
-    // It may clear only its own claim, including when the head has advanced.
-    changeRelease(release, { ...deps, matchHead: false }, (r) => owns(r) ? { ...r, activity: null } : null);
-  };
-  const claimed = changeRelease(release, deps, (r) => {
-    const restarting = restartStopped && releasePreparationStop(root, r);
-    if (r.state === 'deploying' || r.state === 'deployed' || r.drop_reason ||
-        (r.activity?.pid && alive(r.activity.pid)) ||
-        (!restarting && !retry && (r.stop || r.state === 'red' || releasePreparationStop(root, r)))) return null;
-    return { ...r, activity: attempt, ...(restarting ? { stop: null } : {}) };
-  });
-  if (!claimed) return { result: 'busy' };
-  const say = (line) => { if (!json) stdout.write(`${line}\n`); };
-  const opts = { json, rehearse: rehearsalWanted(root, { withoutRehearsal }, deps) };
-  let cells = {};
-  const stop = (reason, code, full) => {
-    const current = openRelease(root);
-    if (!sameRelease(current, release) || current.head !== release.head || !owns(current)) return { result: 'stopped', reason };
-    const row = recordRefusal({ sha: release.head, holder: holder.name, note: reason, gate: cells, takeBack: release.take_back_cells }, env);
-    stderr.write(`mc: ${reason} — nothing was deployed\n`);
-    stopRelease(release, deps, row, code, full);
-    return { result: classifyStop({ outcome: row.outcome, code }) ? 'technical' : 'stopped', reason };
-  };
-  const lastDeploy = (env) => (deps.lastDeploy || lastDeployRow)(env) || (release.live ? { sha: release.live } : null);
-  const takenBack = deps.takenBack || takenBackRead;
-  const ref = releaseRef(release.branch);
-  const verification = () => git(path, ['rev-parse', '--verify', ref]) === release.head;
-  try {
-    const plan = await deployPlan({ path, env, git, branch: release.branch, lastDeploy, takenBack,
-      fetchVersion: deps.fetchVersion || fetchVersionDefault, nightly: deps.nightly, languageState: deps.languageState, atTip: true });
-    if (!plan.fetched || !verification()) return stop(`could not confirm ${release.branch} at ${short(release.head)}`, 'prepare');
-    if (plan.backwards || plan.taken_back) return stop(plan.backwards || plan.taken_back, plan.backwards ? 'backwards' : 'taken-back');
-    const prepared = await prepareStage({
-      plan, opts, env, root, holder, say, stdout, stderr, deps, own: true, release,
-    });
-    const current = openRelease(root);
-    if (!sameRelease(current, release) || current.head !== release.head || !owns(current)) return { result: 'superseded' };
-    if (prepared.result?.superseded) return { result: 'superseded' };
-    if (prepared.result?.sweep?.outcome === 'red') return { result: 'stopped', reason: 'release sweep red' };
-    if (prepared.code != null) {
-      if (prepared.code === 130) return { code: 130 };
-      return stop(prepared.note, prepared.stop || 'prepare');
-    }
-    const rehearsal = opts.rehearse ? prepared.result.rehearsal : null;
-    const gate = judgeGate({ ...withRehearsal(prepared.result, rehearsal?.state === RED ? rehearsal : null), plan, opts });
-    const recorded = rehearsal?.state === RED ? gate : withRehearsal(gate, rehearsal);
-    cells = gateRecord({ full: gate.full, exercise: recorded.exercise, rehearsal, without: withoutRehearsal });
-    for (const line of gate.lines) say(line);
-    if (rehearsal) say(outcomeLine(rehearsal));
-    else if (!withoutRehearsal) { const down = standsDown(root, deps); if (down) say(down.line); }
-    if (rehearsal?.state === COULD_NOT_RUN) return stop(outcomeLine(rehearsal).slice(4), 'rehearsal');
-    if (rehearsal?.migration) {
-      recordRefusal({ sha: release.head, holder: holder.name, note: outcomeLine(rehearsal).slice(4), gate: cells, takeBack: release.take_back_cells }, env);
-      const main = git(path, ['rev-parse', '--verify', 'origin/main']);
-      for (const line of (await migrationRed({ rehearsal, release, root, base: main, deps })).lines) say(line);
-      return { result: 'stopped', reason: gate.refusal.note };
-    }
-    if (gate.refusal) {
-      const code = gateStopCode(gate);
-      if (code !== 'red') return stop(gate.refusal.note, code === 'unmeasured' ? 'full-run' : code, gate.full);
-      const suites = (gate.exercise?.suites || []).filter(({ state }) => state === 'red').map((suite) => ({
-        name: suite.name, exit: suite.status ?? null, verdict: suite.verdict || [], output_path: suite.output_path || null, sha: release.head,
-      }));
-      const fullReds = suites.length ? [] : releaseRedNames(gate.full.run);
-      const nextReds = suites.length ? suites.map(({ name }) => `suite:${name}`) : fullReds;
-      const red_details = suites.length ? suites.map(suite => redDetail(`suite:${suite.name}`, release.head, 'full', explainRed({ suite })))
-        : gate.full.red_details || detailsOfRun(gate.full.run, gate.full.mends);
-      const red = changeRelease(release, deps, (r) => owns(r) ? {
-        ...r, state: 'red', state_at: now(), activity: null, stop: null, suite_reds: suites, reds: [...new Set([...(r.reds || []), ...nextReds])],
-        red_details: mergeRedDetails(r.red_details, red_details),
-        claimed_reds: [...new Set([...r.claimed_reds, ...nextReds])],
-      } : null);
-      if (red) {
-        if (suites.length) (deps.mainRepair || requestMainRepair)({ repo: REPO, root, base: red.head, release: red.branch, suites, ...deps.mend });
-        else repairReleaseRun({ name: REPO, path }, red, gate.full.run, { root, historyRoot: deps.gate?.root ?? mcHome(env), repair: deps.mainRepair, ...deps.mend, say });
-      }
-      return { result: 'stopped', reason: gate.refusal.note };
-    }
-    // A cached green preparation must close mend admission too, before the
-    // exact-head check and starting the deployer.
-    if (!changeRelease(release, deps, r => owns(r) ? { ...r, state: 'green', state_at: r.state === 'green' ? r.state_at : now(), reds: [], red_details: [] } : null)) return { result: 'superseded' };
-    if (git(path, ['fetch', 'origin', release.branch, '--quiet']) === null || !verification()) return stop(`could not confirm ${release.branch} at ${short(release.head)}`, 'prepare');
-    let refused;
-    let started;
-    const worktree = deployWorktreePath(env);
-    const key = { started: now(), sha: release.head };
-    changeRelease(release, deps, (r) => {
-      if (!owns(r)) return null;
-      if (runningDeploy(env, { alive }) || liveRun(env, { alive })) return null; // Next pass can use the same preparation.
-      const standing = lastDeploy(env);
-      const live = standing && liveCommitOf(standing.live_commit || standing.sha);
-      const chain = live ? git(path, ['rev-list', '--first-parent', `${live}..${ref}`]) : release.head;
-      if (!verification() || !chain?.split('\n').includes(release.head) || (live && git(path, ['merge-base', '--is-ancestor', live, release.head]) === null)) {
-        refused = { why: `${short(live)} is live now and ${short(release.head)} does not come after it`, code: 'backwards' };
-        return null;
-      }
-      const floor = takenBackFloor({ path, git, shas: takenBack(env) });
-      if (floor.covers(release.head)) {
-        refused = { why: `${short(release.head)} ${floor.names(release.head)}`, code: 'taken-back' };
-        return null;
-      }
-      const job = { key, sha: release.head, worktree, path, own: true, holder: holder.name, root, release, retry, json,
-        ...(rehearsal ? { rehearsed: true, ...(rehearsal.pins ? { pins: rehearsal.pins } : {}), ...(rehearsal.green ? { checks: rehearsal.green } : {}) } : {}) };
-      const deployer = (deps.startDeployer || startDeployerDefault)(job, deps);
-      if (!deployer.pid) {
-        refused = { why: `the deployer could not be started (${deployer.error || 'no pid'})`, code: 'start' };
-        return null;
-      }
-      recordStart({ ...key, holder: holder.name, pid: deployer.pid, releaseBranch: release.branch, gate: cells, takeBack: release.take_back_cells }, env);
-      started = deployer;
-      return { ...r, state: 'deploying', state_at: key.started, stop: null, deployer: { key, pid: deployer.pid, log: deployer.log, retry }, activity: null };
-    });
-    if (refused) return stop(refused.why, refused.code);
-    if (!started) return { result: 'busy' };
-    endReleaseMends({ release, reason: 'the release is deploying — not landed', root, ...deps.mend });
-    say(`mc: deploying ${short(release.head)} to production in its own process (pid ${started.pid}) — after the gate round in flight, if any; the merge queue waits for it`);
-    if (started.inline) {
-      const code = await started.inline();
-      return { result: code === 0 ? 'deployed' : 'technical', code };
-    }
-    if (deps.follow === false) return { result: 'running' };
-    const code = await followDeploy({ ...started, key, env, stdout, deps });
-    const finished = readRelease(root);
-    if (sameRelease(finished, release) && finished.state === 'deployed') return { result: 'deployed', code: 0 };
-    return { result: code === 130 ? 'running' : code === 0 ? 'deployed' : 'technical', code };
-  } catch (error) {
-    return stop(error.message, 'prepare');
-  } finally { clear(); }
 }
 
 export async function run(argv, deps = {}) {
@@ -1317,18 +982,9 @@ export async function run(argv, deps = {}) {
       : missing.length ? `mc: staging has no ${missing.join(', ')} — it needs them before it can rehearse` : null;
     if (why) { stderr.write(`${why}\nmc: nothing was rehearsed\n`); return 1; }
   }
-  const cutting = deps.releaseCutting ?? RELEASE_CUTTING;
-  // No release is cut any more; one that is open is finished the old way, and its record is written under a strict lock.
-  const pending = opts.takeBack ? null : readRelease(root);
-  const admit = (fn) => withDeploysLock(env, fn, { lock, root, name: 'deploy', ...(cutting || (pending && !pending.closed) ? { strict: true } : {}) });
-  const settledRelease = pending && !pending.closed && !pending.push_pending;
-  if (settledRelease && opts.follow) return followRelease(pending, { root, stdout, deps, opts });
-  if (settledRelease && !opts.dropRelease && pending.state !== 'deployed' && !pending.drop_reason &&
-      (opts.dryRun || (!releasePreparationStop(root, pending) && pending.stop?.code !== 'rehearsal' && !opts.rehearseOnly))) {
-    return reportOpenRelease(pending, { stdout, opts, root, deps: { ...deps, env } });
-  }
+  const admit = (fn) => withDeploysLock(env, fn, { lock, root, name: 'deploy' });
   // A deploy that stands on a round is reported or watched, never doubled.
-  const stood = (deps.releaseCutting ?? RELEASE_CUTTING) || deps.standing || deps.retry || opts.takeBack || opts.rehearseOnly
+  const stood = deps.standing || deps.retry || opts.takeBack || opts.rehearseOnly
     ? null : readStanding({ root }).deploy;
   if (standingActive(stood) && !opts.dryRun) {
     const busy = runningDeploy(env, { alive: deps.alive || processAlive }) ||
@@ -1341,7 +997,7 @@ export async function run(argv, deps = {}) {
     stdout.write('mc: it ships by itself when it is green; mc deploy --follow watches it, --stop-preparation "<reason>" withdraws it\n');
     return 0;
   }
-  if (opts.follow && !pending?.push_pending) return follow({ env, stdout, deps });
+  if (opts.follow) return follow({ env, stdout, deps });
 
   const repos = deps.repos || defaultRepos(env);
   const path = repos.find((repo) => repo.name === REPO)?.path;
@@ -1352,50 +1008,13 @@ export async function run(argv, deps = {}) {
     stderr.write(`mc: no checkout of ${REPO} on this machine — mc deploy deploys that repository and no other\n`);
     return 1;
   }
-  const handleRelease = (release) => releaseCommand(release, opts, { ...deps, env, root, path, stdout, stderr });
-  if (settledRelease) return handleRelease(pending);
 
   // `path` is used for three things that must be told apart. The git reads
   // below are refs, and refs are shared by every worktree of the repository,
   // so they stay here. Only the spawn's cwd moves.
   const git = deps.git || tryGit;
-  const queueCutRed = (release) => repairReleaseRun({ name: REPO, path }, release, release.cut_run, {
-    root, historyRoot: deps.gate?.root ?? mcHome(env), ...(deps.mend || {}), ...(deps.mainRepair ? { repair: deps.mainRepair } : {}),
-  });
-  if (pending?.push_pending) {
-    if (opts.rehearseOnly) {
-      stderr.write(`mc: ${pending.branch} is being cut and ships by itself — --rehearse ships nothing; nothing was rehearsed\n`);
-      return 1;
-    }
-    const alive = deps.alive || processAlive;
-    if (pending.push_pid && alive(pending.push_pid)) {
-      stdout.write(`mc: ${pending.branch} is being cut; mc deploy will report it once the push finishes\n`);
-      return 0;
-    }
-    const prior = settleCut(pending, { root, env, path, git, admit, dryRun: opts.dryRun || opts.follow });
-    if (prior.release) {
-      if (!opts.dryRun && !opts.follow) {
-        if (prior.release.cut_run) queueCutRed(prior.release);
-        (deps.wake || wakeRunner)(root);
-      }
-      return opts.follow ? followRelease(prior.release, { root, stdout, deps, opts }) : handleRelease(prior.release);
-    }
-    if (prior.error) {
-      stderr.write(`mc: ${prior.error} — nothing was deployed\n`);
-      return 1;
-    }
-  }
-  if (opts.follow) return follow({ env, stdout, deps });
-  if (opts.dropRelease) {
-    stderr.write('mc: there is no open release to drop\n');
-    return 1;
-  }
   const historyRoot = deps.gate?.root ?? mcHome(env);
   const history = () => (deps.gate?.history || readNightlyHistory)(path, { root: historyRoot }).runs;
-  const activeFullRun = (sha) => liveClaims({ root: historyRoot, alive: deps.alive || processAlive })
-    .find((claim) => overlaps(claim, { repo: REPO, sha }));
-  // No release is cut: what ships is the newest green of main, on `production` in mc's own worktree.
-  const production = !cutting;
   // A rehearsal alone takes the version `production` holds, and only one with a recorded green.
   const heldRef = `refs/remotes/origin/${PRODUCTION_BRANCH}`;
   if (production && opts.rehearseOnly) {
@@ -1424,42 +1043,17 @@ export async function run(argv, deps = {}) {
     stderr.write(`mc: ${path} has no origin/main — mc deploy needs ${REPO}'s main checkout\n`);
     return 1;
   }
-  const cuttableObserved = (full) => isRed(full) || full.state === 'none';
-  let cutPossible = cutting && !deps.retry && branchable(base, opts);
-  let observed = { state: base.pick.tip_state, run: base.pick.tip_run, commit: base.tip };
-  // A run in flight is newer than the recorded red. Let it finish before
-  // deciding whether to ship or cut this exact commit — never jump to a newer
-  // main that moved while waiting.
-  if (cutPossible && !opts.dryRun && isRed(observed)) {
-    const active = activeFullRun(base.tip);
-    if (active) {
-      if (!opts.json) stdout.write(`mc: a full run of ${base.short} is in flight (pid ${active.pid}); waiting for its verdict before cutting\n`);
-      await awaitClaim(active, { root: historyRoot, alive: deps.alive || processAlive, sleep: deps.sleep });
-      const after = fullRunVerdict(history(), base.tip);
-      observed = { state: after.state, run: after.run, commit: base.tip };
-      if (after.state === 'green') {
-        base.pick = { ...base.pick, green: base.tip, older: false, tip_state: 'green', tip_run: after.run, tip_red: [], red_details: [], behind: 0 };
-        cutPossible = false;
-      } else {
-        base.pick = { ...base.pick, tip_state: after.state, tip_run: after.run, tip_red: after.run?.red || [], red_details: redDetailsForRun(after.run, { root }) };
-      }
-    }
-  }
-
   // Where the script will run, and in what state that `main` is. A dry run
   // makes nothing, so it reports the worktree it would make rather than a
   // state it cannot read.
-  const immediateCut = cutPossible && cuttableObserved(observed);
-  const source = production
-    ? productionSource({ path, git, env, create: !opts.dryRun })
-    : deploySource({ path, git, env, create: !opts.dryRun && !immediateCut });
+  const source = productionSource({ path, git, env, create: !opts.dryRun });
   const state = source.absent
     ? { dirty: [], ahead: null, behind: null }
     : worktreeState({ worktree: source.worktree, git });
   const own = isOwnWorktree(source.worktree, env);
   const plan = {
     ...base,
-    ...(production ? { on: PRODUCTION_BRANCH } : {}),
+    on: PRODUCTION_BRANCH,
     worktree: source.worktree,
     worktree_created: source.created,
     worktree_absent: source.absent,
@@ -1484,21 +1078,9 @@ export async function run(argv, deps = {}) {
   // starts no full run: it says one is needed.
   const say = (line) => { if (!opts.json) stdout.write(`${line}\n`); };
   const gateDeps = { gate: deps.gate || {}, suites: deps.suites || {} };
-  const sayCut = (full, release = null, { includeReading = true, mainTip = null } = {}) => {
-    if (opts.json) stdout.write(`${JSON.stringify({ ...plan, dry_run: opts.dryRun, release: release ? releaseSummary(release) : null, ...(opts.dryRun ? { would_cut: true } : {}) }, null, 2)}\n`);
-    else {
-      const [first, ...rest] = releaseCutLines(plan, full, { ...opts, mainTip });
-      say(first);
-      for (const line of redDetailLines(release ? releaseDetails(release) : redDetailsForRun(full.run, { root }))) say(line);
-      for (const line of rest) say(line);
-      if (includeReading) for (const line of takeBackLines(plan.take_back)) say(line);
-    }
-    return 0;
-  };
-
   // With nothing green to ship (none, a refused one, or one without the repair a retry needs) this command
   // stands on a round and ships what the round makes green.
-  const versions = production && !opts.rehearseOnly ? readStanding({ root }) : null;
+  const versions = !opts.rehearseOnly ? readStanding({ root }) : null;
   const refusedPick = versions && plan.pick.green ? refusedVersion(versions, plan.pick.green) : null;
   const lacksRepair = Boolean(plan.pick.green) && Boolean(deps.needs?.some((oid) => git(path, ['merge-base', '--is-ancestor', oid, plan.pick.green]) === null));
   // A retry after a repair outside memoro (`deps.version`) ships that version or nothing: it stands on no round.
@@ -1522,7 +1104,6 @@ export async function run(argv, deps = {}) {
   // `--dry-run` is the plan alone: it starts nothing and deploys nothing, so it
   // is the safe thing to type when you are not sure.
   if (opts.dryRun) {
-    if (immediateCut && !(isRed(observed) && activeFullRun(plan.tip))) return sayCut(observed);
     if (!opts.json) {
       for (const line of planLines(plan)) stdout.write(`${line}\n`);
       repairLine({ stdout, root: deps.root || workRoot(env), deps });
@@ -1554,7 +1135,7 @@ export async function run(argv, deps = {}) {
     // true for it: what is missing is the tree itself.
     let exerciseOwn = own;
     if (source.absent && !source.failed) {
-      const made = (production ? productionSource : deploySource)({ path, git, env, create: true });
+      const made = productionSource({ path, git, env, create: true });
       if (made.failed) {
         stderr.write(`mc: git worktree add ${made.worktree} failed in ${path} — the suites need mc's own deploy worktree to run in\n`);
         return 1;
@@ -1573,7 +1154,7 @@ export async function run(argv, deps = {}) {
     if (opts.json) stdout.write(`${JSON.stringify({ ...plan, dry_run: false }, null, 2)}\n`);
     else { for (const line of planLines(plan)) stdout.write(`${line}\n`); repairLine({ stdout, root, deps }); }
   };
-  if (!immediateCut && !(opts.json && cutPossible)) showPlan();
+  showPlan();
 
   // The holder is who the record names, and it is needed before it: a
   // refusal is written by somebody too.
@@ -1667,63 +1248,6 @@ export async function run(argv, deps = {}) {
     return stand(after);
   }
 
-  const attemptCut = (full, includeReading) => {
-    // Main may have moved on while the tip was measured: the cut stands at the
-    // measured commit while origin's main contains it, and the newer commits
-    // wait for the merge-back (a moved main is no reason to measure again).
-    const onMain = cutTipOnMain(path, git, plan.tip);
-    const remoteError = onMain.error || null;
-    const result = admit(() => {
-      const existing = readRelease(root);
-      if (existing?.push_pending) return { replan: true };
-      if (existing && !existing.closed) return { release: existing, existing: true };
-      if (remoteError) return { error: remoteError };
-      if (refuseRunning()) return { refused: true };
-      const standing = (deps.lastDeploy || lastDeployRow)(env);
-      const live = standing ? liveCommitOf(standing.live_commit || standing.sha) : null;
-      const floor = takenBackFloor({ path, git, shas: (deps.takenBack || takenBackRead)(env) });
-      if ((live && git(path, ['rev-parse', '--verify', `${live}^{commit}`]) !== plan.live) || floor.covers(plan.tip)) {
-        return { error: 'live or the take-back floor changed; mc deploy reads it again' };
-      }
-      // Recheck the decision with the history as it stands under admission.
-      // Another full run might have finished while the reading was made.
-      const runs = history();
-      const verdict = fullRunVerdict(runs, plan.tip);
-      // Only wait before cutting when an active run supersedes an older recorded red;
-      // an unmeasured tip cuts straight into `measuring` and joins that run there.
-      const active = activeFullRun(plan.tip);
-      if (isRed(verdict) && active) return { wait: active };
-      // A commit that landed after the measured one and is green ships instead.
-      const chainTip = onMain.tip || plan.tip;
-      const chain = plan.live ? git(path, ['rev-list', '--first-parent', `${plan.live}..${chainTip}`]) : chainTip;
-      if (chain === null) return { error: "could not read main's first-parent chain; nothing cut" };
-      const green = pickCommit({ chain: chain.split('\n').filter(Boolean), live: plan.live, runs,
-        descends: (sha) => !plan.live || git(path, ['merge-base', '--is-ancestor', plan.live, sha]) !== null,
-        takenBack: floor.covers,
-      }).pick;
-      if (green || (verdict.state !== 'none' && !isRed(verdict))) return { replan: true };
-      const measured = isRed(verdict) ? { ...full, ...verdict, commit: plan.tip } : { state: 'none', run: null, commit: plan.tip };
-      measured.red_details = redDetailsForRun(measured.run, { root });
-      const intent = beginCut({ root, plan, full: measured, holder: holder.name,
-        claimFiles: isRed(verdict) ? mainRecord(historyRoot, REPO, plan.tip)?.files : [],
-        gate: gateRecord({ full: measured }), reading, now: () => new Date(deps.clock?.() ?? Date.now()) });
-      return { intent, measured };
-    });
-    if (result.wait) return awaitClaim(result.wait, { root: historyRoot, alive, sleep: deps.sleep }).then(() => run(argv, deps));
-    if (result.replan) return run(argv, deps);
-    if (result.refused) return 1;
-    if (result.existing) return handleRelease(result.release);
-    const settled = result.intent ? settleCut(result.intent, { root, env, path, git, admit, push: true }) : result;
-    if (!settled.release) {
-      stderr.write(`mc: ${settled.error || 'the release cut could not be recorded'} — nothing was deployed\n`);
-      return 1;
-    }
-    if (settled.release.cut_run) queueCutRed(settled.release);
-    (deps.wake || wakeRunner)(root);
-    return sayCut(result.measured, settled.release, { includeReading, mainTip: onMain.tip });
-  };
-  if (immediateCut) return attemptCut(observed, true);
-
   // Nothing here stashes, resets or discards anything: the worktree that has
   // `main` may well be somebody's, and a `main` that is not exactly
   // `origin/main` plus nothing is a refusal with the path in the row. The one
@@ -1734,7 +1258,7 @@ export async function run(argv, deps = {}) {
     stderr.write(`mc: git worktree add ${source.worktree} failed in ${path} — mc deploy needs a worktree to run the script in\n`);
     return 1;
   }
-  const tree = production ? `the deploy worktree ${source.worktree}` : `main in ${source.worktree}`;
+  const tree = `the deploy worktree ${source.worktree}`;
   if (state.unreadable) {
     refuse(`git status failed in ${source.worktree} — whether it is clean there is unknown`, 'status');
     stderr.write(`mc: git status failed in ${source.worktree}, so whether the deploy would ship a clean tree is unknown — nothing was deployed\n`);
@@ -1742,7 +1266,7 @@ export async function run(argv, deps = {}) {
   }
   if (state.dirty.length && !plan.stamps && !plan.strays.length) {
     // mc's own deploy worktree dirty or ahead is state mc owns: technical, a mend may repair it (D2, D4).
-    refuse(production ? `${tree} is dirty — ${state.dirty.length} file(s)` : `main is dirty in ${source.worktree} — ${state.dirty.length} file(s)`, own ? 'own-dirty' : 'dirty');
+    refuse(`${tree} is dirty — ${state.dirty.length} file(s)`, own ? 'own-dirty' : 'dirty');
     stderr.write(`mc: ${tree} has ${state.dirty.length} uncommitted file${state.dirty.length === 1 ? '' : 's'}, and the deploy would ship that tree\n`);
     for (const line of state.dirty.slice(0, 5)) stderr.write(`mc:   ${line.trim()}\n`);
     if (state.dirty.length > 5) stderr.write(`mc:   … and ${state.dirty.length - 5} more\n`);
@@ -1770,13 +1294,13 @@ export async function run(argv, deps = {}) {
   }
   opts.rehearse = rehearsalWanted(root, opts, { ...deps, env });
   // `production` follows to the version about to ship, and stays there while it is prepared and deployed.
-  if (production && !opts.rehearseOnly) {
+  if (!opts.rehearseOnly) {
     const moved = (deps.pushProduction || pushProduction)({ path, sha: plan.sha });
     if (!moved.ok) stderr.write(`mc: ${PRODUCTION_BRANCH} could not be moved to ${plan.short} (${moved.why}) — the deploy goes on with that commit\n`);
   }
   if (opts.rehearse && !opts.json) stdout.write(`mc: rehearsing ${plan.short} on staging — production is not touched until it is green\n`);
   const prepared = await prepareStage({
-    plan, opts, env, root, holder, say, stdout, stderr, own, deferMainRepair: cutPossible,
+    plan, opts, env, root, holder, say, stdout, stderr, own,
     deps: { ...deps, gate: gateDeps.gate, suites: gateDeps.suites },
   });
   if (prepared.code != null) {
@@ -1785,8 +1309,6 @@ export async function run(argv, deps = {}) {
   }
   const rehearsal = opts.rehearse ? prepared.result.rehearsal : null;
   const gate = judgeGate({ ...withRehearsal(prepared.result, rehearsal?.state === RED ? rehearsal : null), plan, opts });
-  if (cutPossible && isRed(gate.full) && gate.full.run?.commit === plan.tip) return attemptCut(gate.full, opts.json);
-  if (opts.json && cutPossible) showPlan();
   const recorded = rehearsal?.state === RED ? gate : withRehearsal(gate, rehearsal);
   cells = gateRecord({ full: gate.full, exercise: recorded.exercise, rehearsal, without: opts.withoutRehearsal });
   if (opts.json) stdout.write(`${JSON.stringify({ gate: gateSummary(gate) }, null, 2)}\n`);
@@ -1804,7 +1326,7 @@ export async function run(argv, deps = {}) {
   // A red suite or rehearsal refuses the version for good; with a repair queued the deploy stands on the
   // round that measures the repaired one.
   const refuseVersion = (mends) => {
-    if (!production || opts.rehearseOnly) return null;
+    if (opts.rehearseOnly) return null;
     const refusal = { sha: plan.sha, ...versionRefusal({ rehearsal, exercise: gate.exercise }), at: new Date().toISOString(), mends };
     recordRefusedVersion({ root, lock }, refusal);
     if (deps.standing || deps.retry || (!mends.length && !openRound())) return null;
@@ -1853,9 +1375,6 @@ export async function run(argv, deps = {}) {
   // the writers called inside this step (`recordStart`, `closeInterrupted`,
   // `recordRefusal`) within this hold instead of waiting for it.
   const started = admit(() => {
-    const prior = readRelease(root);
-    if (prior?.push_pending) return { replan: true };
-    if (prior && !prior.closed) return { release: prior };
     if (refuseRunning()) return null;
     // At most once: a withdrawn standing deploy, or one whose deployer was already started, starts none.
     if (deps.standing) {
@@ -1899,7 +1418,7 @@ export async function run(argv, deps = {}) {
     const key = { started: new Date().toISOString(), sha: plan.sha };
     const job = {
       key, sha: plan.sha, worktree: source.worktree, own, holder: holder.name, json: opts.json, root,
-      ...(production ? { branch: PRODUCTION_BRANCH } : {}),
+      branch: PRODUCTION_BRANCH,
       ...(deps.retry ? { retry: true } : {}),
       ...(rehearsal ? { rehearsed: true, ...(rehearsal.pins ? { pins: rehearsal.pins } : {}), ...(rehearsal.green ? { checks: rehearsal.green } : {}) } : {}),
     };
@@ -1921,8 +1440,6 @@ export async function run(argv, deps = {}) {
     return { key, deployer };
   });
   if (!started) return 1;
-  if (started.replan) return run(argv, deps);
-  if (started.release) return handleRelease(started.release);
   const { key, deployer } = started;
   // A deployer run in this process — a test's — is run now, after its row is
   // written, and its exit code is the answer.
@@ -1950,7 +1467,7 @@ function preparationLog(root) {
  * A technical stop queues one repair (`requestDeployRepair`, deploy-repair.js), the copies of the logs with it.
  * Never throws and never changes the deploy's exit code, row or output; the runner's retry queues nothing.
  */
-function queueRepair({ row, code = '', holder, deps, root, full = null, release = null }) {
+function queueRepair({ row, code = '', holder, deps, root, full = null }) {
   try {
     if (!row) return null;
     const technical = classifyStop({ outcome: row.outcome, code });
@@ -1961,7 +1478,7 @@ function queueRepair({ row, code = '', holder, deps, root, full = null, release 
     // origin `deploy`, so the one retry applies unchanged (D14), and it names whose checkout is held.
     const fullRun = code === 'full-run' ? { repo: REPO, holders: full?.run?.holders || [] } : {};
     return (deps.queueRepair || requestDeployRepair)({
-      row, holder, ...(release ? { release } : {}), root, ...(deps.mend || {}), ...fullRun,
+      row, holder, root, ...(deps.mend || {}), ...fullRun,
       logs: [{ name: 'deploy.log', path: deployLogPath(root) }, preparationLog(root)],
     });
   } catch { return null; }
@@ -2163,10 +1680,6 @@ function queueShipStop(job, deps) {
   try {
     const env = deps.env || process.env;
     const row = readDeploys(env).findLast((item) => item.started === job.key?.started);
-    if (row && job.release) {
-      stopRelease(job.release, { ...deps, env, root: job.root, retry: job.retry }, row, 'deployer');
-      return;
-    }
     queueRepair({ row, holder: job.holder, deps: { ...deps, retry: deps.retry || job.retry }, root: job.root || workRoot(env) });
   } catch { /* the deploy's own outcome is unchanged */ }
 }
@@ -2183,10 +1696,10 @@ async function shipJob(job, deps = {}) {
   let holding = false;
   let fastForwarded = false;
   let releaseHolder = null;
-  // The branch the script runs on: an open release's, else `production`.
-  const branch = job.release?.branch || job.branch || null;
+  // The branch the script runs on: `production`.
+  const branch = job.branch || null;
   // Never throws: it runs in the `finally` that lets go of the holder and the lane.
-  const detachRelease = () => {
+  const detachBranch = () => {
     try {
       if (!branch || !releaseHolder || git(worktree, ['symbolic-ref', '--quiet', '--short', 'HEAD']) !== branch) return;
       if (git(worktree, ['switch', '--detach']) !== null) return;
@@ -2196,17 +1709,6 @@ async function shipJob(job, deps = {}) {
   try {
     progress.report('waiting', 'Waiting for deployment lane');
     holding = await holdBuildLane(job, { ...deps, stdout });
-    // A mend admitted during measurement may have been in the merger's lane
-    // when the deployer was started. Read the head after that lane has let go.
-    if (job.release) {
-      const current = openRelease(job.root);
-      if (!sameRelease(current, job.release) || current.head !== sha || current.drop_reason) {
-        const note = `the release head moved after preparing ${short(sha)} — nothing was deployed`;
-        recordEnd(key, { outcome: FAILED, stopped_at: 'moved', note }, env);
-        stderr.write(`mc: ${note}\n`);
-        return 1;
-      }
-    }
     progress.report('prepare', 'Preparing deploy worktree');
     // mc's own worktree: one holder at a time (the suites of an exercise, `mc
     // language` and this deployer never stand in it together), taken before the
@@ -2225,7 +1727,7 @@ async function shipJob(job, deps = {}) {
       }
       releaseHolder = taken.release;
       const placed = placeWorktree({ worktree, sha, git,
-        ...(branch ? { branch, checkoutBranch: true, ...(job.release ? {} : { ref: 'origin/main' }) } : {}),
+        ...(branch ? { branch } : {}),
       });
       if (!placed.ok) {
         const stood = placed.stopped_at === 'moved' || placed.stopped_at === 'unreadable';
@@ -2377,34 +1879,10 @@ async function shipJob(job, deps = {}) {
     }
     const said = readScriptOutput(tail);
     const ok = result.code === 0;
-    if (job.release && ok) {
-      const options = { ...deps, env, root: job.root, path: job.path || worktree, git };
-      // Leave the branch available for a merge-failure mend, while the
-      // post-deploy check can still place this tree at the shipped commit.
-      detachRelease();
-      // The provider result is durable even if the forge is offline. The
-      // runner will finish the same row and return PR, not run the deploy again.
-      let published = changeRelease(job.release, options, (r) => ({
-        ...r, state: 'deployed', build: said.build || said.live_build, pin_branch: said.branch,
-        shipped: { key, patch: { sha: shipping, outcome: DEPLOYED, build: said.build, live_commit: said.live_commit,
-          live_build: said.live_build, stopped_at: '', ...versionCells(said.versions) } },
-      }));
-      if (published) {
-        try { published = finishReleaseRow(ensureMergeBack(published, options), options); }
-        catch (error) { stderr.write(`mc: ${published.branch} return pending — ${error.message}\n`); }
-        if (published.row_finished) {
-          if (job.json) stdout.write(`${JSON.stringify({ release: releaseSummary(published), deployed: true, ...said })}\n`);
-          else stdout.write(`${releaseShippedLines(published).join('\n')}\n`);
-        } else stderr.write(`mc: ${published.branch} shipped; the runner will finish opening its return to main\n`);
-      }
-      await keepStagingBookmarks(job, { deps, env, git, sha: shipping, stdout, stderr });
-      await removeReleaseChecks(job, { deps, env, git, sha: shipping, stdout, stderr });
-      return 0;
-    }
     // A branch the script made is landed through a pull request, whatever the
     // deploy's outcome; failing to open it changes neither the exit code nor
     // the outcome (`openBranchPr` never throws).
-    const pin = said.branch && !job.release
+    const pin = said.branch
       ? await openBranchPr({
         worktree,
         branch: said.branch,
@@ -2458,7 +1936,7 @@ async function shipJob(job, deps = {}) {
     }, env);
     throw error;
   } finally {
-    detachRelease();
+    detachBranch();
     releaseHolder?.();
     if (holding) (deps.releaseGateLock || releaseGateLock)({ root: job.lockRoot || mcHome(env), lane: BUILD_LANE });
   }
@@ -2543,7 +2021,7 @@ function watchedStop(root, started, latest = readPreparation(root)) {
  * `{ result }` when the measurements are in, else `{ code, note }`: the exit
  * code the deploy ends with and, for a refusal, the row's note.
  */
-async function prepareStage({ plan, opts, env, root, holder, say, stdout, stderr, deps, own = false, again = false, deferMainRepair = false, release = null }) {
+async function prepareStage({ plan, opts, env, root, holder, say, stdout, stderr, deps, own = false, again = false }) {
   const alive = deps.alive || processAlive;
   const lock = deps.lock || realLock;
   const startPreparer = deps.startPreparer || startPreparerDefault;
@@ -2552,9 +2030,9 @@ async function prepareStage({ plan, opts, env, root, holder, say, stdout, stderr
   const chosen = lock(root, () => {
     const record = readPreparation(root);
     const state = preparationState(record, { alive });
-    const same = record?.sha === plan.sha && (record.release || null) === (release?.cut.at || null);
+    const same = record?.sha === plan.sha;
     if (same && state === 'running') return { join: record };
-    if (!release && !record?.release && record && !same && state === 'running') return { busy: record };
+    if (record && !same && state === 'running') return { busy: record };
     if (state === 'stopped') {
       // In particular, don't move the shared checkout while the stopped
       // preparer is still unwinding its local exercise.
@@ -2570,13 +2048,9 @@ async function prepareStage({ plan, opts, env, root, holder, say, stdout, stderr
     // it recorded: a full run that has been written since (a red where it read green, or
     // the other way) makes it a measurement of an older state of the same commit.
     let stale = null;
-    if (same && state === 'done' && preparationServes(record, opts) && rehearsalStands(record.result, { rehearse: opts.rehearse, live: plan.live }) &&
-        (!release || (!deps.retry && !release.stop) || (!record.result.exercise?.error &&
-          !record.result.exercise?.suites?.some(({ state }) => state === 'cannot-run')))) {
-      const runs = release && release.head === release.cut.sha && release.cut_run ? [release.cut_run]
-        : (deps.gate?.history || readNightlyHistory)(plan.path, { root: deps.gate?.root ?? mcHome(env) }).runs;
+    if (same && state === 'done' && preparationServes(record, opts) && rehearsalStands(record.result, { rehearse: opts.rehearse, live: plan.live })) {
+      const runs = (deps.gate?.history || readNightlyHistory)(plan.path, { root: deps.gate?.root ?? mcHome(env) }).runs;
       const now = fullRunVerdict(runs, record.sha).state;
-      if (record.result?.sweep?.outcome === 'red' && release?.sweep?.head === release.head) return { done: record };
       const then = record.result?.full?.state;
       if (now === then) return { done: record };
       stale = `mc: the preparation of ${plan.short} read the full run as ${then}, the history says ${now} now — preparing again`;
@@ -2598,16 +2072,13 @@ async function prepareStage({ plan, opts, env, root, holder, say, stdout, stderr
     // Each preparation its own log, named in its record (`deploy-prepare.js`).
     const log = preparationLogPath(root, started);
     const job = { root, sha: plan.sha, path: plan.path, started, log, holder: holder.name, ownWorktree: own,
-      ...(release ? { branch: release.branch, release, ...(release.head === release.cut.sha && release.cut_run ? { recorded: release.cut_run } : {}) } : {}),
-      ...(deferMainRepair ? { deferMainRepair: true } : {}),
       ...(opts.rehearse ? { rehearse: true, live: plan.live } : {}) };
     // The record is written before the process exists, so that its first
     // word about itself finds it and a second asker finds it too.
     if (!writePreparation(root, { sha: plan.sha, pid: null, started, stage: 'starting', log, holder: holder.name,
       ...(opts.rehearseOnly ? { rehearse_only: true } : {}),
       // What `production` holds, in the terminal's words, for the page's deploy line.
-      ...(plan.on && plan.pick?.green === plan.sha ? { holds: productionLine(plan, new Date()).replace(/^mc: /u, '') } : {}),
-      ...(release ? { release: release.cut.at } : {}) })) {
+      ...(plan.on && plan.pick?.green === plan.sha ? { holds: productionLine(plan, new Date()).replace(/^mc: /u, '') } : {}) })) {
       return { error: 'the preparation record could not be written' };
     }
     const preparer = startPreparer(job, { ...deps, stdout, stderr, env });
@@ -2679,7 +2150,7 @@ async function prepareStage({ plan, opts, env, root, holder, say, stdout, stderr
     // A joined preparation was started without what this asker needs (the
     // rehearsal, say): the same rule as a finished one — prepare again. Once: a
     // preparation this asker started has its flags.
-    if (!again) return prepareStage({ plan, opts, env, root, holder, say, stdout, stderr, deps, own, again: true, deferMainRepair, release });
+    if (!again) return prepareStage({ plan, opts, env, root, holder, say, stdout, stderr, deps, own, again: true });
     const note = `the preparation of ${plan.short} did not measure what this deploy needs`;
     stderr.write(`mc: ${note} — nothing was deployed\n`);
     return { code: 1, note, stop: 'prepare' };
@@ -2880,66 +2351,6 @@ export function startDetached(job, {
 
 /** How often the watcher reads the log again. */
 const FOLLOW_POLL_MS = 500;
-
-async function followRelease(first, { root, stdout, deps, opts }) {
-  const sleep = deps.sleep || ((ms) => new Promise((resolve) => { setTimeout(resolve, ms); }));
-  const signals = deps.signals || process;
-  const logOut = opts.json ? deps.stderr || process.stderr : stdout;
-  let stopped = false;
-  const onStop = () => { stopped = true; };
-  for (const signal of STOP_SIGNALS) signals.on(signal, onStop);
-  let previous = null;
-  let followed = null;
-  let followedPreparation = null;
-  if (!opts.json) stdout.write(`${releaseOpenLine(first)}\n`);
-  try {
-    let release = first;
-    for (;;) {
-      if (stopped) {
-        logOut.write('mc: stopped watching — the release goes on; mc deploy --follow watches again\n');
-        return 130;
-      }
-      if (release?.row.started !== first.row.started || release.cut.sha !== first.cut.sha) {
-        release = readClosedRelease(root, first);
-      }
-      if (!release || release.drop_reason || (release.closed && release.closed !== 'merged')) return 1;
-      const line = release.state === 'deployed' && release.row_finished ? releaseShippedLines(release).join('\n') : releaseStateLine(release);
-      const details = releaseDetails(release);
-      const key = JSON.stringify([line, details]);
-      if (key !== previous) {
-        stdout.write(`${opts.json ? JSON.stringify({ release: releaseSummary(release) }) : [line, ...releaseRedLines(release)].join('\n')}\n`);
-        previous = key;
-      }
-      if (release.closed === 'merged') return 0;
-      const { log, pid } = release.deployer || {};
-      const preparation = readPreparation(root);
-      if (release.state === 'deploying' && log && pid && followed !== pid) {
-        followed = pid;
-        const exit = await followLog({
-          log, pid, stdout: logOut, deps, stopped: 'the release goes on; mc deploy --follow watches again',
-        });
-        if (exit !== null) return exit;
-      } else if (preparation?.release === release.cut.at && preparation.sha === release.head &&
-          preparationState(preparation, { alive: deps.alive || processAlive }) === 'running' &&
-          preparation.started !== followedPreparation) {
-        followedPreparation = preparation.started;
-        const exit = await followPreparation(preparation, { root, stdout: logOut, deps });
-        if (exit) return exit;
-      } else {
-        const note = releasePreparationStop(root, release);
-        if (note) {
-          logOut.write(`mc: ${note}; mc deploy starts a new one\n`);
-          return 1;
-        }
-        if (release.stop?.retry) return 1;
-        await sleep(FOLLOW_POLL_MS);
-      }
-      release = readRelease(root);
-    }
-  } finally {
-    for (const signal of STOP_SIGNALS) signals.off(signal, onStop);
-  }
-}
 
 /**
  * Watch a deploy in its own process: the log as it grows, until the process

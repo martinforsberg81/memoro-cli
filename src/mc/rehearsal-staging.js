@@ -71,7 +71,7 @@ export function readChecks({ status, out }) {
 }
 
 export function stagingOps({
-  sha, branch = null, source, env = process.env, say = () => {}, signal = null, onSpawn = null,
+  sha, source, env = process.env, say = () => {}, signal = null, onSpawn = null,
   git = tryGit, run = runDefault, take = takeHolder, output = (chunk) => process.stdout.write(chunk),
 }) {
   const worktree = deployWorktreePath(env);
@@ -142,7 +142,7 @@ export function stagingOps({
       if (!release) return;
       try {
         unstamp();
-        if (branch || origin) git(worktree, ['switch', branch || origin]);
+        if (origin) git(worktree, ['switch', origin]);
       } finally {
         release();
         release = null;

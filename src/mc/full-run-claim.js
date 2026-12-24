@@ -47,7 +47,7 @@ export const CLAIMS_SCHEMA = 'mc-full-run-claims';
 export const CLAIM_POLL_MS = 5000;
 
 export function claimsPath(root = mcHome(), kind = null) {
-  return join(root, kind === 'sweep' ? 'sweep-claims.json' : kind === 'sweep-release' ? 'sweep-release-claims.json' : 'full-runs.json');
+  return join(root, kind === 'sweep' ? 'sweep-claims.json' : 'full-runs.json');
 }
 
 function readAll(root, { strict = false, kind = null } = {}) {
@@ -63,7 +63,7 @@ function readAll(root, { strict = false, kind = null } = {}) {
 
 /** The stored claims `pid` started, live or not — what a stop of that starter reads its groups from. */
 export function claimsOf(pid, { root = mcHome() } = {}) {
-  return [...readAll(root, { strict: true }), ...readAll(root, { kind: 'sweep-release', strict: false })].filter((claim) => claim.pid === pid);
+  return readAll(root, { strict: true }).filter((claim) => claim.pid === pid);
 }
 
 /** Whether the process group `pgid` has a process left: `kill(-pgid, 0)`, EPERM counting as alive. */
@@ -114,15 +114,15 @@ export function claimHolder(claim, { root = mcHome(), alive = processAlive, grou
 
 /** The full runs in flight: claims whose process, or a group of whose run, is alive. */
 export function liveClaims({ root = mcHome(), alive = processAlive, groupAlive: groupLives = groupAlive, kind = null } = {}) {
-  const rows = kind === 'all' ? [...readAll(root), ...readAll(root, { kind: 'sweep' }), ...readAll(root, { kind: 'sweep-release' })] : readAll(root, { kind });
+  const rows = kind === 'all' ? [...readAll(root), ...readAll(root, { kind: 'sweep' })] : readAll(root, { kind });
   return rows.filter((claim) => !claim.waiting && claimLive(claim, { alive, groupAlive: groupLives }));
 }
 
 /** Whether a run claimed as `claim` is the measurement a starter of `repo` at `sha` wants. */
-export function overlaps(claim, { repo, sha = null, ref = null, kind = null }) {
+export function overlaps(claim, { repo, sha = null, kind = null }) {
   if (claim.repo !== repo || (claim.kind || null) !== kind) return false;
   if (sha && claim.sha) return claim.sha === sha;
-  return (claim.ref || null) === ref;
+  return true;
 }
 
 /**
@@ -134,19 +134,19 @@ export function overlaps(claim, { repo, sha = null, ref = null, kind = null }) {
  * the repository free.
  */
 export function claimFullRun({
-  repo, sha = null, ref = null, verb = 'full run', kind = null, root = mcHome(), alive = processAlive,
+  repo, sha = null, verb = 'full run', kind = null, root = mcHome(), alive = processAlive,
   groupAlive: groupLives = groupAlive, lock = realLock, pid = process.pid, now = () => new Date(), deploy = false, preparation = null,
 }) {
   return lock(root, () => {
     const live = readAll(root, { kind, strict: kind !== null }).filter((claim) => claimLive(claim, { alive, groupAlive: groupLives }));
-    const reservation = deploy && live.find((claim) => claim.waiting && claim.repo === repo && (claim.kind || null) === kind && claim.pid === pid && claim.sha === sha && (claim.ref || null) === ref);
+    const reservation = deploy && live.find((claim) => claim.waiting && claim.repo === repo && (claim.kind || null) === kind && claim.pid === pid && claim.sha === sha);
     const active = live.find((claim) => !claim.waiting && claim.repo === repo && (claim.kind || null) === kind);
     const firstDeploy = live.find((claim) => claim.waiting && claim.repo === repo && (claim.kind || null) === kind);
     const write = (claims) => writeJsonAtomic(claimsPath(root, kind), { schema: CLAIMS_SCHEMA, claims }, { mode: 0o600 });
     const others = live.filter((claim) => claim !== reservation);
 
-    const entry = () => ({ repo, sha, pid, started: now().toISOString(), verb, ...(kind ? { kind } : {}), ...(ref ? { ref } : {}), ...(preparation ? { preparation } : {}) });
-    if (active && overlaps(active, { repo, sha, ref, kind })) {
+    const entry = () => ({ repo, sha, pid, started: now().toISOString(), verb, ...(kind ? { kind } : {}), ...(preparation ? { preparation } : {}) });
+    if (active && overlaps(active, { repo, sha, kind })) {
       if (reservation) write(others);
       return { claimed: false, joined: active };
     }
@@ -168,7 +168,7 @@ export function claimFullRun({
 }
 
 function sameClaim(a, b) {
-  return a.repo === b.repo && (a.kind || null) === (b.kind || null) && a.pid === b.pid && a.sha === b.sha && a.ref === b.ref
+  return a.repo === b.repo && (a.kind || null) === (b.kind || null) && a.pid === b.pid && a.sha === b.sha
     && a.started === b.started && a.waiting === b.waiting;
 }
 

@@ -151,11 +151,8 @@ export async function runGate({
   // (`holdLease: false`), since it merges nothing. A `--full` asked about a pull
   // request stays in the lane.
   isolated = false,
-  // A named remote-tracking ref for an isolated full run, and/or an exact commit
-  // to pin. With `fullRef`, do not start if the ref moved past `expectedSha`.
-  // With `expectedSha` alone (a deploy's main full run), measure that exact
-  // commit even if `origin/main` has moved on meanwhile.
-  fullRef = null,
+  // An exact commit to pin for an isolated full run (a deploy's main full run):
+  // measure that commit even if `origin/main` has moved on meanwhile.
   expectedSha = null,
   // The test lanes, when the caller declares them (the full run's
   // `fullRunLanes`); null asks `testLanes` for the round's mode.
@@ -236,7 +233,7 @@ export async function runGate({
   // claim while its suite lives (`full-run-claim.js`).
   onSpawn = null,
 } = {}) {
-  if (sweep && (!full || !isolated || holdLease || pr != null || prs?.length || ![undefined, 'sweep', 'sweep-release'].includes(sweep.checkout))) {
+  if (sweep && (!full || !isolated || holdLease || pr != null || prs?.length)) {
     throw new Error('a sweep requires an isolated full selector and its own checkout, with no pull request or lease');
   }
   const startedAt = clock();
@@ -557,7 +554,7 @@ export async function runGate({
   // cannot know whether the suite will be complete is a round whose green
   // means nothing, so it stops here rather than after two suite runs. Read
   // before the lock.
-  let declared = fullRef || sweep ? null : declarationFor(repoPath, { root, env });
+  let declared = sweep ? null : declarationFor(repoPath, { root, env });
   if (declared && !declared.ok) {
     if (holdLease) releaseLease({ repoPath, holder, root });
     return finish('declaration', declared.reason);
@@ -672,7 +669,7 @@ export async function runGate({
 
   if (declared) report.declaration = { source: declared.source, ...declared.declaration };
 
-  const checkoutName = beside ? (sweep ? (sweep.checkout || 'sweep') : FULL_RUN_CHECKOUT) : 'candidate';
+  const checkoutName = beside ? (sweep ? 'sweep' : FULL_RUN_CHECKOUT) : 'candidate';
   const headDir = measurementCheckoutPath(repoPath, workRoot(env), checkoutName);
 
   try {
@@ -703,11 +700,7 @@ export async function runGate({
     // Fresh, always. What is measured is the tree after the current base has
     // been merged in, and a stale remote-tracking ref is how a round measures
     // a main that moved an hour ago.
-    // A named full run needs only its branch. The linked worktrees share
-    // remote-tracking refs: fetching every goal can collide with an unrelated
-    // session fetching the same ref, before the release has measured anything.
-    if (fullRef && !fullRef.startsWith('origin/')) return finish('base', `not an origin remote-tracking ref: ${fullRef}`);
-    const fetchRef = fullRef || (sweep ? 'origin/main' : null);
+    const fetchRef = sweep ? 'origin/main' : null;
     const fetchArgs = fetchRef
       ? ['fetch', 'origin', '--no-tags', '--no-prune', `+refs/heads/${fetchRef.slice('origin/'.length)}:refs/remotes/${fetchRef}`]
       : ['fetch', 'origin', '--prune'];
@@ -729,12 +722,9 @@ export async function runGate({
     // a stop.
     const baseRef = facts.pr ? `origin/${facts.pr.base}` : fetchRef || await defaultBaseRef({ git: askGit, repoPath });
     if (!baseRef) return finish('base', 'no pull request named a base and origin does not say which branch is its default');
-    const pinSha = !facts.pr && !fullRef && expectedSha ? expectedSha : null;
-    const resolved = await askGit(fullRef || pinSha ? ['rev-parse', '--verify', `${pinSha || baseRef}^{commit}`] : ['rev-parse', baseRef], { cwd: repoPath });
-    report.base = { ref: baseRef, commit: (!(fullRef || pinSha) || resolved.status === 0) ? trim(resolved.stdout) || null : null };
-    if (fullRef && (!report.base.commit || (expectedSha && report.base.commit !== expectedSha))) {
-      return finish('base', `${fullRef} does not resolve to the expected full-run head${expectedSha ? ` ${expectedSha}` : ''}`);
-    }
+    const pinSha = !facts.pr && expectedSha ? expectedSha : null;
+    const resolved = await askGit(pinSha ? ['rev-parse', '--verify', `${pinSha || baseRef}^{commit}`] : ['rev-parse', baseRef], { cwd: repoPath });
+    report.base = { ref: baseRef, commit: (!pinSha || resolved.status === 0) ? trim(resolved.stdout) || null : null };
     if (pinSha && (!report.base.commit || report.base.commit !== expectedSha)) {
       return finish('base', `${baseRef} does not have the expected full-run commit ${expectedSha}`);
     }
@@ -748,7 +738,7 @@ export async function runGate({
     if (planForSuite && !planForSuite.commandLine.ok && !planForSuite.selects) return finish('suite', planForSuite.commandLine.reason);
 
     const candidate = await measurementCheckout({
-      repoPath, sha: facts.pr && !batch ? facts.pr.head_sha : (fullRef || pinSha) ? report.base.commit : baseRef,
+      repoPath, sha: facts.pr && !batch ? facts.pr.head_sha : pinSha ? report.base.commit : baseRef,
       git: askGit, cwds: candidateCwds, root: workRoot(env), name: checkoutName,
     });
     if (!candidate.ok) {
@@ -921,7 +911,6 @@ export async function runGate({
         commit: fresh.commit || null,
       };
       if (!fresh.ok) return finish(fresh.kind === 'outside' ? 'derived-outside' : 'derived', fresh.reason);
-      if (fullRef && fresh.commit) return finish('derived', `${fullRef} needs derived changes; the changed tree was not measured`);
       if (fresh.commit) {
         say(`regenerated ${fresh.regenerated.length} derived file${fresh.regenerated.length === 1 ? '' : 's'} after the merge and committed them in the candidate`);
         if (report.candidate_trees?.length) {
@@ -930,10 +919,6 @@ export async function runGate({
       } else {
         say('derived artifacts already current after the merge');
       }
-    }
-
-    if (facts.pr?.base?.startsWith('release/')) {
-      report.candidate_commit = trim((await askGit(['rev-parse', 'HEAD'], { cwd: headDir })).stdout) || null;
     }
 
     // The test flags of the tree this round measures: the final candidate's
@@ -1161,7 +1146,7 @@ export async function runGate({
       }));
       if (!selection.ok) return finish('selection', selection.reason);
       if (sweep) {
-        const picked = expandSweep(selection, measured.declaration.sweep, sweep.members ?? null, sweep.additionalMembers);
+        const picked = expandSweep(selection, measured.declaration.sweep, sweep.members ?? null);
         report.sweep.members = picked.members;
         report.sweep.left_out = picked.leftOut;
         if (!picked.members.length) return finish('selection', 'no sweep member is in the full plan');

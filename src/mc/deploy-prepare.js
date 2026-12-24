@@ -47,11 +47,6 @@ import { writeJsonAtomic } from './atomic-write.js';
 import { PREPARATION_SCHEMA, preparationLogPath, preparationPath, readPreparation, recordLogPath } from './deploy-prepare-record.js';
 import { measureGate, reds } from './deploy-gate.js';
 import { readDeployMends, UNFINISHED } from './deploy-repair.js';
-import { changeRelease } from './release-return.js';
-import { openRelease, releaseRedLines, releaseStateLine, sameRelease } from './deploy-release.js';
-import { detailsOfReport } from './red-explanation.js';
-import { releaseSweep, repairReleaseRun, sweepDeclared } from './nightly-loop.js';
-import { mcHome } from './paths.js';
 import { outputDir } from './gate-output.js';
 import { processAlive } from './lease-owner.js';
 import { readLinuxIdentity } from './linux-runner-service.js';
@@ -74,12 +69,11 @@ const realBeat = (fn, ms) => {
   return () => clearInterval(timer);
 };
 
-export const STAGES = Object.freeze(['starting', 'sweep', 'full-run', 'suites', 'rehearsal', 'done']);
+export const STAGES = Object.freeze(['starting', 'full-run', 'suites', 'rehearsal', 'done']);
 
 /** The words the page and the terminal use for a stage. */
 export const STAGE_WORDS = Object.freeze({
   starting: 'starting',
-  sweep: 'the release sweep',
   'full-run': 'the full run',
   suites: 'the suites against a local server',
   rehearsal: 'the rehearsal on staging',
@@ -170,8 +164,6 @@ export function preparationState(record, { alive = processAlive, now = Date.now(
  */
 export function preparationServes(record, { rehearse = false } = {}) {
   const result = record?.result;
-  if (result?.sweep?.outcome === 'red') return true;
-  if (result?.superseded) return true;
   if (!result?.full) return false;
   if (needsExercise(result.full) && !result.exercise) return false;
   return !rehearse || !admissible(result) || Boolean(result.rehearsal);
@@ -265,69 +257,23 @@ export async function prepare(job, {
     // Every suite writes its whole output here as it runs; the record says where.
     const dir = outputDir(job.root, job.started);
     patch({ output_dir: dir });
-    const release = job.release;
-    const currentHead = () => {
-      if (!release) return true;
-      const current = openRelease(job.root);
-      return sameRelease(current, release) && current.head === job.sha && !current.drop_reason;
-    };
-    const repo = { name: 'memoro', path: job.path };
-    const historyRoot = deps.gate?.root ?? mcHome(env);
-    if (release?.repairs?.length && release.sweep?.head !== job.sha &&
-        (deps.sweepDeclared || sweepDeclared)(repo, { root: historyRoot, sha: job.sha })) {
-      const options = { root: job.root, env };
-      stage = 'sweep';
-      patch({ stage });
-      const sweeping = changeRelease(release, options, r => !r.drop_reason && r.activity
-        ? { ...r, state: 'sweeping', state_at: now().toISOString() } : null);
-      if (sweeping) {
-        const sweep = await releaseSweep(repo, sweeping, { root: historyRoot, env, say, signal, preparation: job.started,
-          round: deps.sweepRound, onSpawn: signal ? pgid => recordLocalGroup(job, pgid, lock) : null });
-        if (stopped()) return 1;
-        const settled = changeRelease(release, options, r => !r.drop_reason && r.activity ? {
-          ...r, sweep, previous_reds: [], state: sweep.outcome === 'red' ? 'red' : 'measuring', state_at: now().toISOString(),
-          ...(sweep.outcome === 'red' ? { reds: sweep.reds, red_details: detailsOfReport(sweep.report, job.sha, 'sweep'), suite_reds: [], claimed_reds: [...new Set([...r.claimed_reds, ...sweep.reds])] } : {}),
-        } : null);
-        if (sweep.outcome === 'red') {
-          // A pending mend can also land during a sweep. Its old-head reds
-          // still reach the current release, but its result cannot measure the new head.
-          repairReleaseRun(repo, settled || sweeping, { commit: job.sha, red: sweep.reds }, { root: job.root, historyRoot, report: sweep.report,
-            repair: deps.mainRepair, ...deps.mend, say, followHead: true, origin: 'sweep' });
-          patch({ stage: 'done', ended: now().toISOString(), result: { sweep } });
-          if (settled) { say(releaseStateLine(settled)); for (const line of releaseRedLines(settled)) say(line); }
-          return 0;
-        }
-        if (settled && sweep.outcome === 'not-run') say(releaseStateLine(settled));
-      }
-    }
-    if (!currentHead()) {
-      patch({ stage: 'done', ended: now().toISOString(), result: { superseded: true } });
-      return 0;
-    }
     const measured = await measureGate({
-      sha: job.sha, path: job.path, own: Boolean(job.ownWorktree), branch: job.branch, env, say,
-      outputDir: dir, recorded: job.recorded, deferMainRepair: job.deferMainRepair, signal, preparation: job.started,
+      sha: job.sha, path: job.path, own: Boolean(job.ownWorktree), env, say,
+      outputDir: dir, signal, preparation: job.started,
       onLocalSpawn: signal ? (pgid) => recordLocalGroup(job, pgid, lock) : null,
-      deps: deps.gate || {}, suites: deps.suites || {}, stage: (next, full) => {
+      deps: deps.gate || {}, suites: deps.suites || {}, stage: (next) => {
         stage = next;
-        if (next === 'suites' && !currentHead()) return false;
-        if (job.release && next === 'suites' && full.state === 'green') {
-          const green = changeRelease(job.release, { root: job.root, env }, (r) => !r.drop_reason && r.activity
-            ? { ...r, state: 'green', state_at: now().toISOString(), reds: [], red_details: [] } : null);
-          if (!green) return false;
-        }
         patch({ stage: next });
-        return true;
       },
     });
     if (stopped()) return 1;
     // Only a commit the gate would let through is rehearsed, and it is
     // rehearsed here so that a lost terminal does not stop it half way.
-    if (job.rehearse && admissible(measured) && currentHead()) {
+    if (job.rehearse && admissible(measured)) {
       stage = 'rehearsal';
       patch({ stage });
       const ops = (deps.stagingOps || (await import('./rehearsal-staging.js')).stagingOps)({
-        sha: job.sha, branch: release?.branch || null, source: job.path, env, say, signal,
+        sha: job.sha, source: job.path, env, say, signal,
         onSpawn: signal ? (pgid) => recordLocalGroup(job, pgid, lock) : null,
       });
       // The rehearsal's deploy writes its container images here, for production's deploy to read.

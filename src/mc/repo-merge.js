@@ -37,10 +37,9 @@ import { isNetworkFailure } from './network-failure.js';
 import { currentHolder } from './work-identity.js';
 import { log } from './logger.js';
 import { gateRedFiles } from './merge-red.js';
-import { mcHome, workRoot } from './paths.js';
+import { mcHome } from './paths.js';
 import { repoNameOf } from './repos.js';
-import { isReleaseBase, releaseMergeAdmission, releaseReadingChange, releaseReturnAdmission } from './release-merge.js';
-import { openRelease } from './deploy-release.js';
+import { NO_PULLS, takesNoPulls } from './production-name.js';
 import { recordLandingMainRed } from './selector-miss.js';
 import { runGate, verdictPhrase } from './repo-gate.js';
 import { sourceLinkedInstallations } from './repo-status.js';
@@ -103,7 +102,6 @@ export async function runMergeRound({
   // Stops the round from outside (`runGate`'s signal): the round ends `gone`.
   signal = null,
   beforeMerge = async () => true,
-  readTakeBack = undefined,
   expectedHead = null,
   // The pause between reads of GitHub's head (see `headAsGitHubSeesIt`); a
   // test passes a no-op rather than waiting five seconds a read.
@@ -130,14 +128,8 @@ export async function runMergeRound({
   const askGit = git || ((args, options = {}) => runGitAsync(options.cwd, args, { env }));
   const askGh = gh || run('gh');
   const repo = repoNameOf(repoPath);
-  const releaseRoot = workRoot(env);
-  const admitRelease = ({ number, head, base }) => {
-    if (!base) return {};
-    const identity = { root: releaseRoot, repo, pr: number, head, base };
-    const returning = releaseReturnAdmission(identity);
-    if (returning.stop || returning.mergeBack) return returning;
-    return releaseMergeAdmission(identity);
-  };
+  // `production` takes no pull requests: refused before the gate measures and after it has read the base.
+  const admitPr = ({ base }) => takesNoPulls(repo, base) ? { stop: 'merge', reason: NO_PULLS } : {};
 
   const report = {
     schema: MERGE_SCHEMA,
@@ -197,13 +189,12 @@ export async function runMergeRound({
 
   try {
     const verdict = await gate({
-      repoPath, pr: numbers[0], prs: batch ? numbers : null, holder, root, env, git: askGit, gh: askGh, suite, onProgress, clock, holdLease: false, mode, signals, signal, admitPr: admitRelease,
+      repoPath, pr: numbers[0], prs: batch ? numbers : null, holder, root, env, git: askGit, gh: askGh, suite, onProgress, clock, holdLease: false, mode, signals, signal, admitPr,
     });
     report.gate = verdict;
     report.pr = { ...report.pr, ...verdict.pr };
-    const admitted = admitRelease(report.pr);
-    if (admitted.stop) return finish(admitted.stop, admitted.reason);
-    if (batch && admitted.release) return finish('merge', 'release repairs take one pull request per round');
+    const refused = admitPr(report.pr);
+    if (refused.stop) return finish(refused.stop, refused.reason);
     if (batch) report.batch.gate_ok = Boolean(verdict.ok);
     if (!verdict.ok && batch && FALLBACK_STOPS.includes(verdict.stopped_at)) {
       // The batch could not be measured as one, or measured red. Which pull
@@ -270,7 +261,6 @@ export async function runMergeRound({
     if (!nowAt) return finish('drift', `could not read ${base} before merging`);
     let groundNote = `${base} unmoved`;
     if (nowAt !== verdict.base?.commit) {
-      if (admitted.release) return finish('drift', `${base} moved while the release repair was measured — nothing merged`);
       const from = verdict.base?.commit;
       const held = groundStillHolds({
         base,
@@ -283,12 +273,6 @@ export async function runMergeRound({
       if (!held.ok) return finish('drift', held.reason);
       groundNote = held.note;
       say(`${base} moved to ${short(nowAt)} while the gate ran — ${held.note}`);
-    }
-
-    if (admitted.release) {
-      if (nowAt !== admitted.release.head) return finish('drift', `${base} does not match the recorded release head — nothing merged`);
-      const change = await releaseReadingChange({ path: repoPath, candidate: verdict.candidate_commit, release: admitted.release, read: readTakeBack });
-      if (change) return finish('merge', `mc: ${repo}#${report.pr.number} changes what can be taken back (${change}) — a release repair may not; repair the red without it`);
     }
 
     // And the lease, re-read rather than assumed. A `--force` release mid-round
@@ -371,29 +355,7 @@ export async function runMergeRound({
       if (allowed !== true) return typeof allowed === 'string'
         ? finish('repair-release', allowed)
         : finish('dropped', `#${number} belongs only to a dropped goal; delivery is abandoned`);
-      let method = '--squash';
-      if (admitted.release || admitted.mergeBack || (repo === 'memoro' && openRelease(releaseRoot))) {
-        // Recheck the forge's target, not just the head SHA: changing the
-        // base does not change the head. The release state is re-read last.
-        const target = await askGh(['pr', 'view', String(number), '--json', 'baseRefName'], { cwd: repoPath });
-        let branch;
-        try { if (target.status === 0) branch = JSON.parse(target.stdout).baseRefName; } catch { /* no answer */ }
-        if (!branch && isNetworkFailure(target.stderr)) return finish('offline', `could not recheck the base of #${number} (${trim(target.stderr)}) — nothing merged`);
-        if (branch && branch !== report.pr.base) {
-          const changed = admitRelease({ ...report.pr, base: branch });
-          if (changed.stop) return finish(changed.stop, changed.reason);
-        }
-        if (branch !== report.pr.base) return finish('drift', `could not confirm that #${number} still has its measured base — nothing merged`);
-        const head = batch ? (verdict.prs || []).find(item => item.number === number)?.head : report.pr.head;
-        const current = admitRelease({ ...report.pr, number, head });
-        if (current.stop) return finish(current.stop, current.reason);
-        if (current.release && current.release.head !== nowAt) return finish('drift', `${base} moved while the release repair was measured — nothing merged`);
-        if (current.mergeBack && (!pin || (await askGit(['merge-base', '--is-ancestor', current.mergeBack.head, pin], { cwd: repoPath })).status !== 0)) {
-          return finish('merge', `#${number} no longer contains the release head ${short(current.mergeBack.head)} — nothing merged`);
-        }
-        method = current.mergeBack ? '--merge' : '--squash';
-      }
-      const merged = await askGh(['pr', 'merge', String(number), method, ...(pin ? ['--match-head-commit', pin] : [])], { cwd: repoPath });
+      const merged = await askGh(['pr', 'merge', String(number), '--squash', ...(pin ? ['--match-head-commit', pin] : [])], { cwd: repoPath });
       if (merged.status !== 0) {
         // A failed call is not a failed merge. On #10844 GitHub took the call,
         // performed it, and timed out on the reply; the round said "nothing was
@@ -493,17 +455,16 @@ export async function runMergeRound({
     report.merged_into = verdict.pr.base;
     report.default_branch = await defaultBranch(askGit, repoPath);
     report.off_default = Boolean(report.default_branch) && report.merged_into !== report.default_branch;
-    if (admitted.release) report.release_mend = true;
     if (!batch) say(`merged #${verdict.pr.number} into ${report.merged_into} as ${short(report.merge_commit)}`);
-    if (report.off_default && !report.release_mend) {
+    if (report.off_default) {
       say(`WARNING: ${report.merged_into} is not the default branch (${report.default_branch}) — this landed on a branch, not on ${report.default_branch}`);
     }
 
     // A landing off the default branch is not what the installation runs: it
     // pulls nothing, and the merge line says why.
-    if (report.off_default && !report.release_mend) {
+    if (report.off_default) {
       report.deploy = { attempted: false, ok: null, off_default: true, reason: `landed on ${report.merged_into}, not ${report.default_branch}` };
-    } else if (!report.release_mend) {
+    } else {
       report.deploy = await deployPull({ git: askGit, repoPath, env, say, installs, branch: report.default_branch, landed: report.merge_commit });
     }
     const written = writeMergeLine({ report, verdict, path: mergeLog ?? defaultMergeLog(repoPath, { root, env }), clock });
