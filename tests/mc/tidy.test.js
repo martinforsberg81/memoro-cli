@@ -10,10 +10,11 @@ import { cwdsOfUser } from '../../src/mc/standing.js';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import {
+import fs, {
   chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync,
   truncateSync, unlinkSync, utimesSync, writeFileSync,
 } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { describe, it } from 'node:test';
@@ -663,8 +664,7 @@ function planGoalTree(m, { name = 'draft', stage = 'draft', status = 'ready', re
     if (args[0] === 'fetch') { m.fetches.push([at, ...args]); return m.fetchFails ? null : ''; }
     if (at === owner && args[0] === 'worktree' && args[1] === 'list') return `${owner}\n` + [...m.planGoalStates.values()].filter((state) => state.registration).map((state) => `worktree ${join(m.work, 'programs', 'mc', 'goals', state.name, 'memoro')}\nHEAD ${'a'.repeat(40)}\n`).join('\n');
     if (at === owner && args[0] === 'ls-remote') {
-      const state = [...m.planGoalStates.values()].find((candidate) => args.at(-1) === `refs/heads/goal/${candidate.name}`);
-      return state?.advertised ? `${'a'.repeat(40)}\trefs/heads/goal/${state.name}\n` : null;
+      return [...m.planGoalStates.values()].filter((state) => state.advertised).map((state) => `${'a'.repeat(40)}\trefs/heads/goal/${state.name}\n`).join('');
     }
     const state = m.planGoalStates.get(at);
     if (state && args[0] === 'rev-parse' && args.includes('--abbrev-ref')) return state.branch;
@@ -961,6 +961,62 @@ describe('(P) automatic plan goal worktree release', () => {
       nestedFacts.cache_items = [{ path: join(second.path, 'DerivedData'), kind: 'spm-cache', active: false, open: [], newest_ms: OLD, bytes: 9, identity: 'nested' }];
       const plan = tidyPlan(nestedFacts);
       assert.deepEqual(plan.targets.filter((item) => item.path.startsWith(second.path)).map((item) => item.path), [second.path]);
+    } finally { m.cleanup(); }
+  });
+});
+
+describe('(P) one look at each goal checkout', () => {
+  /** How often each path was asked about while `run` ran. */
+  function lookedAt(t, run) {
+    const real = fs.lstatSync;
+    const looks = new Map();
+    const mock = t.mock.method(fs, 'lstatSync', (path, options) => {
+      looks.set(path, (looks.get(path) || 0) + 1);
+      return real(path, options);
+    });
+    syncBuiltinESMExports();
+    try { return { result: run(), looks }; } finally { mock.mock.restore(); syncBuiltinESMExports(); }
+  }
+
+  it('walks a tree once for its age, bytes and identity, and asks the owning repository once for all its checkouts', (t) => {
+    const m = machine();
+    try {
+      const first = planGoalTree(m, { name: 'first', own: '2', pushed: '0' });
+      const second = planGoalTree(m, { name: 'second', own: '2', pushed: '0' });
+      const deep = join(first.path, 'src', 'deep.js');
+      m.write(deep, 'x'.repeat(100), OLD);
+      ageEverything(first.dir, OLD);
+      const asked = [];
+      const base = first.doors();
+      const { result, looks } = lookedAt(t, () => tidyPlan(gatherTidyFacts(first.doors({ git: (at, args) => {
+        if (at === first.owner && ['fetch', 'ls-remote'].includes(args[0])) asked.push(args[0]);
+        return base.git(at, args);
+      } }))));
+      assert.deepEqual(paths(result.targets.filter((item) => item.kind === 'plan-goal-worktree')).sort(), [first.path, second.path].sort());
+      assert.deepEqual(asked.sort(), ['fetch', 'ls-remote']);
+      assert.equal(looks.get(deep), 1);
+      assert.ok(result.targets.find((item) => item.path === first.path).bytes >= 100);
+    } finally { m.cleanup(); }
+  });
+
+  it('leaves a tree that is too young at its first new file, before git is asked about it', (t) => {
+    const m = machine();
+    try {
+      const f = planGoalTree(m);
+      m.write(join(f.path, 'a-new'), 'new', OLD);
+      m.write(join(f.path, 'z-old'), 'old', OLD);
+      ageEverything(f.dir, OLD);
+      utimesSync(join(f.path, 'a-new'), new Date(NOW - HOUR), new Date(NOW - HOUR));
+      const asked = [];
+      const base = f.doors();
+      const { result, looks } = lookedAt(t, () => runTidy(f.doors({ git: (at, args) => {
+        if (at === f.path || (at === f.owner && ['fetch', 'ls-remote'].includes(args[0]))) asked.push(args[0]);
+        return base.git(at, args);
+      } })));
+      assert.equal(keptOf(result.list, f.path).why, 'goal/worktree touched within the last 72 hours');
+      assert.equal(looks.get(join(f.path, 'a-new')), 1);
+      assert.equal(looks.has(join(f.path, 'z-old')), false);
+      assert.deepEqual(asked, []);
     } finally { m.cleanup(); }
   });
 });
@@ -2284,6 +2340,8 @@ describe('(T) agy generated files older than seven days, not held open', () => {
       const linked = tree(4, OLD);
       m.write(join(m.home, 'outside'), 'outside', OLD);
       symlinkSync(join(m.home, 'outside'), join(linked, 'link'));
+      // An old tree with a link in it: adding the link wrote to the directory, and a young tree is left unread.
+      utimesSync(linked, new Date(OLD), new Date(OLD));
       const unreadable = tree(5, OLD);
       const database = join(agy, 'conversations', `${ID(1)}.db`);
       const settings = join(agy, 'settings.json');

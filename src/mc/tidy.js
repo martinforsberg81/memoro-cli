@@ -302,6 +302,8 @@ export function gatherTidyFacts({
   inspect = inspectWorktree, pullAtTip = null, repos = defaultRepos(env), command = commandOf, readDir = readdirSync,
   servers = serversFor, openIn = openFilesReader(), filesOpen = openIn.file ? filesAmongSnapshot(openIn) : openFilesAmong, alive = pidAlive, commandLine = commandLineOf,
   ended = false, branches = false, branchPulls, branchTransport,
+  // The age rules the facts will be judged by: a walk for age stops at the first file that is too new for them.
+  days = DEFAULT_DAYS, pressure = false,
 } = {}) {
   const roots = tidyRoots(env);
   const root = roots.root;
@@ -341,7 +343,11 @@ export function gatherTidyFacts({
           item.verdict = releaseVerdict(wt, { inUse: names, pullAtTip: tip });
           item.active = names.length ? `in use by ${names.join(', ')}` : plansRunning.get(programme) ?? null;
           // Weighed and last touched only where the rule might release it: the age is judged by the rule.
-          if (!item.active && item.verdict.remove) { item.activity = newestMtime(path); item.bytes = treeBytes(path); }
+          if (!item.active && item.verdict.remove) {
+            const tree = readTree(path, { tooNew: pressure ? undefined : (mtime) => mtime >= now - GENERATED_KEEP_MS });
+            item.activity = tree.newest;
+            item.bytes = tree.bytes;
+          }
         } catch (error) { item.error = message(error); }
         continue;
       }
@@ -361,7 +367,7 @@ export function gatherTidyFacts({
 
   // (P) Registered goal checkouts still in draft. Unlike programme planning
   // worktrees, these retain their branch and the goal directory when released.
-  gatherPlanGoalWorktrees(facts, { roots, running, now, git, repos, openIn, command });
+  gatherPlanGoalWorktrees(facts, { roots, running, now, git, repos, openIn, command, pressure });
 
   // (W) and (U): an area read the way the release verdict reads one — its
   // checkouts, whatever else it holds, and who stands in it.
@@ -392,10 +398,11 @@ export function gatherTidyFacts({
       if (isKnown) continue;
       try {
         if (!running) throw new Error('lsof could not say who stands in it');
-        item.newest_ms = newestMtime(path);
         item.live = [...new Set(processesStandingIn([path], { cwds: running }).map((p) => p.pid))];
-        if (!orphanSlug(item, now).target) continue;
-        item.bytes = treeBytes(path);
+        if (item.live.length) continue;
+        const tree = readTree(path, { tooNew: (mtime) => mtime > now - DAY_MS });
+        item.newest_ms = tree.newest;
+        item.bytes = tree.bytes;
       } catch (error) { item.error = message(error); }
     }
   }
@@ -541,7 +548,7 @@ export function gatherTidyFacts({
         try {
           item.cwd = readHead(path).cwd;
           item.mtime_ms = statSync(path).mtimeMs;
-          item.bytes = treeBytes(path) + treeBytes(join(directory, id));
+          weighedWhenTaken(item, () => treeBytes(path) + treeBytes(join(directory, id)));
           if (item.cwd) item.cwd_exists = directoryExists(item.cwd);
         } catch (error) { item.error = message(error); }
         continue;
@@ -552,8 +559,9 @@ export function gatherTidyFacts({
         const item = { path, newest_ms: null, bytes: 0 };
         facts.leftovers.push(item);
         try {
-          item.newest_ms = newestMtime(path);
-          item.bytes = treeBytes(path);
+          const tree = readTree(path, { tooNew: (mtime) => mtime > now - days * DAY_MS });
+          item.newest_ms = tree.newest;
+          item.bytes = tree.bytes;
         } catch (error) { item.error = message(error); }
       }
     }
@@ -628,11 +636,20 @@ function readUtf8OrNull(path) {
   try { return readFileSync(path, 'utf8'); } catch { return null; }
 }
 
-function gatherPlanGoalWorktrees(facts, { roots, running, now, git, repos, openIn, command, only = null }) {
+function gatherPlanGoalWorktrees(facts, { roots, running, now, git, repos, openIn, command, pressure = false, only = null }) {
   const addError = (path, why) => facts.goal_worktrees.push({ path, error: why, bytes: 0 });
   const programs = roots.plan;
   const phases = new Map();
-  const fetched = new Map(); // owning repository → its `git fetch -q origin` answer, at most once per call
+  // What an owning repository answers is read at most once per call, and serves all its checkouts.
+  const fetched = new Map(); // `git fetch -q origin`
+  const listed = new Map(); // `git worktree list`
+  const advertised = new Map(); // `git ls-remote --heads origin`
+  const once = (answers, repo, args) => {
+    if (!answers.has(repo.path)) answers.set(repo.path, git(repo.path, args));
+    return answers.get(repo.path);
+  };
+  // The last question before a removal passes no age exception it was not given.
+  const tooNew = pressure ? undefined : (mtime) => mtime >= now - GENERATED_KEEP_MS;
   if (basename(programs) !== 'programs') return; // goal worktrees exist only in layout 2.
   let programmes;
   try { programmes = only ? [only.programme] : readdirSync(programs, { withFileTypes: true }).filter((entry) => entry.isDirectory() && !entry.name.startsWith('.')).map((entry) => entry.name).sort(); }
@@ -651,11 +668,14 @@ function gatherPlanGoalWorktrees(facts, { roots, running, now, git, repos, openI
       catch (error) { addError(dir, `goal metadata unreadable: ${message(error)}`); continue; }
       if (parsed.problems) { addError(dir, `goal metadata invalid: ${parsed.problems.join('; ')}`); continue; }
       const standing = phaseStanding(programs, programme, parsed, phases);
+      let tree = null; // the goal directory's one walk, for all its checkouts
       for (const repoName of parsed.repos.filter((name) => !only || name === only.repo)) {
         const path = join(dir, repoName);
         if (!present(path)) continue;
         const item = { path, programme, goal, repo: repoName, metadata: raw, stage: parsed.stage, status: parsed.status, ...standing, wt: null, bytes: 0 };
         facts.goal_worktrees.push(item);
+        // The cheap questions first: what the goal's standing keeps, then who uses it, then its age.
+        if (!goalReleaseGround(item)) continue;
         try {
           if (!running) throw new Error('could not establish live session cwd evidence');
           const repo = repos.find((entry) => entry.name === repoName);
@@ -663,7 +683,17 @@ function gatherPlanGoalWorktrees(facts, { roots, running, now, git, repos, openI
           const real = realpathSync(path);
           const realGoal = realpathSync(dir);
           if (!real.startsWith(`${realGoal}/`) || dirname(real) !== realGoal) throw new Error('checkout is not directly under its declared goal directory');
-          const registration = git(repo.path, ['worktree', 'list', '--porcelain']);
+          const pids = [...new Set(processesStandingIn([dir], { cwds: running }).map((process) => process.pid))];
+          if (pids.length) throw new Error(`a live session cwd uses the goal (${pids.map(command).join(', ')})`);
+          const openedGoal = openIn(dir);
+          const openedTree = openIn(path);
+          if (!Array.isArray(openedGoal) || !Array.isArray(openedTree)) throw new Error('open-file evidence is uncertain');
+          if (openedGoal.length || openedTree.length) throw new Error(`a process holds a goal/worktree file open (${[...new Set([...openedGoal, ...openedTree])].join(', ')})`);
+          tree ??= readTree(dir, { tooNew, weigh: parsed.repos.map((name) => join(dir, name)) });
+          if (tree.young) { item.young = true; continue; }
+          const activity = tree.newest;
+          if (!Number.isFinite(activity)) throw new Error('could not establish goal/worktree activity');
+          const registration = once(listed, repo, ['worktree', 'list', '--porcelain']);
           if (registration === null || !registeredWorktree(registration, path)) throw new Error('owning repository does not confirm this registered worktree');
           const branch = git(path, ['rev-parse', '--abbrev-ref', 'HEAD'])?.trim();
           if (branch !== `goal/${goal}`) throw new Error(`branch is ${branch || 'unknown'}, not goal/${goal}`);
@@ -681,12 +711,11 @@ function gatherPlanGoalWorktrees(facts, { roots, running, now, git, repos, openI
           const ahead = Number(own);
           let pushed = null;
           if (ahead > 0) {
-            if (!fetched.has(repo.path)) fetched.set(repo.path, git(repo.path, ['fetch', '-q', 'origin']));
-            if (fetched.get(repo.path) === null) throw new Error(`checkout has commits beyond origin/main (${ahead}) and the fetch of origin failed, so whether they are pushed is unknown`);
+            if (once(fetched, repo, ['fetch', '-q', 'origin']) === null) throw new Error(`checkout has commits beyond origin/main (${ahead}) and the fetch of origin failed, so whether they are pushed is unknown`);
             const remote = `origin/goal/${goal}`;
             const remoteRef = `refs/heads/goal/${goal}`;
-            const advertised = git(repo.path, ['ls-remote', '--exit-code', '--heads', 'origin', remoteRef]);
-            if (advertised === null || !advertised.split(/\r?\n/u).some((line) => line.endsWith(`\t${remoteRef}`))) {
+            const heads = once(advertised, repo, ['ls-remote', '--heads', 'origin']);
+            if (heads === null || !heads.split(/\r?\n/u).some((line) => line.endsWith(`\t${remoteRef}`))) {
               throw new Error(`checkout has commits beyond origin/main (${ahead}) that are not on ${remote}`);
             }
             const unpushed = git(path, ['rev-list', '--count', `${remote}..HEAD`]);
@@ -696,16 +725,8 @@ function gatherPlanGoalWorktrees(facts, { roots, running, now, git, repos, openI
           const common = git(path, ['rev-parse', '--path-format=absolute', '--git-common-dir'])?.trim();
           if (!common) throw new Error('owning Git directory could not be verified');
           const identity = goalWorktreeIdentity(path, common);
-          const pids = [...new Set(processesStandingIn([dir], { cwds: running }).map((process) => process.pid))];
-          if (pids.length) throw new Error(`a live session cwd uses the goal (${pids.map(command).join(', ')})`);
-          const openedGoal = openIn(dir);
-          const openedTree = openIn(path);
-          if (!Array.isArray(openedGoal) || !Array.isArray(openedTree)) throw new Error('open-file evidence is uncertain');
-          if (openedGoal.length || openedTree.length) throw new Error(`a process holds a goal/worktree file open (${[...new Set([...openedGoal, ...openedTree])].join(', ')})`);
-          const activity = newestMtime(dir);
-          if (!Number.isFinite(activity)) throw new Error('could not establish goal/worktree activity');
           item.wt = { path, repo: repoName, branch, head, owner: repo.path, common, identity, activity, metadata_identity: raw, pushed };
-          if (!only) item.bytes = treeBytes(path);
+          item.bytes = tree.under.get(path) ?? 0;
           item.verdict = { target: true, why: 'eligible plan goal checkout' };
           item.error = null;
         } catch (error) { item.error = message(error); item.verdict = { target: false, why: item.error }; }
@@ -1145,7 +1166,9 @@ function gatherAgyGenerated(facts, { roots, now, filesOpen }) {
       let newest = stat.mtimeMs;
       let bytes = 0;
       const stack = [path];
-      while (stack.length) {
+      // The walk ends at the first entry that is too new: the rule keeps the tree whatever else it holds.
+      const young = () => newest > now - AGY_GENERATED_KEEP_MS;
+      while (stack.length && !young()) {
         const dir = stack.pop();
         for (const entry of readdirSync(dir)) {
           const child = join(dir, entry);
@@ -1155,6 +1178,7 @@ function gatherAgyGenerated(facts, { roots, now, filesOpen }) {
           newest = Math.max(newest, inner.mtimeMs);
           entries.push(child);
           if (inner.isDirectory()) stack.push(child); else bytes += inner.size;
+          if (young()) break;
         }
         if (item.refused) break;
       }
@@ -1356,6 +1380,12 @@ function runnerGone(marker, { alive, commandLine }) {
   return `runner pid ${pid} now runs ${line.split(/\s+/u)[0].split('/').pop() || 'another process'}, not an mc runner`;
 }
 
+/** `bytes` is read when a rule takes the item, and once: what is kept is never weighed. */
+function weighedWhenTaken(item, read) {
+  let bytes;
+  Object.defineProperty(item, 'bytes', { enumerable: true, get: () => (bytes ??= read()) });
+}
+
 /** false only for "there is nothing there"; any other failure throws. */
 function directoryExists(path) {
   try { statSync(path); return true; } catch (error) {
@@ -1364,15 +1394,31 @@ function directoryExists(path) {
   }
 }
 
-/** The newest mtime anywhere under a path. Throws on anything unreadable. */
-function newestMtime(path) {
-  beat();
-  const stat = lstatSync(path);
-  let newest = stat.mtimeMs;
-  if (!stat.isDirectory()) return newest;
-  for (const name of readdirSync(path)) newest = Math.max(newest, newestMtime(join(path, name)));
-  return newest;
+/**
+ * One walk of a tree: its newest change and its bytes, read together, and the
+ * bytes under each path in `weigh`. The walk ends at the first entry `tooNew`
+ * says yes to: `young` is then true, `newest` is at least that entry's time and
+ * no byte count is the tree's. Throws on anything unreadable.
+ */
+function readTree(path, { tooNew = () => false, weigh = [] } = {}) {
+  const tree = { newest: 0, bytes: 0, young: false, under: new Map() };
+  const walk = (entry) => {
+    beat();
+    const stat = lstatSync(entry);
+    tree.newest = Math.max(tree.newest, stat.mtimeMs);
+    if (tooNew(stat.mtimeMs)) { tree.young = true; return false; }
+    const before = tree.bytes;
+    if (!stat.isDirectory()) tree.bytes += stat.size;
+    else if (!readdirSync(entry).every((name) => walk(join(entry, name)))) return false;
+    if (weigh.includes(entry)) tree.under.set(entry, tree.bytes - before);
+    return true;
+  };
+  walk(path);
+  return tree;
 }
+
+/** The newest mtime anywhere under a path. Throws on anything unreadable. */
+const newestMtime = (path) => readTree(path).newest;
 
 function message(error) {
   return String(error?.message || error).split('\n')[0].slice(0, 200);
@@ -1878,14 +1924,17 @@ export function tidyPlan(facts, { days = DEFAULT_DAYS, person = false, pressure 
  */
 export function planGoalWorktree(item, { now, pressure = false } = {}) {
   if (item.error) return { target: false, why: `error: ${item.error}` };
-  if (!item.wt) return { target: false, why: 'error: goal checkout identity could not be established' };
-  const cannot = item.stage === 'draft' ? 'draft' : item.status === 'blocked' ? null : goalCannotStart(item);
+  const cannot = goalReleaseGround(item);
   if (!cannot) {
     if (FINISHED.includes(item.stage)) return { target: false, why: `goal stage is ${item.stage}, which no session starts on` };
     if (item.status === 'blocked') return { target: false, why: 'goal is blocked: its checkout stays while its obstacle awaits an owner' };
     return { target: false, why: `goal stage is ${item.stage || 'unknown'}, not draft, and a session can start it` };
   }
-  if (item.wt.activity >= now - GENERATED_KEEP_MS && !pressure) return { target: false, why: 'goal/worktree touched within the last 72 hours' };
+  const young = { target: false, why: 'goal/worktree touched within the last 72 hours' };
+  // A walk that stopped at a new file read nothing further of the checkout.
+  if (item.young) return young;
+  if (!item.wt) return { target: false, why: 'error: goal checkout identity could not be established' };
+  if (item.wt.activity >= now - GENERATED_KEEP_MS && !pressure) return young;
   const pushed = item.wt.pushed
     ? ` (${item.wt.pushed.commits} ${item.wt.pushed.commits === 1 ? 'commit' : 'commits'}, all on ${item.wt.pushed.remote})`
     : '';
@@ -1897,6 +1946,12 @@ export function planGoalWorktree(item, { now, pressure = false } = {}) {
   return { target: true, why: pressure
     ? `clean inactive goal checkout${pushed}, ${cannot} (pressure pass; age exception)`
     : `clean inactive goal checkout${pushed}, ${cannot}, untouched for 72 hours` };
+}
+
+/** What lets a goal's checkout be released, as far as the goal's own standing says, or null: it stays. */
+function goalReleaseGround(item) {
+  if (item.stage === 'draft') return 'draft';
+  return item.status === 'blocked' ? null : goalCannotStart(item);
 }
 
 /**
@@ -2011,7 +2066,7 @@ export function runTidy({
   const roots = tidyRoots(env);
   progress?.({ phase: 'looking' });
   const routine = !pressure && (!apply || daily);
-  const facts = gatherTidyFacts({ env, now, ...doors, ended: routine, branches: routine });
+  const facts = gatherTidyFacts({ env, now, days, pressure, ...doors, ended: routine, branches: routine });
   const plan = tidyPlan(facts, { days, person, pressure });
   const list = { at: new Date(now).toISOString(), rules_version: RULES_VERSION, days, person, pressure, targets: plan.targets, kept: plan.kept };
   let listPath = join(roots.tidy, `${listStamp(now)}.json`);
@@ -2143,7 +2198,7 @@ export function applyTidy({
           const freshFacts = { goal_worktrees: [] };
           gatherPlanGoalWorktrees(freshFacts, { roots, running, now, only: {
             programme: basename(dirname(dirname(dirname(path)))), goal: basename(dirname(path)), repo: basename(path),
-          }, git: doors.git || realGit, repos: doors.repos || defaultRepos(env),
+          }, pressure: pressurePass, git: doors.git || realGit, repos: doors.repos || defaultRepos(env),
           openIn: doors.openIn || openFilesIn, command: doors.command || commandOf });
           const item = freshFacts.goal_worktrees.find((candidate) => candidate.path === path);
           const verdict = item && planGoalWorktree(item, { now, pressure: pressurePass });
