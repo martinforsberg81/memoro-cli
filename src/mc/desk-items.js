@@ -8,7 +8,7 @@ import { horizonsDir, readHorizons } from './desk-horizons.js';
 import { readRounds, roundsPath, testCount } from './full-round-record.js';
 import { readHorizonActs } from './horizon-acts.js';
 import { collectMartinQueue, currentQuestion, reviewRepairStop } from './martin-collect.js';
-import { mainMendPath, readMainMends } from './main-repair.js';
+import { mainMendPath, readMainMends, wayBackHeld } from './main-repair.js';
 import { readNightlyHistory } from './nightly-history.js';
 import { archiveDirIn, entryHeadings, listDirsOf, parseGoal, parseLog, GOAL_FILE, LOG_FILE, waitsOnPerson } from './goals.js';
 import { NAME_RE } from './plan-schema.js';
@@ -342,7 +342,7 @@ export function deskItemQuestion(item, { env = process.env, home = programsHome(
   const match = item.reference.match(/^main-red:([^/]+)\/(.+)$/u);
   try {
     const entry = readMainMends({ root, repo: match[1], read }).find(entry => entry.id === match[2]);
-    return firstLine(entry?.reason || 'Source reason unavailable.');
+    return firstLine((entry?.back ? wayBackHeld(match[1], entry) : entry?.reason) || 'Source reason unavailable.');
   } catch { return 'Source reason unavailable.'; }
 }
 

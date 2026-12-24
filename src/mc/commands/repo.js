@@ -647,7 +647,7 @@ function mergeLines(report) {
   // its stacked base branch, and it was read as "on main" by everyone.
   lines.push(`mc: merged #${report.pr.number} into ${report.merged_into || report.pr.base} as ${String(report.merge_commit || '').slice(0, 7)} (squash)`);
   lines.push(...treeIdentityLines(report));
-  if (report.off_default) {
+  if (report.off_default && !report.production) {
     lines.push(`mc: WARNING — ${report.merged_into} is not the default branch (${report.default_branch}): this landed on a branch, not on ${report.default_branch}`);
   }
   if (report.deploy?.attempted) {
@@ -692,7 +692,7 @@ function batchLines(report) {
   const notTried = batch.prs.filter((n) => !batch.merges.some((item) => item.number === n));
   if (notTried.length) lines.push(`mc: not merged: ${notTried.map((n) => `#${n}`).join(' ')}`);
   lines.push(...treeIdentityLines(report));
-  if (report.ok && report.off_default) {
+  if (report.ok && report.off_default && !report.production) {
     lines.push(`mc: WARNING — ${report.merged_into} is not the default branch (${report.default_branch}): this landed on a branch, not on ${report.default_branch}`);
   }
   if (report.deploy?.attempted) {

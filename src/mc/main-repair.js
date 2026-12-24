@@ -9,6 +9,8 @@ import { realLock } from './runner-lock.js';
 import { mcHome, workRoot } from './paths.js';
 import { mainRedPath } from './selector-miss.js';
 import { explainRed, explanationOf } from './red-explanation.js';
+import { PRODUCTION_BRANCH, PRODUCTION_REPO } from './production-name.js';
+import { isBackBranch, readProductionRepairs, recordName, writeProductionRepairs } from './production-repair.js';
 
 /** Final states: a later red of the file is a new entry, and the entry's worktree is the runner's to remove. */
 export const FINISHED = ['landed', 'dropped'];
@@ -28,11 +30,14 @@ export function readMainMends({ root = workRoot(), repo, read = readTextOrNull }
   return value.entries;
 }
 
+/** A repair of main's own red: not one of a release branch (history), of `production`, or of the way back. */
+export const ofMain = (entry) => !entry.release_branch && !entry.production && !entry.back;
+
 /** A build waits for active repairs only; Martin, final and unreadable states do not hold it. */
 export function mainRepairWaits(goal, state) {
   return goal.repos.flatMap((repo) => {
     try {
-      const ids = readMainMends({ ...state, repo }).filter((entry) => !entry.release_branch && ['queued', 'running', 'published'].includes(entry.state)).map((entry) => entry.id);
+      const ids = readMainMends({ ...state, repo }).filter((entry) => ofMain(entry) && ['queued', 'running', 'published'].includes(entry.state)).map((entry) => entry.id);
       return ids.length ? [{ repo, ids }] : [];
     } catch { return []; } // The runner reports unreadable repair state when it picks main-red work.
   });
@@ -75,7 +80,7 @@ export function shapeMainRedTest(test) {
  */
 export const suiteMemberKey = (name) => `suite:${name}`;
 
-export function requestMainRepair({ repo, base, files, tests = [], commands = [], checks = [], suites = [], pr = null, finder = null, withMembers = false, contains = null, now = () => new Date(), origin = 'full', output = null, cuts = {}, firstReds = {}, root = workRoot(), ...options }) {
+export function requestMainRepair({ repo, base, files, tests = [], commands = [], checks = [], suites = [], pr = null, finder = null, withMembers = false, contains = null, now = () => new Date(), origin = 'full', output = null, cuts = {}, firstReds = {}, production = null, say = () => {}, root = workRoot(), ...options }) {
   const state = { ...options, root };
   try {
     const red = [...new Set(files || [])].filter(Boolean).sort();
@@ -84,18 +89,25 @@ export function requestMainRepair({ repo, base, files, tests = [], commands = []
     })), ...suites.filter((suite) => suite?.name).map(suite => ({ file: suiteMemberKey(suite.name), suite })),
     ...checks.map(check => ({ file: check.key, check }))];
     if (!repo || !base || !members.length) return { skipped: 'nothing to repair' };
-    return updateMainMends({ ...state, repo }, (entries) => {
+    if (production && repo !== PRODUCTION_REPO) return { skipped: `${repo} has no production` };
+    const lines = [];
+    const delivered = updateMainMends({ ...state, repo }, (entries) => {
       const created = []; const open = []; const finished = []; const stale = []; const staleMembers = [];
       const memberResults = [];
-      // An entry made for a release branch is history: it neither joins nor repeats a red of main.
-      const ofMain = (entry) => !entry.release_branch;
+      // A repair on production is for one move or deploy: it is refused once that has ended, asked for
+      // once per member and run, and never joins or repeats a red of main.
+      const record = production && readProductionRepairs(state).records.find((one) => one.id === production.record);
+      if (production && (!record || record.ended)) return { skipped: record ? `${recordName(record)} has ended` : `no record ${production.record}` };
+      const ofTarget = production
+        ? (entry) => entry.production === record.id && entry.run === String(production.run)
+        : ofMain;
       for (const { file, command, check, suite } of members) {
         const failed = tests.filter(test => test.file === file);
         const explanation = explainRed({ file, tests: failed, command, check, suite, cut: cuts[file], output, first_red: firstReds[file] });
         const raw = failed[0]?.tap_diagnostic;
         // A check member is once-only on its key in any state: a finished one is returned, never made again.
-        const pending = entries.find((entry) => ofMain(entry) && entry.file === file &&
-          (check || !FINISHED.includes(entry.state)));
+        const pending = entries.find((entry) => ofTarget(entry) && entry.file === file &&
+          (check || production || !FINISHED.includes(entry.state)));
         if (pending) {
           if (firstReds[file] && (!pending.first_red || (pending.first_red.kind !== 'at' && firstReds[file].kind === 'at'))) {
             pending.first_red = firstReds[file];
@@ -112,8 +124,8 @@ export function requestMainRepair({ repo, base, files, tests = [], commands = []
           memberResults.push({ file, id: pending.id, status: done ? 'finished' : 'open' });
           continue;
         }
-        const latest = entries.findLast((entry) => ofMain(entry) && entry.file === file);
-        if (!check && latest?.state === 'landed' && latest.landed_commit && contains) {
+        const latest = entries.findLast((entry) => ofTarget(entry) && entry.file === file);
+        if (!check && !production && latest?.state === 'landed' && latest.landed_commit && contains) {
           let includesRepair = null;
           try { includesRepair = contains(latest.landed_commit, base); } catch { /* unknown ancestry opens a fresh entry */ }
           if (includesRepair === false) {
@@ -132,7 +144,9 @@ export function requestMainRepair({ repo, base, files, tests = [], commands = []
           ...(check ? { check: { part: check.part, why: check.why, sha: check.sha, started: check.started, verdict: check.verdict, taken_back: Boolean(check.taken_back),
             ...(check.output_path ? { output_path: check.output_path } : {}) } } : {}),
           finder: check?.finder || finder || (pr ? `round of ${repo}#${pr}` : 'the full run'),
+          ...(production ? { production: record.id, run: String(production.run) } : {}),
           state: 'queued', failures: 0, created: now().toISOString() });
+        if (production) lines.push(`mc: ${file} red on production (${recordName(record)}) — repair queued`);
         created.push(id);
         memberResults.push({ file, id, status: 'created' });
       }
@@ -140,6 +154,8 @@ export function requestMainRepair({ repo, base, files, tests = [], commands = []
       return { created, open, ...(checks.length ? { finished } : {}), stale, ...(stale.length ? { stale_members: staleMembers } : {}),
         ...(withMembers ? { member_results: memberResults } : {}) };
     });
+    for (const line of lines) say(line);
+    return delivered;
   } catch (error) { return { skipped: error?.message || String(error) }; }
 }
 
@@ -161,19 +177,27 @@ export const checkMemberKey = (part, started) => `check:${part}@${started}`;
 
 /** The batch identity survives retries, new requests never join a used branch. */
 export function mainMendBranch(repo, entries) {
-  return entries[0].branch || `mend/main-${repo}-${createHash('sha256').update(entries.map((entry) => entry.id).sort().join('\n')).digest('hex').slice(0, 12)}`;
+  return entries[0].branch || `mend/${entries[0].production ? 'production' : 'main'}-${repo}-${createHash('sha256').update(entries.map((entry) => entry.id).sort().join('\n')).digest('hex').slice(0, 12)}`;
 }
 
-/** Two attempts; a third is held for Martin, with the most recent session evidence. */
+/**
+ * Two attempts; a third is held for Martin, with the most recent session evidence. A repair on production
+ * is dropped instead, which ends its move; the way back is held after three.
+ */
 export function failMainMend(entry, reason) {
   entry.failures = (entry.failures || 0) + 1;
-  entry.state = entry.failures >= 2 ? 'Martin' : 'queued';
   entry.reason = reason;
+  if (entry.failures < (entry.back ? 3 : 2)) entry.state = 'queued';
+  else if (!entry.production) entry.state = 'Martin';
+  else {
+    entry.state = 'dropped';
+    entry.reason = `${reason} — dropped after two failures; last session log: ${entry.session_log || 'none'}`;
+  }
 }
 
 /** mc publish records ownership BEFORE queueing: a fast merger may finish before the session. */
 export function publishMainMend({ repo, branch, pr, ...state }) {
-  if (!branch?.startsWith(`mend/main-${repo}-`)) return;
+  if (![`mend/main-${repo}-`, `mend/production-${repo}-`].some((prefix) => branch?.startsWith(prefix)) && !isBackBranch(branch)) return;
   return updateMainMends({ ...state, repo }, (entries) => {
     for (const entry of entries) if (entry.branch === branch && entry.state === 'running') {
       entry.pr = Number(pr); entry.state = 'published';
@@ -181,14 +205,48 @@ export function publishMainMend({ repo, branch, pr, ...state }) {
   });
 }
 
+/**
+ * A repair that landed on production: the entry, and the head and pull request on its move's or deploy's
+ * record. For a caller inside the main-mend hold.
+ */
+export function landOnProduction(state, entries, pr, commit, now = () => new Date()) {
+  const value = readProductionRepairs(state);
+  for (const id of new Set(entries.map((entry) => entry.production))) {
+    const record = value.records.find((one) => one.id === id);
+    if (!record) continue;
+    if (commit) record.head = commit;
+    record.repairs.push({ pr: Number(pr), commit, files: entries.filter((entry) => entry.production === id).map((entry) => entry.file), at: now().toISOString() });
+  }
+  writeProductionRepairs(state, value);
+  for (const entry of entries) { entry.state = 'landed'; if (commit) entry.landed_commit = commit; }
+}
+
+/** The branch of a repair on production that mc asked for, whose move or deploy has not ended. */
+export function productionRepairOf({ repo, branch, root = workRoot(), read = readTextOrNull }) {
+  if (repo !== PRODUCTION_REPO) return null;
+  const entry = readMainMends({ root, repo, read }).find((one) => one.production && one.branch === branch && ['running', 'published'].includes(one.state));
+  if (!entry) return null;
+  return readProductionRepairs({ root, read }).records.some((record) => record.id === entry.production && !record.ended) ? entry : null;
+}
+
+/** The one kind of pull request `production` takes: a published repair, while what asked for it is running. */
+export function productionAdmits({ repo, pr, branch, ...state }) {
+  return productionRepairOf({ repo, branch, ...state })?.pr === Number(pr);
+}
+
+export const productionBase = (entry) => (entry.production ? PRODUCTION_BRANCH : 'main');
+
 /** Transient requeues are handled by the merger, not counted as failed attempts. */
 export function answerMainMend({ repo, pr, landed, reason, commit = null, now = () => new Date(), root = workRoot(), ...options }) {
   const state = { ...options, root };
   return updateMainMends({ ...state, repo }, (entries) => {
     const answered = entries.filter((entry) => entry.pr === Number(pr) && ['published', 'running'].includes(entry.state));
+    const repaired = landed ? answered.filter((entry) => entry.production) : [];
+    if (repaired.length) landOnProduction(state, repaired, pr, commit, now);
     for (const entry of answered) {
-      if (landed) { entry.state = 'landed'; if (commit) entry.landed_commit = commit; }
-      else failMainMend(entry, reason);
+      if (!landed) failMainMend(entry, reason);
+      // The way back has landed only once production's head is in main's history, which the runner reads.
+      else if (!entry.production && !entry.back) { entry.state = 'landed'; if (commit) entry.landed_commit = commit; }
     }
     return answered;
   });
@@ -255,13 +313,34 @@ export function mainMendPrompt({ repo, entries, branch, worktree, history = [], 
       `${exists(record) ? `Retained main-red record: ${record}` : `No retained main-red record: ${record}`}\n` +
       (prior.length ? `${prior.join('\n')}\n` : '');
   };
-  return `You are a main-red mend session, headless, with no goal. Work in ${worktree} on ${branch}.\n` +
+  if (entries[0].back) return wayBackPrompt({ repo, entry: entries[0], branch, worktree });
+  const production = Boolean(entries[0].production);
+  return (production
+    ? `This repair is on production, not on main: ${worktree} was made from origin/production's head. Never merge main into it. ` +
+      'Run bare mc gate as `mc gate --base origin/production`, and publish with `--base production`.\n'
+    : '') +
+    `You are a main-red mend session, headless, with no goal. Work in ${worktree} on ${branch}.\n` +
     `Repair main's red in ${repo}, found by ${entries[0].finder}. Read the main-red section of your mend role; write no GOAL.json, LOG.md or proposal.\n` +
     entries.map(memberText).join('\n') +
     `\nRead where each assertion failed before you run anything. A red that is green alone at the same commit is not ended as unreproducible: when the recorded failure names a missing executable, browser, library or service, classify it as the main-red section says; otherwise the test depends on load, timing or order, and the repair is to the test or the code it exposes.\n` +
     `\nPrevious outcome: ${entries[0].reason || 'first attempt'}; session log: ${entries[0].session_log || 'none'}.\n` +
     answersOf(entries) +
     `${proof} No wide selection is required for landing. Commit and mc publish --title "Repair main's red: ${entries.map((entry) => entry.file).join(', ')}" --body-file <file in MC_SCRATCH>. The body records cause and gate evidence. End after publication; the runner records the outcome. Another red member is not yours.`;
+}
+
+/** What the desk reads about a way back held after its tries. */
+export const wayBackHeld = (repo, entry) => `the repairs of ${entry.move} are not back on main after ${entry.failures} tries — ${repo}#${entry.pr}`;
+
+/** The mend of a way back that did not land: main comes into the branch, production's commits stay as they are. */
+function wayBackPrompt({ repo, entry, branch, worktree }) {
+  return `You are a main-red mend session, headless, with no goal. Work in ${worktree} on ${branch}.\n` +
+    `The repairs of ${entry.move} are on ${repo}'s production and have to come back to main through ${repo}#${entry.pr}, which did not land: ${entry.reason || 'no reason recorded'}.\n` +
+    `Merge origin/main into ${branch} and repair the conflict or the red on top. Never rebase, amend, reset or force-push: ` +
+    `${entry.back} must stay an ancestor of the branch, because main takes it with a merge commit.\n` +
+    `Session log of the last try: ${entry.session_log || 'none'}.\n` +
+    answersOf([entry]) +
+    'Read the main-red section of your mend role; write no GOAL.json, LOG.md or proposal. Prove the repair with mc gate on the files you changed, then bare mc gate. ' +
+    'Commit and mc publish --body-file <file in MC_SCRATCH>. End after publication; the runner records the outcome.';
 }
 
 /** Status readers retain unreadable-state evidence instead of calling it an empty queue. */
@@ -297,6 +376,8 @@ export function answerHeldMend({ root = workRoot(), repo, id, verb, reason, role
     const found = entries.find((entry) => entry.id === id);
     if (!found) throw new Refusal(`no main-red entry ${label}`, 2);
     if (found.state !== 'Martin') throw new Refusal(`main-red ${label} reads ${found.state}, not Martin; only a held repair is answered`, 2);
+    // Dropping it would leave production ahead of main for good: it is finished with a merge commit, or requeued.
+    if (verb === 'drop' && found.back) throw new Refusal(`main-red ${label} is the way back from production and is not dropped: merge ${repo}#${found.pr} with a merge commit, or requeue it`, 2);
     const answered = () => ({ verb, by: role, at: now().toISOString(), reason: text });
     const stale = (entry) => new Refusal(`main-red ${label} now reads ${entry ? entry.state : 'nothing'}, not Martin; nothing was written`, 1);
     if (verb === 'requeue') {

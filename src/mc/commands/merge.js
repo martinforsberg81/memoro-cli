@@ -20,6 +20,7 @@ import { dequeue, mergesPath, parseQueue } from '../merge-queue.js';
 import { beforeMergeLine, FINISHED, goalReferences, goalsBeforeMerge, programsGoals } from '../goals.js';
 import { repairPrBinding } from '../repair-delivery.js';
 import { NO_PULLS, takesNoPulls } from '../production-name.js';
+import { isBackBranch } from '../production-repair.js';
 import { programsHome, workRoot } from '../paths.js';
 import { dropPr } from '../page-cache.js';
 import { realLock } from '../runner-lock.js';
@@ -162,7 +163,7 @@ async function runAdmin(opts, { stdout, stderr, ...deps }) {
     stderr.write(`mc: gh could not read #${opts.pr}\n`);
     return 1;
   }
-  if (takesNoPulls(repoNameOf(repoPath), view.baseRefName)) { stderr.write(`${NO_PULLS}\n`); return 1; }
+  if (takesNoPulls(repoNameOf(repoPath), view.baseRefName)) { stderr.write(`${NO_PULLS}\n`); return 2; }
   if (view.state !== 'OPEN' && view.state !== 'MERGED') {
     stderr.write(`mc: #${opts.pr} is closed, not merged — nothing to land\n`);
     return 1;
@@ -178,7 +179,9 @@ async function runAdmin(opts, { stdout, stderr, ...deps }) {
       stderr.write(`mc: gh could not read the head of #${opts.pr} — nothing merged\n`);
       return 1;
     }
-    const merged = await gh(['pr', 'merge', number, '--squash', '--admin', '--subject', `${view.title} (#${view.number ?? opts.pr})`, '--match-head-commit', view.headRefOid]);
+    // The way back from production is merged with a merge commit, so that production's head is in main's history.
+    const method = isBackBranch(view.headRefName) ? '--merge' : '--squash';
+    const merged = await gh(['pr', 'merge', number, method, '--admin', '--subject', `${view.title} (#${view.number ?? opts.pr})`, '--match-head-commit', view.headRefOid]);
     const after = ghJson(await gh(['pr', 'view', number, '--json', 'state,mergeCommit']));
     // A read-back that failed is no answer either way: nothing is claimed.
     if (!after) {

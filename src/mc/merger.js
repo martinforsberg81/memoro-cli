@@ -49,8 +49,8 @@ import {
   placeOf, queuedFor,
 } from './merge-queue.js';
 import { answerDeployMend, deployMendPath } from './deploy-repair.js';
-import { answerMainMend, mainMendPath, readMainMends, removeFinishedWorktrees, requestMainRepair } from './main-repair.js';
-import { takesNoPulls } from './production-name.js';
+import { answerMainMend, FINISHED, mainMendPath, productionAdmits, readMainMends, removeFinishedWorktrees, requestMainRepair } from './main-repair.js';
+import { PRODUCTION_BRANCH, takesNoPulls } from './production-name.js';
 import { repairPrBinding } from './repair-delivery.js';
 import { removeRedDetail, writeRedDetail } from './merge-red.js';
 import { shouldWait } from './merge-step.js';
@@ -343,12 +343,14 @@ export function watchSubject({
 }
 
 /** The answer for a pull request somebody merged on GitHub outside the queue. */
-function alreadyMerged(facts, job) {
-  if (takesNoPulls(job.repo, facts.base)) {
+function alreadyMerged(facts, job, root) {
+  const production = takesNoPulls(job.repo, facts.base);
+  if (production && !productionAdmits({ repo: job.repo, pr: job.pr, branch: job.branch, root })) {
     return { ok: false, merged: true, merge_commit: facts.sha, merged_into: facts.base,
       stopped_at: 'merge', reason: `merged on GitHub into ${facts.base}, not the authorized base` };
   }
-  return { ok: true, merged: true, merge_commit: facts.sha, merged_into: facts.base, already_merged: true, stopped_at: null, reason: null };
+  return { ok: true, merged: true, merge_commit: facts.sha, merged_into: facts.base, already_merged: true, stopped_at: null, reason: null,
+    ...(production ? { production: true } : {}) };
 }
 
 /** The answer for a pull request closed on GitHub without merging. */
@@ -385,7 +387,7 @@ export async function sweepMergedReds({
   }, { name: 'merges' });
   for (const { entry, facts } of dropped) {
     if (facts.state === 'MERGED') {
-      const report = alreadyMerged(facts, entry);
+      const report = alreadyMerged(facts, entry, root);
       await tell(entry, report.ok, report, {
         root, say, gh, now, read, write, lock, appendRun: null, dropFromPage: dropPr, seconds: 0,
       });
@@ -406,7 +408,8 @@ export async function sweepMergedReds({
  * reaching gets the batch's stop.
  */
 export function answersFor(jobs, report) {
-  const isLanded = (r) => Boolean(r?.ok && r.merged && !r.off_default);
+  // A repair on production lands off the default branch and is landed all the same.
+  const isLanded = (r) => Boolean(r?.ok && r.merged && (!r.off_default || r.production));
   if (!report?.batch) return jobs.map((job) => ({ job, landed: isLanded(report), report }));
   const { merges = [], rounds = [] } = report.batch;
   return jobs.map((job) => {
@@ -502,7 +505,7 @@ export async function landJob(batch, {
     const given = !landed && !offline && report?.stopped_at === OFFLINE_STOP ? offlineGivenUp(report) : report;
     const flags = { ...(requeued ? { requeued: true } : {}), ...(back ? { back: true } : {}), ...(moved ? { moved: true } : {}), ...(offline ? { offline: true } : {}) };
     answers.push({ job, landed, report: given, ...flags });
-    if (landed && afterLanding) {
+    if (landed && !given?.production && afterLanding) {
       try { await afterLanding(job, given); } catch (error) { say(`${job.repo}: could not pull the installation (${error.message})`); }
     }
     await tell(job, landed, given, {
@@ -532,7 +535,7 @@ export async function landJob(batch, {
     }
     const facts = await prStateOf(one, ask);
     if (facts?.state === 'MERGED') {
-      const report = alreadyMerged(facts, one);
+      const report = alreadyMerged(facts, one, root);
       await answer(one, report.ok, report);
     } else if (facts?.state === 'CLOSED') await answer(one, false, closedOnGitHub(one));
     else continue;
@@ -604,7 +607,7 @@ export async function landJob(batch, {
     record(report, { mode: 'merge' });
     // Stopped by the watch: answered as GitHub says. A 'gone' nobody asked for falls through as any other stop.
     if (report?.stopped_at === 'gone' && gone) {
-      report = gone.kind === 'merged' ? alreadyMerged({ sha: gone.sha, base: gone.base }, job)
+      report = gone.kind === 'merged' ? alreadyMerged({ sha: gone.sha, base: gone.base }, job, root)
         : gone.kind === 'closed' ? closedOnGitHub(job)
         : { ok: false, merged: false, stopped_at: 'pushed', reason: gone.reason };
       break;
@@ -798,6 +801,19 @@ export function mainRepairsOf(report) {
   return gates.map((gate) => gate?.main_repair).filter((found) => found?.files?.length && found.base);
 }
 
+/** `repair landed on production: memoro#N (files) — K left`, K the members of the same move or deploy still open. */
+function productionLanding({ root, job, report, read }) {
+  let files = []; let left = 0;
+  try {
+    const entries = readMainMends({ root, repo: job.repo, read });
+    const own = entries.filter((entry) => entry.production && entry.pr === Number(job.pr));
+    files = own.map((entry) => entry.file);
+    left = entries.filter((entry) => own.some((one) => one.production === entry.production)
+      && !own.includes(entry) && !FINISHED.includes(entry.state)).length;
+  } catch { /* the landing is said without its members */ }
+  return `repair landed on production: ${job.repo}#${job.pr}${files.length ? ` (${files.join(', ')})` : ''} — ${left} left`;
+}
+
 /** One job's answer, said and written: the page's cache, the goal, the runs.tsv row. */
 /** The one removal of a finished repair's worktree (`removeFinishedWorktrees`), with git and the file system as they are. */
 function defaultSweep(options) {
@@ -814,6 +830,8 @@ async function tell(job, landed, report, { root, say, gh, now, read, write, lock
     ? `${label}: offline: ${report?.reason || 'the network did not answer'} — back in line in ${Math.round(offlineBackoffMs((job.offline || 0) + 1) / 60_000)} min (offline ${(job.offline || 0) + 1} of ${OFFLINE_BLOCK_AFTER}), no session started`
     : landed && report?.already_merged
     ? `${label}: already merged on GitHub as ${String(report.merge_commit || '').slice(0, 7)} — answered landed`
+    : landed && report.production
+    ? `mc: ${productionLanding({ root, job, report, read })}`
     : landed
     ? `${label}: merged into ${report.merged_into || 'main'} as ${String(report.merge_commit || '').slice(0, 7)} (${seconds}s)`
     : `${label}: not merged — ${report?.stopped_at || 'unknown'}: ${report?.reason || 'the round said nothing'}`);
@@ -852,7 +870,8 @@ async function tell(job, landed, report, { root, say, gh, now, read, write, lock
       commit: report?.merge_commit, read, write, lock }); }
     catch (error) { say(`${label}: deploy-mend answer not recorded: ${error.message}`); }
   }
-  for (const found of mainRepairsOf(report)) {
+  // A red left on production is not main's to repair: the move that runs it asks.
+  for (const found of report?.pr?.base === PRODUCTION_BRANCH ? [] : mainRepairsOf(report)) {
     // requestMainRepair asks about ancestry synchronously; the answers are
     // fetched here first, so the merger holds no synchronous child.
     const ancestry = new Map();

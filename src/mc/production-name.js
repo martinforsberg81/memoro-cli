@@ -5,6 +5,6 @@
  */
 export const PRODUCTION_BRANCH = 'production';
 export const PRODUCTION_REPO = 'memoro';
-export const NO_PULLS = 'mc: production takes no pull requests; it moves by itself to the newest green version — base this on main';
+export const NO_PULLS = 'mc: production takes only the repairs mc asked for there — base this on main';
 
 export const takesNoPulls = (repo, base) => repo === PRODUCTION_REPO && base === PRODUCTION_BRANCH;

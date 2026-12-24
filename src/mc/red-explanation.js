@@ -159,7 +159,7 @@ export function detailsOfRun(run, mends = [], origin = 'full') {
     const existing = rows.find(row => row.member === entry.file);
     if (entry.base !== run.commit) {
       // A sweep may have enriched a mend already open at a prior head.
-      if (existing && entry.first_red && !entry.release_branch && !['landed', 'dropped'].includes(entry.state) && !existing.explanation.first_red) {
+      if (existing && entry.first_red && !entry.release_branch && !entry.production && !['landed', 'dropped'].includes(entry.state) && !existing.explanation.first_red) {
         existing.explanation.first_red = entry.first_red;
       }
       continue;
