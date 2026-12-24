@@ -144,6 +144,8 @@ export const TAKES_BACK_COLUMNS = ['takes_back', 'takes_back_sha', 'takes_back_w
  * old rows with the new cells empty: without `pid`, a deploy in progress could
  * never be told from one that died, which is the one thing that column is for.
  * Any other header is kept as it is, and drops what it has no room for.
+ * Nothing writes `release_branch` since the release branch was removed; an old
+ * row keeps its value.
  */
 const PID_COLUMNS = DEPLOYS_HEADER.slice(0, DEPLOYS_HEADER.indexOf('pid') + 1);
 const GATE_HEADER = DEPLOYS_HEADER.slice(0, DEPLOYS_HEADER.indexOf('accepted_red') + 1);
@@ -159,7 +161,6 @@ export const RUNNING = 'running';
 export const DEPLOYED = 'deployed';
 export const FAILED = 'failed';
 export const REFUSED = 'refused';
-export const RELEASE_CUT = 'release-cut';
 
 export function deploysPath(env = process.env) {
   return join(workRoot(env), 'runner', 'log', 'deploys.tsv');
@@ -331,11 +332,10 @@ function append(row, env) {
  */
 export function recordStart({
   sha, build = '', holder = '', started = new Date().toISOString(), note = '', pid = '', gate = {}, takeBack = {}, takesBack = {},
-  releaseBranch = '',
 }, env = process.env) {
   const row = {
     started, ended: '', sha, build, holder, outcome: RUNNING,
-    live_commit: '', live_build: '', stopped_at: '', note, pid, release_branch: releaseBranch, ...gateCells(gate), ...readingCells(takeBack), ...takesBackCells(takesBack),
+    live_commit: '', live_build: '', stopped_at: '', note, pid, ...gateCells(gate), ...readingCells(takeBack), ...takesBackCells(takesBack),
   };
   withDeploysLock(env, () => append(row, env));
   return { started, sha };
@@ -397,16 +397,6 @@ export function recordRefusal({
     started: at, ended: at, sha, build: '', holder, outcome: REFUSED,
     live_commit: '', live_build: '', stopped_at: '', note, ...gateCells(gate), ...readingCells(takeBack),
   }, env));
-}
-
-/** A typed deploy handed to a release, not yet a running deployer. */
-export function recordReleaseCut({ key, holder, branch, gate, takeBack }, env = process.env) {
-  return withDeploysLock(env, () => {
-    const prior = readDeploys(env).find((row) => row.started === key.started && row.sha === key.sha);
-    return prior || append({
-      ...key, holder, outcome: RELEASE_CUT, release_branch: branch, note: `cut ${branch}`, ...gateCells(gate), ...readingCells(takeBack),
-    }, env);
-  });
 }
 
 /** The gate's cells of a row, from what the gate found; every one empty when it did not run. */

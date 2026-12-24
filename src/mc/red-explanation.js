@@ -67,7 +67,7 @@ export function explanationOf(entry) {
   return { ...(entry.explanation || explainRed({ ...entry, output: entry.output_path, tests: (entry.tests || []).map((test, i) => i === 0 && entry.tap_diagnostic ? { ...test, tap_diagnostic: entry.tap_diagnostic } : test) })), ...(entry.first_red ? { first_red: entry.first_red } : {}) };
 }
 
-export function redDetail(member, head, origin, explanation) {
+function redDetail(member, head, origin, explanation) {
   return { member, head, origin, explanation };
 }
 
@@ -180,17 +180,4 @@ export function detailsOfRun(run, mends = [], origin = 'full') {
     rows.push(redDetail(name, run.commit, origin, explainRed({ file: name, cut: cut ? run.reason || 'did not finish' : null })));
   }
   return orderedRedDetails(rows);
-}
-
-/** Keep measured evidence in preference to a compatibility fallback. */
-export function mergeRedDetails(previous, next) {
-  const rows = new Map((previous || []).map(row => [row.member, row]));
-  for (const row of next) {
-    const old = rows.get(row.member);
-    if (old && old.head === row.head && row.explanation.message === NO_DIAGNOSTIC && old.explanation.message !== NO_DIAGNOSTIC) continue;
-    if (old?.head === row.head && old.explanation.first_red && !row.explanation.first_red) {
-      rows.set(row.member, { ...row, explanation: { ...row.explanation, first_red: old.explanation.first_red } });
-    } else rows.set(row.member, row);
-  }
-  return orderedRedDetails([...rows.values()]);
 }

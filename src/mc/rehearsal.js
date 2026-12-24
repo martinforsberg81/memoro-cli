@@ -274,7 +274,7 @@ export function outcomeLine(result, { ships = true } = {}) {
     return `mc: rehearsal of ${sha} could not run: ${result.reason} — production unchanged; mc deploy tries again, mc deploy --without-rehearsal "<reason>" goes past it`;
   }
   const what = result.migration
-    ? `migration ${result.migration} (${result.reason}) — production unchanged, the release is dropped and a repair is queued on main`
+    ? `migration ${result.migration} (${result.reason}) — production unchanged, a repair is queued on main`
     : `${result.step === 'checks' ? result.reason : `${result.step} (${result.reason})`} — production unchanged, a repair is on its way`;
   return `mc: rehearsal of ${sha} red: ${what}`;
 }

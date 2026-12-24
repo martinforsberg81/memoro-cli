@@ -8,8 +8,7 @@ import { dequeue, mergesPath, parseQueue } from './merge-queue.js';
 import { realLock } from './runner-lock.js';
 import { mcHome, workRoot } from './paths.js';
 import { mainRedPath } from './selector-miss.js';
-import { explainRed, explanationOf, mergeRedDetails, redDetail } from './red-explanation.js';
-import { canRepairRelease, openRelease, writeRelease } from './deploy-release.js';
+import { explainRed, explanationOf } from './red-explanation.js';
 
 /** Final states: a later red of the file is a new entry, and the entry's worktree is the runner's to remove. */
 export const FINISHED = ['landed', 'dropped'];
@@ -76,10 +75,9 @@ export function shapeMainRedTest(test) {
  */
 export const suiteMemberKey = (name) => `suite:${name}`;
 
-export function requestMainRepair({ repo, base, files, tests = [], commands = [], checks = [], suites = [], pr = null, finder = null, withMembers = false, contains = null, now = () => new Date(), release = null, releaseStarted = null, early = false, origin = 'full', output = null, cuts = {}, firstReds = {}, root = workRoot(), ...options }) {
+export function requestMainRepair({ repo, base, files, tests = [], commands = [], checks = [], suites = [], pr = null, finder = null, withMembers = false, contains = null, now = () => new Date(), origin = 'full', output = null, cuts = {}, firstReds = {}, root = workRoot(), ...options }) {
   const state = { ...options, root };
   try {
-    const measuredHead = base;
     const red = [...new Set(files || [])].filter(Boolean).sort();
     let members = [...red.map(file => ({ file })), ...commands.map(command => ({
       file: `command:${command.packageScript}`, command,
@@ -87,39 +85,17 @@ export function requestMainRepair({ repo, base, files, tests = [], commands = []
     ...checks.map(check => ({ file: check.key, check }))];
     if (!repo || !base || !members.length) return { skipped: 'nothing to repair' };
     return updateMainMends({ ...state, repo }, (entries) => {
-      // The runner lock also guards the cut. Read the release and update its
-      // claims in the same critical section as the mend rows.
-      const active = repo === 'memoro' ? openRelease(root, state.read) : null;
-      if (release && (!canRepairRelease(active) || active.branch !== release ||
-          (releaseStarted ? active.row.started !== releaseStarted : active.head !== base))) {
-        return { skipped: 'no matching release head taking repairs' };
-      }
-      const claimed = new Set(active?.claimed_reds || []);
-      if (release && active.head !== base) {
-        // A run of an older head can still be reporting. Its claimed members
-        // have already reached this release; only new names go to its current head.
-        members = members.filter(({ file }) => !claimed.has(file) || !entries.some(entry => belongsToRelease(entry, active) && entry.file === file));
-        if (!members.length) return { created: [], open: [], finished: [] };
-        base = active.head;
-      }
-      const names = [...new Set(members.map(({ file }) => file))];
-      if (!release && names.every((file) => claimed.has(file))) return { skipped: `all reds are claimed by ${active.branch}` };
       const created = []; const open = []; const finished = []; const stale = []; const staleMembers = [];
       const memberResults = [];
-      const sameTarget = (entry) => release
-        ? entry.release_branch === release && entry.release_started === active.row.started
-        : !entry.release_branch;
-      const details = [];
+      // An entry made for a release branch is history: it neither joins nor repeats a red of main.
+      const ofMain = (entry) => !entry.release_branch;
       for (const { file, command, check, suite } of members) {
         const failed = tests.filter(test => test.file === file);
         const explanation = explainRed({ file, tests: failed, command, check, suite, cut: cuts[file], output, first_red: firstReds[file] });
         const raw = failed[0]?.tap_diagnostic;
-        // The mend target may have advanced while this run went on. Preserve
-        // the measured head in the cause rather than claiming it ran the new tree.
-        if (measuredHead !== base) explanation.measured_head = measuredHead;
         // A check member is once-only on its key in any state: a finished one is returned, never made again.
-        const pending = entries.find((entry) => sameTarget(entry) && entry.file === file &&
-          (check || !FINISHED.includes(entry.state) || (release && entry.base === base)));
+        const pending = entries.find((entry) => ofMain(entry) && entry.file === file &&
+          (check || !FINISHED.includes(entry.state)));
         if (pending) {
           if (firstReds[file] && (!pending.first_red || (pending.first_red.kind !== 'at' && firstReds[file].kind === 'at'))) {
             pending.first_red = firstReds[file];
@@ -131,18 +107,16 @@ export function requestMainRepair({ repo, base, files, tests = [], commands = []
             pending.output_path = explanation.output;
             if (cuts[file]) pending.cut = cuts[file];
           }
-          details.push(redDetail(file, base, origin, { ...explanation, ...(pending.first_red ? { first_red: pending.first_red } : {}) }));
           const done = FINISHED.includes(pending.state);
           (done ? finished : open).push(pending.id);
           memberResults.push({ file, id: pending.id, status: done ? 'finished' : 'open' });
           continue;
         }
-        const latest = entries.findLast((entry) => sameTarget(entry) && entry.file === file);
+        const latest = entries.findLast((entry) => ofMain(entry) && entry.file === file);
         if (!check && latest?.state === 'landed' && latest.landed_commit && contains) {
           let includesRepair = null;
           try { includesRepair = contains(latest.landed_commit, base); } catch { /* unknown ancestry opens a fresh entry */ }
           if (includesRepair === false) {
-            details.push(redDetail(file, base, origin, explanation));
             stale.push(latest.id);
             staleMembers.push({ id: latest.id, file, landed_commit: latest.landed_commit, pr: latest.pr });
             memberResults.push({ file, id: latest.id, status: 'finished' });
@@ -153,30 +127,17 @@ export function requestMainRepair({ repo, base, files, tests = [], commands = []
         entries.push({ id, file, tests: failed.map(({ tap_diagnostic, output_path, ...test }) => test), base,
           origin, explanation, output_path: explanation.output, ...(raw ? { tap_diagnostic: raw } : {}),
           ...(cuts[file] ? { cut: cuts[file] } : {}), ...(firstReds[file] ? { first_red: firstReds[file] } : {}),
-          ...(release ? { release_branch: release, release_started: active.row.started } : {}),
           ...(command ? { command } : {}),
           ...(suite ? { suite: { name: suite.name, exit: suite.exit ?? null, verdict: [...(suite.verdict || [])], output_path: suite.output_path || null, sha: suite.sha || null } } : {}),
           ...(check ? { check: { part: check.part, why: check.why, sha: check.sha, started: check.started, verdict: check.verdict, taken_back: Boolean(check.taken_back),
             ...(check.output_path ? { output_path: check.output_path } : {}) } } : {}),
           finder: check?.finder || finder || (pr ? `round of ${repo}#${pr}` : 'the full run'),
           state: 'queued', failures: 0, created: now().toISOString() });
-        details.push(redDetail(file, base, origin, explanation));
         created.push(id);
         memberResults.push({ file, id, status: 'created' });
       }
-      if (release) {
-        const measuring = early && active.activity?.kind === 'measurement' && active.activity.head === active.head;
-        const nextState = measuring ? active.state : 'red';
-        const reds = [...new Set([...(active.reds || []), ...names])];
-        const previousDetails = (active.red_details || []).filter(row => !tests.some(test => test.file && test.file !== row.member &&
-          (test.name === row.member || test.name?.startsWith(row.member + ' › '))));
-        const red_details = mergeRedDetails(previousDetails, details);
-        if (active.state !== nextState || JSON.stringify(red_details) !== JSON.stringify(active.red_details) ||
-            reds.length !== active.reds.length || names.some(file => !claimed.has(file))) writeRelease(state.root, { ...active, state: nextState, state_at: active.state === nextState ? active.state_at : now().toISOString(),
-          reds, red_details, claimed_reds: [...new Set([...claimed, ...names])] }, state.write);
-      }
       // `finished`: check members already made and since landed or dropped (a check member is once-only, in any state).
-      return { created, open, ...(checks.length || release ? { finished } : {}), stale, ...(stale.length ? { stale_members: staleMembers } : {}),
+      return { created, open, ...(checks.length ? { finished } : {}), stale, ...(stale.length ? { stale_members: staleMembers } : {}),
         ...(withMembers ? { member_results: memberResults } : {}) };
     });
   } catch (error) { return { skipped: error?.message || String(error) }; }
@@ -191,33 +152,7 @@ export function attributeMainRepair({ repo, id, firstRed, ...state }) {
     // Keep an existing exact attribution; a later exact one can improve a range.
     if (!entry.first_red || (entry.first_red.kind !== 'at' && firstRed.kind === 'at')) entry.first_red = firstRed;
     entry.explanation = explanationOf(entry);
-    if (repo === 'memoro') {
-      const active = openRelease(state.root || workRoot(), state.read);
-      if (active?.head === entry.base && active.red_details?.some(row => row.member === entry.file && row.head === entry.base)) {
-        const first_red = entry.first_red;
-        const improve = old => !old || (old.kind !== 'at' && first_red.kind === 'at');
-        for (const related of entries) if (belongsToRelease(related, active) && related.base === active.head && related.file === entry.file && improve(related.first_red)) {
-          related.first_red = first_red;
-          related.explanation = explanationOf(related);
-        }
-        const red_details = active.red_details.map(row => row.member === entry.file && improve(row.explanation.first_red)
-          ? { ...row, explanation: { ...row.explanation, first_red } } : row);
-        writeRelease(state.root || workRoot(), { ...active, red_details }, state.write);
-      }
-    }
     return true;
-  });
-}
-
-export function belongsToRelease(entry, release) {
-  return Boolean(release && entry.release_branch === release.branch && entry.release_started === release.row.started);
-}
-
-export function endReleaseMends({ release, reason, ...options }) {
-  return updateMainMends({ repo: 'memoro', ...options }, (entries) => {
-    for (const entry of entries) if (belongsToRelease(entry, release) && !FINISHED.includes(entry.state)) {
-      Object.assign(entry, { state: 'dropped', reason });
-    }
   });
 }
 
@@ -247,23 +182,12 @@ export function publishMainMend({ repo, branch, pr, ...state }) {
 }
 
 /** Transient requeues are handled by the merger, not counted as failed attempts. */
-export function answerMainMend({ repo, pr, landed, reason, commit = null, baseBranch = null, final = false, now = () => new Date(), root = workRoot(), ...options }) {
+export function answerMainMend({ repo, pr, landed, reason, commit = null, now = () => new Date(), root = workRoot(), ...options }) {
   const state = { ...options, root };
   return updateMainMends({ ...state, repo }, (entries) => {
     const answered = entries.filter((entry) => entry.pr === Number(pr) && ['published', 'running'].includes(entry.state));
-    const release = answered.some((entry) => entry.release_branch) ? openRelease(root, state.read) : null;
-    const repair = answered.find((entry) => belongsToRelease(entry, release));
-    // Write this first: recovery may hear about the same squash again, but it
-    // must not miss the new head or move it backwards on an already noted PR.
-    if (repair && landed && baseBranch === repair.release_branch && commit && !release.repairs.includes(Number(pr))) {
-      writeRelease(state.root, { ...release, head: commit, state: 'measuring', state_at: now().toISOString(),
-        previous_reds: [...new Set([...(release.previous_reds || []), ...(release.reds || []),
-          ...entries.filter(entry => belongsToRelease(entry, release) && entry.base === release.head).map(entry => entry.file)])],
-        sweep: null, reds: [], red_details: [], repairs: [...release.repairs, Number(pr)] }, state.write);
-    }
     for (const entry of answered) {
-      if (landed && (!entry.release_branch || baseBranch === entry.release_branch)) { entry.state = 'landed'; if (commit) entry.landed_commit = commit; }
-      else if (final) { entry.state = 'dropped'; entry.reason = reason; }
+      if (landed) { entry.state = 'landed'; if (commit) entry.landed_commit = commit; }
       else failMainMend(entry, reason);
     }
     return answered;
@@ -302,18 +226,14 @@ function suiteMemberText(entry) {
 }
 
 export function mainMendPrompt({ repo, entries, branch, worktree, history = [], root = mcHome(), exists = () => false }) {
-  const release = entries[0].release_branch;
-  const baseFlag = release ? ` --base ${release}` : '';
-  const subject = release ? "the release's red" : "main's red";
-  const scope = release ? `mc gate --base origin/${release}` : 'bare mc gate';
   const files = entries.filter(entry => !entry.command && !entry.check && !entry.suite).map(entry => entry.file);
   const checks = [
     ...(files.length ? [`mc gate --fresh ${files.join(' ')}`] : []),
     ...entries.filter(entry => entry.command).map(entry => `mc gate --fresh --command ${entry.command.id || entry.command.packageScript}`),
   ];
   const proof = checks.length
-    ? `Prove ${checks.join(' and ')} GREEN (none of these checks SETTLED), then ${scope}.`
-    : `Prove the repair with mc gate on the files you changed (none of these checks SETTLED), then ${scope}.`;
+    ? `Prove ${checks.join(' and ')} GREEN (none of these checks SETTLED), then bare mc gate.`
+    : 'Prove the repair with mc gate on the files you changed (none of these checks SETTLED), then bare mc gate.';
   const pathFor = (entry) => mainRedPath(root, repo, entry.base);
   const testsFor = (entry) => (entry.tests || []).map((test) => {
     const detail = test.detail || [];
@@ -336,13 +256,12 @@ export function mainMendPrompt({ repo, entries, branch, worktree, history = [], 
       (prior.length ? `${prior.join('\n')}\n` : '');
   };
   return `You are a main-red mend session, headless, with no goal. Work in ${worktree} on ${branch}.\n` +
-    `Repair ${subject} in ${repo}, found by ${entries[0].finder}. Read the main-red section of your mend role; write no GOAL.json, LOG.md or proposal.\n` +
-    (release ? `Your base is origin/${release}, not main. Do not merge main or change the release's take-back reading.\n` : '') +
+    `Repair main's red in ${repo}, found by ${entries[0].finder}. Read the main-red section of your mend role; write no GOAL.json, LOG.md or proposal.\n` +
     entries.map(memberText).join('\n') +
     `\nRead where each assertion failed before you run anything. A red that is green alone at the same commit is not ended as unreproducible: when the recorded failure names a missing executable, browser, library or service, classify it as the main-red section says; otherwise the test depends on load, timing or order, and the repair is to the test or the code it exposes.\n` +
     `\nPrevious outcome: ${entries[0].reason || 'first attempt'}; session log: ${entries[0].session_log || 'none'}.\n` +
     answersOf(entries) +
-    `${proof} No wide selection is required for landing. Commit and mc publish${baseFlag} --title "Repair ${subject}: ${entries.map((entry) => entry.file).join(', ')}" --body-file <file in MC_SCRATCH>. The body records cause and gate evidence. End after publication; the runner records the outcome. Another red member is not yours.`;
+    `${proof} No wide selection is required for landing. Commit and mc publish --title "Repair main's red: ${entries.map((entry) => entry.file).join(', ')}" --body-file <file in MC_SCRATCH>. The body records cause and gate evidence. End after publication; the runner records the outcome. Another red member is not yours.`;
 }
 
 /** Status readers retain unreadable-state evidence instead of calling it an empty queue. */

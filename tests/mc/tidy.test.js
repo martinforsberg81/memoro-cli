@@ -3552,7 +3552,6 @@ describe('Y — landed and ended local branches', () => {
       ['goal/live', 'goal.txt', 'live goal\n'],
       ['old-project-branch', 'project.txt', 'converted project branch\n'],
       ['open-pr', 'pr.txt', 'still under review\n'],
-      ['release/abcdef0', 'release.txt', 'open release\n'],
       ['leaky', 'key.txt', `${'-----BEGIN '}PRIVATE KEY-----\n`],
     ], { withOrigin: true });
     const main = g(bare, 'rev-parse', 'main');
@@ -3597,9 +3596,6 @@ describe('Y — landed and ended local branches', () => {
     mkdirSync(project);
     writeFileSync(join(project, 'PLAN.json'), JSON.stringify({ steps: [{}] }));
     writeFileSync(join(project, 'STATE.json'), JSON.stringify({ steps: [{ branch: 'old-project-branch' }] }));
-    const release = join(env.MC_WORK_ROOT, 'runner', 'deploy-release.json');
-    mkdirSync(dirname(release), { recursive: true });
-    writeFileSync(release, JSON.stringify({ schema: 'mc-deploy-release', branch: 'release/abcdef0', cut: { sha: 'abcdef0' + '1'.repeat(33) } }));
     const pulls = [
       { number: 7, state: 'MERGED', headRefName: 'squashed', headRefOid: shas.squashed, baseRefName: 'main' },
       { number: 6, state: 'MERGED', headRefName: 'after-merge', headRefOid: shas.squashed, baseRefName: 'main' },
@@ -3628,7 +3624,6 @@ describe('Y — landed and ended local branches', () => {
     const survives = {
       'after-merge': 'changed within 14 days', default: 'default branch', 'goal/live': 'live goal', leaky: 'matches private-key',
       main: 'repository HEAD', 'old-project-branch': 'live goal', 'on-disk': 'worktree', 'open-pr': 'open pull request', recent: 'changed within 14 days',
-      'release/abcdef0': 'open release',
     };
     for (const [branch, why] of Object.entries(survives)) assert.equal(keptOf(dry.list, m.path(branch))?.why, why);
     assert.deepEqual([...m.remote.refs], [], 'dry run does not store branches');

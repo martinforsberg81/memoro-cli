@@ -5,7 +5,6 @@ import { basename, join } from 'node:path';
 
 import { BACKUP_REMOTE, configuredBackupRemote, gitTransport, scanBranchCommits } from './backup.js';
 import { treeBytes } from './conversations.js';
-import { readRelease } from './deploy-release.js';
 import { run } from './git.js';
 import { FINISHED, programsGoals } from './goals.js';
 import { reposHome, programsHome, workRoot } from './paths.js';
@@ -247,9 +246,7 @@ function goalRefs(goals, name, pulls) {
 }
 
 function localHolds(dir, name, env, goals, pulls, inventory = worktreeInventory(dir)) {
-  const release = name === 'memoro' ? readRelease(workRoot(env)) : null;
-  return { ...inventory, head: localHead(dir), goals: goalRefs(goals, name, pulls),
-    release: release && !release.closed ? HEADS + release.branch : null };
+  return { ...inventory, head: localHead(dir), goals: goalRefs(goals, name, pulls) };
 }
 
 function lastChange(dir, { ref, tip, committed }) {
@@ -284,7 +281,6 @@ function holdReason(ref, local, checkout) {
   if (local.operations.has(ref) || local.entries.some((item) => item.ref === ref && item.checkout !== checkout)) return 'worktree';
   if (local.head === ref) return 'repository HEAD';
   if (local.goals.has(ref)) return 'live goal';
-  if (local.release === ref) return 'open release';
   return null;
 }
 

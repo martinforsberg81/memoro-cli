@@ -13,7 +13,6 @@ import { basename, join } from 'node:path';
 import { writeJsonAtomic } from './atomic-write.js';
 import { readPreparation, recordLogPath } from './deploy-prepare-record.js';
 import { abandonedRow, closeAbandoned, deployLogPath, isTakeBackRow, readDeploys, withDeploysLock } from './deploys.js';
-import { openRelease, writeRelease } from './deploy-release.js';
 import { shortSha } from './full-round-record.js';
 import { readTextOrNull } from './goals.js';
 import { realLock } from './runner-lock.js';
@@ -107,12 +106,12 @@ const newest = (entry) => entry.rows.map((row) => row.started).sort().at(-1);
  * request keeps the first row's holder and counts its age from the newest row. A failed write or copy never changes the deploy: this never throws.
  * `logs`: `[{ name, path }]`, copied to `runner/deploy-mend/<id>/<row.started>/`.
  */
-export function requestDeployRepair({ row, holder = '', release = null, logs = [], origin = 'deploy', repo = '', holders = [], now = () => new Date(), copy = copyFileSync, mkdir = mkdirSync, ...state }) {
+export function requestDeployRepair({ row, holder = '', logs = [], origin = 'deploy', repo = '', holders = [], now = () => new Date(), copy = copyFileSync, mkdir = mkdirSync, ...state }) {
   try {
     if (!row?.started) return { skipped: 'no row' };
     const root = state.root || workRoot();
     return updateDeployMends(state, (entries) => {
-      const open = entries.find((entry) => UNFINISHED.includes(entry.state) && deployMendRelease(entry)?.at === release?.cut.at);
+      const open = entries.find((entry) => UNFINISHED.includes(entry.state) && !deployMendRelease(entry));
       const target = open || { id: randomUUID(), rows: [], state: 'queued', failures: 0, created: now().toISOString() };
       if (target.rows.some((item) => item.started === row.started)) return { id: target.id, joined: true };
       // A checkout held again while the request about it is unfinished is the same fault: no second row, no second copy.
@@ -125,7 +124,6 @@ export function requestDeployRepair({ row, holder = '', release = null, logs = [
       } catch { /* the copies are evidence, not the request */ }
       target.rows.push({ started: row.started, sha: row.sha || '', stopped_at: row.stopped_at || '', note: row.note || '',
         holder: holder || row.holder || '', copies, logs: kept,
-        ...(release ? { release: { branch: release.branch, at: release.cut.at } } : {}),
         // `full-run`: not a deploy but a full run that could not start; who held it is named for the session.
         ...(origin === 'full-run' ? { origin, repo: String(repo || ''), holders: (holders || []).map(({ pid, command = null, cwd = null }) => ({ pid, command, cwd })) } : {}),
         // A typed deploy refused because its full run could not start stays a deploy (its retry applies, D14);
@@ -182,22 +180,11 @@ export function publishDeployMend({ repo, branch, pr, ...state }) {
 }
 
 /** The merger's answer for a pull request: landed, or closed/red without landing (a failed attempt). */
-export function answerDeployMend({ repo, pr, landed, reason, commit = null, baseBranch = null, root = workRoot(), now = () => new Date(), ...state }) {
+export function answerDeployMend({ repo, pr, landed, reason, commit = null, root = workRoot(), ...state }) {
   return updateDeployMends({ root, ...state }, (entries) => {
     const answered = entries.filter((entry) => ['running', 'published'].includes(entry.state)
       && (entry.prs || []).some((item) => item.repo === repo && item.number === Number(pr) && item.state === 'open'));
     for (const entry of answered) {
-      const target = repo === 'memoro' && deployMendRelease(entry);
-      if (target && landed) {
-        const release = openRelease(root, state.read);
-        if (!release || release.branch !== target.branch || release.cut.at !== target.at || baseBranch !== target.branch || !commit) {
-          failDeployMend(entry, 'the deploy repair did not land on its recorded release');
-          continue;
-        }
-        if (!release.repairs.includes(Number(pr))) writeRelease(root, {
-          ...release, head: commit, repairs: [...release.repairs, Number(pr)], state: 'measuring', state_at: now().toISOString(), previous_reds: [...new Set([...(release.previous_reds || []), ...(release.reds || [])])], sweep: null, reds: [], red_details: [],
-        }, state.write);
-      }
       if (landed) Object.assign(entry.prs.find((item) => item.repo === repo && item.number === Number(pr)), { state: 'landed', ...(commit ? { merge: commit } : {}) });
       else failDeployMend(entry, reason);
     }
@@ -299,15 +286,15 @@ const RUNNER_HOLDER = /^runner for (.*), (\d{4}-\d{2}-\d{2}T[\d:.]+Z)$/su;
  * The repair is queued before the row is closed, in one hold of the lock: a
  * process lost in between finds the row again, and the request it joins holds it.
  *
- * No repair here for a release's row (`stopRelease` queues it), a take-back
- * (its reaction does) or the runner's one retry, which was the last attempt.
+ * No repair here for a take-back (its reaction does) or the runner's one retry,
+ * which was the last attempt.
  * Returns the rows it closed, as they were.
  */
 export function closeInterrupted({ alive, root, found, repair = requestDeployRepair, mend = {}, say = () => {} } = {}, env = process.env) {
   if (!readDeploys(env).some((row) => abandonedRow(row, { alive }))) return [];
   const at = root || workRoot(env);
   const queue = (row) => {
-    if (row.release_branch || isTakeBackRow(row)) return;
+    if (isTakeBackRow(row)) return;
     try {
       const [, typedBy, moment] = RUNNER_HOLDER.exec(row.holder) || [];
       const retry = moment && readDeployMends({ root: at, ...mend })
@@ -377,7 +364,6 @@ export function deployMendPrompt({ entry, branch, worktrees, root }) {
   return `You are a deploy-mend session, headless, with no goal (deploy-mend ${entry.id}). Read the deploy-mend section of your mend role.\n` +
     `${what}.\n${rows}\n` +
     `Work on ${branch} in ${worktrees.map((tree) => `${tree.repo}: ${tree.path}`).join(', ')}. Runner root: ${root}.\n` +
-    (deployMendRelease(entry) ? `Publish a memoro fix with mc publish --base ${deployMendRelease(entry).branch}; memoro-cli still targets main. Do not merge main into the release or change its take-back reading.\n` : '') +
     `Previous outcome: ${entry.reason || 'first attempt'}; session log: ${entry.session_log || 'none'}.\n` +
     `Write a proposal in ~/mc/areas/memoro-cli/system/proposals/ naming the fault of mc deploy's design. End with a published PR (mc publish) or mc repo mend deploy ${entry.id} repaired --reason "<what was repaired>". Never run mc deploy.`;
 }
