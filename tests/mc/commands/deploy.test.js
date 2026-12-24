@@ -147,6 +147,10 @@ function fakeGit({
   sha = SHA, counts = {}, subject = 'the change that would ship', fetch = true,
   worktrees = worktreeList(), state = {}, localMain = true, add = '', ff = '', diff = null,
   chain = null, ancestors = () => true, unknown = [], head = null, shows = {}, fails = [],
+  // Whether mc's own deploy worktree is already made.
+  own = true,
+  // The commit `production` holds on origin; null when the branch is not there.
+  held = sha,
 } = {}) {
   const calls = [];
   const at = (cwd) => state[cwd] || { dirty: [], ahead: 0, behind: 0 };
@@ -157,7 +161,9 @@ function fakeGit({
     if (args[0] === 'fetch') return fetch ? '' : null;
     if (args[0] === 'rev-parse') {
       const ref = args.at(-1);
+      if (ref === '--show-toplevel') return own ? cwd : null;
       if (ref === 'HEAD') return head || sha;
+      if (ref === 'refs/remotes/origin/production') return held;
       if (ref.endsWith('^{commit}')) return unknown.includes(ref.slice(0, -9)) ? null : ref.slice(0, -9);
       return sha;
     }
@@ -169,6 +175,7 @@ function fakeGit({
     if (args[0] === 'merge-base') return ancestors(args[2], args[3]) ? '' : null;
     if (args[0] === 'merge') return ff;
     if (args[0] === 'reset') return '';
+    if (args[0] === 'switch' || args[0] === 'checkout') return '';
     if (args[0] === 'clean') return '';
     if (args[0] === 'diff') return diff;
     if (args[0] === 'rev-list' && args[1] === '--first-parent') {
@@ -404,6 +411,8 @@ function deps(extra = {}) {
     startPreparer: (job, d) => ({ pid: process.pid, inline: () => prepare(job, { stdout: d.stdout, env: d.env, deps: d }) }),
     // The release reading runs memoro's script from git; here it is what the test says it is.
     takeBack: async () => CAN_BE_TAKEN_BACK,
+    // The move of `production` is a push (production-branch.js, tested there): here it succeeds.
+    pushProduction: () => ({ ok: true }),
     ...extra,
   };
 }
@@ -611,7 +620,7 @@ describe('mc deploy — the worktree the script runs in', () => {
   });
 
   it('makes mc\'s own worktree under MC_HOME when main is checked out nowhere', () => {
-    const git = fakeGit({ worktrees: worktreeList(null) });
+    const git = fakeGit({ worktrees: worktreeList(null), own: false });
     const source = deploySource({ path: PATH, git, env: process.env, create: true });
     assert.deepEqual(source, { worktree: MINE, created: true, absent: false, failed: false });
     assert.match(MINE, /\/deploy\/memoro$/u);
@@ -622,14 +631,14 @@ describe('mc deploy — the worktree the script runs in', () => {
   });
 
   it('makes the branch from origin/main when main does not exist locally', () => {
-    const git = fakeGit({ worktrees: worktreeList(null), localMain: false });
+    const git = fakeGit({ worktrees: worktreeList(null), localMain: false, own: false });
     deploySource({ path: PATH, git, env: process.env, create: true });
     const add = git.calls.find((call) => call.args[1] === 'add');
     assert.deepEqual(add.args, ['worktree', 'add', '-b', 'main', MINE, 'origin/main']);
   });
 
   it('makes nothing without create — that is what --dry-run reports', () => {
-    const git = fakeGit({ worktrees: worktreeList(null) });
+    const git = fakeGit({ worktrees: worktreeList(null), own: false });
     assert.deepEqual(deploySource({ path: PATH, git, env: process.env }), {
       worktree: MINE, created: false, absent: true, failed: false,
     });
@@ -637,7 +646,7 @@ describe('mc deploy — the worktree the script runs in', () => {
   });
 
   it('says so rather than throwing when git worktree add fails', () => {
-    const git = fakeGit({ worktrees: worktreeList(null), add: null });
+    const git = fakeGit({ worktrees: worktreeList(null), add: null, own: false });
     assert.deepEqual(deploySource({ path: PATH, git, env: process.env, create: true }), {
       worktree: MINE, created: false, absent: true, failed: true,
     });
@@ -652,280 +661,219 @@ describe('mc deploy — the worktree the script runs in', () => {
   });
 });
 
-describe('mc deploy — every case of where main is', () => {
+describe('mc deploy — the script runs on production, in mc\'s own deploy worktree', () => {
   const MINE = deployWorktreePath(process.env);
+  const OTHER = '8e431c6aa0b1c2d3e4f5061728394a5b6c7d8e9f';
+  const COUNTS = { [`${LIVE}..${SHA}`]: 6 };
+  const stateOf = (state) => ({ [MINE]: { dirty: [], ahead: 0, behind: 0, ...state } });
 
   const ranIn = async (extra, argv = []) => {
     const seen = [];
     const { out, stdout, stderr } = io();
     const code = await run(argv, {
-      ...deps({ ...extra, spawnDeploy: async (options) => { seen.push(options); return { code: 0 }; } }),
+      ...deps({ spawnDeploy: async (options) => { seen.push(options); return { code: 0 }; }, ...extra }),
       stdout,
       stderr,
     });
     return { code, seen, out };
   };
-
-  it('main in another worktree: the reading names it and the script runs there', async () => {
-    const { code, seen, out } = await ranIn({});
-    assert.equal(code, 0);
-    assert.equal(seen[0].cwd, MAIN_WT);
-    assert.match(out.stdout, new RegExp(`mc: from ${MAIN_WT} — main at origin/main`, 'u'));
-  });
-
-  it('main behind origin/main: fast-forwarded by the deployer, then the script runs there', async () => {
-    const git = fakeGit({
-      counts: { [`${LIVE}..${SHA}`]: 6 },
-      state: { [MAIN_WT]: { dirty: [], ahead: 0, behind: 3 } },
-    });
-    const { code, seen, out } = await ranIn({ git });
-    assert.equal(code, 0);
-    assert.equal(seen[0].cwd, MAIN_WT);
-    assert.match(out.stdout, /main, 3 behind origin\/main, fast-forwarded before the script runs/u);
-    const ff = git.calls.find((call) => call.args[0] === 'merge');
-    assert.deepEqual(ff, { cwd: MAIN_WT, args: ['merge', '--ff-only', SHA] }, 'main goes to the commit that was measured, by sha');
-    assert.match(out.stdout, /fast-forwarded main in .* to 1a2b3c4/u);
-  });
+  const movesOf = (git) => git.calls.filter((call) => ['switch', 'merge', 'reset', 'clean'].includes(call.args[0]));
 
   /**
-   * A repository whose `origin/main` moves: the runner lands #11913 between the
-   * reading and the admission, as it did on 2026-09-19. HEAD is tracked per worktree
-   * and `merge --ff-only origin/main` moves it to whatever `origin/main` names
-   * *now* — which is what ships, and so what the row has to say.
+   * A repository where the worktree stands on `head` until `switch` moves it,
+   * and `land()` moves `origin/main` under the deploy's feet.
    */
-  const LATER = '8e431c6aa0b1c2d3e4f5061728394a5b6c7d8e9f';
-  function movingGit({ head = SHA, behind = 3 } = {}) {
-    const base = fakeGit({ counts: { [`${LIVE}..${SHA}`]: 6 }, state: { [MAIN_WT]: { dirty: [], ahead: 0, behind } } });
+  function movingGit({ head = SHA, moves = true } = {}) {
+    const base = fakeGit({ counts: COUNTS });
     let origin = SHA;
     let at = head;
+    let branch = null;
     const git = (cwd, args) => {
-      if (args[0] === 'rev-parse') {
+      if (args[0] === 'rev-parse' && args.at(-1) !== '--show-toplevel' && !args.at(-1).endsWith('^{commit}')) {
         base.calls.push({ cwd, args });
-        const ref = args.at(-1);
-        if (ref.endsWith('^{commit}')) return ref.slice(0, -9);
-        return ref === 'HEAD' ? at : origin;
+        return args.at(-1) === 'HEAD' ? at : origin;
       }
-      if (args[0] === 'merge') {
+      if (args[0] === 'symbolic-ref') { base.calls.push({ cwd, args }); return branch; }
+      if (args[0] === 'switch') {
         base.calls.push({ cwd, args });
-        at = args.at(-1) === 'origin/main' ? origin : args.at(-1);
+        if (args[1] === '-C') { branch = args[2]; if (moves) at = args.at(-1); } else branch = null;
         return '';
       }
       return base(cwd, args);
     };
     git.calls = base.calls;
-    git.land = () => { origin = LATER; };
+    git.land = () => { origin = OTHER; };
+    git.branch = () => branch;
     return git;
   }
 
-  it('origin/main moving between the gate\'s end and the admission: main goes to the measured commit, not to origin/main, and that is what ships', async () => {
+  it('the script runs there on production, is told so, and nobody\'s checkout of main is read, moved or cleaned', async () => {
+    const git = fakeGit({ counts: COUNTS, state: { [MAIN_WT]: { dirty: [' M src/app.js'], ahead: 2, behind: 4 } } });
+    const { code, seen, out } = await ranIn({ git });
+    assert.equal(code, 0);
+    assert.equal(seen[0].cwd, MINE);
+    assert.equal(seen[0].env.MEMORO_DEPLOY_BRANCH, 'production');
+    assert.match(out.stdout, new RegExp(`mc: from ${MINE} — mc's own deploy worktree, on branch production\n`, 'u'));
+    assert.deepEqual(movesOf(git), [{ cwd: MINE, args: ['switch', '-C', 'production', SHA] }]);
+    assert.equal(git.calls.some((call) => call.cwd === MAIN_WT), false);
+  });
+
+  it('production is pushed to the version about to ship, before it is prepared', async () => {
+    const pushed = [];
+    const fake = gateFake();
+    const { code } = await ranIn({
+      gate: fake.gate,
+      suites: fake.suites,
+      pushProduction: ({ path, sha }) => { pushed.push({ path, sha, suitesRun: fake.calls.suites.length }); return { ok: true }; },
+    });
+    assert.equal(code, 0);
+    assert.deepEqual(pushed, [{ path: PATH, sha: SHA, suitesRun: 0 }]);
+  });
+
+  it('a push of production that fails is said, and the version still ships', async () => {
+    const { code, seen, out } = await ranIn({ pushProduction: () => ({ ok: false, why: 'remote refused' }) });
+    assert.equal(code, 0);
+    assert.equal(seen.length, 1);
+    assert.match(out.stderr, /mc: production could not be moved to 1a2b3c4 \(remote refused\) — the deploy goes on with that commit/u);
+  });
+
+  it('the worktree is let go of the branch after the script, so the next move of production is not held by it', async () => {
     const git = movingGit();
+    const { code } = await ranIn({ git });
+    assert.equal(code, 0);
+    assert.deepEqual(git.calls.filter((call) => call.args[0] === 'switch').at(-1), { cwd: MINE, args: ['switch', '--detach'] });
+    assert.equal(git.branch(), null);
+  });
+
+  it('origin/main moving between the gate\'s end and the admission: the worktree goes to the measured commit, and that is what ships', async () => {
+    const git = movingGit({ head: OTHER });
     const { lock, raced } = lockWithRace(() => git.land());
     const { code, seen, out } = await ranIn({ git, lock });
     assert.equal(raced.ran, 1, 'the race happened at the admission');
     assert.equal(code, 0);
-    assert.deepEqual(git.calls.find((call) => call.args[0] === 'merge').args, ['merge', '--ff-only', SHA]);
+    assert.deepEqual(git.calls.find((call) => call.args[0] === 'switch').args, ['switch', '-C', 'production', SHA]);
     assert.equal(seen[0].sha, SHA, 'the script is handed the commit the full run and the suites measured');
-    assert.match(out.stdout, /fast-forwarded main in .* to 1a2b3c4\n/u);
-    assert.doesNotMatch(out.stdout, /main moved/u);
-    assert.equal(out.stderr, '', 'informational, not a warning');
-    const row = lastDeploy({ MC_WORK_ROOT: work });
-    assert.equal(row.sha, SHA, 'the row records the commit that went out');
+    assert.match(out.stdout, /mc: moved production in .* to 1a2b3c4\n/u);
+    assert.equal(lastDeploy({ MC_WORK_ROOT: work }).sha, SHA, 'the row records the commit that went out');
   });
 
-  it('main already moved on by somebody else: the commit that was measured is not what stands there, so nothing runs', async () => {
-    const git = movingGit({ head: LATER, behind: 0 });
-    const { lock, raced } = lockWithRace(() => git.land());
-    const { code, seen, out } = await ranIn({ git, lock });
-    assert.equal(raced.ran, 1, 'the race happened at the admission');
+  it('a move that leaves another commit standing: nothing runs', async () => {
+    const git = movingGit({ head: OTHER, moves: false });
+    const { code, seen, out } = await ranIn({ git });
     assert.equal(code, 1);
     assert.equal(seen.length, 0, 'a commit no full run and no suite has seen is not deployed');
-    assert.equal(git.calls.some((call) => call.args[0] === 'merge'), false);
     assert.match(out.stderr, /main in .* stands on 8e431c6, not 1a2b3c4 — .*nothing was deployed/u);
     const row = lastAttempt({ MC_WORK_ROOT: work });
     assert.equal(row.outcome, 'failed');
     assert.equal(row.stopped_at, 'moved');
-    assert.equal(row.sha, LATER, 'the row says what stood there');
+    assert.equal(row.sha, OTHER, 'the row says what stood there');
   });
 
-  it('origin/main standing still: no line about it moving', async () => {
-    const git = movingGit();
-    const { out } = await ranIn({ git });
-    assert.match(out.stdout, /fast-forwarded main in .* to 1a2b3c4/u);
-    assert.doesNotMatch(out.stdout, /main moved/u);
-    assert.equal(lastDeploy({ MC_WORK_ROOT: work }).sha, SHA);
-  });
-
-  it('main dirty: a refused row naming the path and the files, and nothing runs', async () => {
-    const git = fakeGit({
-      counts: { [`${LIVE}..${SHA}`]: 6 },
-      state: { [MAIN_WT]: { dirty: [' M src/app.js', '?? scratch.txt'], ahead: 0, behind: 0 } },
-    });
+  it('dirty: a refused row naming the worktree and the files, and nothing is moved or removed', async () => {
+    const git = fakeGit({ counts: COUNTS, state: stateOf({ dirty: [' M src/app.js', '?? scratch.txt'] }) });
     const { code, seen, out } = await ranIn({ git });
     assert.equal(code, 1);
     assert.equal(seen.length, 0, 'nothing is deployed out of a dirty tree');
-    assert.equal(git.calls.some((call) => call.args[0] === 'merge'), false, 'and nobody\'s work is moved');
+    assert.deepEqual(movesOf(git), []);
     const row = lastAttempt({ MC_WORK_ROOT: work });
     assert.equal(row.outcome, 'refused');
-    assert.equal(row.note, `main is dirty in ${MAIN_WT} — 2 file(s)`);
+    assert.equal(row.note, `the deploy worktree ${MINE} is dirty — 2 file(s)`);
     assert.match(out.stderr, /M src\/app\.js/u);
   });
 
-  it('main dirty with nothing but a stopped deploy\'s stamps: it runs, and says so', async () => {
-    const git = fakeGit({
-      counts: { [`${LIVE}..${SHA}`]: 6 },
-      state: { [MAIN_WT]: { dirty: ['M public/sw.js', ' M src/version.js'], ahead: 0, behind: 0 } },
-      diff: STAMP_DIFF,
-    });
-    const { code, seen, out } = await ranIn({ git });
-    assert.equal(code, 0);
-    assert.equal(seen.length, 1, 'deploy.mjs restores the stamps itself before it builds');
-    assert.match(out.stdout, /with the stamps a stopped deploy left in public\/sw\.js and src\/version\.js/u);
-    assert.equal(lastAttempt({ MC_WORK_ROOT: work }).outcome, 'deployed');
-  });
-
-  it('mc\'s own main with nothing but untracked files: removed by the deployer, said, and it runs', async () => {
-    const git = fakeGit({
-      worktrees: worktreeList(MINE),
-      counts: { [`${LIVE}..${SHA}`]: 6 },
-      state: { [MINE]: { dirty: ['?? artifacts/', '?? public/sdk/'], ahead: 0, behind: 0 } },
-    });
-    const { code, seen, out } = await ranIn({ git });
-    assert.equal(code, 0);
-    assert.equal(seen.length, 1);
-    assert.match(out.stdout, /mc's own main, 2 untracked paths removed before the script runs/u);
-    assert.deepEqual(git.calls.find((call) => call.args[0] === 'clean'), { cwd: MINE, args: ['clean', '-fd'] });
-    assert.match(out.stdout, /removed 2 untracked paths from mc's own main worktree:\nmc: {3}artifacts\/\nmc: {3}public\/sdk\//u);
-  });
-
-  /** A fast-forward that brings in a commit dropping lines from `.gitignore`:
-   * clean before the merge, untracked files after it (#13137, 2026-10-09). */
-  function ignoreDroppingGit(worktree) {
-    const base = fakeGit({
-      worktrees: worktreeList(worktree),
-      counts: { [`${LIVE}..${SHA}`]: 6 },
-      state: { [worktree]: { dirty: [], ahead: 0, behind: 1 } },
-    });
-    // Before the merge the tree stands on the commit before the pick, as a tree that is behind does.
-    const BEFORE = 'f00dfeed0000000000000000000000000000beef';
-    let merged = false;
+  it('dirty with nothing but a stopped deploy\'s stamps: it runs, and says so', async () => {
+    const base = fakeGit({ counts: COUNTS, state: stateOf({ dirty: ['M public/sw.js', ' M src/version.js'] }), diff: STAMP_DIFF });
+    let restored = false;
     const git = (cwd, args) => {
-      if (args[0] === 'merge') merged = true;
-      if (!merged && args[0] === 'rev-parse' && args.at(-1) === 'HEAD') { base.calls.push({ cwd, args }); return BEFORE; }
-      if (args[0] === 'merge-base' && args[2] === SHA && args[3] === BEFORE) { base.calls.push({ cwd, args }); return null; }
-      if (args[0] === 'status' && merged) {
-        base.calls.push({ cwd, args });
-        return '?? artifacts/\n?? public/sdk/';
-      }
+      if (args[0] === 'checkout') restored = true;
+      if (args[0] === 'status' && restored) { base.calls.push({ cwd, args }); return ''; }
       return base(cwd, args);
     };
     git.calls = base.calls;
-    return git;
-  }
+    const { code, seen, out } = await ranIn({ git });
+    assert.equal(code, 0);
+    assert.equal(seen.length, 1);
+    assert.deepEqual(git.calls.find((call) => call.args[0] === 'checkout'), { cwd: MINE, args: ['checkout', '--', 'public/sw.js', 'src/version.js'] });
+    assert.match(out.stdout, /with the stamps a stopped deploy left in public\/sw\.js and src\/version\.js — restored first/u);
+    assert.equal(lastAttempt({ MC_WORK_ROOT: work }).outcome, 'deployed');
+  });
 
-  it('mc\'s own main dirtied by the fast-forward: the untracked files go and the script runs', async () => {
-    const git = ignoreDroppingGit(MINE);
+  it('nothing but untracked files: removed by the deployer, said, and it runs', async () => {
+    const git = fakeGit({ counts: COUNTS, state: stateOf({ dirty: ['?? artifacts/', '?? public/sdk/'] }) });
+    const { code, seen, out } = await ranIn({ git });
+    assert.equal(code, 0);
+    assert.equal(seen.length, 1);
+    assert.match(out.stdout, /on branch production, 2 untracked paths removed before the script runs/u);
+    assert.deepEqual(git.calls.find((call) => call.args[0] === 'clean'), { cwd: MINE, args: ['clean', '-fd'] });
+    assert.match(out.stdout, /removed 2 untracked paths from mc's own deploy worktree:\nmc: {3}artifacts\/\nmc: {3}public\/sdk\//u);
+  });
+
+  it('a move that leaves untracked files behind (a commit that drops ignore lines): they go and the script runs', async () => {
+    const base = movingGit({ head: OTHER });
+    let moved = false;
+    const git = (cwd, args) => {
+      if (args[0] === 'switch') moved = true;
+      if (args[0] === 'status' && moved) { base.calls.push({ cwd, args }); return '?? artifacts/\n?? public/sdk/'; }
+      return base(cwd, args);
+    };
+    git.calls = base.calls;
     const { code, seen, out } = await ranIn({ git });
     assert.equal(code, 0);
     assert.equal(seen.length, 1);
     const order = git.calls.map((call) => call.args[0]);
-    assert.ok(order.indexOf('merge') < order.indexOf('clean'), 'cleaned after the fast-forward');
-    assert.match(out.stdout, /removed 2 untracked paths from mc's own main worktree/u);
+    assert.ok(order.indexOf('switch') < order.indexOf('clean'), 'cleaned after the move');
+    assert.match(out.stdout, /removed 2 untracked paths from mc's own deploy worktree/u);
   });
 
-  it('somebody\'s main dirtied by the fast-forward: a refused row naming the files, nothing removed, nothing runs', async () => {
-    const git = ignoreDroppingGit(MAIN_WT);
-    const { code, seen, out } = await ranIn({ git });
-    assert.equal(code, 1);
-    assert.equal(seen.length, 0);
-    assert.equal(git.calls.some((call) => call.args[0] === 'clean'), false, 'nobody else\'s tree is cleaned');
-    const row = lastAttempt({ MC_WORK_ROOT: work });
-    assert.equal(row.outcome, 'failed', 'the deployer had its row already: the deploy started and stopped');
-    assert.equal(row.stopped_at, 'dirty');
-    assert.equal(row.note, `mc: main is dirty in ${MAIN_WT} after the fast-forward — 2 untracked file(s)`);
-    assert.match(out.stderr, /the fast-forward left 2 untracked files .*\nmc: {3}artifacts\//u);
-  });
-
-  it('mc\'s own main with a modified tracked file: still refused, nothing removed', async () => {
-    const git = fakeGit({
-      worktrees: worktreeList(MINE),
-      counts: { [`${LIVE}..${SHA}`]: 6 },
-      state: { [MINE]: { dirty: [' M src/app.js', '?? scratch.txt'], ahead: 0, behind: 0 } },
-    });
-    const { code, seen } = await ranIn({ git });
-    assert.equal(code, 1);
-    assert.equal(seen.length, 0);
-    assert.equal(git.calls.some((call) => call.args[0] === 'clean'), false);
-  });
-
-  it('main with commits not on origin/main: a refused row, and nothing runs', async () => {
-    const git = fakeGit({
-      counts: { [`${LIVE}..${SHA}`]: 6 },
-      state: { [MAIN_WT]: { dirty: [], ahead: 2, behind: 0 } },
-    });
+  it('commits not on origin/main: a refused row, and nothing runs', async () => {
+    const git = fakeGit({ counts: COUNTS, state: stateOf({ ahead: 2 }) });
     const { code, seen, out } = await ranIn({ git });
     assert.equal(code, 1);
     assert.equal(seen.length, 0);
     const row = lastAttempt({ MC_WORK_ROOT: work });
     assert.equal(row.outcome, 'refused');
-    assert.equal(row.note, `main in ${MAIN_WT} has 2 commit(s) not on origin/main`);
+    assert.equal(row.note, `the deploy worktree ${MINE} has 2 commit(s) not on origin/main`);
     assert.match(out.stderr, /which is not that tree/u);
   });
 
-  it('main checked out nowhere: mc makes its own worktree, says so, and runs there', async () => {
-    const git = fakeGit({ worktrees: worktreeList(null), counts: { [`${LIVE}..${SHA}`]: 6 } });
+  it('absent: made detached, said, and the script runs there', async () => {
+    const git = fakeGit({ counts: COUNTS, own: false });
     const { code, seen, out } = await ranIn({ git });
     assert.equal(code, 0);
     assert.equal(seen[0].cwd, MINE);
-    assert.deepEqual(git.calls.find((call) => call.args[1] === 'add'), {
-      cwd: PATH, args: ['worktree', 'add', MINE, 'main'],
-    });
-    assert.match(out.stdout, /made mc's own main worktree at .*\/deploy\/memoro/u);
+    assert.deepEqual(git.calls.filter((call) => call.args[1] === 'add'), [{ cwd: PATH, args: ['worktree', 'add', '--detach', MINE, 'origin/main'] }]);
+    assert.match(out.stdout, /made mc's own deploy worktree at .*\/deploy\/memoro/u);
   });
 
-  it('mc\'s worktree already there: found like any other, and made a second time by nobody', async () => {
-    const git = fakeGit({ worktrees: worktreeList(MINE), counts: { [`${LIVE}..${SHA}`]: 6 } });
-    const { code, seen } = await ranIn({ git });
-    assert.equal(code, 0);
-    assert.equal(seen[0].cwd, MINE);
+  it('--dry-run names the worktree, and makes, moves and pushes nothing', async () => {
+    const git = fakeGit({ counts: COUNTS });
+    const { out } = await ranIn({ git, pushProduction: () => { throw new Error('a dry run pushed'); } }, ['--dry-run']);
+    assert.match(out.stdout, new RegExp(`mc: from ${MINE} — mc's own deploy worktree, on branch production`, 'u'));
+    assert.deepEqual(movesOf(git), []);
     assert.equal(git.calls.some((call) => call.args[1] === 'add'), false);
   });
 
-  it('--dry-run names the worktree, makes nothing and moves nothing', async () => {
-    const git = fakeGit({
-      counts: { [`${LIVE}..${SHA}`]: 6 },
-      state: { [MAIN_WT]: { dirty: [], ahead: 0, behind: 4 } },
-    });
+  it('--dry-run with it absent reports the worktree it would make, and then makes it: the suites are served in it', async () => {
+    const git = fakeGit({ counts: COUNTS, own: false });
     const { out } = await ranIn({ git }, ['--dry-run']);
-    assert.match(out.stdout, new RegExp(`mc: from ${MAIN_WT} — main, 4 behind`, 'u'));
-    assert.equal(git.calls.some((call) => call.args[0] === 'merge'), false);
-    assert.equal(git.calls.some((call) => call.args[1] === 'add'), false);
+    assert.match(out.stdout, /mc's own deploy worktree, on branch production, made before the script runs/u);
+    assert.deepEqual(git.calls.filter((call) => call.args[1] === 'add').map((call) => call.args), [['worktree', 'add', '--detach', MINE, 'origin/main']]);
   });
 
-  it('--dry-run with main nowhere reports the worktree it would make, and then makes it: the suites are served in it', async () => {
-    const git = fakeGit({ worktrees: worktreeList(null), counts: { [`${LIVE}..${SHA}`]: 6 } });
-    const { out } = await ranIn({ git }, ['--dry-run']);
-    assert.match(out.stdout, /mc's own main worktree, made before the script runs/u);
-    assert.deepEqual(git.calls.filter((call) => call.args[1] === 'add').map((call) => call.args), [['worktree', 'add', MINE, 'main']]);
-  });
-
-  it('--json carries the worktree and how far behind it is', async () => {
-    const git = fakeGit({
-      counts: { [`${LIVE}..${SHA}`]: 6 },
-      state: { [MAIN_WT]: { dirty: [], ahead: 0, behind: 4 } },
-    });
-    const { out } = await ranIn({ git }, ['--dry-run', '--json']);
+  it('--json carries the worktree and the branch', async () => {
+    const { out } = await ranIn({}, ['--dry-run', '--json']);
     const json = JSON.parse(out.stdout);
-    assert.equal(json.worktree, MAIN_WT);
-    assert.equal(json.behind, 4);
+    assert.equal(json.worktree, MINE);
+    assert.equal(json.on, 'production');
     assert.equal(json.path, PATH, 'the reads and the lease are still ~/memoro');
   });
 
-  it('git worktree add that fails is a refused row, not a deploy from the wrong tree', async () => {
-    const git = fakeGit({ worktrees: worktreeList(null), add: null, counts: { [`${LIVE}..${SHA}`]: 6 } });
+  it('git worktree add that fails is a refused row, not a deploy from another tree', async () => {
+    const git = fakeGit({ counts: COUNTS, own: false, add: null });
     const { code, seen } = await ranIn({ git });
     assert.equal(code, 1);
     assert.equal(seen.length, 0);
-    assert.match(lastAttempt({ MC_WORK_ROOT: work }).note, /could not make mc's own main worktree/u);
+    assert.match(lastAttempt({ MC_WORK_ROOT: work }).note, /could not make mc's own deploy worktree/u);
   });
 });
 
@@ -993,7 +941,7 @@ describe('mc deploy — the deployer, beside the merges (ruling 30)', () => {
     assert.equal(deployBar('verify', 'deployed'), '[━━━━]');
   });
 
-  it('runs npm run deploy in the worktree that is main, with the environment, the row written first naming the deployer', async () => {
+  it('runs npm run deploy in mc\'s own deploy worktree, on production, with the environment, the row written first naming the deployer', async () => {
     const { stdout, stderr } = io();
     const seen = [];
     const env = {
@@ -1010,7 +958,8 @@ describe('mc deploy — the deployer, beside the merges (ruling 30)', () => {
     });
     assert.equal(code, 0);
     assert.equal(seen.length, 1);
-    assert.equal(seen[0].cwd, MAIN_WT, 'the spawn runs where main is, not where the reads are');
+    assert.equal(seen[0].cwd, deployWorktreePath(env), 'the spawn runs in mc\'s own worktree, not where main is');
+    assert.equal(seen[0].env.MEMORO_DEPLOY_BRANCH, 'production');
     assert.equal(seen[0].env.MEMORO_DEPLOY_CONTAINERS, 'always');
     assert.equal(seen[0].row.outcome, 'running');
     assert.equal(seen[0].row.sha, SHA);
@@ -1031,9 +980,10 @@ describe('mc deploy — the deployer, beside the merges (ruling 30)', () => {
 
   it('a throw in the deployer completes the row as failed, and goes on up', async () => {
     const { stdout, stderr } = io();
-    const git = fakeGit({ state: { [MAIN_WT]: { dirty: [], ahead: 0, behind: 2 } } });
+    const git = fakeGit();
+    // `symbolic-ref` is the deployer's own, asked as it places the worktree.
     const throwing = (cwd, args) => {
-      if (args[0] === 'merge') throw new Error('git blew up');
+      if (args[0] === 'symbolic-ref') throw new Error('git blew up');
       return git(cwd, args);
     };
     await assert.rejects(run([], { ...deps({ git: throwing }), stdout, stderr }), /git blew up/u);
@@ -1401,7 +1351,7 @@ describe('mc deploy — the record', () => {
     assert.equal(rows[0].stopped_at, '');
     assert.equal(rows[0].note, '');
     assert.match(rows[0].ended, /^\d{4}-\d\d-\d\dT/u);
-    assert.match(out.stdout, /deployed — build 23533 · 1a2b3c4 verified live/u);
+    assert.match(out.stdout, /mc: deployed 1a2b3c4 as build 23533, verified live/u);
   });
 
   it('a script that dies at wrangler deploy leaves a row that says where', async () => {
@@ -2125,7 +2075,7 @@ describe('mc deploy — the app, used, before the deployer starts', () => {
     assert.equal(code, 0);
     assert.equal(started.length, 1);
     assert.equal(spawned.length, 1);
-    assert.deepEqual(calls.servers, [{ worktree: '/tmp/does-not-exist/shared/memoro', commit: SHA }], 'one server, started on the commit that would ship');
+    assert.deepEqual(calls.servers, [{ worktree: deployWorktreePath(process.env), commit: SHA }], 'one server, started on the commit that would ship');
     assert.deepEqual(calls.suites[0].names, ['smoke', 'journeys']);
     assert.match(out.stdout, /suites — 2 declared, run against a local server of 1a2b3c4:/u);
     assert.match(out.stdout, /mc:   ok {2}smoke 3s\n/u);
@@ -2223,13 +2173,14 @@ describe('mc deploy — the app, used, before the deployer starts', () => {
     const { code, out, spawned, calls } = await attempt([], { served: OLDER });
     assert.equal(code, 1);
     assert.equal(spawned.length, 0);
-    assert.deepEqual(calls.servers, [{ worktree: '/tmp/does-not-exist/shared/memoro', commit: OLDER }]);
+    assert.deepEqual(calls.servers, [{ worktree: deployWorktreePath(process.env), commit: OLDER }]);
     assert.equal(calls.suites.length, 0, 'no suite ran against the wrong tree');
     assert.match(out.stderr, /the app server serves 0123456, not 1a2b3c4 that would ship/u);
   });
 
   it('a shared checkout at the commit with uncommitted changes measures them, not the commit, and refuses', async () => {
-    const { code, out, spawned, started, calls, row } = await attempt([], { dirtyNow: [' M src/app.js', '?? scratch.txt'] });
+    // The shared route is the release cut's, which mc no longer takes; it goes with the release code.
+    const { code, out, spawned, started, calls, row } = await attempt([], { extra: { releaseCutting: true }, dirtyNow: [' M src/app.js', '?? scratch.txt'] });
     assert.equal(code, 1);
     assert.equal(spawned.length, 0, 'the deploy script was not started');
     assert.equal(started.length, 0);
@@ -2243,9 +2194,9 @@ describe('mc deploy — the app, used, before the deployer starts', () => {
     const { code, out, spawned, calls } = await attempt([], { servedDirty: ['src/app.js'] });
     assert.equal(code, 1);
     assert.equal(spawned.length, 0, 'the deploy script was not started');
-    assert.deepEqual(calls.servers, [{ worktree: '/tmp/does-not-exist/shared/memoro', commit: SHA }]);
+    assert.deepEqual(calls.servers, [{ worktree: deployWorktreePath(process.env), commit: SHA }]);
     assert.equal(calls.suites.length, 0, 'no suite ran against the dirty server');
-    assert.match(out.stderr, /the app server was started on uncommitted changes in \/tmp\/does-not-exist\/shared\/memoro \(src\/app\.js\)/u);
+    assert.match(out.stderr, /the app server was started on uncommitted changes in \S+\/deploy\/memoro \(src\/app\.js\)/u);
   });
 
   it('a checkout that declares no suites to run cannot be exercised, and refuses', async () => {
@@ -2951,7 +2902,9 @@ function walkingGit({ head = TIP, ...options } = {}) {
   const git = (cwd, args) => {
     if (args[0] === 'rev-parse' && args.at(-1) === 'HEAD') { base.calls.push({ cwd, args }); return at; }
     const out = base(cwd, args);
-    if (out !== null && (args[0] === 'reset' || args[0] === 'merge')) at = args.at(-1);
+    // `switch --detach` with no commit stays where it is.
+    const moves = args[0] === 'reset' || args[0] === 'merge' || (args[0] === 'switch' && args.at(-1) !== '--detach');
+    if (out !== null && moves) at = args.at(-1);
     return out;
   };
   git.calls = base.calls;
@@ -3205,11 +3158,12 @@ describe('mc deploy — the suites are run against exactly the commit that would
   });
 
   it('through the verb: the suites of a red tip\'s older green commit are run on that commit, and the reading says so', async () => {
-    const git = fakeGit({ chain: [TIP, MID], counts: COUNTS });
+    const OWN = deployWorktreePath(process.env);
+    const git = walkingGit({ head: TIP, chain: [TIP, MID], counts: COUNTS, worktrees: worktreeList(OWN), state: { [OWN]: { dirty: [], ahead: 0, behind: 0 } } });
     const { code, out, calls, checkout } = await attempt(['--dry-run'], { extra: { git }, runs: [redRun(TIP), greenRun(MID)], head: TIP, served: 'checkout' });
     assert.equal(code, 0);
     assert.equal(calls.fullRun.length, 0);
-    assert.match(out.stdout, /mc: suites — the shared checkout .* stands at 5b2d000 now \(it was at 1a2b3c4\), detached/u);
+    assert.deepEqual(calls.placed.map((one) => [one.worktree, one.sha]), [[OWN, MID]]);
     assert.match(out.stdout, /mc: suites — 1 declared, run against a local server of 5b2d000:/u);
     assert.equal(checkout.head, MID);
   });
@@ -3602,7 +3556,7 @@ describe('mc deploy — through the verb: the older green commit is prepared and
     assert.deepEqual([spawned[0].sha, spawned[0].cwd], [MID, OWN], 'the script runs at the pick, in mc\'s own worktree');
     assert.equal(row.sha, MID, 'the row names what shipped, not what origin/main says');
     assert.equal(row.outcome, 'deployed');
-    assert.deepEqual(git.calls.filter((call) => call.args[0] === 'reset').map((call) => call.args), [['reset', '--keep', MID]]);
+    assert.deepEqual(git.calls.filter((call) => call.args[0] === 'switch' && call.args[1] === '-C').map((call) => call.args), [['switch', '-C', 'production', MID]]);
     assert.equal(checkout.head, MID, 'the suites were run against the pick');
     assert.equal(calls.suites.length, 1);
   });
@@ -3616,7 +3570,7 @@ describe('mc deploy — through the verb: the older green commit is prepared and
     assert.doesNotMatch(out.stdout, /behind main's tip|without it|has a green full run/u);
     assert.equal(spawned[0].sha, TIP);
     assert.equal(row.sha, TIP);
-    assert.deepEqual(git.calls.filter((call) => call.args[0] === 'reset'), []);
+    assert.ok(git.calls.filter((call) => call.args[0] === 'switch' && call.args[1] === '-C').every((call) => call.args.at(-1) === TIP));
   });
 
   it('with no green commit after the live one the tip is prepared as it is, and its red refuses', async () => {
@@ -4061,7 +4015,7 @@ describe('mc deploy — the own route: the suites run in the deploy worktree, at
       const { result, said } = await exercise({ served: MID }, { swap: { deps: { placeWorktree, git } } });
       assert.equal(result.error, null);
       assert.equal(git.calls.filter((call) => call.args[0] === 'clean').length, 1);
-      assert.ok(said.some((line) => /removed 2 untracked paths from mc's own main worktree/u.test(line)));
+      assert.ok(said.some((line) => /removed 2 untracked paths from mc's own deploy worktree/u.test(line)));
       assert.ok(said.some((line) => /mc:   artifacts\//u.test(line)));
     });
 
@@ -4228,14 +4182,14 @@ describe('mc deploy — the own route: the suites run in the deploy worktree, at
 
     it('a dry run where main is held nowhere makes mc\'s own worktree, then runs the suites in it', async () => {
       const git = walkingGit({
-        head: TIP, chain: [TIP, MID], counts: COUNTS, worktrees: worktreeList(null), state: { [OWN]: { dirty: [], ahead: 0, behind: 0 } },
+        head: TIP, chain: [TIP, MID], counts: COUNTS, worktrees: worktreeList(null), own: false, state: { [OWN]: { dirty: [], ahead: 0, behind: 0 } },
       });
       const { code, calls, out } = await attempt(['--dry-run'], {
         extra: { git, env: { ...process.env, ...env, MC_HEADLESS: '' } }, head: TIP, served: 'checkout',
       });
       assert.equal(code, 0, out.stderr);
       const added = git.calls.filter((call) => call.args[0] === 'worktree' && call.args[1] === 'add');
-      assert.deepEqual(added.map((call) => [call.cwd, ...call.args]), [[PATH, 'worktree', 'add', OWN, 'main']]);
+      assert.deepEqual(added.map((call) => [call.cwd, ...call.args]), [[PATH, 'worktree', 'add', '--detach', OWN, 'origin/main']]);
       assert.deepEqual(calls.placed.map((one) => one.worktree), [OWN]);
       assert.deepEqual([...new Set(calls.ensuredIn)], [OWN]);
     });
@@ -4356,6 +4310,8 @@ describe('mc deploy — the deployer holds the deploy worktree, from before the 
 });
 
 describe('mc deploy — which route: mc\'s own worktree, or the person\'s checkout of main', () => {
+  // The shared route is the release cut's, which mc no longer takes; it goes with the release code.
+  const shared = { releaseCutting: true };
   it('main held in a worktree that is not mc\'s own keeps the shared route: pinned, no placing, no holder', async () => {
     const takes = [];
     const fake = gateFake({ head: TIP, served: 'checkout' });
@@ -4364,7 +4320,7 @@ describe('mc deploy — which route: mc\'s own worktree, or the person\'s checko
       takeHolder: async () => { takes.push('takeHolder'); throw new Error('the holder belongs to the own route'); },
       placeWorktree: () => { takes.push('placeWorktree'); throw new Error('placing belongs to the own route'); },
     };
-    const { code, calls, checkout, out } = await attempt(['--dry-run'], { extra: { git: fakeGit({ chain: [TIP, MID], counts: COUNTS }), suites, gate: fake.gate }, head: TIP, served: 'checkout' });
+    const { code, calls, checkout, out } = await attempt(['--dry-run'], { extra: { ...shared, git: fakeGit({ chain: [TIP, MID], counts: COUNTS }), suites, gate: fake.gate }, head: TIP, served: 'checkout' });
     assert.equal(code, 0, out.stderr);
     assert.deepEqual(takes, []);
     assert.equal(calls.placed.length, 0);
@@ -4373,7 +4329,7 @@ describe('mc deploy — which route: mc\'s own worktree, or the person\'s checko
 
   it('the shared route: the checkout is detached at the pick and every ensure is pinned to it', async () => {
     const { code, calls, checkout } = await attempt(['--dry-run'], {
-      extra: { git: fakeGit({ chain: [TIP, MID], counts: COUNTS }) }, runs: [redRun(TIP), greenRun(MID)], head: TIP, served: 'checkout',
+      extra: { ...shared, git: fakeGit({ chain: [TIP, MID], counts: COUNTS }) }, runs: [redRun(TIP), greenRun(MID)], head: TIP, served: 'checkout',
     });
     assert.equal(code, 0);
     assert.deepEqual(calls.ensures.map((ensure) => ensure.pin), [true]);
@@ -4715,7 +4671,7 @@ describe('mc deploy — a stop by a technical fault is queued for repair', () =>
     ['a failed deploy script', () => attempt([], { extra: failing })],
     ['a deployer that could not be started', () => attempt([], { extra: { startDeployer: () => ({ pid: null, error: 'spawn EACCES' }) } })],
     ['suites that could not run', () => attempt([], { appError: 'the dev server did not answer within 180s' })],
-    ['git worktree add of mc\'s own main failed', () => attempt([], { extra: { git: fakeGit({ counts: { [`${LIVE}..${SHA}`]: 6 }, worktrees: worktreeList(null), fails: ['worktree add'] }) } })],
+    ['git worktree add of mc\'s own deploy worktree failed', () => attempt([], { extra: { git: fakeGit({ counts: { [`${LIVE}..${SHA}`]: 6 }, worktrees: worktreeList(null), own: false, fails: ['worktree add'] }) } })],
     ['git status failed where main is', () => attempt([], { extra: { git: fakeGit({ counts: { [`${LIVE}..${SHA}`]: 6 }, fails: ['status'] }) } })],
     ['mc\'s own deploy worktree that is dirty', () => {
       const OWN = deployWorktreePath(process.env);
@@ -4740,8 +4696,8 @@ describe('mc deploy — a stop by a technical fault is queued for repair', () =>
       startRun({ manifest: 'sv-forms-cutover', lang: 'sv', sha: SHA, holder: 'martin@laptop', pid: 4242, started: '2026-10-10T08:00:00.000Z' }, { MC_WORK_ROOT: work });
       return attempt([], { extra: { alive: (pid) => pid === 4242 } });
     }],
-    ['a main that is dirty in a worktree that is not mc\'s own', () => attempt([], { extra: { git: fakeGit({ counts: { [`${LIVE}..${SHA}`]: 6 }, state: { [MAIN_WT]: { dirty: [' M src/app.js'], ahead: 0, behind: 0 } } }) } })],
-    ['a main that is ahead in a worktree that is not mc\'s own', () => attempt([], { extra: { git: fakeGit({ counts: { [`${LIVE}..${SHA}`]: 6 }, state: { [MAIN_WT]: { dirty: [], ahead: 2, behind: 0 } } }) } })],
+    ['a main that is dirty in a worktree that is not mc\'s own', () => attempt([], { extra: { releaseCutting: true, git: fakeGit({ counts: { [`${LIVE}..${SHA}`]: 6 }, state: { [MAIN_WT]: { dirty: [' M src/app.js'], ahead: 0, behind: 0 } } }) } })],
+    ['a main that is ahead in a worktree that is not mc\'s own', () => attempt([], { extra: { releaseCutting: true, git: fakeGit({ counts: { [`${LIVE}..${SHA}`]: 6 }, state: { [MAIN_WT]: { dirty: [], ahead: 2, behind: 0 } } }) } })],
     ['a pick that would move production backwards', () => attempt([], {
       extra: { git: walkingGit({ chain: () => [], counts: COUNTS, worktrees: worktreeList(deployWorktreePath(process.env)) }), fetchVersion: async () => ({ commit: TIP, build: 900, build_time: '2026-11-14T10:00:00Z' }) },
       runs: [fullRunOf(TIP)],
@@ -4750,9 +4706,9 @@ describe('mc deploy — a stop by a technical fault is queued for repair', () =>
 
   // The note each stop leaves, so a row stands for the stop it names and not another one.
   const notes = {
-    'git worktree add of mc\'s own main failed': /could not make mc's own main worktree/u,
+    'git worktree add of mc\'s own deploy worktree failed': /could not make mc's own deploy worktree/u,
     'git status failed where main is': /git status failed in/u,
-    'mc\'s own deploy worktree that is dirty': /main is dirty in .*\/deploy\/memoro — 1 file/u,
+    'mc\'s own deploy worktree that is dirty': /the deploy worktree .*\/deploy\/memoro is dirty — 1 file/u,
     'mc\'s own deploy worktree that is ahead of origin/main': /\/deploy\/memoro has 2 commit\(s\) not on origin\/main/u,
     'a main that is dirty in a worktree that is not mc\'s own': /main is dirty in \/tmp\/does-not-exist\/mc\/plan/u,
     'a main that is ahead in a worktree that is not mc\'s own': /\/tmp\/does-not-exist\/mc\/plan\/msr-core\/memoro has 2 commit\(s\)/u,
@@ -6123,6 +6079,35 @@ describe('mc deploy — the rehearsal before production', () => {
     assert.equal(world.deploys.at(-1), SHA);
     assert.equal(readRehearsal(work).in_use.sha, SHA);
   });
+
+  it('--rehearse takes the version production holds, not main\'s tip', async () => {
+    const OWN = deployWorktreePath(process.env);
+    const world = stagingWorld();
+    const git = walkingGit({
+      chain: [TIP, MID, LOW], counts: COUNTS, held: MID, worktrees: worktreeList(OWN), state: { [OWN]: { dirty: [], ahead: 0, behind: 0 } },
+    });
+    const result = await attempt(['--rehearse'], {
+      extra: { git, missingStagingKeys: () => [], stagingOps: world.ops }, runs: [greenRun(MID)], head: TIP, served: 'checkout',
+    });
+    assert.equal(result.code, 0, result.out.stderr);
+    assert.equal(world.deploys.at(-1), MID);
+    assert.deepEqual([result.spawned.length, git.calls.filter((call) => call.args[0] === 'push').length], [0, 0]);
+  });
+
+  for (const [name, held, runs] of [
+    ['has no production branch', null, [greenRun(TIP)]],
+    ['holds a commit with no recorded green', TIP, [redRun(TIP), greenRun(MID)]],
+  ]) {
+    it(`--rehearse where origin ${name} rehearses nothing`, async () => {
+      const world = stagingWorld();
+      const result = await attempt(['--rehearse'], {
+        extra: { git: fakeGit({ held }), missingStagingKeys: () => [], stagingOps: world.ops }, runs,
+      });
+      assert.equal(result.code, 1);
+      assert.match(result.out.stderr, /mc: production holds no green version — nothing was rehearsed/u);
+      assert.deepEqual([world.deploys, result.spawned.length], [[], 0]);
+    });
+  }
 
   it('a network fault while staging is migrated is the provider\'s, and a migration that fails is not', () => {
     const out = (cause, ...more) => ['▸ Apply pending main D1 migrations', '✗ Deploy failed', 'wrangler d1 migrations apply failed', ...more, `  Cause   ${cause}`].join('\n');

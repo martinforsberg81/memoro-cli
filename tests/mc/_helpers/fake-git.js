@@ -653,12 +653,22 @@ export class FakeGit {
     const flags = parse(argv, { c: 1, C: 1 }, ['q', 'quiet', 'detach', 'qc']);
     const { repo, worktree, state } = this.worktreeOf(dir, gitDir);
     const create = flags.c ?? flags.C ?? (flags.qc !== undefined ? flags.rest.shift() : undefined);
+    if (flags.detach) {
+      const sha = flags.rest[0] ? this.resolveRev(repo, state, flags.rest[0]) : this.headSha(repo, state);
+      if (!sha || !repo.commits.has(sha)) this.die(`fatal: invalid reference: ${flags.rest[0]}`);
+      if (flags.rest[0]) this.checkout(repo, state, worktree, sha);
+      state.head = sha;
+      return '';
+    }
     const target = create ?? flags.rest[0];
     if (!target) this.die('fatal: missing branch');
     if (create !== undefined) {
       if (repo.refs.has(`refs/heads/${create}`) && flags.C === undefined) this.die(`fatal: a branch named '${create}' already exists`);
       this.checkRefName(repo, `refs/heads/${create}`);
-      repo.refs.set(`refs/heads/${create}`, this.headSha(repo, state));
+      const start = flags.rest[0] ? this.resolveRev(repo, state, flags.rest[0]) : this.headSha(repo, state);
+      if (!start) this.die(`fatal: invalid reference: ${flags.rest[0]}`);
+      if (flags.rest[0]) this.checkout(repo, state, worktree, start);
+      repo.refs.set(`refs/heads/${create}`, start);
       state.head = `refs/heads/${create}`;
       return '';
     }

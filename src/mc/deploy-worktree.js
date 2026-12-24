@@ -159,8 +159,8 @@ function pathsWords(paths) {
  * or a HEAD off origin/main's line is a stop, because in this tree it means
  * something went wrong that is worth seeing.
  */
-export function placeWorktree({ worktree, sha, git = tryGit, branch = null, checkoutBranch = false }) {
-  if (branch) return placeRelease({ worktree, sha, git, branch, checkoutBranch });
+export function placeWorktree({ worktree, sha, git = tryGit, branch = null, checkoutBranch = false, ref = null }) {
+  if (branch) return placeRelease({ worktree, sha, git, branch, checkoutBranch, ref: ref || releaseRef(branch) });
   const head = git(worktree, ['rev-parse', '--verify', 'HEAD']);
   const state = worktreeState({ worktree, git });
   const stop = (stopped_at, reason, lines = []) => ({ ok: false, stopped_at, reason, head: head || null, lines });
@@ -228,13 +228,13 @@ export function placeWorktree({ worktree, sha, git = tryGit, branch = null, chec
   return { ok: true, moved: how !== null, how, strays, restored: restore, from: head };
 }
 
-function placeRelease({ worktree, sha, git, branch, checkoutBranch }) {
-  const ref = releaseRef(branch);
+/** Put the deploy worktree on `branch` at `sha`; `ref` is what the branch may hold commits of. */
+function placeRelease({ worktree, sha, git, branch, checkoutBranch, ref }) {
   const head = git(worktree, ['rev-parse', '--verify', 'HEAD']);
   const state = worktreeState({ worktree, git, ref });
   const stop = (reason) => ({ ok: false, stopped_at: 'moved', reason, head, lines: [] });
   const contains = (tip, commit) => git(worktree, ['merge-base', '--is-ancestor', commit, tip]) !== null;
-  if (!head || state.unreadable) return stop(`could not read the release worktree at ${worktree}`);
+  if (!head || state.unreadable) return stop(`could not read the deploy worktree at ${worktree}`);
   if (!contains('origin/main', head) && !contains(ref, head)) return stop(`the deploy worktree holds ${short(head)}, which neither main nor ${branch} contains`);
   if (!contains('origin/main', sha) && !contains(ref, sha)) return stop(`${short(sha)} is not on main or ${branch}`);
   const tracked = state.dirty.filter((line) => !line.startsWith('?? '));
@@ -264,7 +264,7 @@ function placeRelease({ worktree, sha, git, branch, checkoutBranch }) {
 export function strayLines(strays) {
   if (!strays?.length) return [];
   return [
-    `mc: removed ${strays.length} untracked path${strays.length === 1 ? '' : 's'} from mc's own main worktree:`,
+    `mc: removed ${strays.length} untracked path${strays.length === 1 ? '' : 's'} from mc's own deploy worktree:`,
     ...strays.slice(0, 5).map((file) => `mc:   ${file}`),
     ...(strays.length > 5 ? [`mc:   … and ${strays.length - 5} more`] : []),
   ];

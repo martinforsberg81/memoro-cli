@@ -141,6 +141,8 @@ import { realLock } from '../runner-lock.js';
 import { wakeRunner } from '../run-control.js';
 import { currentHolder } from '../repo-lease.js';
 import { removeShippedChecks } from '../release-checks.js';
+import { pushProduction } from '../production-branch.js';
+import { PRODUCTION_BRANCH } from '../production-name.js';
 import { ghCommand } from './publish.js';
 import { run as mergeRun } from './merge.js';
 import { scanArgs } from './flags.js';
@@ -466,6 +468,20 @@ export function deploySource({ path, git = tryGit, env = process.env, create = f
 }
 
 /**
+ * mc's own deploy worktree, where a version is measured and `npm run deploy`
+ * runs on branch `production`. Made detached when it is absent and `create` is
+ * set; the deployer puts it on the branch.
+ */
+export function productionSource({ path, git = tryGit, env = process.env, create = false }) {
+  const mine = deployWorktreePath(env);
+  if (git(mine, ['rev-parse', '--show-toplevel']) === mine) return { worktree: mine, created: false, absent: false, failed: false };
+  if (!create) return { worktree: mine, created: false, absent: true, failed: false };
+  mkdirSync(dirname(mine), { recursive: true });
+  const added = git(path, ['worktree', 'add', '--detach', mine, 'origin/main']) !== null;
+  return { worktree: mine, created: added, absent: !added, failed: !added };
+}
+
+/**
  * What would ship, before anybody is asked: the commit, what is live, the gap
  * between them, and whether the nightly ever measured this tree whole.
  *
@@ -484,9 +500,9 @@ export function deploySource({ path, git = tryGit, env = process.env, create = f
 export async function deployPlan({
   path, env = process.env, git = tryGit, fetchVersion = fetchVersionDefault,
   lastDeploy = lastDeployRow, nightly = nightlyReading, offline = false,
-  languageState = readLanguageState, atTip = false, history = null, takenBack = takenBackRead, branch = null,
+  languageState = readLanguageState, atTip = false, history = null, takenBack = takenBackRead, branch = null, tipRef = 'origin/main',
 }) {
-  const ref = branch ? releaseRef(branch) : 'origin/main';
+  const ref = branch ? releaseRef(branch) : tipRef;
   const tipWords = branch ? `${branch}'s head` : "main's tip";
   const fetched = offline ? false : git(path, ['fetch', 'origin', branch || 'main', '--quiet']) !== null;
   const tip = git(path, ['rev-parse', '--verify', ref]);
@@ -554,6 +570,7 @@ export async function deployPlan({
   const older = Boolean(found.pick) && found.pick !== tip;
   const pick = {
     tip, green: found.pick, older, passed: found.passed,
+    green_at: found.pick ? fullRunVerdict(runs, found.pick).run?.at || null : null,
     tip_state: tipVerdict.state, tip_run: tipVerdict.run,
     tip_red: tipVerdict.run?.red || [],
     red_details: redDetailsForRun(tipVerdict.run, { root: workRoot(env) }),
@@ -652,6 +669,16 @@ function languageLines(language, now = Date.now()) {
  */
 function sourceLine(plan) {
   const from = `mc: from ${plan.worktree} — `;
+  if (plan.on) {
+    const own = `${from}mc's own deploy worktree, on branch ${plan.on}`;
+    if (plan.worktree_failed) return `${own}, which git worktree add would not make`;
+    if (plan.worktree_absent) return `${own}, made before the script runs`;
+    if (plan.stamps) return `${own}, with the stamps a stopped deploy left in ${STAMP_FILES.join(' and ')} — restored first`;
+    if (plan.strays?.length) return `${own}, ${plan.strays.length} untracked path${plan.strays.length === 1 ? '' : 's'} removed before the script runs`;
+    if (plan.dirty?.length) return `${own}, ${plan.dirty.length} uncommitted file${plan.dirty.length === 1 ? '' : 's'}`;
+    if (plan.ahead) return `${own}, ${plan.ahead} commit${plan.ahead === 1 ? '' : 's'} not on origin/main`;
+    return own;
+  }
   if (plan.worktree_failed) return `${from}mc's own main worktree, which git worktree add would not make`;
   if (plan.worktree_absent) return `${from}mc's own main worktree, made before the script runs`;
   if (plan.stamps) return `${from}main, with the stamps a stopped deploy left in ${STAMP_FILES.join(' and ')} — the script restores them first`;
@@ -673,20 +700,42 @@ function passedOverWhy(pick) {
 
 const commits = (n) => `${n} commit${n === 1 ? '' : 's'}`;
 
+const SWEDISH_TIME = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Stockholm', dateStyle: 'short', timeStyle: 'short' });
+
+/** `04:12`, Swedish time, with the date before it when it was not today. */
+function greenClock(at, now) {
+  if (!Number.isFinite(Date.parse(at))) return 'at an unknown time';
+  const said = SWEDISH_TIME.format(Date.parse(at));
+  return said.slice(0, 10) === SWEDISH_TIME.format(now).slice(0, 10) ? said.slice(11) : said;
+}
+
+/** The version that ships, as `production` holds it, and what main has that it does not. */
+function productionLine(plan, now) {
+  const { green_at: at, behind } = plan.pick;
+  const newer = behind === null ? 'how many newer commits main has is unknown'
+    : behind === 0 ? 'nothing on main is newer'
+      : `${behind} newer commit${behind === 1 ? '' : 's'} on main ${behind === 1 ? 'is' : 'are'} not in it`;
+  return `mc: production holds ${plan.short}, green ${greenClock(at, now)} — ${newer}`;
+}
+
 /**
- * What the pick says beyond the commit itself: how far behind main's tip it is
- * and why the tip was passed over; with nothing green after the live
- * commit, that the tip is prepared as it is. A tip that is itself green says
- * nothing: it reads as it always did.
+ * What the pick says beyond the commit itself: what `production` holds, how far
+ * behind main's tip it is and why the tip was passed over; with nothing green
+ * after the live commit, that the tip is prepared as it is.
  */
-function pickLines(plan) {
+function pickLines(plan, now) {
   const { pick } = plan;
   if (!pick || plan.backwards || plan.taken_back) return [];
   const tip = short(plan.tip);
-  if (pick.older && plan.sha === pick.green) {
+  const passedOver = () => {
     const behind = pick.behind === null ? 'behind' : `${commits(pick.behind)} behind`;
     return [`mc: ${behind} main's tip ${tip} — ${passedOverWhy(pick)}`, ...redDetailLines(pick.red_details || [])];
+  };
+  // A tip that was measured and is not green is said too, every red name; one not measured yet is only newer.
+  if (plan.on && pick.green === plan.sha) {
+    return [productionLine(plan, now), ...(pick.older && pick.tip_state !== 'none' ? passedOver() : [])];
   }
+  if (pick.older && plan.sha === pick.green) return passedOver();
   if (!pick.green && plan.last && pick.tip_state !== 'green') {
     return [`mc: no commit after the live one ${plan.last.short} has a green full run — the tip is prepared as it is`];
   }
@@ -697,7 +746,7 @@ function pickLines(plan) {
 export function planLines(plan, { now = Date.now() } = {}) {
   const lines = [`mc: would deploy ${plan.repo} ${plan.sha}${plan.subject ? ` — ${plan.subject}` : ''}`];
   if (!plan.fetched) lines.push('mc: could not fetch origin — this is what the checkout already had');
-  if (plan.worktree_created) lines.push(`mc: made mc's own main worktree at ${plan.worktree} — deploys run from it from now on`);
+  if (plan.worktree_created) lines.push(`mc: made mc's own ${plan.on ? 'deploy' : 'main'} worktree at ${plan.worktree} — deploys run from it from now on`);
   if (plan.worktree) lines.push(sourceLine(plan));
 
   if (!plan.last) {
@@ -718,7 +767,7 @@ export function planLines(plan, { now = Date.now() } = {}) {
   if (plan.last?.takes_back) lines.push(`mc: what is live is a take-back of ${short(plan.last.takes_back_sha)} (${plan.last.takes_back_why || 'no reason recorded'})`);
   if (plan.backwards) lines.push(`mc: ${plan.backwards}`);
   if (plan.taken_back) lines.push(`mc: ${plan.taken_back}`);
-  lines.push(...pickLines(plan));
+  lines.push(...pickLines(plan, now));
   // What the release would be, taken back: said whether or not anything refuses (nothing does).
   lines.push(...takeBackLines(plan.take_back));
 
@@ -1325,7 +1374,20 @@ export async function run(argv, deps = {}) {
   const history = () => (deps.gate?.history || readNightlyHistory)(path, { root: historyRoot }).runs;
   const activeFullRun = (sha) => liveClaims({ root: historyRoot, alive: deps.alive || processAlive })
     .find((claim) => overlaps(claim, { repo: REPO, sha }));
+  // No release is cut: what ships is the newest green of main, on `production` in mc's own worktree.
+  const production = !cutting;
+  // A rehearsal alone takes the version `production` holds, and only one with a recorded green.
+  const heldRef = `refs/remotes/origin/${PRODUCTION_BRANCH}`;
+  if (production && opts.rehearseOnly) {
+    git(path, ['fetch', 'origin', PRODUCTION_BRANCH, '--quiet']);
+    const held = git(path, ['rev-parse', '--verify', '--quiet', heldRef]);
+    if (!held || fullRunVerdict(history(), held).state !== 'green') {
+      stderr.write(`mc: ${PRODUCTION_BRANCH} holds no green version — nothing was rehearsed\n`);
+      return 1;
+    }
+  }
   const base = await deployPlan({
+    ...(production && opts.rehearseOnly ? { tipRef: heldRef } : {}),
     path,
     env,
     git,
@@ -1366,13 +1428,16 @@ export async function run(argv, deps = {}) {
   // makes nothing, so it reports the worktree it would make rather than a
   // state it cannot read.
   const immediateCut = cutPossible && cuttableObserved(observed);
-  const source = deploySource({ path, git, env, create: !opts.dryRun && !immediateCut });
+  const source = production
+    ? productionSource({ path, git, env, create: !opts.dryRun })
+    : deploySource({ path, git, env, create: !opts.dryRun && !immediateCut });
   const state = source.absent
     ? { dirty: [], ahead: null, behind: null }
     : worktreeState({ worktree: source.worktree, git });
   const own = isOwnWorktree(source.worktree, env);
   const plan = {
     ...base,
+    ...(production ? { on: PRODUCTION_BRANCH } : {}),
     worktree: source.worktree,
     worktree_created: source.created,
     worktree_absent: source.absent,
@@ -1434,9 +1499,9 @@ export async function run(argv, deps = {}) {
     // true for it: what is missing is the tree itself.
     let exerciseOwn = own;
     if (source.absent && !source.failed) {
-      const made = deploySource({ path, git, env, create: true });
+      const made = (production ? productionSource : deploySource)({ path, git, env, create: true });
       if (made.failed) {
-        stderr.write(`mc: git worktree add ${made.worktree} main failed in ${path} — the suites need mc's own main worktree to run in\n`);
+        stderr.write(`mc: git worktree add ${made.worktree} failed in ${path} — the suites need mc's own deploy worktree to run in\n`);
         return 1;
       }
       exerciseOwn = isOwnWorktree(made.worktree, env);
@@ -1579,27 +1644,28 @@ export async function run(argv, deps = {}) {
   // exception is untracked files in mc's own worktree, removed by the deployer
   // (`strayPaths`, `ship`).
   if (source.failed) {
-    refuse(`could not make mc's own main worktree at ${source.worktree}`, 'worktree');
-    stderr.write(`mc: git worktree add ${source.worktree} main failed in ${path} — mc deploy needs a checkout of main to run the script in\n`);
+    refuse(`could not make mc's own deploy worktree at ${source.worktree}`, 'worktree');
+    stderr.write(`mc: git worktree add ${source.worktree} failed in ${path} — mc deploy needs a worktree to run the script in\n`);
     return 1;
   }
+  const tree = production ? `the deploy worktree ${source.worktree}` : `main in ${source.worktree}`;
   if (state.unreadable) {
-    refuse(`git status failed in ${source.worktree} — whether main is clean there is unknown`, 'status');
+    refuse(`git status failed in ${source.worktree} — whether it is clean there is unknown`, 'status');
     stderr.write(`mc: git status failed in ${source.worktree}, so whether the deploy would ship a clean tree is unknown — nothing was deployed\n`);
     return 1;
   }
   if (state.dirty.length && !plan.stamps && !plan.strays.length) {
     // mc's own deploy worktree dirty or ahead is state mc owns: technical, a mend may repair it (D2, D4).
-    refuse(`main is dirty in ${source.worktree} — ${state.dirty.length} file(s)`, own ? 'own-dirty' : 'dirty');
-    stderr.write(`mc: main in ${source.worktree} has ${state.dirty.length} uncommitted file${state.dirty.length === 1 ? '' : 's'}, and the deploy would ship that tree\n`);
+    refuse(production ? `${tree} is dirty — ${state.dirty.length} file(s)` : `main is dirty in ${source.worktree} — ${state.dirty.length} file(s)`, own ? 'own-dirty' : 'dirty');
+    stderr.write(`mc: ${tree} has ${state.dirty.length} uncommitted file${state.dirty.length === 1 ? '' : 's'}, and the deploy would ship that tree\n`);
     for (const line of state.dirty.slice(0, 5)) stderr.write(`mc:   ${line.trim()}\n`);
     if (state.dirty.length > 5) stderr.write(`mc:   … and ${state.dirty.length - 5} more\n`);
     stderr.write('mc: commit or clean it there — mc deploy moves nobody\'s work — nothing was deployed\n');
     return 1;
   }
   if (state.ahead) {
-    refuse(`main in ${source.worktree} has ${state.ahead} commit(s) not on origin/main`, own ? 'own-ahead' : 'ahead');
-    stderr.write(`mc: main in ${source.worktree} has ${state.ahead} commit${state.ahead === 1 ? '' : 's'} that origin/main does not — what would ship is ${plan.short}, which is not that tree\n`);
+    refuse(`${tree} has ${state.ahead} commit(s) not on origin/main`, own ? 'own-ahead' : 'ahead');
+    stderr.write(`mc: ${tree} has ${state.ahead} commit${state.ahead === 1 ? '' : 's'} that origin/main does not — what would ship is ${plan.short}, which is not that tree\n`);
     stderr.write('mc: push them or reset that checkout yourself — nothing was deployed\n');
     return 1;
   }
@@ -1617,6 +1683,12 @@ export async function run(argv, deps = {}) {
     stdout.write(`mc: --without-rehearsal — ${plan.short} is not rehearsed; reason: ${opts.withoutRehearsal}\n`);
   }
   opts.rehearse = rehearsalWanted(root, opts, { ...deps, env });
+  // `production` follows to the version about to ship, and stays there while it is prepared and deployed.
+  if (production && !opts.rehearseOnly) {
+    const moved = (deps.pushProduction || pushProduction)({ path, sha: plan.sha });
+    if (!moved.ok) stderr.write(`mc: ${PRODUCTION_BRANCH} could not be moved to ${plan.short} (${moved.why}) — the deploy goes on with that commit\n`);
+  }
+  if (opts.rehearse && !opts.json) stdout.write(`mc: rehearsing ${plan.short} on staging — production is not touched until it is green\n`);
   const prepared = await prepareStage({
     plan, opts, env, root, holder, say, stdout, stderr, own, deferMainRepair: cutPossible,
     deps: { ...deps, gate: gateDeps.gate, suites: gateDeps.suites },
@@ -1724,6 +1796,7 @@ export async function run(argv, deps = {}) {
     const key = { started: new Date().toISOString(), sha: plan.sha };
     const job = {
       key, sha: plan.sha, worktree: source.worktree, own, holder: holder.name, json: opts.json, root,
+      ...(production ? { branch: PRODUCTION_BRANCH } : {}),
       ...(deps.retry ? { retry: true } : {}),
       ...(rehearsal ? { rehearsed: true, ...(rehearsal.pins ? { pins: rehearsal.pins } : {}), ...(rehearsal.green ? { checks: rehearsal.green } : {}) } : {}),
     };
@@ -1995,11 +2068,15 @@ async function shipJob(job, deps = {}) {
   let holding = false;
   let fastForwarded = false;
   let releaseHolder = null;
+  // The branch the script runs on: an open release's, else `production`.
+  const branch = job.release?.branch || job.branch || null;
+  // Never throws: it runs in the `finally` that lets go of the holder and the lane.
   const detachRelease = () => {
-    if (job.release && releaseHolder && git(worktree, ['symbolic-ref', '--quiet', '--short', 'HEAD']) === job.release.branch &&
-        git(worktree, ['switch', '--detach']) === null) {
-      stderr.write(`mc: could not detach the deploy worktree from ${job.release.branch}\n`);
-    }
+    try {
+      if (!branch || !releaseHolder || git(worktree, ['symbolic-ref', '--quiet', '--short', 'HEAD']) !== branch) return;
+      if (git(worktree, ['switch', '--detach']) !== null) return;
+    } catch { /* said below */ }
+    stderr.write(`mc: could not detach the deploy worktree from ${branch}\n`);
   };
   try {
     progress.report('waiting', 'Waiting for deployment lane');
@@ -2033,7 +2110,7 @@ async function shipJob(job, deps = {}) {
       }
       releaseHolder = taken.release;
       const placed = placeWorktree({ worktree, sha, git,
-        ...(job.release ? { branch: job.release.branch, checkoutBranch: true } : {}),
+        ...(branch ? { branch, checkoutBranch: true, ...(job.release ? {} : { ref: 'origin/main' }) } : {}),
       });
       if (!placed.ok) {
         const stood = placed.stopped_at === 'moved' || placed.stopped_at === 'unreadable';
@@ -2049,7 +2126,7 @@ async function shipJob(job, deps = {}) {
         } else stderr.write(`mc: ${placed.reason}; run the deploy again — nothing was deployed\n`);
         return 1;
       }
-      if (placed.moved) stdout.write(`mc: ${placed.how === 'reset' ? 'moved' : 'fast-forwarded'} ${job.release?.branch || 'main'} in ${worktree} to ${short(sha)}\n`);
+      if (placed.moved) stdout.write(`mc: ${placed.how === 'reset' ? 'moved' : 'fast-forwarded'} ${branch || 'main'} in ${worktree} to ${short(sha)}\n`);
       for (const line of strayLines(placed.strays)) stdout.write(`${line}\n`);
     } else {
       // Anywhere but mc's own worktree the one movement of somebody else's checkout
@@ -2169,7 +2246,7 @@ async function shipJob(job, deps = {}) {
       // The container images the rehearsal built are the ones production uses.
       const spawnEnv = {
         ...env,
-        ...(job.release ? { MEMORO_DEPLOY_BRANCH: job.release.branch } : {}),
+        ...(branch ? { MEMORO_DEPLOY_BRANCH: branch } : {}),
         ...(job.pins ? { MEMORO_DEPLOY_PINS_IN: job.pins } : {}),
       };
       const pending = spawnDeploy({ cwd: worktree, env: spawnEnv, sha: shipping, onOutput, stdout, stderr });
@@ -2243,7 +2320,7 @@ async function shipJob(job, deps = {}) {
     else if (!ok) stderr.write(failureLine(result.code, said, result.interrupted));
     else if (said.live_commit) {
       const retried = said.retries ? ` (after ${retryCount(said.retries)})` : '';
-      stdout.write(`mc: deployed — build ${said.live_build} · ${short(said.live_commit)} verified live${retried}\n`);
+      stdout.write(`mc: deployed ${short(said.live_commit)} as build ${said.live_build}, verified live${retried}\n`);
     }
     if (ok) {
       await keepStagingBookmarks(job, { deps, env, git, sha: shipping, stdout, stderr });
