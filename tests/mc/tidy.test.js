@@ -2855,14 +2855,15 @@ describe('file-scoped screenshot open-file evidence', () => {
       });
       const warn = (mount) => `lsof: WARNING: can't stat() overlay file system ${mount}\n      Output information may be incomplete.\n`;
       const docker = warn('/run/docker/netns/default') + warn('/var/lib/docker/rootfs/overlayfs/1');
-      const listing = `p42\0\nfcwd\0n${held}\0\nf3\0n${held}/file.png\0\np43\0\nn/proc/43/cwd (readlink: Permission denied)\0\n`;
+      // `a.x` sorts between `a` and what is under it, and holds nothing of `a`; pid 41 is named after 42 and stays after it.
+      const listing = `p42\0\nfcwd\0n${held}\0\nf3\0n${held}/file.png\0\np43\0\nn/proc/43/cwd (readlink: Permission denied)\0\nf3\0n${held}.x/file\0\np41\0\nf3\0n${held}/deep/er\0\n`;
       const calls = [];
       const reader = (result) => openFilesReader({ run: (cmd, args) => {
         calls.push(args);
         return args.includes('+D') ? { status: 1, stdout: '', stderr: '' } : result;
       } });
       const open = reader({ status: 0, stdout: listing, stderr: docker });
-      assert.deepEqual([held, closed, sibling].map(open), [[42], [], []]);
+      assert.deepEqual([held, closed, sibling].map(open), [[42, 41], [], []]);
       assert.equal(calls.length, 1);
       assert.deepEqual(open(odd), []);
       assert.deepEqual(calls[1].slice(-2), ['+D', odd], 'a name lsof escapes is asked about by itself');

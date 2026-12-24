@@ -956,6 +956,25 @@ export function gatherScratchReferences(roots) {
   return refs;
 }
 
+const STEM_TAIL = 12;
+
+/**
+ * Whether any text can name a stem, for many stems at once: one pass over the
+ * texts finds which stems' last characters occur in them at all. A stem whose
+ * end occurs nowhere is named nowhere, so `namedBy` need not search them all for it.
+ */
+function mentionedIn(refs, stems) {
+  const wanted = new Set(stems.filter((stem) => stem.length >= STEM_TAIL).map((stem) => stem.slice(-STEM_TAIL)));
+  const seen = new Set();
+  for (const { text } of refs?.texts || []) {
+    for (let at = 0; at + STEM_TAIL <= text.length; at++) {
+      const part = text.slice(at, at + STEM_TAIL);
+      if (wanted.has(part)) seen.add(part);
+    }
+  }
+  return (stem) => stem.length < STEM_TAIL || seen.has(stem.slice(-STEM_TAIL));
+}
+
 /** The sources whose text names a stem: its directory name is its name, and its absolute path contains it. */
 function namedBy(refs, stem) {
   if (!refs || refs.unreadable) return [];
@@ -1024,6 +1043,7 @@ function unregisteredExports(dir) {
  */
 function gatherScratchSessions(facts, { roots, running, now, alive, commandLine, openIn, scratchStems }) {
   const refs = facts.scratch_refs;
+  const mentioned = mentionedIn(refs, scratchStems);
   for (const stem of scratchStems) {
     beat();
     const dir = join(roots.scratch, stem);
@@ -1043,7 +1063,7 @@ function gatherScratchSessions(facts, { roots, running, now, alive, commandLine,
       item.newest_ms = untouchedMs(dir);
       item.worktrees = worktreesWithin(dir);
       item.unregistered = unregisteredExports(dir);
-      item.named = namedBy(refs, stem);
+      item.named = mentioned(stem) ? namedBy(refs, stem) : [];
       if (item.marker_error) continue;
       if (item.marker && !item.marker.ended) item.runner_gone = runnerGone(item.marker, { alive, commandLine });
       // The lsof answers are read only for a directory the planner could still take: the shortest window is 72 hours.
