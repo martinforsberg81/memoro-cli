@@ -100,5 +100,9 @@ is true: below 20 GB or with an unknown reading. Between 20 and 30 GB cleanup
 can retry toward 40 GB while sessions remain allowed. Current pressure and a
 failed measurement remain visible, with a future retry time only while active
 at the page collection observation time.
+While a cleanup is going, one more line follows the disk line: `disk: cleaning
+since HH:MM (daily|for space|by hand)` and how far it has come (looking through
+the disk, `N of M removed, X GB back (measured)`, or Docker's images). It is
+read from the cleanup's claim; the page releases no dead one.
 The state is shared with `mc tidy`; see [mc-tidy.md § Disk pressure](mc-tidy.md#disk-pressure).
 

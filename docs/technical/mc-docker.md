@@ -58,6 +58,15 @@ lease. If `docker info` does not answer within its timeout, it gives up and
 takes no lease. A context other than `orbstack` and `desktop-linux` is not one
 mc can start.
 
+**The disk before a start.** Starting a stopped runtime is new heavy work, so
+`ensure` asks the disk policy first
+([mc-tidy.md § Disk pressure](mc-tidy.md#disk-pressure)); a runtime that is up
+is not asked. Below 20 GB `ensure` waits for a cleanup for space, starting one
+with no Docker step when none is going, prints `mc: 18.2 GB free, below 20.0 GB
+— waiting for the cleanup (pid N) to make room` on stderr, and goes on as soon
+as a reading is at 20 GB. When it is refused the runtime stays down and `ensure`
+fails with the disk line.
+
 **Who takes a lease.** A merge round takes one for itself before a selected
 command gate whose selector entry says `needs: ["docker"]`, with the round's
 pid as the holder and `merge #<pr>` as the run, and releases it when the gate

@@ -268,8 +268,10 @@ polls every 15 s; admission is FIFO, with waiters visible in
 
 No new session starts unless the disk policy admits it
 ([mc-tidy.md § Disk pressure](mc-tidy.md#disk-pressure)): 20 GB available on
-the scratch volume, after a pressure pass if need be, asked at the top of a
-pass and again at the start itself. A reading that fails refuses. No session
+the scratch volume, asked at the top of a pass and again at the start itself.
+Below it a cleanup for space is started beside the work when none is going, and
+sessions start again as soon as a reading is at 20 GB, also while it still
+cleans. A reading that fails refuses. No session
 waits ten minutes just because another start holds the admission lease:
 contended lanes retry within one second, remeasure, and still honor STOP,
 UPDATE and the configured lane total. The lease remains exclusive through
@@ -284,8 +286,9 @@ process constrained by cgroups is not protected by this measurement. Missing,
 unreadable or invalid telemetry is unknown and keeps the existing fail-open
 policy: a session is admitted on unknown memory. The runner writes `disk.json`
 or `memory.json` and removes the hold when the reading recovers. A timer reads
-the disk every minute, beside the lanes and chores. Sessions already running
-and the merger go on. Synthetic fixture evidence does not establish Linux
+the disk every minute, beside the lanes and chores, starts a cleanup for space
+below 30 GB, releases the claim of a cleanup that died and ends one that has made
+no progress for 30 minutes. Sessions already running and the merger go on. Synthetic fixture evidence does not establish Linux
 deployment readiness or reboot/service behavior.
 
 Each session's scratch directory gets an ownership record,
@@ -1043,7 +1046,11 @@ ran and what they used.
 The helper collect runs once per UTC day, on the first chore pass after 05:00Z;
 the collect writes digests and categorised signals; the inbox drain catalogues
 up to three app suggestions per pass with jev, no desk model turn ([mc-helper.md](mc-helper.md)). Daily
-dependency readings and tidy use their own recorded rows too.
+dependency readings and tidy use their own recorded rows too. A chore pass only
+starts the daily tidy, which runs in a process of its own beside the work and
+writes that row itself ([mc-tidy.md § When it runs](mc-tidy.md#when-it-runs)).
+A cleanup, daily or for space, holds no lane and no chore, and goes on when the
+runner stops or is updated.
 
 Nothing prepares desk items unattended (Martin, 2026-11-21: "Desk-prepare är
 ett skämt. Saknar värde. Ta bort trigger."): after the model-free desk item
