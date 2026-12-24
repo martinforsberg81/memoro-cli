@@ -105,9 +105,7 @@ export function gatherCacheFacts({ roots, repos, git, running, openIn, servers, 
       try { lstatSync(path); } catch (error) { if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return; throw error; }
       items.push(item);
       if (!cachePathAllowed(item, roots)) throw new Error('not an approved cache path');
-      Object.assign(item, cacheSnapshot(path, roots[CACHE_KIND_ROOT[kind]], {
-        tooNew: kind === 'native-cache' ? undefined : (mtime) => mtime >= now - CACHE_KEEP_MS,
-      }));
+      // The cheap questions first: who owns it and who uses it are settled before its tree is walked.
       if (kind === 'native-cache') {
         if (!lstatSync(join(guard, '.mc-scratch.json')).isFile() || lstatSync(join(guard, '.mc-scratch.json')).isSymbolicLink()) {
           throw new Error('scratch ownership record is not a regular file');
@@ -123,15 +121,26 @@ export function gatherCacheFacts({ roots, repos, git, running, openIn, servers, 
       }
       if (running === null) throw new Error('could not establish process cwd evidence');
       item.active = running.some((p) => typeof p.cwd === 'string' && (p.cwd === guard || p.cwd.startsWith(guard + '/')));
-      if (item.active || (kind !== 'native-cache' && item.newest_ms >= now - CACHE_KEEP_MS)) return;
-      if (kind === 'dev-bundle') {
-        const live = servers(guard);
-        if (!Array.isArray(live)) throw new Error('could not establish dev-server state');
-        if (live.length) { item.active = true; return; }
+      if (item.active) return;
+      const readUse = () => {
+        if (kind === 'dev-bundle') {
+          const live = servers(guard);
+          if (!Array.isArray(live)) throw new Error('could not establish dev-server state');
+          if (live.length) { item.active = true; return; }
+        }
+        const openRoot = kind === 'native-cache' ? guard : path;
+        if (!opens.has(openRoot)) opens.set(openRoot, openIn(openRoot));
+        item.open = opens.get(openRoot);
+      };
+      if (!only) {
+        readUse();
+        if (item.active || !Array.isArray(item.open) || item.open.length) return;
       }
-      const openRoot = kind === 'native-cache' ? guard : path;
-      if (!opens.has(openRoot)) opens.set(openRoot, openIn(openRoot));
-      item.open = opens.get(openRoot);
+      Object.assign(item, cacheSnapshot(path, roots[CACHE_KIND_ROOT[kind]], {
+        tooNew: kind === 'native-cache' ? undefined : (mtime) => mtime >= now - CACHE_KEEP_MS,
+      }));
+      // Right before a removal its use is asked after the walk, which takes time.
+      if (only && (kind === 'native-cache' || item.newest_ms < now - CACHE_KEEP_MS)) readUse();
     } catch (error) {
       if (!items.includes(item)) items.push(item);
       item.error = String(error.message || error);

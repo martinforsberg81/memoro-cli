@@ -323,6 +323,10 @@ export function gatherTidyFacts({
   if (running && (running.length === 0 || running.complete === false)) running = null;
   const tip = pullAtTip || ((wt) => mergedPullAtTip(wt.path, wt.branch, gh ? { gh } : {}));
   const plansRunning = runningPlanSessions(roots.root);
+  const inUseBy = (path) => {
+    const pids = [...new Set(processesStandingIn([path], { cwds: running }).map((p) => p.pid))];
+    return pids.length ? `in use by ${[...new Set(pids.map(command))].join(', ')}` : null;
+  };
   for (const programme of listNames(roots.plan)) {
     const area = join(roots.plan, programme);
     for (const name of listNames(area)) {
@@ -335,19 +339,22 @@ export function gatherTidyFacts({
         facts.plan_checkouts.push(item);
         try {
           if (!running) throw new Error('lsof could not say who stands in it');
+          // The cheap questions first: who uses it, then its age, and git and GitHub only for one neither keeps.
+          item.active = inUseBy(area) ?? plansRunning.get(programme) ?? null;
+          if (item.active) continue;
+          const lastTouched = (tooNew) => {
+            const tree = readTree(path, { tooNew });
+            item.activity = tree.newest;
+            item.bytes = tree.bytes;
+            return tree;
+          };
+          if (!pressure && lastTouched((mtime) => mtime >= now - GENERATED_KEEP_MS).young) continue;
           const wt = inspect(path, name);
           if (!wt.is_git) throw new Error('not a git worktree');
           item.wt = wt;
-          const pids = [...new Set(processesStandingIn([area], { cwds: running }).map((p) => p.pid))];
-          const names = [...new Set(pids.map(command))];
-          item.verdict = releaseVerdict(wt, { inUse: names, pullAtTip: tip });
-          item.active = names.length ? `in use by ${names.join(', ')}` : plansRunning.get(programme) ?? null;
-          // Weighed and last touched only where the rule might release it: the age is judged by the rule.
-          if (!item.active && item.verdict.remove) {
-            const tree = readTree(path, { tooNew: pressure ? undefined : (mtime) => mtime >= now - GENERATED_KEEP_MS });
-            item.activity = tree.newest;
-            item.bytes = tree.bytes;
-          }
+          item.verdict = releaseVerdict(wt, { pullAtTip: tip });
+          // A pressure pass waives the age, so there the tree is read last.
+          if (pressure && item.verdict.remove) lastTouched();
         } catch (error) { item.error = message(error); }
         continue;
       }
@@ -355,12 +362,13 @@ export function gatherTidyFacts({
       facts.plan_worktrees.push(item);
       try {
         if (!running) throw new Error('lsof could not say who stands in it');
+        const used = inUseBy(path);
+        if (used) { item.verdict = { remove: false, why: used }; continue; }
         const wt = inspect(path, name);
         if (!wt.is_git) throw new Error('not a git worktree');
         item.wt = wt;
-        const pids = [...new Set(processesStandingIn([path], { cwds: running }).map((p) => p.pid))];
-        item.verdict = releaseVerdict(wt, { inUse: [...new Set(pids.map(command))], pullAtTip: tip });
-        if (item.verdict.remove) item.bytes = treeBytes(path);
+        item.verdict = releaseVerdict(wt, { pullAtTip: tip });
+        weighedWhenTaken(item, () => treeBytes(path));
       } catch (error) { item.error = message(error); }
     }
   }
@@ -371,7 +379,7 @@ export function gatherTidyFacts({
 
   // (W) and (U): an area read the way the release verdict reads one — its
   // checkouts, whatever else it holds, and who stands in it.
-  const readArea = (item) => { beat(); return readWorkArea(item, { running, inspect, command, tip }); };
+  const readArea = (item) => { beat(); return readWorkArea(item, { running, inspect, tip }); };
   // (W) every directory under `~/mc/work/`.
   for (const name of listNames(roots.work)) {
     facts.work_areas.push(readArea({ path: join(roots.work, name), name, worktrees: [], others: [], live: null, bytes: 0 }));
@@ -465,8 +473,11 @@ export function gatherTidyFacts({
           item.evidence = legacySessionEvidence(stem, env);
           item.open = openIn(dir);
           if (!Array.isArray(item.open)) throw new Error('could not tell whether a file in its scratch session is open');
-          if (item.open.length) continue;
+        } else {
+          item.open = openIn(path);
+          if (!Array.isArray(item.open)) throw new Error('could not tell whether a file in it is open');
         }
+        if (item.open.length) continue;
         if (worktree) {
           const status = git(path, ['status', '--porcelain', '--untracked-files=all']);
           if (status === null) throw new Error('git status could not be read');
@@ -486,7 +497,6 @@ export function gatherTidyFacts({
           if (!registeredWorktree(registration, path)) { item.error = 'git does not register this scratch child as a worktree'; continue; }
           item.identity = worktreeIdentity(path);
         }
-        if (marker) item.open = openIn(path);
         if (scratchItem(item).target) item.bytes = treeBytes(path);
       } catch (error) { item.error = message(error); }
     }
@@ -494,7 +504,7 @@ export function gatherTidyFacts({
 
   // (S-whole) every runner session's scratch directory, read whole, and the references that name it (read once here).
   facts.scratch_refs = gatherScratchReferences(roots);
-  gatherScratchSessions(facts, { roots, running, now, alive, commandLine, openIn, scratchStems });
+  gatherScratchSessions(facts, { roots, running, now, alive, commandLine, openIn, scratchStems, pressure });
 
   // (S) registered source exports (scratch.js): each session's receipts read and its trees verified here; tidyPlan decides.
   // Only `<scratch>/<stem>/exports/<id>` with its receipt in `.mc-exports/` is a candidate, never an arbitrary exports directory.
@@ -583,23 +593,29 @@ export function gatherTidyFacts({
 }
 
 /**
- * (W) and (U): one area's checkouts, whatever else it holds, and who stands in
- * it — the plan's reading, and the last question before its removal.
+ * (W) and (U): who stands in one area, whatever else than checkouts it holds,
+ * and its checkouts — the plan's reading, and the last question before its
+ * removal. Git and GitHub are asked only of an area the first two do not keep.
  */
-function readWorkArea(item, { running, inspect, command, tip }) {
+function readWorkArea(item, { running, inspect, tip }) {
   try {
     if (!running) throw new Error('lsof could not say who stands in it');
+    item.live = [...new Set(processesStandingIn([item.path], { cwds: running }).map((p) => p.pid))];
+    if (item.live.length) return item;
+    const checkouts = [];
     for (const entry of readdirSync(item.path, { withFileTypes: true })) {
       if (WORK_AREA_OWN.has(entry.name)) continue;
-      const child = join(item.path, entry.name);
-      if (!entry.isDirectory() || !present(join(child, '.git'))) { item.others.push(entry.name); continue; }
-      const wt = inspect(child, entry.name);
-      if (!wt.is_git) { item.others.push(entry.name); continue; }
-      const pids = [...new Set(processesStandingIn([child], { cwds: running }).map((p) => p.pid))];
-      item.worktrees.push({ path: child, repo: entry.name, wt, verdict: releaseVerdict(wt, { inUse: [...new Set(pids.map(command))], pullAtTip: tip }) });
+      if (entry.isDirectory() && present(join(item.path, entry.name, '.git'))) checkouts.push(entry.name);
+      else item.others.push(entry.name);
     }
-    item.live = [...new Set(processesStandingIn([item.path], { cwds: running }).map((p) => p.pid))];
-    if (workArea(item, { person: true }).target) item.bytes = treeBytes(item.path);
+    if (item.others.length) return item;
+    for (const name of checkouts) {
+      const child = join(item.path, name);
+      const wt = inspect(child, name);
+      if (!wt.is_git) { item.others.push(name); continue; }
+      item.worktrees.push({ path: child, repo: name, wt, verdict: releaseVerdict(wt, { pullAtTip: tip }) });
+    }
+    weighedWhenTaken(item, () => treeBytes(item.path));
   } catch (error) { item.error = message(error); }
   return item;
 }
@@ -981,6 +997,9 @@ function namedBy(refs, stem) {
   return refs.texts.filter((item) => item.text.includes(stem)).map((item) => item.source);
 }
 
+/** How long a scratch directory has to be untouched to go whole: seven days, 72 hours in a pressure pass. */
+const scratchWindow = (pressure) => (pressure ? GENERATED_KEEP_MS : SCRATCH_WHOLE_MS);
+
 /** The newest mtime of a directory and its direct entries (not walked further). */
 function untouchedMs(dir) {
   let newest = lstatSync(dir).mtimeMs;
@@ -1039,9 +1058,10 @@ function unregisteredExports(dir) {
  * (S-whole) Every runner session's scratch directory, read whole: its record, the newest mtime of it and
  * its direct entries, the git worktrees it holds, the exports no receipt names, and the references that
  * name it. Only when those leave it a candidate are the processes standing in it and the files open in it
- * read (one lsof each, and never for a directory a reference, a recent write or a live runner keeps).
+ * read, never for a directory a reference, a recent write or a live runner keeps. What it weighs is read only
+ * when the rule takes it.
  */
-function gatherScratchSessions(facts, { roots, running, now, alive, commandLine, openIn, scratchStems }) {
+function gatherScratchSessions(facts, { roots, running, now, alive, commandLine, openIn, scratchStems, pressure }) {
   const refs = facts.scratch_refs;
   const mentioned = mentionedIn(refs, scratchStems);
   for (const stem of scratchStems) {
@@ -1066,15 +1086,15 @@ function gatherScratchSessions(facts, { roots, running, now, alive, commandLine,
       item.named = mentioned(stem) ? namedBy(refs, stem) : [];
       if (item.marker_error) continue;
       if (item.marker && !item.marker.ended) item.runner_gone = runnerGone(item.marker, { alive, commandLine });
-      // The lsof answers are read only for a directory the planner could still take: the shortest window is 72 hours.
+      // The lsof answers are read only for a directory the planner could still take, by this pass's own window.
       const candidate = !refs.unreadable && item.named.length === 0 && item.unregistered.length === 0
-        && (!item.marker || item.marker.ended || item.runner_gone) && item.newest_ms <= now - GENERATED_KEEP_MS;
+        && (!item.marker || item.marker.ended || item.runner_gone) && item.newest_ms <= now - scratchWindow(pressure);
       if (!candidate) continue;
       if (!running) throw new Error('lsof could not say who stands in it');
       item.live = [...new Set(processesStandingIn([dir], { cwds: running }).map((p) => p.pid))];
       if (item.live.length) continue;
       item.open = openIn(dir);
-      if (Array.isArray(item.open) && item.open.length === 0) item.bytes = treeBytes(dir);
+      weighedWhenTaken(item, () => treeBytes(dir));
     } catch (error) { item.error = message(error); }
   }
 }
@@ -1482,11 +1502,14 @@ export function planWorktree(item) {
 export function idlePlanCheckout(item, { now, pressure = false } = {}) {
   if (item.error) throw new Error(item.error);
   if (item.active) return { target: false, why: item.active };
+  // Before the verdict: a checkout this young is never asked of git.
+  if (!pressure && typeof item.activity === 'number' && item.activity >= now - GENERATED_KEEP_MS) {
+    return { target: false, why: 'touched within the last 72 hours' };
+  }
   if (!item.verdict?.remove || item.verdict.what !== 'worktree and branch') {
     return { target: false, why: item.verdict?.why || 'not a git worktree' };
   }
   if (typeof item.activity !== 'number') throw new Error('could not tell when it was last touched');
-  if (!pressure && item.activity >= now - GENERATED_KEEP_MS) return { target: false, why: 'touched within the last 72 hours' };
   return { target: true, why: pressure
     ? 'no planning session of its programme is running (pressure pass; age exception)'
     : 'no planning session of its programme is running, untouched for 72 hours' };
@@ -1600,8 +1623,10 @@ export function scratchItem(item) {
   if (marker && !marker.ended && !item.runner_gone) return { target: false, why: marker.session + ' has not recorded an end' };
   if (item.live === null || item.live === undefined) throw new Error('could not tell whether a process stands in it');
   if (item.live.length) return { target: false, why: `process ${item.live.join(', ')} stands in its scratch directory` };
-  if (!marker && Array.isArray(item.open) && item.open.length) {
-    return { target: false, why: `process ${item.open.join(', ')} holds a file open in its scratch session` };
+  // Before git's answers: a candidate with a file open in it is never asked of git.
+  if (!Array.isArray(item.open)) throw new Error('could not tell whether a file in it is open');
+  if (item.open.length) {
+    return { target: false, why: `process ${item.open.join(', ')} holds a file open in ${marker ? 'it' : 'its scratch session'}` };
   }
   if (item.kind === 'scratch-worktree') {
     if (item.dirty === null || item.dirty === undefined) throw new Error('could not tell whether it has uncommitted changes');
@@ -1609,8 +1634,6 @@ export function scratchItem(item) {
     if (!Array.isArray(item.refs)) throw new Error('could not tell whether its HEAD is on a ref');
     if (!item.owner) throw new Error('no repository owns it');
   }
-  if (!Array.isArray(item.open)) throw new Error('could not tell whether a file in it is open');
-  if (item.open.length) return { target: false, why: `process ${item.open.join(', ')} holds a file open in it` };
   // A session with no recorded end whose runner is gone is named so: the why says the owning runner is gone.
   const session = !marker ? null : marker.ended ? `ended session ${marker.session}`
     : `session ${marker.session}, whose owning runner is gone (${item.runner_gone})`;
@@ -1642,7 +1665,7 @@ export function scratchWhole(item, { now, pressure = false, own = null, worktree
   }
   const label = pressure ? '72 hours' : '7 days';
   if (typeof item.newest_ms !== 'number') throw new Error('could not tell when it was last touched');
-  if (item.newest_ms > now - (pressure ? GENERATED_KEEP_MS : SCRATCH_WHOLE_MS)) return { target: false, why: `touched in the last ${label}`, rule: 'recent' };
+  if (item.newest_ms > now - scratchWindow(pressure)) return { target: false, why: `touched in the last ${label}`, rule: 'recent' };
   if (refsUnreadable) return { target: false, why: `error: a goal or proposal that may name it cannot be read (${refsUnreadable})`, rule: 'S-whole' };
   if (item.unregistered?.length) return { target: false, why: `an export no receipt names is kept (${item.unregistered[0]})`, rule: 'S' };
   if (own) return { target: false, why: `kept for its own reason by rule ${own.rule}: ${own.why}`, rule: own.rule };
@@ -2357,7 +2380,6 @@ function seenNow(target) {
 function lastQuestion({ roots, env, now, clock, facts, list, pressure, tip, seen, doors }) {
   const git = doors.git || realGit;
   const inspect = doors.inspect || inspectWorktree;
-  const command = doors.command || commandOf;
   const alive = doors.alive || pidAlive;
   const commandLine = doors.commandLine || commandLineOf;
   const days = Number.isInteger(list.days) && list.days >= 1 ? list.days : DEFAULT_DAYS;
@@ -2448,7 +2470,7 @@ function lastQuestion({ roots, env, now, clock, facts, list, pressure, tip, seen
     if (!old) return 'it could not be read';
     const running = cwds();
     const item = readWorkArea({ path, name: old.name, worktrees: [], others: [], live: null, bytes: 0 }, {
-      running: running.length ? running : null, inspect, command, tip,
+      running: running.length ? running : null, inspect, tip,
     });
     reread.set(path, item);
     return verdictWhy(workArea(item, { person: list.person === true }));

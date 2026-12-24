@@ -258,6 +258,27 @@ describe('(G) planning transcripts', () => {
   });
 });
 
+/** How often each path was asked about while `run` ran. */
+function lookedAt(t, run) {
+  const real = fs.lstatSync;
+  const looks = new Map();
+  const mock = t.mock.method(fs, 'lstatSync', (path, options) => {
+    looks.set(path, (looks.get(path) || 0) + 1);
+    return real(path, options);
+  });
+  syncBuiltinESMExports();
+  try { return { result: run(), looks }; } finally { mock.mock.restore(); syncBuiltinESMExports(); }
+}
+
+/** `inspect` and `pullAtTip` that note, in `asked`, each checkout git and GitHub are asked about. */
+function askedOf(m, inspect = m.inspect) {
+  const asked = [];
+  return { asked, doors: {
+    inspect: (path, name) => { asked.push(`git ${path}`); return inspect(path, name); },
+    pullAtTip: (wt) => { asked.push(`GitHub ${wt.path}`); return null; },
+  } };
+}
+
 /** A planning area of programme mc, its own checkouts, three extra worktrees, and a work area. */
 function planArea(m) {
   const area = join(m.work, 'plan', 'mc');
@@ -284,6 +305,20 @@ describe('(X), (W), (S) and (R): areas and worktrees', () => {
       assert.equal(keptOf(list, join(m.work, 'work', 'x')).rule, 'W');
       assert.match(keptOf(list, join(m.work, 'work', 'x')).why, /only a person's mc tidy --apply removes one/u);
       assert.equal(keptOf(list, '/private/tmp/claude-501/agent-1').rule, 'foreign-worktree');
+    } finally { m.cleanup(); }
+  });
+
+  it('git is not asked about a plan worktree in use, and only the one that goes is weighed', (t) => {
+    const m = machine();
+    try {
+      const area = planArea(m);
+      for (const name of ['wt-a', 'wt-b', 'wt-c']) m.write(join(area, name, 'src', 'deep.js'), 'x'.repeat(100));
+      const { asked, doors } = askedOf(m);
+      const { result, looks } = lookedAt(t, () => runTidy(m.doors(doors)));
+      assert.deepEqual(asked.filter((line) => line.includes('/wt-')), [`git ${join(area, 'wt-a')}`, `git ${join(area, 'wt-b')}`]);
+      assert.equal(keptOf(result.list, join(area, 'wt-c')).why, 'in use by claude');
+      assert.deepEqual(['wt-a', 'wt-b', 'wt-c'].filter((name) => looks.has(join(area, name, 'src', 'deep.js'))), ['wt-a']);
+      assert.ok(result.list.targets.find((item) => item.path === join(area, 'wt-a')).bytes >= 100);
     } finally { m.cleanup(); }
   });
 
@@ -389,6 +424,23 @@ describe('(W) what is left under ~/mc/work/', () => {
         assert.ok(existsSync(at(name)), `${name} is still there`);
       }
       assert.deepEqual(m.released, []);
+    } finally { m.cleanup(); }
+  });
+
+  it('git is asked only of an area nobody stands in that holds nothing but checkouts, and only one that goes is weighed', (t) => {
+    const m = machine();
+    try {
+      const { at, inspect } = retiredAreas(m);
+      const deep = join(at('landed'), 'src', 'deep.js');
+      m.write(deep, 'x'.repeat(100));
+      const { asked, doors } = askedOf(m, inspect);
+      const runner = lookedAt(t, () => runTidy(m.doors(doors)));
+      assert.deepEqual(asked.sort(), ['ahead', 'dirty', 'landed'].map((name) => `git ${at(name)}`));
+      assert.deepEqual(ruled(runner.result.list, 'W'), []);
+      assert.equal(runner.looks.has(deep), false, 'the runner\'s run keeps it, so it is not weighed');
+      const person = lookedAt(t, () => runTidy(m.doors({ ...doors, person: true })));
+      assert.equal(person.looks.get(deep), 1);
+      assert.ok(ruled(person.result.list, 'W')[0].bytes >= 100);
     } finally { m.cleanup(); }
   });
 
@@ -513,6 +565,38 @@ describe('(I) a planning area\'s own checkouts, while no planning session of the
       assert.deepEqual(paths(ruled(pressured.list, 'I')), [join(area, 'memoro'), join(area, 'memoro-cli')]);
       assert.match(pressured.list.targets[0].why, /pressure pass; age exception/u);
     } finally { m.cleanup(); }
+  });
+
+  it('git and GitHub are asked only about a checkout nobody uses and nobody touched, and a young tree is left at its first new file', (t) => {
+    const cases = {
+      'in use by claude': (m, area) => { m.cwds = [{ pid: 1, cwd: '/' }, { pid: 4242, cwd: area }]; },
+      'a foreground plan session of it is running': (m) => planRecord(m, { foreground: { pid: process.pid, programme: 'mc' } }),
+      'touched within the last 72 hours': (m, area) => {
+        for (const name of ['memoro', 'memoro-cli']) utimesSync(join(area, name, 'a-new'), new Date(NOW - HOUR), new Date(NOW - HOUR));
+      },
+      'cannot tell whether main has this content — its merge against origin/main conflicts; left for a person': () => {},
+    };
+    const answers = {};
+    for (const [why, use] of Object.entries(cases)) {
+      const m = machine();
+      try {
+        const area = checkoutsOf(m);
+        for (const name of ['memoro', 'memoro-cli']) {
+          m.worktreeState[name] = { unmerged_commits: 1, landed: 'conflict' };
+          for (const file of ['a-new', 'z-old']) m.write(join(area, name, file), 'x');
+          ageEverything(join(area, name), OLD);
+        }
+        use(m, area);
+        const { asked, doors } = askedOf(m);
+        const { result, looks } = lookedAt(t, () => runTidy(m.doors(doors)));
+        for (const name of ['memoro', 'memoro-cli']) assert.equal(keptOf(result.list, join(area, name)).why, why);
+        answers[why] = [asked.map((line) => line.replace(`${area}/`, '')), looks.has(join(area, 'memoro', 'a-new')), looks.has(join(area, 'memoro', 'z-old'))];
+      } finally { m.cleanup(); }
+    }
+    assert.deepEqual(Object.values(answers), [
+      [[], false, false], [[], false, false], [[], true, false],
+      [['git memoro', 'GitHub memoro', 'git memoro-cli', 'GitHub memoro-cli'], true, true],
+    ]);
   });
 
   it('a live foreground plan record keeps both, and says so; a runner lane file names no planning session (the runner starts none since 2026-11-07)', () => {
@@ -966,18 +1050,6 @@ describe('(P) automatic plan goal worktree release', () => {
 });
 
 describe('(P) one look at each goal checkout', () => {
-  /** How often each path was asked about while `run` ran. */
-  function lookedAt(t, run) {
-    const real = fs.lstatSync;
-    const looks = new Map();
-    const mock = t.mock.method(fs, 'lstatSync', (path, options) => {
-      looks.set(path, (looks.get(path) || 0) + 1);
-      return real(path, options);
-    });
-    syncBuiltinESMExports();
-    try { return { result: run(), looks }; } finally { mock.mock.restore(); syncBuiltinESMExports(); }
-  }
-
   it('walks a tree once for its age, bytes and identity, and asks the owning repository once for all its checkouts', (t) => {
     const m = machine();
     try {
@@ -1832,6 +1904,19 @@ describe('(S) worktrees and DerivedData in ended runner sessions\' scratch direc
     } finally { s.m.cleanup(); }
   });
 
+  it('git is not asked about a worktree with a file open in it', () => {
+    const s = scratchMachine();
+    try {
+      const open = join(s.area('open', { worktree: { status: ' M src.js\n' } }), 'replay');
+      s.opens[open] = [77];
+      const asked = [];
+      const base = s.doors();
+      const { list } = runTidy(s.doors({ git: (cwd, args) => { if (cwd === open) asked.push(args[0]); return base.git(cwd, args); } }));
+      assert.equal(keptOf(list, open).why, 'process 77 holds a file open in it');
+      assert.deepEqual(asked, []);
+    } finally { s.m.cleanup(); }
+  });
+
   it('an lsof that fails, including partial stdout, keeps every one with the error', () => {
     const s = scratchMachine();
     try {
@@ -2078,6 +2163,30 @@ describe('(S-whole) an ended runner session\'s scratch directory, taken whole on
       assert.match(keptOf(list, unreadable).why, /^its scratch directory's ownership record cannot be read/u);
       assert.equal(keptOf(list, foreign).why, 'its scratch directory\'s owner is not clear');
       assert.ok(existsSync(aged) && existsSync(legacy), 'a plan removes nothing');
+    } finally { w.m.cleanup(); }
+  });
+
+  it('one too young for this pass, or still holding a worktree, is not weighed; the pressure pass takes and weighs the five-day-old one', (t) => {
+    const w = wholeMachine();
+    try {
+      const files = { 'logs/run/deep.log': 'x'.repeat(100) };
+      const aged = w.session('aged', { files });
+      const fiveDays = w.session('five-days', { at: NOW - 5 * DAY, files });
+      const holding = w.session('holding', { files, extra: (dir) => w.m.write(join(dir, 'a', 'b', '.git'), 'gitdir: x') });
+      const opened = [];
+      const pass = (over = {}) => {
+        opened.length = 0;
+        const { result, looks } = lookedAt(t, () => runTidy(w.doors({ openIn: (path) => { opened.push(path); return []; }, ...over })));
+        const dirs = [aged, fiveDays, holding];
+        return { list: result.list, weighed: dirs.filter((dir) => looks.has(join(dir, 'logs/run/deep.log'))), opened: dirs.filter((dir) => opened.includes(dir)) };
+      };
+      const daily = pass();
+      assert.equal(keptOf(daily.list, fiveDays).why, 'touched in the last 7 days');
+      assert.equal(keptOf(daily.list, holding).why, 'still holds a git worktree (a/b)');
+      assert.deepEqual([daily.weighed, daily.opened], [[aged], [aged, holding]]);
+      const pressed = pass({ pressure: true });
+      assert.deepEqual(pressed.weighed, [aged, fiveDays]);
+      assert.ok(pressed.list.targets.find((item) => item.path === fiveDays).bytes >= 100);
     } finally { w.m.cleanup(); }
   });
 
@@ -2716,6 +2825,22 @@ describe('(B) exact rebuildable caches', () => {
     } finally { s.m.cleanup(); }
   });
 
+  it('walks no cache whose owner is unfinished, that is in use, or that has a file open', (t) => {
+    const s = cacheMachine();
+    try {
+      goal(s.m, 'probe', 'review', { programme: 'phone' });
+      const [open, serving, ...idle] = s.shared;
+      s.m.cwds.push({ pid: 90, cwd: join(s.m.env.MC_HOME, 'build/memoro') });
+      const { result, looks } = lookedAt(t, () => runTidy(s.doors({
+        openIn: (path) => (path === open ? [51] : []), servers: (wt) => (wt === s.wt ? [{ pid: 7 }] : []),
+      })));
+      assert.deepEqual(ruled(result.list, 'B').map((x) => x.path).sort(), [...idle].sort());
+      assert.deepEqual(s.targets.filter((path) => looks.has(join(path, 'nested/output'))).sort(), [...idle].sort());
+      assert.equal(keptOf(result.list, open).why, 'a file is open in its owner directory');
+      assert.equal(keptOf(result.list, serving).why, 'a process or dev server is using its owner directory');
+    } finally { s.m.cleanup(); }
+  });
+
   it('keeps native outputs without ended ownership, with active/open owners, and when process evidence is incomplete', () => {
     const s = cacheMachine();
     try {
@@ -2997,6 +3122,25 @@ describe('(S) registered source exports (scratch.js) in the routine and pressure
       assert.match(readFileSync(join(ended, '.mc-exports', `${endedMade.id}.json`), 'utf8'), /"state": "released"/u, 'its receipt stays');
       assert.equal(readFileSync(join(runningMade.path, 'src', 'a.js'), 'utf8'), 'committed a\n', 'the running session\'s tree is intact');
       assert.equal(keptOf(list, runningMade.path).why, 'goal:mc/running has not recorded an end');
+    } finally { x.m.cleanup(); }
+  });
+
+  it('the content of an export is verified only when its session has ended, nobody stands in it and no file in it is open', async (t) => {
+    const x = exportMachine();
+    try {
+      const made = {};
+      for (const name of ['ended', 'live', 'open', 'running']) {
+        const dir = x.session(name);
+        made[name] = (await x.exportIn(dir)).path;
+        if (name !== 'running') x.end(dir);
+      }
+      x.m.cwds.push({ pid: 50, cwd: join(made.live, 'src') });
+      x.m.openHeld = { [made.open]: [77] };
+      const { result, looks } = lookedAt(t, () => runTidy(x.exportDoors()));
+      assert.deepEqual(targetsOf(result.list, 'scratch-export'), [made.ended]);
+      assert.deepEqual(Object.keys(made).filter((name) => looks.has(join(made[name], 'src', 'a.js'))), ['ended']);
+      assert.equal(keptOf(result.list, made.live).why, 'process 50 stands in it');
+      assert.equal(keptOf(result.list, made.open).why, 'process 77 holds a file open in it');
     } finally { x.m.cleanup(); }
   });
 
