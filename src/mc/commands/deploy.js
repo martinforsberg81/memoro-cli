@@ -2600,6 +2600,8 @@ async function prepareStage({ plan, opts, env, root, holder, say, stdout, stderr
     // word about itself finds it and a second asker finds it too.
     if (!writePreparation(root, { sha: plan.sha, pid: null, started, stage: 'starting', log, holder: holder.name,
       ...(opts.rehearseOnly ? { rehearse_only: true } : {}),
+      // What `production` holds, in the terminal's words, for the page's deploy line.
+      ...(plan.on && plan.pick?.green === plan.sha ? { holds: productionLine(plan, new Date()).replace(/^mc: /u, '') } : {}),
       ...(release ? { release: release.cut.at } : {}) })) {
       return { error: 'the preparation record could not be written' };
     }

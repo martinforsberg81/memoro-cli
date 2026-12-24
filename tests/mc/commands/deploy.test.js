@@ -721,6 +721,10 @@ describe('mc deploy — the script runs on production, in mc\'s own deploy workt
     assert.match(out.stdout, new RegExp(`mc: from ${MINE} — mc's own deploy worktree, on branch production\n`, 'u'));
     assert.deepEqual(movesOf(git), [{ cwd: MINE, args: ['switch', '-C', 'production', SHA] }]);
     assert.equal(git.calls.some((call) => call.cwd === MAIN_WT), false);
+    // What production holds and what main has beyond it, in the terminal and for the page.
+    const holds = /production holds 1a2b3c4, green .+ — (?:nothing on main is newer|.+ on main (?:is|are) not in it)$/mu;
+    assert.match(out.stdout, holds);
+    assert.match(readPreparation(work).holds, holds);
   });
 
   it('production is pushed to the version about to ship, before it is prepared', async () => {

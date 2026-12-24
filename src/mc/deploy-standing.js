@@ -89,6 +89,7 @@ function tell({ root, lock }, id, line, patch = {}) {
     if (record.deploy?.id !== id) return null;
     if (line && record.deploy.lines.at(-1) !== line) record.deploy.lines.push(line);
     Object.assign(record.deploy, patch);
+    if (patch.state && !standingActive(patch)) record.deploy.ended_at = new Date().toISOString();
     return structuredClone(record.deploy);
   });
 }

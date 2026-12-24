@@ -259,6 +259,7 @@ export function deployLines(lines, c, wide, production, expand) {
       const pid = prep.state === 'running' && prep.pid ? ` · pid ${prep.pid}` : '';
       const since = prep.age_seconds == null ? '' : ` · started ${age(prep.age_seconds)}`;
       detail(body, c, room, 6, `${states[prep.state] || prep.state}${since}${pid}`);
+      if (prep.holds) detail(body, c, room, 6, prep.holds);
       if (prep.error) detail(body, c, room, 6, prep.error, ['red']);
       if (prep.rehearsal) detail(body, c, room, 6, prep.rehearsal, prep.rehearsal_state === 'red' ? ['red'] : prep.rehearsal_state === 'could-not-run' ? ['yellow'] : []);
       if (prep.output_dir && prep.state !== 'done') detail(body, c, room, 6, `whole output of each suite: ${prep.output_dir}`, ['grey']);
@@ -267,12 +268,19 @@ export function deployLines(lines, c, wide, production, expand) {
       }
     });
   }
+  // The typed deploy that waits on a round, or why it shipped nothing.
+  const standing = p.standing;
+  if (standing) {
+    operationFrame(lines, c, wide, standing.state === 'withdrawn' || standing.state === 'nothing' ? 'yellow' : 'green', (body, room) => {
+      detail(body, c, room, 6, standing.line);
+    });
+  }
   for (const round of p.interrupted || []) {
     detail(lines, c, wide, 4,
       `interrupted gate round · ${round.repo || 'unknown'} ${round.mode || ''} · pid ${round.pid ?? '?'} ended without an end record · started ${age(round.age_seconds)}`.replace(/ {2,}/gu, ' '),
       ['yellow']);
   }
-  if (!attempt && !(prep && prep.state === 'running')) operation(lines, c, wide, 'idle', 'no deploy running');
+  if (!attempt && !(prep && prep.state === 'running') && !['waiting', 'preparing'].includes(standing?.state)) operation(lines, c, wide, 'idle', 'no deploy running');
   if (p.differs) detail(lines, c, wide, 4, 'version mismatch · live and recorded commits differ', ['yellow']);
   if (expand) {
     if (p.build) detail(lines, c, wide, 4, `recorded build ${p.build}${p.at ? ` · ${p.at}` : ''}`);
