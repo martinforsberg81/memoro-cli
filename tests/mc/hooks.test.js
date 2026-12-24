@@ -90,9 +90,14 @@ describe('mc hook — the worktree a session starts in', () => {
   it('finds the worktrees of a workarea, and only those mc knows', () => {
     const area = mkdtempSync(join(tmpdir(), 'mc-hook-area-'));
     for (const name of ['memoro', 'memoro-cli', 'notes']) mkdirSync(join(area, name));
-    const known = (dir) => (dir.endsWith('/memoro') || dir.endsWith('/memoro-cli')
-      ? { name: dir.split('/').pop(), worktree: dir } : null);
+    for (const name of ['memoro', 'memoro-cli']) writeFileSync(join(area, name, '.git'), 'gitdir: elsewhere\n');
+    const asked = [];
+    const known = (dir) => {
+      asked.push(dir);
+      return dir.endsWith('/memoro') || dir.endsWith('/memoro-cli') ? { name: dir.split('/').pop(), worktree: dir } : null;
+    };
     const found = worktreesAt(area, { knownRepo: known });
+    assert.ok(!asked.includes(join(area, 'notes')), 'git is not asked about a directory without .git');
     assert.equal(found.inside, false);
     assert.deepEqual(found.worktrees.map((entry) => entry.name).sort(), ['memoro', 'memoro-cli']);
     const inside = worktreesAt(join(area, 'memoro'), { knownRepo: known });

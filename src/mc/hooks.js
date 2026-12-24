@@ -73,6 +73,9 @@ export function worktreesAt(cwd, deps = {}) {
   const worktrees = [];
   for (const name of names) {
     const dir = join(cwd, name);
+    // A worktree's top holds `.git`. A session in /tmp stands among tens of
+    // thousands of directories, and git is asked about none of them.
+    if (!(deps.existsSync || existsSync)(join(dir, '.git'))) continue;
     const found = known(dir, { env, ...(deps.git ? { git: deps.git(dir) } : {}) });
     if (found && found.worktree === resolve(dir)) worktrees.push(found);
   }
