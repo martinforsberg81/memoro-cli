@@ -2,7 +2,7 @@ import { canRepairRelease, readRelease } from './deploy-release.js';
 import { belongsToRelease, readMainMends } from './main-repair.js';
 import { deployMendRelease, readDeployMends } from './deploy-repair.js';
 import { takeBackReading } from './take-back.js';
-import { NO_PULLS, takesNoPulls } from './production-branch.js';
+import { NO_PULLS, takesNoPulls } from './production-name.js';
 
 export const isReleaseBase = (base) => Boolean(base?.startsWith('release/'));
 

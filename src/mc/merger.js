@@ -51,7 +51,7 @@ import {
 import { answerDeployMend, deployMendPath } from './deploy-repair.js';
 import { answerMainMend, mainMendPath, readMainMends, removeFinishedWorktrees, requestMainRepair } from './main-repair.js';
 import { isReleaseBase, releaseMendOf } from './release-merge.js';
-import { takesNoPulls } from './production-branch.js';
+import { takesNoPulls } from './production-name.js';
 import { repairPrBinding } from './repair-delivery.js';
 import { removeRedDetail, writeRedDetail } from './merge-red.js';
 import { shouldWait } from './merge-step.js';

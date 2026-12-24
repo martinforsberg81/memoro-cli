@@ -19,12 +19,12 @@
  * legacy verb that still works is a verb nobody retires.
  */
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 
-import { git } from './_helpers/git-fixture.js';
+import { git, makeTempRepo } from './_helpers/git-fixture.js';
 import { addArea, fixture, json, snapshot } from './_helpers/repo-fixture.js';
 import { preloadVerbs, runVerb } from './_helpers/mc-verb.js';
 import { gateLockPath } from '../../src/mc/gate-lock.js';
@@ -35,6 +35,7 @@ import { readDeployMends, requestDeployRepair } from '../../src/mc/deploy-repair
 import { requestMainRepair, readMainMends, updateMainMends } from '../../src/mc/main-repair.js';
 import { advanceRound, followRound, newestOnMain, readRounds, roundByHand, roundLines, startRound } from '../../src/mc/full-round.js';
 import { gate } from '../../src/mc/commands/repo.js';
+import { moveProduction, pushProduction, readProductionRecord } from '../../src/mc/production-branch.js';
 import { addClaimGroup, awaitClaim, claimFullRun, liveClaims, releaseClaim } from '../../src/mc/full-run-claim.js';
 import { processAlive } from '../../src/mc/lease-owner.js';
 import { realLock } from '../../src/mc/runner-lock.js';
@@ -1755,5 +1756,70 @@ describe('a round of whole tests', () => {
     assert.equal(code, 2);
     assert.equal(stderr, 'mc: a whole test of memoro is started by a person, not by an unattended session\n');
     assert.deepEqual(readRounds({ root }), []);
+  });
+});
+
+/** A repository with two commits on main behind a bare local origin, and what origin's production holds. */
+function productionFixture(t) {
+  const repo = makeTempRepo({ name: 'production' });
+  t.after(repo.cleanup);
+  const first = git(repo.dir, 'rev-parse HEAD');
+  git(repo.dir, 'commit -q --allow-empty -m second');
+  git(repo.dir, 'push -q origin main');
+  const second = git(repo.dir, 'rev-parse HEAD');
+  const bare = join(repo.root, 'origin.git');
+  const holds = () => { try { return git(bare, 'rev-parse --verify --quiet refs/heads/production') || null; } catch { return null; } };
+  const runs = [];
+  const measured = (commit, extra = {}) => runs.push({ commit, at: `2027-01-05T0${runs.length}:00:00.000Z`, red: [], ...extra });
+  const move = (extra = {}) => moveProduction({ path: repo.dir, root: repo.root, runs, ...extra });
+  return { ...repo, first, second, bare, holds, runs, measured, move };
+}
+
+describe('production holds the newest green version', () => {
+  it('moves to a green commit of main, never back, and never for a red or a commit off main', (t) => {
+    const f = productionFixture(t);
+    f.measured(f.second, { red: ['tests/one.test.js'] });
+    f.measured('f'.repeat(40), { ref: 'origin/release/x' });
+    assert.deepEqual([f.move().step, f.holds()], ['none', null]);
+    f.measured(f.second);
+    assert.deepEqual([f.move().step, f.holds()], ['moved', f.second]);
+    f.measured(f.first);
+    assert.deepEqual([f.move().step, f.holds()], ['none', f.second], 'an older green moves nothing');
+  });
+
+  it('stays while a version is prepared or deployed, and moves afterwards', (t) => {
+    const f = productionFixture(t);
+    f.measured(f.first);
+    assert.deepEqual([f.move({ held: () => true }).step, f.holds()], ['held', null]);
+    assert.deepEqual([f.move().step, f.holds()], ['moved', f.first]);
+  });
+
+  it('pushes a failed push again at the next pass, from the same recorded green', (t) => {
+    const f = productionFixture(t);
+    f.measured(f.first);
+    const hook = join(f.dir, '.git', 'hooks', 'pre-push'); // the model runs the client's hook only
+    mkdirSync(join(f.dir, '.git', 'hooks'), { recursive: true });
+    writeFileSync(hook, '#!/bin/sh\necho "fatal: the remote is closed" >&2\nexit 1\n');
+    chmodSync(hook, 0o755);
+    const failed = f.move();
+    assert.deepEqual([failed.step, f.holds(), readProductionRecord(f.root)], ['failed', null, null]);
+    assert.match(failed.why, /remote is closed|rejected/u);
+    rmSync(hook);
+    assert.deepEqual([f.move().step, f.holds()], ['moved', f.first]);
+  });
+
+  it('git refuses a push of a commit that is not a descendant of what production holds', (t) => {
+    const f = productionFixture(t);
+    assert.equal(pushProduction({ path: f.dir, sha: f.second }).ok, true);
+    git(f.dir, `checkout -q -b side ${f.first}`);
+    git(f.dir, 'commit -q --allow-empty -m side');
+    const side = git(f.dir, 'rev-parse HEAD');
+    assert.equal(git(f.dir, 'rev-parse HEAD^'), f.first);
+    for (const sha of [side, f.first]) {
+      const pushed = pushProduction({ path: f.dir, sha });
+      assert.equal(pushed.ok, false);
+      assert.match(pushed.why, /rejected|failed to push/u);
+    }
+    assert.equal(f.holds(), f.second);
   });
 });

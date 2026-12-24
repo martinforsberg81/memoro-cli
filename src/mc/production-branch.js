@@ -11,12 +11,7 @@ import { join } from 'node:path';
 import { writeJsonAtomic } from './atomic-write.js';
 import { fullRunVerdict } from './deploy-gate.js';
 import { run as runGit } from './git.js';
-
-export const PRODUCTION_BRANCH = 'production';
-export const PRODUCTION_REPO = 'memoro';
-export const NO_PULLS = 'mc: production takes no pull requests; it moves by itself to the newest green version — base this on main';
-
-export const takesNoPulls = (repo, base) => repo === PRODUCTION_REPO && base === PRODUCTION_BRANCH;
+import { PRODUCTION_BRANCH } from './production-name.js';
 
 const SCHEMA = 'mc-production-branch';
 
@@ -51,8 +46,8 @@ const said = (answer) => (answer.status === 0 ? String(answer.stdout || '').trim
  * `{ step: 'none' | 'held' | 'failed' | 'moved', sha, why }`.
  */
 export function moveProduction({ path, root, runs = [], held = () => false, git = runGit }) {
-  // A run of a release branch carries its `ref`; only main's count here.
-  const green = runs.filter((run) => !run.ref && run.commit && fullRunVerdict(runs, run.commit).state === 'green').at(-1);
+  // Any commit with a green, wherever it was measured from; only main's chain is pushed below.
+  const green = runs.filter((run) => run.commit && fullRunVerdict(runs, run.commit).state === 'green').at(-1);
   if (!green) return { step: 'none' };
   const seen = `${green.commit} ${green.at}`;
   const record = readProductionRecord(root);

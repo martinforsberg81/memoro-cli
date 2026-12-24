@@ -50,7 +50,7 @@ import { commandUsage } from '../command-help.js';
 import { checkAgainstMain, conflictReason } from '../main-conflict.js';
 import { AREAS_PATH, checkAreas } from '../areas.js';
 import { repairGoalAdmission } from '../repair-reconcile.js';
-import { NO_PULLS, takesNoPulls } from '../production-branch.js';
+import { NO_PULLS, takesNoPulls } from '../production-name.js';
 import { realLock } from '../runner-lock.js';
 
 /** Each subcommand and the scan it is read with; '' is the bare verb, '*' a first word that names something. help-routes.test.js walks the help with it. */
