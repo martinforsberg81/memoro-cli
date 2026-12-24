@@ -730,6 +730,21 @@ describe('internal repair order drafting', () => {
     } finally { a.done(); }
   });
 
+  it('takes an answer as long as the role allows, and names the field that is not', async () => {
+    const a = area();
+    try {
+      const long = 'x'.repeat(2500);
+      const p = proposal(a, 'long', 'Valid input fails.');
+      const full = order('long-answer');
+      const parts = full.parts.map(part => ({ ...part, solution: long }));
+      const refused = await direct(a, 'proposal', p, { ...full, parts: [{ ...full.parts[0], design: `${long}x` }, ...parts.slice(1)] });
+      assert.equal(refused.code, 1);
+      assert.match(refused.err, /complete programme document: part 1 design$/mu);
+      assert.match((await direct(a, 'proposal', p, { status: 'insufficient', reason: `${long}x` })).err, /valid decision: reason$/mu);
+      assert.equal((await direct(a, 'proposal', p, { ...full, reason: long, today: long, parts })).code, 0);
+    } finally { a.done(); }
+  });
+
   it('uses one ownership check across desk and repair draft creation', async () => {
     const a = area();
     try {
