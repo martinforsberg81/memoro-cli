@@ -62,8 +62,10 @@ export async function runCleanup({ claim, progress = () => {}, doors }) {
   }
 }
 
-/** This machine's doors for the cleanup `claim` names. */
-/** The doors of the real cleanup. Exported for a process that stands in for it with a harmless removal. */
+/**
+ * This machine's doors for the cleanup `claim` names. Exported for a process that stands in for the
+ * cleanup: it replaces every door that removes — `tidy`, `docker` and `disk`.
+ */
 export function realDoors({ env, root, claim, progress }) {
   const now = () => Date.now();
   const say = (line) => {

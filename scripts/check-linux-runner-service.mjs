@@ -97,6 +97,26 @@ delete process.env.MC_RUN_RESERVED_GENERATION;
 delete process.env.MC_RUN_SUCCESSOR_OF;
 const fixtureEntry = join(scratch, 'entry "$code%".mjs');
 const url = (p) => pathToFileURL(join(source, p)).href;
+// The cleanup is the delivered process (cleanup-run.js: claim and release) with every door that
+// removes replaced: it waits for `release-cleanup` in its root and never touches the machine's disk.
+const cleanupEntry = join(scratch, 'cleanup-stand-in.mjs');
+writeFileSync(cleanupEntry, `
+import { appendFileSync, existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { main, realDoors } from ${JSON.stringify(url('src/mc/cleanup-run.js'))};
+const root = process.env.MC_WORK_ROOT;
+appendFileSync(join(root, 'cleanup-starts'), process.pid + '\\n');
+process.exitCode = await main({ doors: given => {
+  const { now, say, row } = realDoors(given);
+  const hold = async () => {
+    for (const end = Date.now() + 120000; !existsSync(join(root, 'release-cleanup')) && Date.now() < end;) await new Promise(r => setTimeout(r, 40));
+    say('cleanup stand-in: done');
+  };
+  return { now, say, row, docker: async () => null,
+    tidy: async () => { await hold(); return { list: { targets: [], kept: [] }, outcome: { removed: 0, freed: 0, kept: 0 } }; },
+    disk: { relieve: hold, died: () => 'stand-in' } };
+} });
+`, { mode: 0o600 });
 // This entry uses the delivered command router, controller and runLoop. The
 // substitutions are external inputs only; no runner/control/gate is replaced.
 writeFileSync(fixtureEntry, `
@@ -106,6 +126,7 @@ import { run } from ${JSON.stringify(url('src/mc/commands/run.js'))};
 import { realControlDeps } from ${JSON.stringify(url('src/mc/run-control.js'))};
 import { realDeps, runLoop } from ${JSON.stringify(url('src/mc/run.js'))};
 import { readLinuxIdentity } from ${JSON.stringify(url('src/mc/linux-runner-service.js'))};
+import { launchCleanup } from ${JSON.stringify(url('src/mc/cleanup.js'))};
 const env = process.env;
 const root = env.MC_WORK_ROOT;
 mkdirSync(join(root, 'observed'), { recursive: true });
@@ -124,7 +145,9 @@ Object.assign(deps, {
   collect: async () => { writeFileSync(join(root, 'holding-' + process.pid), 'inert chore in flight'); while (!existsSync(join(root, 'release-' + process.pid))) await new Promise(r => setTimeout(r, 40)); return null; },
   nightlyTick: async () => ({ runs: [] }), readDeps: undefined, tidy: undefined,
   reapDevServers: undefined, dockerSweep: undefined, refreshCodex: undefined, refreshClaude: undefined,
-  pressureTidy: undefined, pressureDocker: undefined,
+  // The disk the runner reads is the fixture's: 15 GB once a root has \`low-disk\`.
+  freeBytes: () => existsSync(join(root, 'low-disk')) ? 15e9 : 500e9,
+  cleanup: { ...deps.cleanup, launch: spec => launchCleanup(spec, { root, env, script: () => ${JSON.stringify(cleanupEntry)} }) },
   sleep: async ms => new Promise(r => setTimeout(r, Math.min(ms, 40))),
 });
 process.exitCode = await run(process.argv.slice(3), { control: realControlDeps(env), loop: options => runLoop({ ...options, deps }) });
@@ -224,6 +247,14 @@ await withLifecycleLock(root, () => { const active = barrier + '.active'; const 
   check('competing starts on an available root yield exactly one successful owner', results.filter(r => r.status === 0).length === 1, JSON.stringify(results));
   check('winning parent reservation was claimed by delivered runLoop', await until(() => admitted(compete) && existsSync(join(compete.work, `holding-${owner(compete).pid}`))));
   const a = owner(compete);
+  // A reading below 20 GB starts a cleanup, which then goes across both updates below.
+  writeFileSync(join(compete.work, 'low-disk'), 'below 20 GB');
+  const claim = () => json(join(compete.work, 'runner/cleanup.json'));
+  const cleanupStarts = () => text(join(compete.work, 'cleanup-starts')).trim().split('\n').filter(Boolean).map(Number);
+  check('a reading below 20 GB starts the cleanup in a process of its own', await until(() => claim()?.pid && cleanupStarts().includes(claim().pid)) && claim().pid !== a.pid && alive(claim().pid), JSON.stringify(claim()));
+  const cleanup = claim();
+  track({ pid: cleanup.pid, bootId: cleanup.bootId, starttime: cleanup.starttime });
+  const sameCleanup = () => alive(cleanup.pid) && claim()?.token === cleanup.token && JSON.stringify(cleanupStarts()) === JSON.stringify([cleanup.pid]);
   check('direct --once refuses the live winner rather than admitting new work', cli(compete, ['--once'], true).status === 2);
   const scopesText = command('systemctl', ['--user', 'list-units', '--all', '--plain', '--no-legend', `mc-runner-start-${service.rootIdentity(compete.work).hash}-*.scope`]).stdout;
   for (const line of scopesText.trim().split('\n')) { const name = line.trim().split(/\s+/)[0]; if (name?.endsWith('.scope')) scopes.add(name); }
@@ -250,12 +281,17 @@ await withLifecycleLock(root, () => { const active = barrier + '.active'; const 
   cli(compete, ['--update', '--force']);
   check('second real UPDATE produces admitted C with live A and B', await until(() => owner(compete)?.pid !== b.pid && admitted(compete) && alive(a.pid) && alive(b.pid) && existsSync(join(compete.work, `holding-${owner(compete).pid}`))));
   const c = owner(compete);
+  await sleep(500);
+  check('the cleanup goes on across both updates, and the new runners start no second one', sameCleanup(), JSON.stringify({ claim: claim(), starts: cleanupStarts() }));
   check('A-to-B-to-C retains complete named live drainer identities with no lane file', [a,b].every(p => c.drainers.some(d => d.pid === p.pid && d.generation === p.generation)) && !readdirSync(join(compete.work, 'runner')).some(n => n.startsWith('current-')), JSON.stringify(c));
   check('all admitted successors inherited the original managed cgroup', [a,b,c].every(p => text(`/proc/${p.pid}/cgroup`) === cg), JSON.stringify([a,b,c].map(p => p.pid)));
   const stopping = await stopRunner({ root: compete.work, deps: realControlDeps(compete.env) });
   check('ordinary STOP preserves all live draining work before release', stopping.ok && [a,b,c].every(p => alive(p.pid)), stopping.lines.join('; '));
   const forced = await stopRunner({ force: true, root: compete.work, deps: realControlDeps(compete.env) });
   check('force stop targets every live A/B/C owner in the full chain', forced.ok && [a,b,c].every(p => !alive(p.pid)) && [a,b,c].every(p => forced.lines.some(l => l.includes(`pid ${p.pid} is gone`))), forced.lines.join('; '));
+  check('the cleanup goes on when the runner has stopped', sameCleanup(), JSON.stringify(claim()));
+  writeFileSync(join(compete.work, 'release-cleanup'), 'done');
+  check('with no runner left it finishes, says so in runner.log and releases its claim', await until(() => !alive(cleanup.pid) && !existsSync(join(compete.work, 'runner/cleanup.json'))) && text(join(compete.work, 'runner/log/runner.log')).includes('cleanup stand-in: done'), text(join(compete.work, 'runner/log/tidy.log')));
   check('another live root retains owner identity, flags, unit and cgroup through first-root stop/cleanup', alive(other.pid) && owner(independent)?.pid === otherBefore.pid && owner(independent)?.generation === otherBefore.generation && JSON.stringify(owner(independent)?.args) === JSON.stringify(otherBefore.args) && text(`/proc/${other.pid}/cgroup`) === otherCg && !existsSync(join(independent.work, 'runner/STOP')) && command('systemctl', ['--user', 'is-enabled', service.rootIdentity(independent.work).unit]).status === 0, JSON.stringify({ before: otherBefore, after: owner(independent) }));
   report.owners = [...owners.values()];
 } catch (error) {
