@@ -6052,6 +6052,17 @@ describe('the standing deploy — the runner carries it, and ships at most once'
     assert.deepEqual([(await pass()).step, readDeploys(env()).length], ['none', 1]);
   });
 
+  it('a runner restarted after its deployer failed, before the deploy was closed, starts no second one', async () => {
+    await typed();
+    tested([SHA, 'green']);
+    await pass({ deployer: { pid: HELD }, alive: (pid) => pid === HELD });
+    const [row] = readDeploys(env());
+    recordEnd({ started: row.started, sha: row.sha }, { outcome: 'failed', note: 'the script failed' }, env());
+    const resumed = await pass();
+    assert.deepEqual([resumed.state, resumed.started.length, readDeploys(env()).length], ['nothing', 0, 1], resumed.out.stderr);
+    assert.equal(resumed.line, 'nothing shipped: the deploy of 1a2b3c4 failed — the script failed');
+  });
+
   it('a refused version is never shipped, gives the round another test while tests remain, and there is no fourth', async () => {
     await typed();
     tested([SHA, 'green']);
