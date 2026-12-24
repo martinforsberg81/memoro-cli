@@ -121,7 +121,7 @@ import { GOAL_WORKTREE_LOCK, realLock } from './runner-lock.js';
 import { CACHE_KIND_ROOT, cachePathAllowed, gatherCacheFacts, rebuildableCache } from './tidy-caches.js';
 import { ENDED_PAIR_BATCH, gatherEnded, heldInMcState, outsideEndedRoots, readPairOpenness, removeEnded, runnerScratchFinalized } from './tidy-ended.js';
 import { applyBranches, gatherBranches, outsideBranchRoots } from './tidy-branches.js';
-import { applyDesk, deskCheckoutScope, gatherDesk } from './tidy-desk.js';
+import { applyDesk, deskCheckoutScope, deskWorkScope, gatherDesk } from './tidy-desk.js';
 import { cwdsOfUser, lsofDoubts, openFilesIn, openFilesReader, processesStandingIn } from './standing.js';
 import { pidAlive } from './status-collect.js';
 import { serversFor } from './test-environment.js';
@@ -130,7 +130,7 @@ import {
 } from './work-area.js';
 
 export const DEFAULT_DAYS = 14;
-export const RULES_VERSION = 17;
+export const RULES_VERSION = 18;
 export const GENERATED_KEEP_MS = 72 * 60 * 60 * 1000;
 /** List files kept in `~/mc/runner/tidy/`; older ones go in the next apply. */
 export const LIST_KEEP = 30;
@@ -584,7 +584,10 @@ export function gatherTidyFacts({
     now, running, git, filesOpen, scratchSessions: facts.scratch_sessions, scratchInventoryError, refs: facts.scratch_refs,
   });
   if (branches) {
-    facts.branches = gatherBranches({ env, now, branchPulls, branchTransport, deskScope: (path) => deskCheckoutScope(roots, path) });
+    facts.branches = gatherBranches({
+      env, now, branchPulls, branchTransport,
+      deskScope: (path) => deskCheckoutScope(roots, path), detachedScope: (path) => deskWorkScope(roots, path),
+    });
     facts.desk = gatherDesk(roots, facts.branches, { now, running, git, ignoredBeyondRebuildable });
     const deskPaths = new Set([...facts.branches.desk.targets.map(({ checkout }) => checkout), ...facts.branches.desk.kept.map(({ path }) => path)]);
     facts.foreign = facts.foreign.filter(({ path }) => !deskPaths.has(path));
