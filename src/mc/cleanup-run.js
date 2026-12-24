@@ -63,7 +63,8 @@ export async function runCleanup({ claim, progress = () => {}, doors }) {
 }
 
 /** This machine's doors for the cleanup `claim` names. */
-function realDoors({ env, root, claim, progress }) {
+/** The doors of the real cleanup. Exported for a process that stands in for it with a harmless removal. */
+export function realDoors({ env, root, claim, progress }) {
   const now = () => Date.now();
   const say = (line) => {
     process.stdout.write(`${isoSeconds(now())}  ${line}\n`);
@@ -78,7 +79,7 @@ function realDoors({ env, root, claim, progress }) {
   };
 }
 
-export async function main({ env = process.env } = {}) {
+export async function main({ env = process.env, doors = realDoors } = {}) {
   lowerPriority(process.pid);
   const root = workRoot(env);
   const cleanup = mcCleanup({ env });
@@ -88,7 +89,7 @@ export async function main({ env = process.env } = {}) {
   const detach = reporter.attach();
   const progress = (patch) => reporter.report(patch);
   try {
-    return await runCleanup({ claim, progress, doors: realDoors({ env, root, claim, progress }) }) === 'failed' ? 1 : 0;
+    return await runCleanup({ claim, progress, doors: doors({ env, root, claim, progress }) }) === 'failed' ? 1 : 0;
   } finally {
     detach();
     cleanup.release(claim.token);

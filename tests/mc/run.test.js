@@ -5,7 +5,10 @@ import { failureCountSignals } from '../../src/mc/helper-failure-counts.js';
 import { createDiskPressure } from '../../src/mc/disk-pressure.js';
 import { pressureSteps } from '../../src/mc/disk-admission.js';
 import { runCleanup } from '../../src/mc/cleanup-run.js';
-import { createCleanup } from '../../src/mc/cleanup.js';
+import { createCleanup, liveCleanup } from '../../src/mc/cleanup.js';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { getPriority } from 'node:os';
 import { tidyCommand } from '../../src/mc/commands/tidy.js';
 import * as codexAdapter from '../../src/adapters/codex.js';
 import { effortArgs as codexEffortArgs } from '../../src/adapters/codex.js';
@@ -9161,4 +9164,84 @@ test('signals critical crash after a successful weekly start widens the next wee
   assert.match(followingInput, /Read the material from 2026-12-22 through 2026-12-28 UTC/u);
   assert.deepEqual(following.keys, [quota]);
   assert.equal(following.ok, true);
+});
+
+// Real processes, each in a work root of its own, with a stand-in that removes nothing: the claim,
+// the priority, the row and the release are the cleanup's own (`cleanup-run.js`).
+test('the cleanup is a process of its own: at nice 10, its result written after its starter stopped or was killed, its claim free once it is killed', async (t) => {
+  const roots = [];
+  const pids = [];
+  t.after(() => {
+    for (const pid of pids) try { process.kill(pid, 'SIGKILL'); } catch { /* ended */ }
+    for (const root of roots) rmSync(root, { recursive: true, force: true });
+  });
+  const module = (name) => JSON.stringify(new URL(`../../src/mc/${name}`, import.meta.url).href);
+  const until = async (holds, what) => {
+    for (let n = 0; !holds(); n += 1) {
+      assert.ok(n < 2000, what);
+      await new Promise((resolve) => { setTimeout(resolve, 10); });
+    }
+  };
+  /** A starter of its own starts the stand-in's daily cleanup, and is then `stopped` or `killed`. */
+  async function start(end) {
+    const root = mkdtempSync(join(tmpdir(), 'mc-cleanup-process-'));
+    roots.push(root);
+    const standIn = join(root, 'stand-in.mjs');
+    // The gate's lane already runs at nice 10, which a child inherits: the stand-in also notes what
+    // priority the process asks for itself.
+    writeFileSync(standIn, `
+import { appendFileSync, existsSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+import os from 'node:os';
+import { main, realDoors } from ${module('cleanup-run.js')};
+const set = os.setPriority;
+os.setPriority = (id, value) => { appendFileSync(${JSON.stringify(join(root, 'priority'))}, id + ' ' + value + '\\n'); return set(id, value); };
+syncBuiltinESMExports();
+const tidy = async () => {
+  while (!existsSync(${JSON.stringify(join(root, 'finish'))})) await new Promise((resolve) => setTimeout(resolve, 10));
+  return { list: { targets: [], kept: [] }, outcome: { removed: 3, freed: 7, kept: 0 } };
+};
+process.exitCode = await main({ doors: (given) => ({ ...realDoors(given), tidy, docker: async () => null }) });
+`);
+    const starterPath = join(root, 'starter.mjs');
+    writeFileSync(starterPath, `
+import { launchCleanup } from ${module('cleanup.js')};
+import { mcCleanup } from ${module('disk-admission.js')};
+const root = process.env.MC_WORK_ROOT;
+const { holder } = mcCleanup({ launch: (spec) => launchCleanup(spec, { root, script: () => ${JSON.stringify(standIn)} }) }).start({ kind: 'daily' });
+process.stdout.write(holder.pid + '\\n');
+if (process.argv[2] === 'killed') setInterval(() => {}, 1000);
+`);
+    const starter = spawn(process.execPath, [starterPath, end], { env: { ...process.env, MC_WORK_ROOT: root }, stdio: ['ignore', 'pipe', 'inherit'] });
+    pids.push(starter.pid);
+    const exited = once(starter, 'exit');
+    const pid = Number(String((await once(starter.stdout, 'data'))[0]).trim());
+    pids.push(pid);
+    if (end === 'killed') starter.kill('SIGKILL');
+    await exited;
+    const claim = join(root, 'runner', 'cleanup.json');
+    const rows = () => {
+      const path = join(root, 'runner', 'log', 'runs.tsv');
+      return runRows({ '/w/runner/log/runs.tsv': existsSync(path) ? readFileSync(path, 'utf8') : '' }).filter((row) => row.kind === 'tidy').map((row) => [row.exit, row.note]);
+    };
+    const asked = () => readFileSync(join(root, 'priority'), 'utf8').split('\n').includes(`${pid} 10`);
+    return { root, pid, claim, rows, asked, finish: () => writeFileSync(join(root, 'finish'), '') };
+  }
+
+  await Promise.all(['stopped', 'killed'].map(async (end) => {
+    const cleanup = await start(end);
+    await until(() => getPriority(cleanup.pid) === Math.max(10, getPriority(process.pid)), 'the cleanup runs at nice 10');
+    assert.equal(liveCleanup(cleanup.root)?.pid, cleanup.pid, `its claim holds with its starter ${end}`);
+    cleanup.finish();
+    await until(() => !existsSync(cleanup.claim), 'it releases its claim');
+    assert.deepEqual(cleanup.rows(), [['0', 'freed=7,items=3,kept=0']], `its starter ${end}: its own row`);
+    assert.ok(cleanup.asked(), 'it puts itself at nice 10');
+  }).concat((async () => {
+    const cleanup = await start('stopped');
+    assert.equal(liveCleanup(cleanup.root)?.pid, cleanup.pid);
+    process.kill(cleanup.pid, 'SIGKILL');
+    await until(() => liveCleanup(cleanup.root) === null, 'the claim is free once it is killed');
+    assert.equal(createCleanup({ root: cleanup.root }).current(), null);
+    assert.deepEqual([existsSync(cleanup.claim), cleanup.rows().map(([exit]) => exit)], [false, ['1']], 'released, with the failed row it owed');
+  })()));
 });
