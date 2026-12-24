@@ -596,9 +596,9 @@ describe('(I) a planning area\'s own checkouts, while no planning session of the
     const m = machine();
     try {
       checkoutsOf(m);
-      const { listPath } = runTidy(m.doors());
+      const { listPath, facts } = runTidy(m.doors());
       planRecord(m, { foreground: { pid: process.pid, programme: 'mc' } });
-      const outcome = applyTidy({ listPath, ...m.doors() });
+      const outcome = applyTidy({ listPath, facts, ...m.doors() });
       assert.deepEqual(m.released, []);
       assert.equal(outcome.removed, 0);
       assert.equal(outcome.applied.length, 2);
@@ -713,7 +713,7 @@ describe('(P) automatic plan goal worktree release', () => {
       assert.deepEqual([target.stage, target.status, target.branch, target.head, target.owner], ['draft', 'ready', 'goal/draft', 'a'.repeat(40), f.owner]);
       assert.equal(target.metadata, f.metadata);
       assert.ok(target.identity && target.activity < NOW - 72 * HOUR);
-      const applied = applyTidy({ listPath: preview.listPath, ...f.doors() });
+      const applied = applyTidy({ listPath: preview.listPath, facts: preview.facts, ...f.doors() });
       assert.deepEqual(applied.applied.map((item) => [item.path, item.ok]), [[f.path, true]], JSON.stringify(applied.applied));
       assert.equal(existsSync(f.path), false);
       assert.deepEqual([readFileSync(join(f.dir, 'GOAL.json')), readFileSync(join(f.dir, 'LOG.md'))], docs);
@@ -752,7 +752,7 @@ describe('(P) automatic plan goal worktree release', () => {
       });
       const preview = runTidy(doors);
       assert.deepEqual(preview.list.targets.map((item) => item.path), [first.path, second.path]);
-      const applied = applyTidy({ listPath: preview.listPath, ...doors });
+      const applied = applyTidy({ listPath: preview.listPath, facts: preview.facts, ...doors });
       assert.deepEqual(applied.applied.map((item) => [item.path, item.ok]), [[first.path, true], [second.path, true]], JSON.stringify(applied.applied));
       assert.deepEqual(locks, [first.path, second.path]);
       assert.deepEqual(unrelated, [], 'unrelated inventory must not hold up allocation/admission');
@@ -761,7 +761,7 @@ describe('(P) automatic plan goal worktree release', () => {
       const state = m.planGoalStates.get(race.path);
       const previewRace = runTidy(race.doors());
       for (const change of ['head', 'stage', 'dirty', 'ignored', 'own', 'cwd', 'open']) {
-        const result = applyTidy({ listPath: previewRace.listPath, ...race.doors({
+        const result = applyTidy({ listPath: previewRace.listPath, facts: previewRace.facts, ...race.doors({
           goalWorktreeLock: (fn) => {
             if (change === 'stage') m.write(join(race.dir, 'GOAL.json'), goalJson({ stage: 'build', repos: ['memoro'] }), OLD);
             else if (change === 'cwd') m.cwds.push({ pid: 90, cwd: race.dir });
@@ -794,7 +794,7 @@ describe('(P) automatic plan goal worktree release', () => {
       const pressured = runTidy({ ...recent.doors(), pressure: true });
       assert.deepEqual(pressured.list.targets.filter((item) => item.kind === 'plan-goal-worktree').map((item) => item.path).sort(), [recent.path, atBoundary.path].sort());
       assert.match(pressured.list.targets.find((item) => item.path === recent.path).why, /pressure pass; age exception/u);
-      const withoutPressureAuthority = applyTidy({ listPath: pressured.listPath, ...recent.doors() });
+      const withoutPressureAuthority = applyTidy({ listPath: pressured.listPath, facts: pressured.facts, ...recent.doors() });
       assert.equal(withoutPressureAuthority.applied[0].ok, false, 'a pressure preview alone cannot authorize a younger apply');
       assert.equal(existsSync(recent.path), true);
       const pressureApply = runTidy({ ...recent.doors(), pressure: true, apply: true });
@@ -869,7 +869,7 @@ describe('(P) automatic plan goal worktree release', () => {
       assert.match(preview.list.targets.find((item) => item.path === pushed.path).why, /2 commits, all on origin\/goal\//u);
       assert.match(keptOf(preview.list, unpushed.path).why, /commits beyond origin\/main \(2\) that are not on origin\/goal\//u);
       assert.deepEqual(m.fetches, [[pushed.owner, 'fetch', '-q', 'origin']], 'one fetch, at the owning repository and in no checkout');
-      const applied = applyTidy({ listPath: preview.listPath, ...pushed.doors() });
+      const applied = applyTidy({ listPath: preview.listPath, facts: preview.facts, ...pushed.doors() });
       assert.deepEqual(applied.applied.map((item) => [item.path, item.ok]), [[pushed.path, true]], JSON.stringify(applied.applied));
       assert.deepEqual(m.released, [pushed.path], 'the pushed checkout leaves through the worktree door');
       assert.equal(existsSync(unpushed.path), true);
@@ -928,30 +928,30 @@ describe('(P) automatic plan goal worktree release', () => {
       const preview = runTidy(f.doors());
       const state = m.planGoalStates.get(f.path);
       state.head = 'b'.repeat(40);
-      const changedHead = applyTidy({ listPath: preview.listPath, ...f.doors() });
+      const changedHead = applyTidy({ listPath: preview.listPath, facts: preview.facts, ...f.doors() });
       assert.equal(changedHead.applied[0].ok, false);
       assert.match(changedHead.applied[0].why, /HEAD|identity|activity/u);
       state.head = 'a'.repeat(40);
       const changedStage = runTidy(f.doors());
       m.write(join(f.dir, 'GOAL.json'), goalJson({ stage: 'build', status: 'ready', repos: ['memoro'] }), OLD);
-      const stageRefused = applyTidy({ listPath: changedStage.listPath, ...f.doors() });
+      const stageRefused = applyTidy({ listPath: changedStage.listPath, facts: changedStage.facts, ...f.doors() });
       assert.match(stageRefused.applied[0].why, /stage/u);
       m.write(join(f.dir, 'GOAL.json'), f.metadata, OLD);
       ageTree(f.dir, OLD);
       const changedMetadata = runTidy(f.doors());
       m.write(join(f.dir, 'GOAL.json'), goalJson({ stage: 'draft', status: 'blocked', repos: ['memoro'] }), OLD);
       ageTree(f.dir, OLD);
-      assert.match(applyTidy({ listPath: changedMetadata.listPath, ...f.doors() }).applied[0].why, /metadata/u);
+      assert.match(applyTidy({ listPath: changedMetadata.listPath, facts: changedMetadata.facts, ...f.doors() }).applied[0].why, /metadata/u);
       m.write(join(f.dir, 'GOAL.json'), f.metadata, OLD);
       ageTree(f.dir, OLD);
       const changedIdentity = runTidy(f.doors());
       m.write(join(f.path, '.git'), 'gitdir: /fake/admin/worktrees/replaced\n', OLD);
-      assert.match(applyTidy({ listPath: changedIdentity.listPath, ...f.doors() }).applied[0].why, /identity/u);
+      assert.match(applyTidy({ listPath: changedIdentity.listPath, facts: changedIdentity.facts, ...f.doors() }).applied[0].why, /identity/u);
       m.write(join(f.path, '.git'), 'gitdir: /fake/admin/worktrees/draft\n', OLD);
       ageTree(f.dir, OLD);
       const changedActivity = runTidy(f.doors());
       utimesSync(join(f.dir, 'LOG.md'), new Date(NOW - HOUR), new Date(NOW - HOUR));
-      assert.match(applyTidy({ listPath: changedActivity.listPath, ...f.doors() }).applied[0].why, /72 hours|activity/u);
+      assert.match(applyTidy({ listPath: changedActivity.listPath, facts: changedActivity.facts, ...f.doors() }).applied[0].why, /72 hours|activity/u);
       assert.deepEqual(m.released, []);
       assert.equal(existsSync(f.path), true);
 
@@ -1028,7 +1028,7 @@ describe('(P) goal checkouts that cannot start a session now: Martin, a later ph
       });
       const preview = runTidy(doors);
       assert.deepEqual(paths(ruled(preview.list, 'P')), [path], JSON.stringify(preview.list.kept.filter((item) => item.path.includes('/goals/'))));
-      const applied = applyTidy({ listPath: preview.listPath, ...doors });
+      const applied = applyTidy({ listPath: preview.listPath, facts: preview.facts, ...doors });
       assert.deepEqual(applied.applied.map((item) => [item.path, item.ok]), [[path, true]], JSON.stringify(applied.applied));
       assert.equal(existsSync(path), false, 'the checkout is gone');
       assert.equal(run(owner, ['show-ref', '--verify', '--quiet', 'refs/heads/goal/real']).status, 0, 'the branch stays');
@@ -1094,7 +1094,7 @@ describe('(P) goal checkouts that cannot start a session now: Martin, a later ph
       assert.deepEqual(paths(ruled(preview.list, 'P')), [real], JSON.stringify(preview.list.kept.filter((item) => item.path.includes('/goals/'))));
       assert.match(preview.list.targets.find((item) => item.path === real).why, /1 commit, all on origin\/goal\/real/u);
       assert.match(keptOf(preview.list, unpushed).why, /commits beyond origin\/main \(2\) that are not on origin\/goal\/unpushed/u);
-      const applied = applyTidy({ listPath: preview.listPath, ...doors });
+      const applied = applyTidy({ listPath: preview.listPath, facts: preview.facts, ...doors });
       assert.deepEqual(applied.applied.map((item) => [item.path, item.ok]), [[real, true]], JSON.stringify(applied.applied));
       assert.equal(existsSync(real), false, 'the checkout is gone');
       const ref = run(owner, ['show-ref', '--verify', 'refs/heads/goal/real']);
@@ -1440,9 +1440,9 @@ describe('the list file and the apply', () => {
     const m = machine();
     try {
       const area = planArea(m);
-      const { listPath } = runTidy(m.doors());
+      const { listPath, facts } = runTidy(m.doors());
       m.worktreeState['wt-a'] = { uncommitted: 1 };
-      const outcome = applyTidy({ listPath, ...m.doors() });
+      const outcome = applyTidy({ listPath, facts, ...m.doors() });
       assert.deepEqual(m.released, []);
       assert.ok(existsSync(join(area, 'wt-a')));
       assert.deepEqual(outcome.applied, [{ path: join(area, 'wt-a'), ok: false, why: 're-check: 1 uncommitted' }]);
@@ -1468,7 +1468,7 @@ describe('the list file and the apply', () => {
           { path: join(m.work, 'work'), kind: 'work-area', rule: 'W', why: 'edited', bytes: 1 },
         ],
       }));
-      const outcome = applyTidy({ listPath, ...m.doors() });
+      const outcome = applyTidy({ listPath, facts: {}, ...m.doors() });
       assert.equal(outcome.removed, 0);
       assert.ok(outcome.applied.every((item) => !item.ok && /^(refused|error): /u.test(item.why)), JSON.stringify(outcome.applied));
       for (const path of [outside, memory, project_log]) assert.ok(existsSync(path), path);
@@ -1801,14 +1801,14 @@ describe('(S) worktrees and DerivedData in ended runner sessions\' scratch direc
       const externalWorktree = join(outside, 'external-replay');
       symlinkSync(outside, join(s.root, 'escape'));
 
-      const { list, listPath } = runTidy(s.doors());
+      const { list, listPath, facts } = runTidy(s.doors());
       assert.deepEqual(ruled(list, 'S').map((item) => item.path).sort(), [join(ended, 'DerivedData'), join(s.root, 'escape', 'DerivedData'), join(escaped, 'replay')]);
       // Replace the listed checkout with a symlink to a real directory outside scratch.
       renameSync(join(escaped, 'replay'), externalWorktree);
       symlinkSync(externalWorktree, join(escaped, 'replay'));
       // Another session takes the directory over between the list and the apply.
       writeFileSync(join(ended, '.mc-scratch.json'), s.marker({ session: 'goal:mc/y', started: '2026-10-12T11:00:00Z' }));
-      const { applied } = applyTidy({ listPath, ...s.doors() });
+      const { applied } = applyTidy({ listPath, facts, ...s.doors() });
       const outcomeOf = (path) => applied.find((item) => item.path === path);
       assert.deepEqual(outcomeOf(join(ended, 'DerivedData')), { path: join(ended, 'DerivedData'), ok: false, why: 're-check: its scratch directory\'s owner changed since the list' });
       assert.deepEqual(outcomeOf(join(s.root, 'escape', 'DerivedData')).ok, false);
@@ -1862,11 +1862,11 @@ describe('(S) worktrees and DerivedData in ended runner sessions\' scratch direc
     const s = scratchMachine();
     try {
       const legacy = s.area('legacy', { record: null, worktree: { refs: '' } });
-      const { list, listPath } = runTidy(s.doors());
+      const { list, listPath, facts } = runTidy(s.doors());
       assert.deepEqual(ruled(list, 'S').map((item) => item.path), [join(legacy, 'replay')]);
       assert.deepEqual(s.refs, {}, 'dry-run does not create any refs');
       s.answers[join(legacy, 'replay')].head = 'b'.repeat(40);
-      const changedHead = applyTidy({ listPath, ...s.doors() });
+      const changedHead = applyTidy({ listPath, facts, ...s.doors() });
       assert.equal(changedHead.applied[0].ok, false);
       assert.match(changedHead.applied[0].why, /HEAD/u);
       assert.ok(exists(join(legacy, 'replay', 'src.js')));
@@ -1876,7 +1876,7 @@ describe('(S) worktrees and DerivedData in ended runner sessions\' scratch direc
       const gitEntry = join(legacy, 'replay', '.git');
       unlinkSync(gitEntry);
       writeFileSync(gitEntry, 'gitdir: /replacement');
-      const staleIdentity = applyTidy({ listPath: identityPlan.listPath, ...s.doors() });
+      const staleIdentity = applyTidy({ listPath: identityPlan.listPath, facts: identityPlan.facts, ...s.doors() });
       assert.equal(staleIdentity.applied[0].ok, false);
       assert.match(staleIdentity.applied[0].why, /identity/u);
       assert.ok(exists(join(legacy, 'replay', 'src.js')));
@@ -1886,7 +1886,7 @@ describe('(S) worktrees and DerivedData in ended runner sessions\' scratch direc
       renameSync(legacy, previousSession);
       mkdirSync(legacy);
       renameSync(join(previousSession, 'replay'), join(legacy, 'replay'));
-      const replacedSession = applyTidy({ listPath: sessionPlan.listPath, ...s.doors() });
+      const replacedSession = applyTidy({ listPath: sessionPlan.listPath, facts: sessionPlan.facts, ...s.doors() });
       assert.equal(replacedSession.applied[0].ok, false);
       assert.match(replacedSession.applied[0].why, /identity/u);
       assert.ok(exists(join(legacy, 'replay', 'src.js')), 'the original replay under a replaced session survives');
@@ -1898,7 +1898,7 @@ describe('(S) worktrees and DerivedData in ended runner sessions\' scratch direc
       const receipt = join(s.m.work, 'runner', 'log', 'legacy.json.err');
       unlinkSync(receipt);
       writeFileSync(receipt, 'replacement receipt with different size');
-      const stale = applyTidy({ listPath: refreshed.listPath, ...s.doors() });
+      const stale = applyTidy({ listPath: refreshed.listPath, facts: refreshed.facts, ...s.doors() });
       assert.equal(stale.applied[0].ok, false);
       assert.match(stale.applied[0].why, /receipt/u);
       assert.ok(exists(join(legacy, 'replay', 'src.js')));
@@ -1914,13 +1914,13 @@ describe('(S) worktrees and DerivedData in ended runner sessions\' scratch direc
         if (args[0] === 'update-ref') return null;
         return s.doors().git(cwd, args);
       };
-      const notRetained = applyTidy({ listPath: plan.listPath, ...s.doors({ git: failingGit }) });
+      const notRetained = applyTidy({ listPath: plan.listPath, facts: plan.facts, ...s.doors({ git: failingGit }) });
       assert.equal(notRetained.applied[0].ok, false);
       assert.match(notRetained.applied[0].why, /could not be retained/u);
       assert.ok(exists(join(legacy, 'replay', 'src.js')));
 
       const next = runTidy(s.doors());
-      const refused = applyTidy({ listPath: next.listPath, ...s.doors({ removeWorktree: () => false }) });
+      const refused = applyTidy({ listPath: next.listPath, facts: next.facts, ...s.doors({ removeWorktree: () => false }) });
       assert.deepEqual(refused.applied[0], { path: join(legacy, 'replay'), ok: false, why: 'git worktree remove refused' });
       assert.ok(exists(join(legacy, 'replay', 'src.js')));
     } finally { s.m.cleanup(); }
@@ -2104,13 +2104,13 @@ describe('(S-whole) an ended runner session\'s scratch directory, taken whole on
       const touched = w.session('touched', { at: OLD });
       const named = w.session('named', { at: OLD });
       const idle = w.session('idle', { at: OLD });
-      const { listPath } = runTidy(w.doors());
+      const { listPath, facts } = runTidy(w.doors());
       writeFileSync(join(touched, 'later.txt'), 'written after the list');
       w.m.write(join(w.m.work, 'areas', 'memoro-cli', 'system', 'proposals', 'waiting.md'), `Names ${named}\n`, NOW);
-      const { applied } = applyTidy({ listPath, ...w.doors() });
+      const { applied } = applyTidy({ listPath, facts, ...w.doors() });
       const result = new Map(applied.map((item) => [item.path, item]));
       assert.equal(result.get(touched).ok, false);
-      assert.match(result.get(touched).why, /^re-check: touched in the last 7 days/u);
+      assert.match(result.get(touched).why, /^re-check: it was written to since the list/u);
       assert.equal(result.get(named).ok, false);
       assert.match(result.get(named).why, /^re-check: named by waiting proposal/u);
       assert.equal(result.get(idle).ok, true);
@@ -2227,7 +2227,7 @@ describe('(C) Codex session transcripts older than seven days, not held open', (
       assert.equal(keptOf(dry.list, emptyRecent).why, 'empty, touched in the last 7 days');
       assert.equal(dry.list.targets.some((item) => item.path === sqlite || item.path === logs), false);
 
-      const { applied } = applyTidy({ listPath: dry.listPath, ...doors });
+      const { applied } = applyTidy({ listPath: dry.listPath, facts: dry.facts, ...doors });
       assert.ok(applied.every((item) => item.ok), JSON.stringify(applied.filter((item) => !item.ok)));
       assert.equal(existsSync(oldEmptied), false);
       assert.equal(existsSync(join(sessions, '2026/09/01')), false, 'the date directory it emptied goes');
@@ -2305,7 +2305,7 @@ describe('(T) agy generated files older than seven days, not held open', () => {
       assert.equal(asked.length >= 1, true, 'the old enough are asked about in one batch');
       assert.equal(asked.flat().every((path) => path.includes('.system_generated')), true, 'only paths inside .system_generated are asked about');
 
-      const { applied } = applyTidy({ listPath: dry.listPath, ...doors });
+      const { applied } = applyTidy({ listPath: dry.listPath, facts: dry.facts, ...doors });
       assert.ok(applied.filter((item) => item.path.includes('.system_generated')).every((item) => item.ok), JSON.stringify(applied.filter((item) => !item.ok)));
       assert.equal(existsSync(old), false);
       assert.equal(existsSync(unreadable), false);
@@ -2328,7 +2328,7 @@ describe('(T) agy generated files older than seven days, not held open', () => {
       const dry = runTidy(m.doors());
       assert.deepEqual(dry.list.targets.filter((item) => item.rule === 'T').map((item) => item.path), [generated]);
       m.write(join(generated, 'logs', 'late.jsonl'), 'new', NOW);
-      const { applied } = applyTidy({ listPath: dry.listPath, ...m.doors() });
+      const { applied } = applyTidy({ listPath: dry.listPath, facts: dry.facts, ...m.doors() });
       assert.deepEqual(applied.map((item) => [item.path, item.ok]), [[generated, false]]);
       assert.match(applied[0].why, /^re-check: /u);
       assert.ok(existsSync(generated));
@@ -2428,12 +2428,12 @@ describe('(F) old Wrangler logs, MC shots and Codex generated images', () => {
       utimesSync(f.oldLog, new Date(NOW - HOUR), new Date(NOW - HOUR));
       rmSync(f.oldShot);
       m.write(f.oldShot, 'replacement', OLD);
-      const applying = applyTidy({ listPath: preview.listPath, ...m.doors({ openIn: (path) => path === f.oldGroup ? [77] : [] }) });
+      const applying = applyTidy({ listPath: preview.listPath, facts: preview.facts, ...m.doors({ openIn: (path) => path === f.oldGroup ? [77] : [] }) });
       const result = new Map(applying.applied.map((item) => [item.path, item]));
       assert.equal(result.get(f.directShot).ok, true);
       assert.equal(existsSync(f.directShot), false, 'the direct screenshot is removed from the written list');
       assert.equal(result.get(f.oldLog).ok, false);
-      assert.match(result.get(f.oldLog).why, /touched in the last 72 hours/u);
+      assert.match(result.get(f.oldLog).why, /file identity changed since the list/u);
       assert.equal(result.get(f.oldShot).ok, false);
       assert.match(result.get(f.oldShot).why, /identity changed/u);
       assert.equal(result.get(f.oldImage).ok, false);
@@ -2453,9 +2453,9 @@ describe('(F) old Wrangler logs, MC shots and Codex generated images', () => {
       for (const path of [...old, text]) m.write(path, 'not inspected', NOW - 73 * HOUR);
       for (const path of recent) m.write(path, 'not inspected', NOW - 71 * HOUR);
       const doors = m.doors({ openIn: () => [] });
-      const { list, listPath } = runTidy(doors);
+      const { list, listPath, facts } = runTidy(doors);
       assert.deepEqual(list.targets.filter((item) => item.rule === 'F').map((item) => item.path).sort(), old.toSorted());
-      const { applied } = applyTidy({ listPath, ...doors });
+      const { applied } = applyTidy({ listPath, facts, ...doors });
       assert.deepEqual(applied.filter((item) => item.ok).map((item) => item.path).sort(), old.toSorted());
       for (const path of old) assert.equal(existsSync(path), false, path);
       for (const path of [...recent, text]) assert.equal(existsSync(path), true, path);
@@ -2474,7 +2474,7 @@ describe('(F) old Wrangler logs, MC shots and Codex generated images', () => {
       const written = JSON.parse(readFileSync(dry.listPath, 'utf8'));
       written.targets.push({ path: join(f.shots, 'nested', 'escape.png'), kind: 'mc-shot', rule: 'F', why: 'injected escaped path', bytes: 1 });
       writeFileSync(dry.listPath, JSON.stringify(written));
-      const result = applyTidy({ listPath: dry.listPath, ...m.doors({ openIn: (path) => path === f.logs ? null : [] }) });
+      const result = applyTidy({ listPath: dry.listPath, facts: dry.facts, ...m.doors({ openIn: (path) => path === f.logs ? null : [] }) });
       assert.equal(result.applied.find((item) => item.path === f.oldImage).ok, true);
       assert.equal(result.applied.find((item) => item.path === f.oldShot).ok, true);
       assert.equal(result.applied.find((item) => item.path === f.directShot).ok, true);
@@ -2614,7 +2614,7 @@ describe('(B) exact rebuildable caches', () => {
       assert.ok(s.targets.every(existsSync), 'preview does not delete');
       const goals = join(s.m.work, 'programs/phone/goals');
       mkdirSync(join(goals, '.archive')); renameSync(join(goals, 'probe'), join(goals, '.archive/probe'));
-      const result = applyTidy({ listPath: preview.listPath, ...s.doors() });
+      const result = applyTidy({ listPath: preview.listPath, facts: preview.facts, ...s.doors() });
       assert.ok(result.applied.filter((x) => s.targets.includes(x.path)).every((x) => x.ok));
       for (const path of s.targets) assert.equal(existsSync(path), false, path);
       for (const path of [...s.protectedPaths, join(s.dir, '.mc-scratch.json'),
@@ -2635,7 +2635,7 @@ describe('(B) exact rebuildable caches', () => {
       const preview = runTidy(s.doors({ person: true }));
       assert.ok(preview.list.targets.some((x) => x.path === wt && x.rule === 'I'), 'the containing checkout is eligible');
       assert.equal(preview.list.targets.some((x) => x.path === bundle), false, 'the parent already accounts for this cache');
-      const applied = applyTidy({ listPath: preview.listPath, ...s.doors() });
+      const applied = applyTidy({ listPath: preview.listPath, facts: preview.facts, ...s.doors() });
       assert.ok(applied.applied.every((x) => x.ok), 'removing the parent must not leave a false missing-cache failure');
       assert.equal(existsSync(wt), false);
       assert.equal(applied.kept, 0);
@@ -2650,7 +2650,7 @@ describe('(B) exact rebuildable caches', () => {
       goal(s.m, 'probe', 'done', { programme: 'phone' });
       const preview = runTidy(s.doors());
       goal(s.m, 'probe', 'build', { programme: 'phone' });
-      const applied = applyTidy({ listPath: preview.listPath, ...s.doors() });
+      const applied = applyTidy({ listPath: preview.listPath, facts: preview.facts, ...s.doors() });
       for (const path of s.native) {
         assert.equal(applied.applied.find((x) => x.path === path).ok, false, path);
         assert.ok(existsSync(path));
@@ -2730,7 +2730,7 @@ describe('(B) exact rebuildable caches', () => {
       const written = JSON.parse(readFileSync(preview.listPath, 'utf8'));
       written.targets.push({ path: join(s.m.home, 'Library/Containers'), kind: 'device-delta-cache', rule: 'B' });
       writeFileSync(preview.listPath, JSON.stringify(written));
-      const result = applyTidy({ listPath: preview.listPath, ...s.doors({ servers: () => [{ pid: 99 }] }) });
+      const result = applyTidy({ listPath: preview.listPath, facts: preview.facts, ...s.doors({ servers: () => [{ pid: 99 }] }) });
       for (const path of s.targets) {
         assert.equal(result.applied.find((x) => x.path === path).ok, false, path);
         assert.ok(existsSync(path), path);
@@ -2751,7 +2751,7 @@ describe('(B) exact rebuildable caches', () => {
         remove: (path) => { rmSync(path, { recursive: true }); if (path === s.native[0]) busy = true; },
       });
       const preview = runTidy(doors);
-      const result = applyTidy({ listPath: preview.listPath, ...doors });
+      const result = applyTidy({ listPath: preview.listPath, facts: preview.facts, ...doors });
       assert.equal(result.applied.find((x) => x.path === s.native[0]).ok, true);
       for (const path of s.native.slice(1)) {
         assert.equal(result.applied.find((x) => x.path === path).ok, false, path);
@@ -2779,10 +2779,10 @@ describe('file-scoped screenshot open-file evidence', () => {
       });
       const preview = runTidy(doors);
       assert.deepEqual(ruled(preview.list, 'F').map((x) => x.path), [closed]);
-      const uncertain = applyTidy({ listPath: preview.listPath, ...doors, filesOpen: () => null });
+      const uncertain = applyTidy({ listPath: preview.listPath, facts: preview.facts, ...doors, filesOpen: () => null });
       assert.equal(uncertain.applied.find((x) => x.path === closed).ok, false);
       assert.ok(existsSync(closed) && existsSync(opened) && existsSync(hidden));
-      const applied = applyTidy({ listPath: preview.listPath, ...doors });
+      const applied = applyTidy({ listPath: preview.listPath, facts: preview.facts, ...doors });
       assert.equal(applied.applied.find((x) => x.path === closed).ok, true);
       assert.ok(!existsSync(closed) && existsSync(opened) && existsSync(hidden));
     } finally { m.cleanup(); }
@@ -2976,18 +2976,18 @@ describe('(S) registered source exports (scratch.js) in the routine and pressure
       const contentDir = x.session('content'); const contentMade = await x.exportIn(contentDir); x.end(contentDir);
       const receiptDir = x.session('receipt'); const receiptMade = await x.exportIn(receiptDir); x.end(receiptDir);
       const ownerDir = x.session('owner'); const ownerMade = await x.exportIn(ownerDir); x.end(ownerDir);
-      const { listPath } = runTidy({ apply: false, ...x.exportDoors() });
+      const { listPath, facts } = runTidy({ apply: false, ...x.exportDoors() });
       writeFileSync(join(contentMade.path, 'src', 'a.js'), 'Xommitted a\n');
       const receiptFile = join(receiptDir, '.mc-exports', `${receiptMade.id}.json`);
       writeFileSync(receiptFile, readFileSync(receiptFile, 'utf8').replace('"state": "ready"', '"state": "ready", "note": "edited"'));
       const ownerFile = join(ownerDir, '.mc-scratch.json');
       writeFileSync(ownerFile, JSON.stringify({ ...JSON.parse(readFileSync(ownerFile, 'utf8')), session: 'goal:mc/someone-else' }));
-      const { applied } = applyTidy({ listPath, ...x.exportDoors() });
+      const { applied } = applyTidy({ listPath, facts, ...x.exportDoors() });
       const outcome = (path) => applied.find((item) => item.path === path);
       assert.equal(outcome(contentMade.path).ok, false);
       assert.match(outcome(contentMade.path).why, /changed content: src\/a\.js/u);
       assert.equal(outcome(receiptMade.path).ok, false);
-      assert.match(outcome(receiptMade.path).why, /receipt, tree or dependency link changed/u);
+      assert.match(outcome(receiptMade.path).why, /receipt or export identity changed/u);
       assert.equal(outcome(ownerMade.path).ok, false);
       assert.match(outcome(ownerMade.path).why, /owning session of this export changed/u);
       for (const kept of [contentMade.path, receiptMade.path, ownerMade.path]) assert.equal(present(kept), true, `${kept} survives`);
@@ -3004,25 +3004,25 @@ describe('(S) registered source exports (scratch.js) in the routine and pressure
           const preview = runTidy({ pressure, ...x.exportDoors() });
           assert.deepEqual(targetsOf(preview.list, 'scratch-export'), [first.path, second.path].sort());
           let changed = false;
-          const outcome = applyTidy({ listPath: preview.listPath, pressure, ...x.exportDoors({
+          const outcome = applyTidy({ listPath: preview.listPath, facts: preview.facts, pressure, ...x.exportDoors({
             openIn: (path) => {
-              if (path === second.path && !changed) {
+              if (path === first.path && !changed) {
                 changed = true;
-                if (change === 'content') writeFileSync(join(first.path, 'src/a.js'), 'NEW USER EVIDENCE');
+                if (change === 'content') writeFileSync(join(second.path, 'src/a.js'), 'NEW USER EVIDENCE');
                 if (change === 'owner') {
-                  const p = join(firstDir, '.mc-scratch.json');
+                  const p = join(secondDir, '.mc-scratch.json');
                   writeFileSync(p, JSON.stringify({ ...JSON.parse(readFileSync(p)), session: 'goal:mc/replacement' }));
                 }
-                if (change === 'cwd') x.m.cwds.push({ pid: 81, cwd: join(first.path, 'src') });
+                if (change === 'cwd') x.m.cwds.push({ pid: 81, cwd: join(second.path, 'src') });
               }
-              return change === 'unknown-open' && changed && path === first.path ? null : [];
+              return change === 'unknown-open' && changed && path === second.path ? null : [];
             },
           }) });
-          assert.equal(present(join(first.path, 'src/a.js')), true, `${pressure}/${change}: changed or occupied candidate survives`);
-          assert.equal(readFileSync(join(first.path, 'src/a.js'), 'utf8'), change === 'content' ? 'NEW USER EVIDENCE' : 'committed a\n');
-          assert.deepEqual(outcome.applied.filter((item) => item.kind === 'scratch-export' || [first.path, second.path].includes(item.path)).map((item) => [item.path, item.ok]).sort(), [[first.path, false], [second.path, true]].sort());
+          assert.equal(present(join(second.path, 'src/a.js')), true, `${pressure}/${change}: changed or occupied candidate survives`);
+          assert.equal(readFileSync(join(second.path, 'src/a.js'), 'utf8'), change === 'content' ? 'NEW USER EVIDENCE' : 'committed a\n');
+          assert.deepEqual(outcome.applied.filter((item) => item.kind === 'scratch-export' || [first.path, second.path].includes(item.path)).map((item) => [item.path, item.ok]).sort(), [[first.path, true], [second.path, false]].sort());
           assert.equal(readFileSync(join(firstDir, 'gate.log'), 'utf8'), 'red');
-          assert.equal(present(second.path), false);
+          assert.equal(present(first.path), false);
         } finally { x.m.cleanup(); }
       }
     }
@@ -3287,15 +3287,16 @@ describe('(E) ended work with backed-up records', () => {
     const dry = runTidy(opts);
     assert.deepEqual(paths(ruled(dry.list, 'E')), binaries.slice(1));
     assert.equal(keptOf(dry.list, stale)?.why, 'not yet in mc-state');
-    const noE = applyTidy({ ...opts, listPath: dry.listPath, daily: true, pressure: true });
-    assert.ok(noE.applied.every(({ ok }) => !ok));
+    const noE = runTidy({ ...opts, apply: true, daily: true, pressure: true });
+    assert.deepEqual(ruled(noE.list, 'E'), []);
+    for (const path of binaries) assert.ok(existsSync(path), path);
     assert.deepEqual(paths(ruled(runTidy({ ...opts, apply: true }).list, 'E')), []);
     m.good(m.backup, 'update-ref', 'refs/remotes/origin/main', oldHead, newHead);
     m.write(binaries[2], '\0new');
-    const answer = applyTidy({ ...opts, listPath: dry.listPath, daily: true });
+    const answer = applyTidy({ ...opts, listPath: dry.listPath, facts: dry.facts, daily: true });
     assert.deepEqual(answer.applied.map(({ path, ok, why }) => [path, ok, why]), [
       [binaries[1], false, 're-check: not yet in mc-state'],
-      [binaries[2], false, 're-check: its identity, owner or backup receipt changed since the list'],
+      [binaries[2], false, 're-check: file identity changed'],
     ]);
     assert.deepEqual(binaries.map((path) => readFileSync(path, 'utf8')), ['\0old', '\0old', '\0new']);
   });
@@ -3428,7 +3429,7 @@ describe('(E) ended work with backed-up records', () => {
 
     work = 'c'.repeat(40);
     m.write(workRef, work + '\n');
-    const answer = applyTidy({ ...opts, listPath: dry.listPath, daily: true });
+    const answer = applyTidy({ ...opts, listPath: dry.listPath, facts: dry.facts, daily: true });
     assert.deepEqual(answer.applied.map(({ path, ok, why }) => [path, ok, why]),
       [[checkout, false, 're-check: commits not established on main or a pushed branch']]);
     assert.equal(readFileSync(workRef, 'utf8'), work + '\n');
@@ -3709,7 +3710,7 @@ describe('Y — landed and ended local branches', () => {
     assert.deepEqual(m.remaining(), before);
     assert.deepEqual([...m.remote.refs], []);
     const pressure = runTidy({ ...m.options, branchPulls, apply: true, daily: true, pressure: true });
-    assert.equal(asked, 2, 'daily listed and rechecked; pressure did neither');
+    assert.equal(asked, 1, 'daily asked once, in its one inventory; pressure did not ask');
     assert.deepEqual(ruled(pressure.list, 'Y'), []);
     assert.deepEqual(m.remaining(), before);
     assert.deepEqual(m.gc, []);
@@ -3954,15 +3955,15 @@ describe('D — finished desk and runner checkouts', () => {
       [hardLinkedDesign, /hard link/u],
     ]) assert.match(keptOf(dry.list, path)?.why || '', why, path);
 
-    const pressure = applyTidy({ ...options, listPath: dry.listPath, daily: true, pressure: true });
-    assert.equal(pressure.applied.some(({ ok }) => ok), false);
+    const pressure = runTidy({ ...options, apply: true, daily: true, pressure: true });
+    assert.deepEqual(ruled(pressure.list, 'D'), []);
     assert.equal(releases.length, 0);
     write(join(moved, 'a.txt'), 'another checkout version');
     old(moved, 4); // Backdated and clean again below: metadata alone still invalidates the list.
     write(join(moved, 'a.txt'), 'one\n');
     old(moved, 4);
     masked.set(indexChanged, 'h a.txt\0'); // Only the Git index changed, outside the checkout.
-    const applied = applyTidy({ ...options, listPath: dry.listPath, daily: true });
+    const applied = applyTidy({ ...options, listPath: dry.listPath, facts: dry.facts, daily: true });
     const outcome = new Map(applied.applied.map((item) => [item.path, item]));
     assert.deepEqual(paths(applied.applied.filter(({ ok }) => ok)).sort(), expected.filter((path) => path !== moved && path !== indexChanged));
     assert.deepEqual(releases.sort(), [...releasable.map((path) => [path, true, true]), [partial, true, false]].sort());

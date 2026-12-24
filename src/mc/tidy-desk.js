@@ -233,7 +233,7 @@ export function applyDesk(listed, fresh, branches, { roots, remove, release, con
   }, doors);
   for (const [path, result] of results) applied.set(path, result);
 
-  // The list and the fresh plan checked whole-unit age. A removal here can
+  // The list checked whole-unit age. A removal here can
   // itself change the unit's mtime, so compare the target (and job state), not the unit again.
   const residue = ready.filter(({ method }) => method !== 'checkout');
   if (residue.length) {
