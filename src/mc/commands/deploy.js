@@ -2144,10 +2144,11 @@ async function shipJob(job, deps = {}) {
         }
       } catch { /* a reading that throws is a reading not made; the deploy is unchanged */ }
     }
-    // The disk (disk-pressure.js), asked at the spawn itself: under 20 GB a
-    // pressure pass first, and no script unless it restores the line. A
-    // reading that fails refuses too. Only on the real spawn: a fixture with
-    // its own and no `disk` touches no disk of this machine.
+    // The disk (disk-pressure.js), asked at the spawn itself: under 20 GB the
+    // deploy waits for a cleanup for space, which runs in a process of its own,
+    // and no script unless the line is restored. A reading that fails refuses
+    // too. Only on the real spawn: a fixture with its own and no `disk` touches
+    // no disk of this machine.
     const disk = deps.disk !== undefined ? deps.disk : (deps.spawnDeploy ? null : mcDiskPressure({ env, say: (line) => stdout.write(`mc: ${line}\n`) }));
     let diskAdmission;
     if (disk) {
@@ -2159,12 +2160,15 @@ async function shipJob(job, deps = {}) {
       // refused at 312 GB free because a lane was starting).
       const sleep = deps.sleep || ((ms) => new Promise((resolve) => { setTimeout(resolve, ms); }));
       const clock = deps.clock || (() => Date.now());
-      const until = clock() + DISK_BUSY_WAIT_MS;
+      const asked = { trigger: 'deploy', what: 'the deploy script', hold: true, sleep, clock };
       let admitted;
       let waited = false;
+      let busySince = null;
       for (;;) {
-        admitted = await disk.admit({ trigger: 'deploy', what: 'the deploy script', hold: true });
-        if (admitted.admitted || !admitted.busy || clock() >= until) break;
+        admitted = await (disk.admitWaiting || disk.admit)(asked);
+        if (admitted.admitted || !admitted.busy) break;
+        busySince ??= clock();
+        if (clock() - busySince >= DISK_BUSY_WAIT_MS) break;
         if (!waited) { stdout.write(`mc: waiting for the disk admission — ${admitted.reason}\n`); waited = true; }
         await sleep(DISK_BUSY_RETRY_MS);
       }
@@ -2180,7 +2184,7 @@ async function shipJob(job, deps = {}) {
       progress.output(chunk);
     };
     // While the script runs, the disk is read every minute even with no
-    // runner, and a pressure pass starts below 30 GB. The deploy is never
+    // runner, and a cleanup for space starts below 30 GB. The deploy is never
     // stopped for it: what it already writes is its own.
     const every = deps.every || ((ms, fn) => { const timer = setInterval(fn, ms); timer.unref?.(); return () => clearInterval(timer); });
     const stopMonitor = disk ? every(DISK_POLL_MS, () => disk.poll({ trigger: 'deploy-monitor' }).catch(() => null)) : null;

@@ -403,6 +403,38 @@ describe('the disk policy at a start (disk-pressure.js)', () => {
     answers: { 'orbctl status': { status: 0, stdout: 'Stopped\n' }, 'orbctl start': { status: 0 }, [INFO]: { status: 0, stdout: '28.0.1\n' }, ...extra },
   });
 
+  it('below 20 GB it waits for the cleanup going: it starts at 20 GB, starts one for space after a daily one that did not help, and is refused as that one ends or after 45 min', () => withRoot(async (root) => {
+    const REFUSED = 'disk: 18.2 GB free — the orbstack start not started: below 20.0 GB after';
+    // `turn(disk, waits, going)` is what has happened on the machine at the n:th wait.
+    for (const [name, kind, turn, started, reason] of [
+      ['a reading at 20 GB while it still goes', 'daily', (disk, n, going) => { if (n === 2) disk.free = 20e9; return going; }, 0, null],
+      ['the daily one ends below 20 GB', 'daily', (disk, n, going) => (n === 2 ? null : going?.kind === 'for space' && n === 4 ? null : going), 1, `${REFUSED} tidying; safe candidates are exhausted`],
+      ['it never ends', 'for space', (disk, n, going) => going, 0, `${REFUSED} waiting 45 min for the cleanup (pid 1234)`],
+    ]) {
+      const files = {};
+      const disk = { free: 18.2e9 };
+      let going = { kind, pid: 1234 };
+      let starts = 0;
+      let waits = 0;
+      let now = Date.parse('2026-11-05T12:00:00Z');
+      const said = [];
+      const policy = createDiskPressure({
+        path: '/w/runner/scratch', stateDir: '/w/runner', freeBytes: () => disk.free,
+        read: (path) => files[path] ?? null, writeJson: (path, value) => { files[path] = JSON.stringify(value); },
+        now: () => now, say: (line) => said.push(line),
+        cleanup: { current: () => going, start: () => { starts += 1; going = { kind: 'for space', pid: 1235 }; return { started: true, holder: going }; } },
+      });
+      const sleep = async (ms) => { now += ms; waits += 1; going = turn(disk, waits, going); };
+      const { io, calls } = stopped();
+      const result = await ensure({ pid: 5000, root, env: {}, io: { ...io, admitDisk: (asked) => policy.admitWaiting({ ...asked, sleep, clock: () => now }) } });
+      assert.deepEqual([result.ok, result.reason ?? null, starts], [!reason, reason, started], name);
+      assert.equal(calls.some((call) => call.argv.join(' ') === 'orbctl start'), !reason, name);
+      assert.ok(said.includes('18.2 GB free, below 20.0 GB — waiting for the cleanup (pid 1234) to make room'), name);
+      if (!reason) assert.deepEqual([waits, going?.pid], [2, 1234], 'on at the first reading at 20 GB, the cleanup still going');
+      if (reason?.includes('45 min')) assert.equal((now - Date.parse('2026-11-05T12:00:00Z')) / 60000, 45, 'refused after 45 min, not later');
+    }
+  }));
+
   it('too little or unknown space leaves a stopped runtime down with the reason; a pass that restores 20 GB starts it', () => withRoot(async (root) => {
     for (const [free, reason] of [
       [15e9, 'disk: 15.0 GB free — the orbstack start not started: below 20.0 GB after tidying; safe candidates are exhausted'],

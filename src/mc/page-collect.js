@@ -107,6 +107,7 @@ import {
 } from './page-cache.js';
 import { RUNNER_DISK, RUNNER_MEMORY, mcHome, programsHome, runnerScratchDir, workRoot } from './paths.js';
 import { diskSummary } from './disk-pressure.js';
+import { liveCleanup } from './cleanup.js';
 import { claudeSettingsPath, hookDrift, hookRegistration, hookTargets, hookTargetsDrift, readClaudeSettings } from './hooks.js';
 import { listStrays } from './work-area.js';
 import { DESKS, ownerOf } from './session-owner.js';
@@ -1763,7 +1764,7 @@ export async function collectPage({
     github: readJson(join(root, 'runner', GITHUB_STATE)),
     disk: readJson(join(root, 'runner', RUNNER_DISK)),
     memory: readJson(join(root, 'runner', RUNNER_MEMORY)),
-    pressure: diskSummary({ path: runnerScratchDir(env), stateDir: join(root, 'runner'), read: (path) => readText(path), freeBytes: diskFreeBytes, nowMs: now.getTime() }),
+    pressure: diskSummary({ path: runnerScratchDir(env), stateDir: join(root, 'runner'), read: (path) => readText(path), freeBytes: diskFreeBytes, nowMs: now.getTime(), cleanup: liveCleanup(root, { read: (path) => readText(path), alive }) }),
     // Local records only: deployment, its matching progress snapshot, and
     // the version the helper's last collect cached.
     deploy: lastDeploy(env),

@@ -3,6 +3,13 @@ import { collectSignals, digestSignals, writeSignals } from '../../src/mc/helper
 import { parseState } from '../../src/mc/helper-collect.js';
 import { failureCountSignals } from '../../src/mc/helper-failure-counts.js';
 import { createDiskPressure } from '../../src/mc/disk-pressure.js';
+import { mcCleanup, pressureSteps } from '../../src/mc/disk-admission.js';
+import { runCleanup } from '../../src/mc/cleanup-run.js';
+import { createCleanup, liveCleanup } from '../../src/mc/cleanup.js';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { getPriority } from 'node:os';
+import { tidyCommand } from '../../src/mc/commands/tidy.js';
 import * as codexAdapter from '../../src/adapters/codex.js';
 import { effortArgs as codexEffortArgs } from '../../src/adapters/codex.js';
 import { createHash } from 'node:crypto';
@@ -40,7 +47,7 @@ import { mcCheckout, startRunner } from '../../src/mc/run-control.js';
 import { learningMarkerPath } from '../../src/mc/desk-learning.js';
 import { billingRoute, RESERVE_DISABLED_EXIT, RESERVE_UNAVAILABLE_EXIT } from '../../src/mc/billing-route.js';
 import { collectClaudeCapacity, makeClaudeUsageReader } from '../../src/mc/claude-capacity.js';
-import { TIDY_KIND } from '../../src/mc/run-plan.js';
+import { TIDY_KIND, tsvHeader, tsvRow } from '../../src/mc/run-plan.js';
 import * as claudeAdapter from '../../src/adapters/claude-code.js';
 import * as agyAdapter from '../../src/adapters/antigravity-cli.js';
 import { expandRoleIncludes, sharedRoleText, textDigest } from '../../src/mc/roles.js';
@@ -1496,12 +1503,60 @@ test('the chore pass removes no scratch directory by age: what goes from scratch
 /* ------------------------------------------------ disk pressure (disk-pressure.js) */
 
 /**
+ * The cleanup's process, run in this one: the runner starts it through its
+ * `cleanup` door, and the work is `cleanup-run.js` itself over the fixture's
+ * files and its stand-ins for tidy's rules and Docker. A launched cleanup is
+ * alive until it has ended; `settle` waits for every one started, and a held
+ * one (`disk.gate`) stays going until it opens.
+ */
+function cleanupBeside(f) {
+  const going = new Map();
+  // `die` is the process gone where it stands: its claim stays, and nothing of its end is written.
+  const beside = { started: [], die: (pid) => going.delete(pid), settle: async () => { while (going.size) await Promise.all(going.values()); } };
+  const others = f.deps.alive;
+  f.deps.alive = (pid) => going.has(Number(pid)) || others(pid);
+  const stamp = () => f.deps.now().toISOString().replace(/\.\d{3}Z$/u, 'Z');
+  const say = (line) => f.deps.append('/w/runner/log/runner.log', `${stamp()}  ${line}\n`);
+  const row = (entry) => {
+    const path = '/w/runner/log/runs.tsv';
+    f.files[path] = `${f.files[path] ?? `${tsvHeader()}\n`}${tsvRow(entry)}\n`;
+  };
+  async function run() {
+    const path = '/w/runner/cleanup.json';
+    const claim = JSON.parse(f.files[path]);
+    const progress = (patch) => {
+      const now = JSON.parse(f.files[path]);
+      f.files[path] = JSON.stringify({ ...now, progress: { ...now.progress, ...patch, at: stamp() } });
+    };
+    const disk = createDiskPressure({
+      path: '/w/runner/scratch', stateDir: '/w/runner', freeBytes: f.deps.freeBytes, read: f.deps.read,
+      writeJson: (at, value) => { f.files[at] = JSON.stringify(value); }, now: f.deps.now, pid: claim.pid, alive: f.deps.alive, identity: (pid) => f.deps.cleanup.identity(pid),
+      lock: (fn) => fn(), say,
+      steps: pressureSteps({ env: f.deps.env, docker: claim.docker !== false, progress, tidy: (options) => f.deps.pressureTidy(options), images: (options) => f.deps.pressureDocker(options) }),
+    });
+    await runCleanup({ claim, progress, doors: { now: () => f.deps.now().getTime(), say, row, disk, tidy: (options) => f.deps.tidy(options), docker: async () => null } });
+    delete f.files[path];
+  }
+  f.deps.cleanup = {
+    identity: () => null,
+    kill: (pid) => { going.delete(Math.abs(pid)); },
+    launch: (spec) => {
+      const pid = 70000 + beside.started.length;
+      beside.started.push({ pid, ...spec });
+      going.set(pid, new Promise((resolve) => { setImmediate(resolve); }).then(run).finally(() => going.delete(pid)));
+      return pid;
+    },
+  };
+  return beside;
+}
+
+/**
  * The disk as the fixture's statfs reads it, and the pressure pass's two
  * halves faked on it: each frees what the test says, which the next reading
  * sees, while its estimate may say more.
  */
 function onDisk(f, free, { tidyFrees = 0, tidyEstimate = tidyFrees, dockerFrees = 0, docker = { up: true, pruned: [{ what: 'images', ok: true, reclaimed: '0B', detail: null }] } } = {}) {
-  const disk = { free, steps: [], read: [], tidyFrees, dockerFrees, docker, gate: null };
+  const disk = { free, steps: [], read: [], tidyFrees, dockerFrees, docker, gate: null, beside: cleanupBeside(f) };
   f.deps.freeBytes = (path) => { disk.read.push(path); if (disk.free instanceof Error) throw disk.free; return disk.free; };
   f.deps.pressureTidy = async () => {
     disk.steps.push('tidy');
@@ -1515,6 +1570,8 @@ function onDisk(f, free, { tidyFrees = 0, tidyEstimate = tidyFrees, dockerFrees 
   f.deps.pressureDocker = async () => { disk.steps.push('docker'); disk.free += disk.dockerFrees; return disk.docker; };
   return disk;
 }
+/** The events a pass wrote; the others say who was refused. */
+const passEvents = (f) => pressureEvents(f).filter((event) => event.steps.length);
 const pressureState = (f) => JSON.parse(f.files['/w/runner/disk-pressure.json'] ?? 'null');
 const pressureEvents = (f) => JSON.parse(f.files['/w/runner/disk-pressure-events.json'] ?? '[]');
 const GBYTES = 1e9;
@@ -1725,21 +1782,25 @@ test('at exactly 20 GB a session starts, and a healthy disk runs no cleanup or d
 test('20 GB minus one byte runs one pressure pass before the session, stops at 40 GB, and records measured beside estimated', async () => {
   const f = goalFixture({ alpha: {} });
   const disk = onDisk(f, 20e9 - 1, { tidyFrees: 22 * GBYTES, tidyEstimate: 30 * GBYTES });
-  const r = await createRunner({ deps: f.deps }).pass();
-  assert.equal(r.ran, 1);
+  const runner = createRunner({ deps: f.deps });
+  const refused = await runner.pass();
+  assert.deepEqual([refused.ran, refused.waited, disk.steps], [0, 'skipped:disk', []], 'the pass does not wait for the cleanup');
+  await disk.beside.settle();
+  assert.equal((await runner.pass()).ran, 1);
   assert.deepEqual(disk.steps, ['tidy'], 'at 40 GB Docker is not asked');
-  const [event] = pressureEvents(f);
+  const [event] = passEvents(f);
   assert.deepEqual({
     trigger: event.trigger, before: event.before_bytes, after: event.after_bytes, delta: event.measured_delta_bytes, estimate: event.estimate_bytes,
-    outcome: event.outcome, steps: event.steps.map((step) => step.name), admitted: event.admission?.admitted, shortfall: event.shortfall_bytes,
+    outcome: event.outcome, steps: event.steps.map((step) => step.name), shortfall: event.shortfall_bytes,
   }, {
     trigger: 'session:lane', before: 20e9 - 1, after: 20e9 - 1 + 22 * GBYTES, delta: 22 * GBYTES, estimate: 30 * GBYTES,
-    outcome: 'recovered', steps: ['archive', 'tidy'], admitted: true, shortfall: 0,
+    outcome: 'recovered', steps: ['archive', 'tidy'], shortfall: 0,
   });
   assert.equal(event.steps[1].kept[0].why, 'its scratch directory has no ownership record — legacy scratch is kept');
   const state = pressureState(f);
   assert.deepEqual([state.status, state.cooldown_until, state.last_cleanup.outcome, state.lease], ['healthy', null, 'recovered', null]);
-  assert.match(f.files['/w/runner/log/runner.log'], /disk: 19\.9 GB free, below 30\.0 GB \(session:lane\) — tidying toward 40\.0 GB/u);
+  assert.match(f.files['/w/runner/log/runner.log'], /disk: 19\.9 GB free, below 30\.0 GB \(session:lane\) — cleanup started beside the work, pid 70000$/mu);
+  assert.match(f.files['/w/runner/log/runner.log'], /disk: pressure pass \(session:lane\) recovered/u);
 });
 
 test('below 20 GB with safe candidates exhausted: refused with free bytes and reason, a persisted cooldown a restart obeys, a pass again after it', async () => {
@@ -1749,14 +1810,13 @@ test('below 20 GB with safe candidates exhausted: refused with free bytes and re
   const disk = onDisk(f, 15 * GBYTES, { tidyFrees: GBYTES });
   const r = await createRunner({ deps: f.deps }).pass();
   assert.deepEqual([r.ran, r.waited, f.calls.sessions.length], [0, 'skipped:disk', 0]);
+  await disk.beside.settle();
   assert.deepEqual(disk.steps, ['tidy', 'docker'], 'every safe step, then it stops');
   let state = pressureState(f);
   assert.deepEqual(
     [state.status, state.available_bytes, state.shortfall_bytes, state.cooldown_until, state.last_cleanup.outcome],
     ['pressure', 16 * GBYTES, 24 * GBYTES, '2026-08-29T10:05:00.000Z', 'shortfall'],
   );
-  assert.equal(JSON.parse(f.files['/w/runner/disk.json']).line, 'disk: 16.0 GB free — no session started: below 20.0 GB after tidying; safe candidates are exhausted');
-  assert.deepEqual(pressureEvents(f)[0].admission, { admitted: false, trigger: 'session:lane', what: 'no session', available: 16 * GBYTES, reason: 'below 20.0 GB after tidying; safe candidates are exhausted' });
 
   // A restart: a new runner on the same files, within the five minutes.
   clock += COOLDOWN_MS - 1000;
@@ -1769,6 +1829,8 @@ test('below 20 GB with safe candidates exhausted: refused with free bytes and re
   // After it, a pass that restores the pressure line admits, short of 40 GB.
   clock += 1000;
   disk.tidyFrees = 5 * GBYTES;
+  assert.equal((await createRunner({ deps: f.deps }).pass()).waited, 'skipped:disk');
+  await disk.beside.settle();
   const after = await createRunner({ deps: f.deps }).pass();
   assert.equal(after.ran, 1);
   state = pressureState(f);
@@ -1789,34 +1851,190 @@ test('a disk that cannot be read refuses new sessions, shows it, and runs no pas
   assert.equal(pressureState(f).status, 'healthy');
 });
 
-test('two lanes asking at once share one pressure pass, and each decides on the reading after it', async () => {
-  for (const [frees, ran] of [[2 * GBYTES, [1, 0]], [0, [0, 0]]]) {
+test('two lanes asking at once start one cleanup, neither waits for it, and each decides on a later reading', async () => {
+  for (const [frees, ran] of [[2 * GBYTES, [1]], [0, [0]]]) {
     const f = goalFixture({ alpha: {}, beta: {} });
     const disk = onDisk(f, 19 * GBYTES, { tidyFrees: frees });
     let open;
     disk.gate = new Promise((resolve) => { open = resolve; });
     const runner = createRunner({ deps: f.deps });
-    const both = Promise.all([runner.pass({ lane: 0 }), runner.pass({ lane: 1 })]);
-    await new Promise((resolve) => { setImmediate(resolve); });
+    const results = await Promise.all([runner.pass({ lane: 0 }), runner.pass({ lane: 1 })]);
+    assert.deepEqual(results.map((r) => r.waited), ['skipped:disk', 'skipped:disk'], 'neither waits while the cleanup is held');
     open();
-    const results = await both;
-    assert.deepEqual(results.map((r) => r.ran), ran);
-    assert.deepEqual(disk.steps.filter((step) => step === 'tidy'), ['tidy'], 'one pass for both');
-    assert.equal(f.calls.sessions.length, ran[0] + ran[1]);
-    if (frees) assert.equal((await runner.pass({ lane: 1 })).ran, 1, 'deferred lane remeasures and starts on retry');
+    await disk.beside.settle();
+    assert.equal(disk.beside.started.length, 1, 'one cleanup for both');
+    assert.deepEqual(disk.steps.filter((step) => step === 'tidy'), ['tidy']);
+    assert.equal((await runner.pass({ lane: 0 })).ran, ran[0], 'the lane remeasures and starts on a later pass');
   }
 });
 
-test('a pressure lease another live process holds means no second pass here; a dead holder\'s is taken over', async () => {
+/** A deploy's own disk policy over the fixture, as `mcDiskPressure` builds it: its cleanup is the same claim. */
+function deployPolicy(f, beside, said) {
+  const cleanup = createCleanup({
+    root: '/w', read: f.deps.read, write: f.deps.writeJson, remove: f.deps.remove, mkdir: () => {}, lock: (fn) => fn(),
+    now: () => f.deps.now().getTime(), pid: 4243, alive: f.deps.alive, identity: () => null, launch: f.deps.cleanup.launch, say: (line) => said.push(line),
+  });
+  const policy = createDiskPressure({
+    path: '/w/runner/scratch', stateDir: '/w/runner', freeBytes: f.deps.freeBytes, read: f.deps.read, writeJson: f.deps.writeJson,
+    now: f.deps.now, pid: 4243, alive: f.deps.alive, lock: (fn) => fn(), say: (line) => said.push(line),
+    cleanup: { current: cleanup.current, start: ({ trigger, available }) => cleanup.start({ kind: 'for space', trigger, before_bytes: available }) },
+  });
+  const turn = () => new Promise((resolve) => { setImmediate(resolve); });
+  return { cleanup, admit: () => policy.admitWaiting({ trigger: 'deploy', what: 'the deploy script', hold: true, sleep: turn, clock: () => 0, say: (line) => said.push(line) }) };
+}
+
+test('a cleanup that never ends holds up nothing: a session starts, the chores finish and the disk is read again', async () => {
+  for (const held of ['for space', 'daily']) {
+    const f = goalFixture({ alpha: {} });
+    const disk = onDisk(f, held === 'daily' ? 50 * GBYTES : 25 * GBYTES);
+    const never = new Promise(() => {});
+    disk.gate = never;
+    f.deps.tidy = () => never;
+    const runner = createRunner({ deps: f.deps });
+    if (held === 'daily') await runner.chores();
+    else await runner.diskTick();
+    assert.deepEqual(disk.beside.started.map((one) => one.kind), [held]);
+    disk.free = 25 * GBYTES;
+    assert.equal((await runner.pass()).ran, 1, `${held}: a session starts`);
+    await runner.chores();
+    const reads = disk.read.length;
+    await runner.diskTick();
+    assert.ok(disk.read.length > reads, `${held}: a second reading`);
+    assert.equal(disk.beside.started.length, 1);
+    assert.equal(JSON.parse(f.files['/w/runner/cleanup.json']).kind, held, 'and it is still going');
+  }
+});
+
+test('the daily cleanup, one for space, a deploy and mc tidy --apply at the same time give one process', async () => {
+  for (const first of ['the runner', 'the deploy', 'mc tidy']) {
+    const f = goalFixture({ alpha: {} }, { livePids: [4243] });
+    const disk = onDisk(f, 19 * GBYTES, { tidyFrees: 2 * GBYTES });
+    let open;
+    disk.gate = new Promise((resolve) => { open = resolve; });
+    const tidy = f.deps.tidy;
+    f.deps.tidy = async (options) => { await disk.gate; disk.free += disk.tidyFrees; return tidy(options); };
+    const runner = createRunner({ deps: f.deps });
+    const said = [];
+    const deploy = deployPolicy(f, disk.beside, said);
+    const out = [];
+    const err = [];
+    let byHand = 0;
+    const hand = () => tidyCommand({ apply: true, days: 14 }, {
+      stdout: { write: (text) => { out.push(text); } }, stderr: { write: (text) => { err.push(text); } }, env: f.deps.env, disk: () => null, cleanup: deploy.cleanup,
+      tidy: () => { byHand += 1; return { list: { targets: [], kept: [] }, listPath: '/w/runner/tidy/list.json', outcome: { removed: 0, applied: [] } }; },
+      docker: async () => { await disk.gate; disk.free += disk.tidyFrees; return null; },
+    });
+    const askers = { 'the runner': () => Promise.all([runner.chores(), runner.diskTick()]), 'the deploy': () => deploy.admit(), 'mc tidy': hand };
+    const order = [first, ...Object.keys(askers).filter((name) => name !== first)];
+    const asked = Object.fromEntries(order.map((name) => [name, askers[name]()]));
+    await new Promise((resolve) => { setImmediate(resolve); });
+    await new Promise((resolve) => { setImmediate(resolve); });
+    assert.equal(disk.beside.started.length + byHand, 1, `${first} first: one process`);
+    if (first === 'mc tidy') assert.equal(err.length, 0);
+    else {
+      assert.equal(await asked['mc tidy'], 1);
+      assert.match(err.join(''), /^mc: a cleanup is already going \((for space|daily), pid 70000, since 10:00\) — nothing was started; its output is in .*\/runner\/log\/tidy\.log\n$/u);
+    }
+    open();
+    const admitted = await asked['the deploy'];
+    await Promise.all(Object.values(asked));
+    await disk.beside.settle();
+    assert.equal(admitted.admitted, true, `${first} first: the deploy goes on once there is room`);
+    assert.equal(disk.beside.started.length + byHand, 1, `${first} first: and still one`);
+  }
+});
+
+test('a cleanup that dies mid-way releases its claim, leaves one failed daily row and lets the next start; a new runner during it starts none', async () => {
+  const f = goalFixture({ alpha: {} });
+  const disk = onDisk(f, 50 * GBYTES);
+  const never = new Promise(() => {});
+  disk.gate = never;
+  f.deps.tidy = () => never;
+  await createRunner({ deps: f.deps }).chores();
+  const after = createRunner({ deps: f.deps });
+  await after.chores();
+  assert.equal(disk.beside.started.length, 1, 'the new runner starts no second one');
+  assert.deepEqual(runRows(f.files).filter((row) => row.kind === 'tidy'), [], 'and writes no row for one still going');
+
+  disk.beside.die(70000);
+  await after.diskTick();
+  assert.equal('/w/runner/cleanup.json' in f.files, false);
+  await after.chores();
+  await createRunner({ deps: f.deps }).chores();
+  assert.deepEqual(runRows(f.files).filter((row) => row.kind === 'tidy').map((row) => row.exit), ['1'], 'one failed row, and no second try today');
+  assert.match(f.files['/w/runner/log/runner.log'], /tidy \(daily\): failed — the cleanup's process ended without a result; next try tomorrow/u);
+
+  disk.free = 25 * GBYTES;
+  await after.diskTick();
+  assert.deepEqual(disk.beside.started.map((one) => one.kind), ['daily', 'for space']);
+});
+
+test('a cleanup another live process is going means none is started here; a dead one is released and tried again after the pause', async () => {
+  let clock = Date.parse('2026-08-29T10:00:00Z');
   const f = goalFixture({ alpha: {} }, { livePids: [777] });
+  f.deps.now = () => new Date(clock);
   const disk = onDisk(f, 19 * GBYTES, { tidyFrees: 2 * GBYTES });
-  f.files['/w/runner/disk-pressure.json'] = JSON.stringify({ status: 'pressure', lease: { pid: 777, since: '2026-08-29T09:59:00Z', trigger: 'deploy' } });
+  f.files['/w/runner/cleanup.json'] = JSON.stringify({ pid: 777, token: 'other', kind: 'for space', since: '2026-08-29T09:59:00Z', trigger: 'deploy', progress: { at: '2026-08-29T09:59:00Z' } });
   assert.equal((await createRunner({ deps: f.deps }).pass()).waited, 'skipped:disk');
-  assert.deepEqual(disk.steps, []);
+  assert.deepEqual([disk.steps, disk.beside.started], [[], []]);
   assert.match(JSON.parse(f.files['/w/runner/disk.json']).line, /pid 777 is reclaiming space now/u);
-  f.deps.alive = () => false;
+
+  const alive = f.deps.alive;
+  f.deps.alive = (pid) => pid !== 777 && alive(pid);
+  assert.equal((await createRunner({ deps: f.deps }).pass()).waited, 'skipped:disk');
+  assert.deepEqual([disk.beside.started, '/w/runner/cleanup.json' in f.files], [[], false]);
+  assert.match(f.files['/w/runner/log/runner.log'], /disk: cleanup pid 777 ended without a result — next pass after 2026-08-29T10:05Z/u);
+
+  clock += COOLDOWN_MS;
+  await createRunner({ deps: f.deps }).pass();
+  await disk.beside.settle();
   assert.equal((await createRunner({ deps: f.deps }).pass()).ran, 1);
   assert.deepEqual([disk.steps, pressureState(f).lease], [['tidy', 'docker'], null]);
+});
+
+test('a dead cleanup for space whose number another process now has holds nothing: the next one runs its steps', async () => {
+  for (const next of ['another number', 'the same number']) {
+    let clock = Date.parse('2026-08-29T10:00:00Z');
+    const reused = next === 'the same number' ? 70001 : 70000;
+    const f = goalFixture({ alpha: {} });
+    f.deps.now = () => new Date(clock);
+    const disk = onDisk(f, 15 * GBYTES, { tidyFrees: 10 * GBYTES });
+    let boot = 'before';
+    f.deps.cleanup.identity = (pid) => ({ bootId: boot, starttime: String(pid), state: 'S' });
+    disk.gate = new Promise(() => {});
+    await createRunner({ deps: f.deps }).diskTick();
+    await turns();
+    assert.deepEqual([disk.steps, pressureState(f).lease.pid], [['tidy'], 70000], 'killed in its first step, holding the pass');
+
+    // The server restarts: the cleanup is gone, and its number goes to a process that is not mc's.
+    disk.beside.die(70000);
+    boot = 'after';
+    disk.gate = null;
+    const others = f.deps.alive;
+    f.deps.alive = (pid) => pid === reused || others(pid);
+    f.files['/w/runner/disk-pressure.json'] = JSON.stringify({ ...pressureState(f), lease: { ...pressureState(f).lease, pid: reused } });
+    const runner = createRunner({ deps: f.deps });
+    await runner.diskTick();
+    assert.equal('/w/runner/cleanup.json' in f.files, false, 'its claim is released');
+    clock += COOLDOWN_MS;
+    await runner.diskTick();
+    await disk.beside.settle();
+    assert.deepEqual(disk.steps, ['tidy', 'tidy', 'docker'], `${next}: the next cleanup runs`);
+    assert.deepEqual([pressureState(f).lease, passEvents(f).at(-1).after_bytes], [null, 25 * GBYTES]);
+    assert.equal((await runner.pass()).ran, 1);
+  }
+});
+
+test('a cleanup for space that finds the pass held says that nothing was tidied, and the ordinary pause follows', async () => {
+  const f = goalFixture({ alpha: {} }, { livePids: [777] });
+  const disk = onDisk(f, 15 * GBYTES);
+  f.files['/w/runner/disk-pressure.json'] = JSON.stringify({ lease: { pid: 777, token: 'other' } });
+  const runner = createRunner({ deps: f.deps });
+  await runner.diskTick();
+  await disk.beside.settle();
+  assert.match(f.files['/w/runner/log/runner.log'], /disk: pressure pass \(monitor\) failed — pid 777 holds the pressure pass; nothing was tidied; next pass after 2026-08-29T10:05Z$/mu);
+  await runner.diskTick();
+  assert.deepEqual([disk.steps, disk.beside.started.length], [[], 1], 'the pause holds the next one');
 });
 
 test('the event history keeps the newest EVENTS_KEEP: the oldest goes when one more is written', async () => {
@@ -1831,9 +2049,10 @@ test('the event history keeps the newest EVENTS_KEEP: the oldest goes when one m
 
 test('a failed Docker prune makes a failed pass, not a file-only success, and the cooldown says so', async () => {
   const f = goalFixture({ alpha: {} });
-  onDisk(f, 15 * GBYTES, { docker: { up: true, pruned: [{ what: 'images', ok: false, reclaimed: null, detail: 'daemon busy' }] } });
+  const disk = onDisk(f, 15 * GBYTES, { docker: { up: true, pruned: [{ what: 'images', ok: false, reclaimed: null, detail: 'daemon busy' }] } });
   await createRunner({ deps: f.deps }).pass();
-  const event = pressureEvents(f)[0];
+  await disk.beside.settle();
+  const [event] = passEvents(f);
   assert.deepEqual([event.failed, event.errors, event.outcome], [true, ['docker-images: images: daemon busy'], 'no-progress']);
   assert.deepEqual([pressureState(f).last_cleanup.failed, pressureState(f).cooldown_why], [true, 'no-progress, a step failed']);
   assert.match(f.files['/w/runner/log/runner.log'], /failed: docker-images: images: daemon busy/u);
@@ -1860,8 +2079,9 @@ test('the monitor reads the disk every minute on its own timer and relieves pres
   assert.deepEqual([pressureState(f).last_cleanup, disk.steps], [undefined, []], 'healthy: no cleanup');
   disk.free = 18 * GBYTES;
   await timers[0].fn();
+  await disk.beside.settle();
   assert.deepEqual(disk.steps, ['tidy', 'docker']);
-  const [event] = pressureEvents(f);
+  const [event] = passEvents(f);
   assert.deepEqual([event.trigger, event.before_bytes, event.after_bytes, event.outcome], ['monitor', 18 * GBYTES, 28 * GBYTES, 'shortfall']);
   assert.equal(f.calls.sessions.length, 1, 'the session in flight goes on');
   f.files['/w/runner/STOP'] = '';
@@ -1878,14 +2098,15 @@ test('the pressure pass archives a goal done an hour ago, and a refused one stay
     held: { stage: 'done', log: doneAnHourAgo },
     work: {},
   }, { now: '2026-09-01T10:00:00Z', dirty: ['held'] });
-  onDisk(f, 15 * GBYTES);
+  const disk = onDisk(f, 15 * GBYTES);
   assert.ok(f.files[`${GOALS}/fresh/GOAL.json`], 'nothing has run yet');
   await createRunner({ deps: f.deps }).pass();
+  await disk.beside.settle();
   assert.equal(f.files[`${GOALS}/fresh/GOAL.json`], undefined, 'archived by the pressure pass');
   assert.equal(goalField(f.files['/w/programs/prog/goals/.archive/fresh/GOAL.json'], 'stage'), 'done');
   assert.equal(goalField(f.files[`${GOALS}/held/GOAL.json`], 'stage'), 'done', 'refused: it stays, and stays done');
   assert.equal(goalField(f.files[`${GOALS}/work/GOAL.json`], 'stage'), 'build', 'a goal not finished is never archived');
-  const [archive] = pressureEvents(f)[0].steps;
+  const [archive] = passEvents(f)[0].steps;
   assert.deepEqual([archive.name, archive.removed], ['archive', 1]);
   assert.match(archive.kept[0].why, /^not archived — memoro's worktree has uncommitted changes/u);
   assert.match(f.files['/w/runner/log/runner.log'], /fresh: done — archived to \/w\/programs\/prog\/goals\/\.archive\/fresh$/mu);
@@ -1951,10 +2172,12 @@ test('the chore pass runs the reaper every pass and says what it removed', async
 
 test('a reaper that throws is said, and the chore pass goes on', async () => {
   const f = fixture({ now: '2026-09-19T10:00:00Z' });
+  const beside = cleanupBeside(f);
   let tidied = 0;
   f.deps.tidy = async () => { tidied += 1; return { outcome: { freed: 0, removed: 0, kept: 0 } }; };
   f.deps.reapDevServers = async () => { throw new Error('ps exited 1'); };
   await createRunner({ deps: f.deps }).chores();
+  await beside.settle();
   assert.match(f.files['/w/runner/log/runner.log'], /reap: failed — ps exited 1/u);
   assert.equal(tidied, 1, 'the daily tidy after it still ran');
 });
@@ -1982,10 +2205,12 @@ test('a docker sweep with nothing to say says nothing', async () => {
 
 test('a docker sweep that throws is said, and the chore pass goes on', async () => {
   const f = fixture({ now: '2026-09-19T10:00:00Z' });
+  const beside = cleanupBeside(f);
   let tidied = 0;
   f.deps.tidy = async () => { tidied += 1; return { outcome: { freed: 0, removed: 0, kept: 0 } }; };
   f.deps.dockerSweep = async () => { throw new Error('orbctl status timed out'); };
   await createRunner({ deps: f.deps }).chores();
+  await beside.settle();
   assert.match(f.files['/w/runner/log/runner.log'], /docker: sweep failed — orbctl status timed out/u);
   assert.equal(tidied, 1, 'the daily tidy after it still ran');
 });
@@ -3073,7 +3298,7 @@ test('the deps are read once a day, every repository, before the nightly tick', 
 
 /**
  * `mc tidy --apply` once a day by its own `TIDY_KIND` row, and after a lane
- * skipped for disk at most once an hour. A fixture without `tidy` runs none.
+ * skipped for disk at most once an hour. A fixture without a `cleanup` door runs none.
  */
 const tidyRowAt = (ts) => `${ts}\t${TIDY_KIND}\t${TIDY_KIND}\t0\t3\t-\t-\t-\t-\t-\t-\t-\tfreed=0,items=0,kept=0\n`;
 const tidied = (outcome) => async () => ({ outcome });
@@ -3082,9 +3307,12 @@ test('tidy runs once a day by its own row, and notes what it freed', async () =>
   const f = fixture({ now: '2026-08-29T10:00:00Z', runs: DEPS_HEADER + tidyRowAt('2026-08-28T09:00:00Z') });
   let calls = 0;
   f.deps.tidy = async () => { calls += 1; return tidied({ freed: 2.5e9, removed: 40, kept: 1 })(); };
+  const beside = cleanupBeside(f);
   const runner = createRunner({ deps: f.deps });
   await runner.chores();
+  await beside.settle();
   await runner.chores();
+  assert.equal(beside.started.length, 1);
   assert.equal(calls, 1, 'the second pass finds today\'s row');
   const rows = runRows(f.files).filter((r) => r.kind === TIDY_KIND);
   assert.equal(rows.length, 2, 'the old row and the new one');
@@ -3098,7 +3326,9 @@ test('the tidy line says what Docker reclaimed, and nothing when Docker was down
     outcome: { freed: 0, removed: 0, kept: 0 },
     docker: { up: true, pruned: [{ what: 'images', ok: false, detail: 'busy' }] },
   });
+  const beside = cleanupBeside(f);
   await createRunner({ deps: f.deps }).chores();
+  await beside.settle();
   assert.match(f.files['/w/runner/log/runner.log'], /kept 0 on re-check · docker: images failed — busy/u);
   assert.equal(dockerNote({ up: false, pruned: [] }), '');
   assert.equal(dockerNote(null), '');
@@ -8979,4 +9209,89 @@ test('signals critical crash after a successful weekly start widens the next wee
   assert.match(followingInput, /Read the material from 2026-12-22 through 2026-12-28 UTC/u);
   assert.deepEqual(following.keys, [quota]);
   assert.equal(following.ok, true);
+});
+
+// Real processes, each in a work root of its own, with a stand-in that removes nothing: the claim,
+// the priority, the row and the release are the cleanup's own (`cleanup-run.js`).
+test('the cleanup is a process of its own: at nice 10, its result written after its starter stopped or was killed, its claim free once it is killed', async (t) => {
+  const roots = [];
+  const pids = [];
+  t.after(() => {
+    for (const pid of pids) try { process.kill(pid, 'SIGKILL'); } catch { /* ended */ }
+    for (const root of roots) rmSync(root, { recursive: true, force: true });
+  });
+  const module = (name) => JSON.stringify(new URL(`../../src/mc/${name}`, import.meta.url).href);
+  const until = async (holds, what) => {
+    for (let n = 0; !holds(); n += 1) {
+      assert.ok(n < 2000, what);
+      await new Promise((resolve) => { setTimeout(resolve, 10); });
+    }
+  };
+  /** A starter of its own starts the stand-in's cleanup, and is then `stopped` or `killed`. */
+  async function start(end, kind = 'daily') {
+    const root = mkdtempSync(join(tmpdir(), 'mc-cleanup-process-'));
+    roots.push(root);
+    const standIn = join(root, 'stand-in.mjs');
+    // The gate's lane already runs at nice 10, which a child inherits: the stand-in also notes what
+    // priority the process asks for itself.
+    writeFileSync(standIn, `
+import { appendFileSync, existsSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+import os from 'node:os';
+import { main, realDoors } from ${module('cleanup-run.js')};
+const set = os.setPriority;
+os.setPriority = (id, value) => { appendFileSync(${JSON.stringify(join(root, 'priority'))}, id + ' ' + value + '\\n'); return set(id, value); };
+syncBuiltinESMExports();
+const tidy = async () => {
+  while (!existsSync(${JSON.stringify(join(root, 'finish'))})) await new Promise((resolve) => setTimeout(resolve, 10));
+  return { list: { targets: [], kept: [] }, outcome: { removed: 3, freed: 7, kept: 0 } };
+};
+// Every door that removes is replaced.
+process.exitCode = await main({ doors: (given) => ({ ...realDoors(given), tidy, docker: async () => null, disk: { relieve: tidy, died: () => '' } }) });
+`);
+    const starterPath = join(root, 'starter.mjs');
+    writeFileSync(starterPath, `
+import { launchCleanup } from ${module('cleanup.js')};
+import { mcCleanup } from ${module('disk-admission.js')};
+const root = process.env.MC_WORK_ROOT;
+const { holder } = mcCleanup({ launch: (spec) => launchCleanup(spec, { root, script: () => ${JSON.stringify(standIn)} }) }).start({ kind: process.argv[3] });
+process.stdout.write(holder.pid + '\\n');
+if (process.argv[2] === 'killed') setInterval(() => {}, 1000);
+`);
+    const starter = spawn(process.execPath, [starterPath, end, kind], { env: { ...process.env, MC_WORK_ROOT: root }, stdio: ['ignore', 'pipe', 'inherit'] });
+    pids.push(starter.pid);
+    const exited = once(starter, 'exit');
+    const pid = Number(String((await once(starter.stdout, 'data'))[0]).trim());
+    pids.push(pid);
+    if (end === 'killed') starter.kill('SIGKILL');
+    await exited;
+    const claim = join(root, 'runner', 'cleanup.json');
+    const rows = () => {
+      const path = join(root, 'runner', 'log', 'runs.tsv');
+      return runRows({ '/w/runner/log/runs.tsv': existsSync(path) ? readFileSync(path, 'utf8') : '' }).filter((row) => row.kind === 'tidy').map((row) => [row.exit, row.note]);
+    };
+    const asked = () => readFileSync(join(root, 'priority'), 'utf8').split('\n').includes(`${pid} 10`);
+    return { root, pid, claim, rows, asked, finish: () => writeFileSync(join(root, 'finish'), '') };
+  }
+
+  await Promise.all(['stopped', 'killed'].map(async (end) => {
+    const cleanup = await start(end);
+    await until(() => getPriority(cleanup.pid) === Math.max(10, getPriority(process.pid)), 'the cleanup runs at nice 10');
+    assert.equal(liveCleanup(cleanup.root)?.pid, cleanup.pid, `its claim holds with its starter ${end}`);
+    cleanup.finish();
+    await until(() => !existsSync(cleanup.claim), 'it releases its claim');
+    assert.deepEqual(cleanup.rows(), [['0', 'freed=7,items=3,kept=0']], `its starter ${end}: its own row`);
+    assert.ok(cleanup.asked(), 'it puts itself at nice 10');
+  }).concat(['daily', 'for space'].map(async (kind) => {
+    const cleanup = await start('stopped', kind);
+    assert.equal(liveCleanup(cleanup.root)?.pid, cleanup.pid);
+    process.kill(cleanup.pid, 'SIGKILL');
+    await until(() => liveCleanup(cleanup.root) === null, 'the claim is free once it is killed');
+    // As the runner and `mc` release it: with the real locks, and the disk policy's pause.
+    assert.equal(mcCleanup({ env: { ...process.env, MC_WORK_ROOT: cleanup.root } }).current(), null);
+    assert.equal(existsSync(cleanup.claim), false, `${kind}: released`);
+    const state = join(cleanup.root, 'runner', 'disk-pressure.json');
+    assert.deepEqual([cleanup.rows().map(([exit]) => exit), existsSync(state) && Boolean(JSON.parse(readFileSync(state, 'utf8')).cooldown_until)],
+      kind === 'daily' ? [['1'], false] : [[], true], `${kind}: the failed row it owed, or the pause before the next try`);
+  })));
 });

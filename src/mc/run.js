@@ -33,8 +33,9 @@
  * Maintenance chores ride along without opening worktrees or touching branches. `runHelperDay` is the collect: once per calendar day, in
  * the first chore loop after 05:00Z, one digest per repository into
  * the day's `~/mc/runner/log/intake/<date>/`, no model. `runIntakeDrain`
- * catalogues app suggestions in `~/mc/intake/` with jev, no model turn. `runTidyDaily` and `runDepsDaily` are `mc tidy --apply` and
- * `mc deps`, once a day each. The last a chore pass does is `runNightly`: every
+ * catalogues app suggestions in `~/mc/intake/` with jev, no model turn. `runTidyDaily` starts
+ * the daily cleanup (`mc tidy --apply`) in a process of its own (cleanup.js) and goes on;
+ * `runDepsDaily` is `mc deps`. Once a day each. The last a chore pass does is `runNightly`: every
  * pass starts, without waiting for it, a full run of each repository whose
  * origin/main moved since its last measured full run and that has none in
  * flight — the full run follows main (Martin, 2026-11-15). `mc run stop` starts no further run and ends the
@@ -69,7 +70,7 @@ import { run as runGit } from './git.js';
 import { gitDirOf } from './repos.js';
 import { reap as reapDevServers } from './dev-reap.js';
 import { freeMemoryPercent } from './dev-servers.js';
-import { sweepDocker, tidyDocker } from './docker.js';
+import { sweepDocker } from './docker.js';
 import { REVIEW_CLASS } from './plan-schema.js';
 import { addBranchWorktree, addGoalWorktree, appendEntry, FINISHED, GOAL_FILE, goalBranch, goalOfRecord, goalReferences, goalSession, MEND_ROLE, BUILD_SESSION, BUILD_SESSION_LIMIT, BUILD_SESSION_STOP, buildSessionCount, DECLINED_STOP, declinedComment, declinedModels, declineEntry, declinesWork, modelKey, NO_PROGRESS_LIMIT, NO_PROGRESS_SESSION, NO_PROGRESS_STOP, noProgressEntry, noProgressStreak, NOT_COUNTED, WAITS_FOR_MAIN, PROGRESS_AGAIN, mergeAnswered, mergeFailures, prsLanded, prState, goalName, renderGoalText, inStage, lastBuildEntry, LOG_FILE, logStamp, parseGoal, parseLog, programsGoals, phaseOpen, programmeOrder, readHold, remakeUnbuiltBranches, REVIEW_DIED_TEXT, REVIEW_FILE, REVIEW_ROLE, reviewDiedBefore, setGoalState, stageSince, stageWords } from './goals.js';
 import { liveDocuments } from './origin-home.js';
@@ -87,8 +88,6 @@ import { readNightlyHistory } from './nightly-history.js';
 import { canRepairRelease, openRelease, releaseHolder, releaseRef } from './deploy-release.js';
 import { changeRelease } from './release-return.js';
 import { rotateIfLarge } from './logger.js';
-import { runTidy } from './tidy.js';
-import { branchGcLine } from './tidy-branches.js';
 import { readDeps } from './deps.js';
 import { readRecord } from './programme-record.js';
 import { PART_CHANGED, reconcileRepair, repairGoalAdmission } from './repair-reconcile.js';
@@ -148,9 +147,10 @@ import { keepAwake, onACPower } from './stay-awake.js';
 import { attachRepoDepsAsync } from './shared-deps.js';
 import { runTool } from './child-async.js';
 import { rmTree } from './rm-tree.js';
-import { POLL_MS as DISK_POLL_MS, createDiskPressure, gb, statfsAvailable } from './disk-pressure.js';
+import { CLEANUP_LOCK, CLEANUP_LOCK_FILE, createCleanup, launchCleanup, processIdentity, tidyRow } from './cleanup.js';
+import { dockerNote } from './cleanup-run.js';
+import { DAILY, FOR_SPACE, POLL_MS as DISK_POLL_MS, createDiskPressure, gb, runStep, statfsAvailable } from './disk-pressure.js';
 import { SCRATCH_MARKER, SCRATCH_SCHEMA } from './tidy.js';
-import { dockerStep, tidyStep } from './disk-admission.js';
 import {
   DEPS_KIND, DEPS_NAME, TIDY_KIND, HELPER_KIND, HELPER_NAME, INTAKE_KIND, INTAKE_PER_ROUND, NIGHTLY_KIND, NIGHTLY_NAME, QUOTA_SLEEP_MS, RESULT_GRACE_MS, TIMEOUT_EXIT,
   BUILD_ROLES, collectNote, goalCheckInPrompt, goalMendCheckInPrompt, goalMendPrompt, goalPrompt, managerCheckInPrompt, goalRepairPrompt, goalReviewPrompt, headlessArgs, helperDue, intakeNote, nightlyDue, quietPrompt,
@@ -206,7 +206,8 @@ const NO_REVIEW_PR = 'in review without an open pull request';
 
 /*
  * Disk: no session starts unless the shared policy admits it
- * (disk-pressure.js: 20 GB available, after a pressure pass if need be).
+ * (disk-pressure.js: 20 GB available). Below 30 GB a cleanup for space starts
+ * in a process of its own (cleanup.js), and no lane waits for it.
  * 2026-10-08 a session hit ENOSPC with 118 MiB free; until 2026-11-05 the
  * line was 5 GiB, and scratch went by age alone after two days. Scratch now
  * goes only by tidy's rule S, which needs proof that its session ended.
@@ -272,12 +273,7 @@ function sameCommit(a, b) {
   return Boolean(x && y) && (x.startsWith(y) || y.startsWith(x));
 }
 
-/** The tail of the tidy line for `tidyDocker`'s answer: empty when Docker was down or not asked. */
-export function dockerNote(docker) {
-  if (!docker?.pruned?.length) return '';
-  const parts = docker.pruned.map((item) => (item.ok ? `${item.what} ${item.reclaimed || '0B'}` : `${item.what} failed — ${item.detail}`));
-  return ` · docker: ${parts.join(', ')}`;
-}
+export { dockerNote };
 
 /* ------------------------------------------------------------ real deps */
 
@@ -616,10 +612,14 @@ export function realDeps(env = process.env) {
     freeBytes: (path) => statfsAvailable(path),
     // The disk monitor's timer: `fn` every `ms`, unref'd, and a stop.
     every: (ms, fn) => { const timer = setInterval(fn, ms); timer.unref?.(); return () => clearInterval(timer); },
-    // The pressure pass's file and Docker halves (disk-pressure.js). Docker's
-    // never starts a runtime that is down (`tidyDocker` without `start`).
-    pressureTidy: async () => runTidy({ apply: true, pressure: true, env }),
-    pressureDocker: async () => tidyDocker({ apply: true, env }),
+    // The cleanup, daily or for space, in a process of its own (cleanup.js):
+    // how one is started, ended and recognised. A deps object without it starts
+    // none, which is how a test fixture removes nothing on this machine.
+    cleanup: {
+      launch: (spec) => launchCleanup(spec, { root: workRoot(env), env }),
+      kill: (target, signal) => process.kill(target, signal),
+      identity: processIdentity,
+    },
     // Host available-memory percentage (Linux MemAvailable or the existing
     // Darwin sysctl); unknown telemetry remains fail-open in memoryRoom.
     freeMemoryPercent: () => freeMemoryPercent(),
@@ -674,10 +674,6 @@ export function realDeps(env = process.env) {
     // `mc deps <repo>`'s reading, saved where `mc deps` and the page read it.
     // A dependency so a test drives the chore without npm or a remote.
     readDeps: (options) => readDeps({ env, refresh: true, ...options }),
-    // `mc tidy --apply` (tidy.js): its list written, then removed from, and
-    // Docker's images unused for three days on a runtime that is already up (`tidyDocker`). A dependency so a fixture without it
-    // removes nothing on the machine running the suite.
-    tidy: async () => ({ ...runTidy({ apply: true, daily: true, env }), docker: await tidyDocker({ apply: true, env }) }),
     // runner.log to runner.log.1 past the limit (logger.js).
     rotate: (path, maxBytes) => rotateIfLarge(path, maxBytes),
     // The one door work lands through: the merger's queue (ruling 30), the
@@ -796,14 +792,24 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
   // pass is, in order: finished goals archived, tidy's
   // file rules, Docker's images on a runtime that is already up. Only with a
   // reader: a deps object without `freeBytes` has no disk policy.
+  const cleanup = deps.cleanup ? createCleanup({
+    root, read: deps.read, write: writeJson, remove: (path) => remove(path), now: () => deps.now().getTime(), pid, alive,
+    identity: deps.cleanup.identity, launch: deps.cleanup.launch, kill: deps.cleanup.kill, mkdir: deps.mkdir,
+    lock: (fn) => lock(root, fn, { strict: true, name: CLEANUP_LOCK, file: CLEANUP_LOCK_FILE }), say,
+    died: (claim) => disk?.died("the cleanup's process ended without a result", { trigger: claim.trigger || 'cleanup' }),
+    rows: { read: () => deps.read(paths.runs), append: (row) => logRun(row) },
+  }) : null;
   const disk = deps.freeBytes ? createDiskPressure({
     path: paths.scratch, stateDir: join(root, 'runner'), freeBytes: deps.freeBytes, read: deps.read, writeJson,
-    now: deps.now, pid, alive, lock: (fn) => lock(root, fn, { strict: true, name: 'disk-pressure' }), say,
-    steps: [
-      { name: 'archive', run: async () => archiveGoalsDue({ convert: false }) },
-      ...(deps.pressureTidy ? [{ name: 'tidy', run: async () => tidyStep(await deps.pressureTidy()) }] : []),
-      ...(deps.pressureDocker ? [{ name: 'docker-images', run: async () => dockerStep(await deps.pressureDocker()) }] : []),
-    ],
+    now: deps.now, pid, alive, identity: deps.cleanup?.identity, lock: (fn) => lock(root, fn, { strict: true, name: 'disk-pressure' }), say,
+    cleanup: cleanup ? {
+      current: () => cleanup.current(),
+      // Archiving finished goals writes their state, so it stays here, ahead of the process that removes.
+      start: async ({ trigger, available }) => cleanup.start({
+        kind: FOR_SPACE, trigger, before_bytes: available,
+        prior: [await runStep('archive', async () => archiveGoalsDue({ convert: false }))],
+      }),
+    } : { current: () => null, start: () => ({ started: false, holder: null, error: 'no cleanup process here' }) },
   }) : null;
 
   // Sticky: a STOP read once is a STOP for the rest of this run, whether or
@@ -1318,38 +1324,23 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
   }
 
   /**
-   * `mc tidy --apply` (tidy.js), once a day by its own runs.tsv row. Low disk
-   * is the pressure pass's, not this one's (`disk`). Shaped like
-   * `runDepsDaily`: the row is written however it went. Returns 'ran',
-   * 'failed' or null when it was not due.
+   * The daily cleanup, once a day by its own runs.tsv row, started as a process
+   * of its own (cleanup.js), which writes that row; the runner goes on. One
+   * going — any kind — starts none. Low disk is the pass for space's (`disk`).
+   * Returns 'started', 'failed' when it could not be started, or null.
    */
   async function runTidyDaily() {
-    const now = deps.now().getTime();
-    const due = nightlyDue({ tsv: deps.read(paths.runs) || '', now: deps.now(), kind: TIDY_KIND });
-    if (!due.due || !deps.tidy) return null;
-    const took = () => Math.round((deps.now().getTime() - now) / 1000);
-    let outcome = null;
-    let docker = null;
-    let failure = null;
-    try {
-      const ran = await deps.tidy();
-      outcome = ran?.outcome || null;
-      docker = ran?.docker || null;
-    } catch (error) { failure = error?.message || String(error); }
-    const freed = outcome?.freed || 0;
-    const items = outcome?.removed || 0;
-    const kept = outcome?.kept || 0;
-    const gc = branchGcLine(outcome?.gc);
-    logRun({
-      ts: stamp(), name: TIDY_KIND, kind: TIDY_KIND, exit: failure ? 1 : 0, seconds: took(), pr: '-',
-      ...dashes,
-      note: `freed=${freed},items=${items},kept=${kept}${gc ? `,${gc}` : ''}`,
-    });
-    const why = 'daily';
-    say(failure
-      ? `tidy (${why}): failed — ${failure}`
-      : `tidy (${why}): freed ${(freed / 1e9).toFixed(2)} GB in ${items} items, kept ${kept} on re-check${gc ? ` · Y ${gc}` : ''}${dockerNote(docker)}`);
-    return failure ? 'failed' : 'ran';
+    if (!cleanup || cleanup.check()) return null;
+    if (!nightlyDue({ tsv: deps.read(paths.runs) || '', now: deps.now(), kind: TIDY_KIND }).due) return null;
+    const answer = cleanup.start({ kind: DAILY, before_bytes: disk?.measure().available ?? null });
+    if (answer.started) {
+      say(`tidy (daily): started beside the work, pid ${answer.holder.pid}`);
+      return 'started';
+    }
+    if (answer.holder) return null;
+    logRun(tidyRow({ ts: stamp(), seconds: 0, failed: true }));
+    say(`tidy (daily): failed — ${answer.error}; next try tomorrow`);
+    return 'failed';
   }
 
   /**
@@ -4135,8 +4126,7 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
    * Whether the volume where `MC_SCRATCH` is made admits a new session now
    * (disk-pressure.js `admit`): asked at the top of a pass and again at the
    * start itself, so a pass that waited for a slot does not start on an old
-   * reading. A refusal — under 20 GB after a pressure pass, or a reading that
-   * failed — is said once per line and written to `disk.json` for the page.
+   * reading. A refusal — under 20 GB, or a reading that failed — is said once per line and written to `disk.json` for the page.
    * Returns a wait reason, or null when admitted. Temporary admission
    * contention is separate from insufficient space and writes no disk hold.
    * Sessions already running go on. No policy (a fixture) is room.
@@ -4160,12 +4150,14 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
 
   /**
    * The disk monitor's tick (`runLoop`'s timer, every `POLL_MS`): a cheap
-   * reading, and a pressure pass at once below 30 GB unless the cooldown
-   * holds. Independent of the chores and lanes, so a nightly or a session in
+   * reading, and a cleanup for space at once below 30 GB unless the cooldown
+   * holds or one is going. Independent of the chores and lanes, so a nightly or a session in
    * flight does not hide the disk. A tick while the last is running is skipped.
    */
   let ticking = null;
   function diskTick() {
+    // A dead cleanup is released and a hung one ended, on the same timer.
+    try { cleanup?.check(); } catch (error) { say(`disk: cleanup check failed — ${error?.message || error}`); }
     if (!disk) return Promise.resolve(null);
     if (ticking) return ticking;
     ticking = disk.poll({ trigger: 'monitor' })

@@ -25,7 +25,9 @@
  *     processes cleanup holds `lease` and admissions hold `admission_lease` in
  *     `disk-pressure.json`, taken under the runner lock. Cleanup never excludes
  *     admission at or above 20 GB. Each lease excludes other holders of the
- *     same kind, including another instance in the same process.
+ *     same kind, including another instance in the same process, and names its
+ *     process by number, start time and boot, so a dead holder's reused number
+ *     holds nothing.
  *     Admission holds exclusion through allocation and spawn, then releases it;
  *     competing starts defer and remeasure on retry, never sharing a stale reading.
  *   - **A pass that cannot help waits.** One that ends below the pressure line
@@ -43,6 +45,8 @@ import { randomUUID } from 'node:crypto';
 import { statfsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
+import { linuxIdentityStatus } from './linux-runner-service.js';
+
 export const GB = 1e9;
 export const RESERVE_BYTES = 20 * GB;
 export const ADMISSION_BYTES = 20 * GB;
@@ -50,6 +54,10 @@ export const PRESSURE_BYTES = 30 * GB;
 export const RECOVERY_BYTES = 40 * GB;
 /** A pass that ends below the pressure line is not tried again for this long. */
 export const COOLDOWN_MS = 5 * 60 * 1000;
+/** A deploy or a Docker start waits this long in all for the cleanup to make room, then is refused. */
+export const WAIT_LIMIT_MS = 45 * 60 * 1000;
+/** How often a waiting deploy or Docker start reads the disk again. */
+export const WAIT_POLL_MS = 5000;
 /** How often the runner and an active `mc deploy` read the disk. */
 export const POLL_MS = 60 * 1000;
 /** Events kept in `disk-pressure-events.json`. */
@@ -57,6 +65,9 @@ export const EVENTS_KEEP = 100;
 /** Kept reasons and errors kept per step of an event. */
 export const DETAIL_KEEP = 20;
 
+export const DAILY = 'daily';
+export const FOR_SPACE = 'for space';
+export const BY_HAND = 'by hand';
 export const STATE_FILE = 'disk-pressure.json';
 export const EVENTS_FILE = 'disk-pressure-events.json';
 export const SCHEMA = 'mc-disk-pressure';
@@ -88,6 +99,20 @@ export function statfsAvailable(path) {
   }
 }
 
+/**
+ * Whether the process a claim or a lease names still runs. With its boot and
+ * start time recorded, a reused number is another process; a zombie runs
+ * nothing. Where either side has no identity, the number alone decides.
+ */
+export function ownerAlive(owner, { alive, identity }) {
+  if (!owner || !alive(owner.pid)) return false;
+  const observed = identity(owner.pid);
+  // No identity: `/proc` cannot say, or the process was reaped since it was asked for.
+  if (!observed) return alive(owner.pid);
+  if (observed.state === 'Z' || observed.state === 'X') return false;
+  return linuxIdentityStatus(owner, observed, true) !== 'stale';
+}
+
 function message(error) {
   return String(error?.message || error).split('\n')[0].slice(0, 200);
 }
@@ -98,16 +123,21 @@ function message(error) {
  *   - `path` — where to measure; `stateDir` — where state and events live.
  *   - `freeBytes(path)` — available bytes, null or a throw is unknown.
  *   - `read(path)` text or null, `writeJson(path, value)` whole.
- *   - `now()` a Date or epoch ms; `pid`; `alive(pid)`.
+ *   - `now()` a Date or epoch ms; `pid`; `alive(pid)`; `identity(pid)` — its
+ *     `{ bootId, starttime, state }`, or null when that cannot be read.
  *   - `lock(fn)` — a short cross-process critical section (runner-lock.js).
  *   - `steps` — the pressure pass, in order: `{ name, run }`, `run()` resolving
  *     `{ ok, estimate_bytes, removed, kept: [{ path, why }], errors: [] }`.
  *     A step is asked only while the disk is below the recovery target.
  *   - `say(line)` — the caller's narration.
+ *   - `cleanup` — `{ current(), start({ trigger, available }) }`: the cleanup
+ *     in a process of its own (`cleanup.js`). With it a pass runs there, never
+ *     in this process: a reading below the line starts one and goes on. Without
+ *     it `relieve` runs the steps here, which is what that process does.
  */
 export function createDiskPressure({
   path, stateDir, freeBytes = statfsAvailable, read, writeJson, now = () => Date.now(), pid = process.pid,
-  alive = () => false, lock = (fn) => fn(), steps = [], say = () => {},
+  alive = () => false, identity = () => null, lock = (fn) => fn(), steps = [], say = () => {}, cleanup = null,
 } = {}) {
   const token = randomUUID();
   // All state/event read-modify-writes share the strict short filesystem lock.
@@ -174,13 +204,17 @@ export function createDiskPressure({
     say('disk: free space could not be measured — no new heavy work is admitted until it can');
   }
 
+  /** Whether a lease's own process still runs: this one counts, also through another instance. */
+  const leaseLive = (held) => ownerAlive(held, { alive: (target) => target === pid || alive(target), identity });
+
   /** The lease: true when this process holds it now, else the holder. */
   function takeLease(trigger, field = 'lease') {
     return critical(() => {
       const state = readState();
       const held = state?.[field];
-      if (held && (held.pid === pid || alive(held.pid))) return { ok: false, holder: held };
-      writeState({ [field]: { pid, token, since: iso(), trigger } });
+      if (leaseLive(held)) return { ok: false, holder: held };
+      const own = identity(pid);
+      writeState({ [field]: { pid, bootId: own?.bootId || null, starttime: own?.starttime || null, token, since: iso(), trigger } });
       return { ok: true };
     });
   }
@@ -193,44 +227,75 @@ export function createDiskPressure({
   /**
    * One pressure pass, shared: a caller that finds one in flight in this
    * process gets the same answer. Resolves `{ ran, skipped?, event?, after }`.
+   * With the `cleanup` door the pass is started in its own process instead, and
+   * the answer is `skipped: 'started'` or `'busy'`, with its `holder`.
+   * `before` is the free space the cleanup began at and `prior` the step
+   * records its starter already has (the runner's archive of finished goals).
    */
-  function relieve({ trigger = 'pressure' } = {}) {
+  function relieve({ trigger = 'pressure', before = null, prior = [] } = {}) {
     if (flight) return flight;
     flight = (async () => {
-      try { return await pass({ trigger }); } finally { flight = null; }
+      try { return await (cleanup ? beside({ trigger }) : pass({ trigger, before, prior })); } finally { flight = null; }
     })();
     return flight;
   }
 
-  async function pass({ trigger }) {
-    const before = measure();
+  /** Start the cleanup for space beside this process, when the reading and the cooldown say so. */
+  async function beside({ trigger }) {
+    const reading = measure();
+    const going = cleanup.current();
+    if (going) return { ran: false, skipped: 'busy', holder: going, after: reading };
+    if (!reading.known) { critical(() => unknown(readState())); return { ran: false, skipped: 'unknown', after: reading }; }
+    if (reading.available >= PRESSURE_BYTES) { healthy(reading, readState()); return { ran: false, skipped: 'healthy', after: reading }; }
+    const waiting = cooldown();
+    if (waiting) return { ran: false, skipped: 'cooldown', cooldown: waiting, after: reading };
+    writeState({ status: 'pressure', available_bytes: reading.available });
+    const answer = await cleanup.start({ trigger, available: reading.available });
+    if (answer?.started) {
+      say(`disk: ${gb(reading.available)} free, below ${gb(PRESSURE_BYTES)} (${trigger}) — cleanup started beside the work, pid ${answer.holder.pid}`);
+      return { ran: false, skipped: 'started', holder: answer.holder, after: reading };
+    }
+    if (answer?.holder) return { ran: false, skipped: 'busy', holder: answer.holder, after: reading };
+    died(`the cleanup could not be started: ${answer?.error || 'no reason given'}`, { trigger });
+    return { ran: false, skipped: 'failed', error: answer?.error || null, after: measure() };
+  }
+
+  /**
+   * A cleanup for space that left no result: the ordinary pause starts, and it
+   * is tried again after it. Returns `next pass after <when>`.
+   */
+  function died(why, { trigger = 'pressure' } = {}) {
+    const reading = measure();
+    const until = iso(nowMs() + COOLDOWN_MS);
+    critical(() => {
+      writeState({ cooldown_until: until, cooldown_why: why });
+      appendEvent({
+        at: iso(), volume: path, trigger, before_bytes: reading.available, after_bytes: reading.available, measured_delta_bytes: 0,
+        estimate_bytes: 0, steps: [], errors: [why], failed: true, outcome: 'died', shortfall_bytes: null, admission: null,
+      });
+    });
+    return `next pass after ${minute(until)}`;
+  }
+
+  async function pass({ trigger, before: began = null, prior = [] }) {
+    const reading = measure();
+    const before = reading.known && Number.isFinite(began) ? { available: began, known: true } : reading;
     const lease = takeLease(trigger);
     if (!lease.ok) return { ran: false, skipped: 'busy', holder: lease.holder, after: before };
     try {
       if (!before.known) { unknown(readState()); return { ran: false, skipped: 'unknown', after: before }; }
-      if (before.available >= PRESSURE_BYTES) { healthy(before, readState()); return { ran: false, skipped: 'healthy', after: before }; }
+      // A cleanup started below the line finishes its pass even when the disk has risen since.
+      if (began === null && before.available >= PRESSURE_BYTES) { healthy(before, readState()); return { ran: false, skipped: 'healthy', after: before }; }
       const waiting = cooldown();
       if (waiting) return { ran: false, skipped: 'cooldown', cooldown: waiting, after: before };
       say(`disk: ${gb(before.available)} free, below ${gb(PRESSURE_BYTES)} (${trigger}) — tidying toward ${gb(RECOVERY_BYTES)}`);
-      writeState({ status: 'pressure', available_bytes: before.available });
-      const done = [];
-      const errors = [];
-      let current = before;
+      writeState({ status: 'pressure', available_bytes: reading.available });
+      const done = [...prior];
+      const errors = prior.flatMap((record) => (record.errors || []).map((error) => `${record.name}: ${error}`));
+      let current = reading;
       for (const step of steps) {
         if (current.known && current.available >= RECOVERY_BYTES) break;
-        const record = { name: step.name, ok: false, estimate_bytes: 0, removed: 0, kept: [], errors: [], available_after: null };
-        try {
-          const answer = await step.run({ trigger, available: current.available }) || {};
-          record.ok = answer.ok !== false;
-          record.estimate_bytes = Number(answer.estimate_bytes) || 0;
-          record.removed = Number(answer.removed) || 0;
-          record.kept = (answer.kept || []).slice(0, DETAIL_KEEP).map((item) => ({ path: item.path ?? null, why: String(item.why ?? '') }));
-          record.kept_total = (answer.kept || []).length;
-          record.errors = (answer.errors || []).slice(0, DETAIL_KEEP).map(String);
-        } catch (error) {
-          record.ok = false;
-          record.errors = [message(error)];
-        }
+        const record = await runStep(step.name, () => step.run({ trigger, available: current.available }));
         current = measure();
         record.available_after = current.available;
         for (const error of record.errors) errors.push(`${step.name}: ${error}`);
@@ -279,7 +344,7 @@ export function createDiskPressure({
     if (!reading.known || reading.available >= PRESSURE_BYTES) {
       critical(() => {
         const state = readState();
-        if (state?.lease && (state.lease.pid === pid || alive(state.lease.pid))) return;
+        if (leaseLive(state?.lease)) return;
         if (!reading.known) unknown(state);
         else healthy(reading, state);
       });
@@ -304,19 +369,24 @@ export function createDiskPressure({
     const reading = measure();
     let relief = null;
     if (reading.known && reading.available < ADMISSION_BYTES) {
-      const held = readState()?.lease;
+      const held = cleanup ? null : readState()?.lease;
       try {
-        relief = held && (held.pid === pid || alive(held.pid))
+        relief = leaseLive(held)
           ? { skipped: 'busy', holder: held }
           : await relieve({ trigger });
       } catch (error) { return lockRefusal(error, what); }
     }
+    return admitHeld({ trigger, what, hold, relief });
+  }
+
+  /** The decision under the admission lease, kept when `hold` and admitted. */
+  function admitHeld({ trigger, what, hold, relief = null, because }) {
     const answer = queue.then(async () => {
       const lease = takeAdmission(trigger, what);
       if (!lease.ok) return lease.answer;
       let retained = false;
       try {
-        const result = await decide({ trigger, what, relief });
+        const result = await decide({ trigger, what, relief, because });
         retained = result.admitted && hold;
         let released = false;
         return retained ? { ...result, recheck: () => decide({ trigger, what }), release: () => { if (!released) { released = true; dropLease('admission_lease'); } } } : result;
@@ -343,22 +413,81 @@ export function createDiskPressure({
     return { ok: false, answer: { admitted: false, busy: true, available: reading.available, reason, line: `disk: ${gb(reading.available)} free — ${what} not started: ${reason}` } };
   }
 
-  async function decide({ trigger, what, relief = null }) {
+  /**
+   * `admit` for a caller with nothing else to do but wait — a deploy, a Docker
+   * start. Below 20 GB it starts a cleanup for space when none is going, waits
+   * while one is, and goes on as soon as a reading is at 20 GB. Refused when one
+   * for space has ended below 20 GB, or after 45 minutes of waiting in all.
+   * `say(line)` hears once of each cleanup waited for.
+   */
+  async function admitWaiting({
+    trigger = 'admission', what = 'new work', hold = false,
+    sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)), clock = nowMs, say: tell = say,
+  } = {}) {
+    if (!cleanup) return admit({ trigger, what, hold });
+    const began = clock();
+    const left = () => clock() - began < WAIT_LIMIT_MS;
+    let watched = false;
+    let told = null;
+    let last = null;
+    const refuse = (because) => admitHeld({ trigger, what, hold, because });
+    for (;;) {
+      const reading = measure();
+      if (!reading.known || reading.available >= ADMISSION_BYTES) {
+        const answer = await admitHeld({ trigger, what, hold });
+        // A lease held right after the wait is another waiter going on: a
+        // moment, not a refusal. Without a wait it is the caller's to decide.
+        if (!answer.busy || last === null || !left()) return answer;
+        await sleep(WAIT_POLL_MS);
+        continue;
+      }
+      let going = null;
+      try { going = cleanup.current(); } catch (error) { return lockRefusal(error, what); }
+      if (going) {
+        watched ||= going.kind === FOR_SPACE;
+        last = going.pid;
+        if (!left()) return refuse(`below ${gb(ADMISSION_BYTES)} after waiting ${WAIT_LIMIT_MS / 60000} min for the cleanup (pid ${last})`);
+        if (told !== going.pid) tell(`${gb(reading.available)} free, below ${gb(ADMISSION_BYTES)} — waiting for the cleanup (pid ${going.pid}) to make room`);
+        told = going.pid;
+        await sleep(WAIT_POLL_MS);
+        continue;
+      }
+      const pause = cooldown();
+      // One for space that ran to its end is what `exhausted` means; one that died left its own reason on the pause.
+      if (watched) return refuse(pause?.why?.startsWith('the cleanup') ? refusedPause(pause) : undefined);
+      if (pause) return refuse(refusedPause(pause));
+      if (!left()) return refuse(`below ${gb(ADMISSION_BYTES)} after waiting ${WAIT_LIMIT_MS / 60000} min for the cleanup (pid ${last})`);
+      let relief;
+      try { relief = await relieve({ trigger }); } catch (error) { return lockRefusal(error, what); }
+      if (relief.skipped === 'started') watched = true;
+      else if (relief.skipped === 'failed') return refuse(`below ${gb(ADMISSION_BYTES)}; the cleanup could not be started: ${relief.error || 'no reason given'}`);
+      else if (relief.skipped === 'busy') await sleep(WAIT_POLL_MS);
+    }
+  }
+
+  const refusedPause = (pause) => `below ${gb(ADMISSION_BYTES)}; the last pressure pass could not restore it (${pause.why}), next pass after ${pause.until}`;
+
+  async function decide({ trigger, what, relief = null, because }) {
     const reading = measure();
     if (reading.known && reading.available >= ADMISSION_BYTES) {
       if (reading.available >= PRESSURE_BYTES) healthy(reading, readState());
       if (relief?.event) recordAdmission(relief.event, { admitted: true, trigger, what, available: reading.available });
       return { admitted: true, available: reading.available, reason: null };
     }
+    const reclaiming = relief?.skipped === 'busy' || relief?.skipped === 'started';
     const reason = !reading.known
       ? 'free space could not be measured'
-      : relief?.skipped === 'cooldown' ? `below ${gb(ADMISSION_BYTES)}; the last pressure pass could not restore it (${relief.cooldown.why}), next pass after ${relief.cooldown.until}`
-        : relief?.skipped === 'busy' ? `below ${gb(ADMISSION_BYTES)}; pid ${relief.holder.pid} is reclaiming space now`
-          : `below ${gb(ADMISSION_BYTES)} after tidying; safe candidates are exhausted`;
+      : because ?? (relief?.skipped === 'cooldown' ? refusedPause(relief.cooldown)
+        : reclaiming ? `below ${gb(ADMISSION_BYTES)}; pid ${relief.holder.pid} is reclaiming space now`
+          : relief?.skipped === 'failed' ? `below ${gb(ADMISSION_BYTES)}; the cleanup could not be started: ${relief.error || 'no reason given'}`
+            : `below ${gb(ADMISSION_BYTES)} after tidying; safe candidates are exhausted`);
     const line = `disk: ${gb(reading.available)} free — ${what} not started: ${reason}`;
     const admission = { admitted: false, trigger, what, available: reading.available, reason };
+    // A cleanup is going for an hour and lanes ask every pass: the same refusal is one event.
+    const before = readState()?.last_refusal;
+    const repeated = reclaiming && before?.trigger === trigger && before?.reason === reason;
     if (relief?.event) recordAdmission(relief.event, admission);
-    else {
+    else if (!repeated) {
       appendEvent({
         at: iso(), volume: path, trigger, before_bytes: reading.available, after_bytes: reading.available, measured_delta_bytes: 0,
         estimate_bytes: 0, steps: [], errors: [], failed: false, outcome: relief?.skipped || (reading.known ? 'refused' : 'unknown'),
@@ -387,32 +516,75 @@ export function createDiskPressure({
   function status() {
     const reading = measure();
     const state = readState();
-    return describe(state, reading, readJson(eventsPath, []), nowMs());
+    return describe(state, reading, readJson(eventsPath, []), nowMs(), cleanup?.current() || null);
   }
 
-  return { measure, poll, relieve, admit, status, readState, statePath, eventsPath };
+  return { measure, poll, relieve, admit, admitWaiting, died, status, readState, statePath, eventsPath };
+}
+
+/** One step of a pass, run: `run()`'s answer as the event keeps it; a throw is a failed step. */
+export async function runStep(name, run) {
+  const record = { name, ok: false, estimate_bytes: 0, removed: 0, kept: [], errors: [], available_after: null };
+  try {
+    const answer = await run() || {};
+    record.ok = answer.ok !== false;
+    record.estimate_bytes = Number(answer.estimate_bytes) || 0;
+    record.removed = Number(answer.removed) || 0;
+    record.kept = (answer.kept || []).slice(0, DETAIL_KEEP).map((item) => ({ path: item.path ?? null, why: String(item.why ?? '') }));
+    record.kept_total = (answer.kept || []).length;
+    record.errors = (answer.errors || []).slice(0, DETAIL_KEEP).map(String);
+  } catch (error) {
+    record.errors = [message(error)];
+  }
+  return record;
+}
+
+/** `HH:MM`, local: the clock a person reads. */
+export function clockTime(value) {
+  const at = new Date(value);
+  return `${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}`;
+}
+
+/**
+ * What the page and `mc tidy` say of the cleanup going now (`cleanup.js`'s
+ * claim), or null. What is back is the measured change in free space since it
+ * began.
+ */
+export function cleanupLine(claim, { available = null } = {}) {
+  if (!claim) return null;
+  const head = `disk: cleaning since ${clockTime(claim.since)} (${claim.kind})`;
+  const progress = claim.progress || {};
+  if (progress.phase === 'docker') return `${head} — Docker's images`;
+  if (progress.phase !== 'removing') return `${head} — looking through the disk`;
+  const back = Number.isFinite(available) && Number.isFinite(claim.before_bytes) ? Math.max(0, available - claim.before_bytes) : null;
+  return `${head} — ${progress.removed || 0} of ${progress.total || 0} removed, ${back === null ? 'unknown' : gb(back)} back (measured)`;
+}
+
+/** What `mc tidy --apply` says when another cleanup is going. */
+export function alreadyGoingLine(claim) {
+  return `a cleanup is already going (${claim.kind}, pid ${claim.pid}, since ${clockTime(claim.since)}) — nothing was started; its output is in ~/mc/runner/log/tidy.log`;
 }
 
 /**
  * What the page and `mc tidy` show, read cheaply from this machine: the state
  * file and one statfs, no walk and no Docker. `read` and `freeBytes` are doors.
  */
-export function diskSummary({ path, stateDir, read, freeBytes = statfsAvailable, nowMs = Date.now() }) {
+export function diskSummary({ path, stateDir, read, freeBytes = statfsAvailable, nowMs = Date.now(), cleanup = null }) {
   let state = null;
   try { state = JSON.parse(read(join(stateDir, STATE_FILE)) ?? 'null'); } catch { state = null; }
   let available = null;
   try { available = freeBytes(path); } catch { available = null; }
   const known = Number.isFinite(available) && available >= 0;
-  return describe(state && typeof state === 'object' ? state : null, { known, available: known ? available : null }, [], nowMs);
+  return describe(state && typeof state === 'object' ? state : null, { known, available: known ? available : null }, [], nowMs, cleanup);
 }
 
 /**
  * The state as a person reads it: `{ available_bytes, status, pressure,
  * cooldown_until, last_cleanup, shortfall_bytes, last_refusal, events,
- * policy, limitation, lines }`. `status` is from the reading now when there is
+ * policy, limitation, lines, cleanup }`. `status` is from the reading now when there is
  * one; `lines` are the human ones.
  */
-export function describe(state, reading, events = [], nowMs = Date.now()) {
+export function describe(state, reading, events = [], nowMs = Date.now(), cleanup = null) {
   const known = reading?.known === true;
   const available = known ? reading.available : null;
   const status = !known ? 'unknown' : available >= PRESSURE_BYTES ? 'healthy' : 'pressure';
@@ -427,10 +599,11 @@ export function describe(state, reading, events = [], nowMs = Date.now()) {
       : !admissionBlocked
         ? `disk: ${gb(available)} free (measured) — cleanup below ${gb(PRESSURE_BYTES)}; new work allowed at ${gb(ADMISSION_BYTES)}`
         : `disk: ${gb(available)} free (measured) — below ${gb(ADMISSION_BYTES)}: new sessions, deploys and Docker starts wait`);
+  if (cleanup) lines.push(cleanupLine(cleanup, { available }));
   if (status !== 'healthy' && cooldownUntil) lines.push(`disk: next pass after ${minute(cooldownUntil)}`);
   return {
     available_bytes: available, status, pressure: status === 'pressure', admission_blocked: admissionBlocked, cooldown_until: cooldownUntil,
     last_cleanup: last, shortfall_bytes: last && known ? Math.max(0, RECOVERY_BYTES - available) : null, last_refusal: state?.last_refusal || null,
-    lease: state?.lease || null, admission_lease: state?.admission_lease || null, events: Array.isArray(events) ? events.length : 0, policy: POLICY, limitation: LIMITATION, lines,
+    lease: state?.lease || null, admission_lease: state?.admission_lease || null, events: Array.isArray(events) ? events.length : 0, policy: POLICY, limitation: LIMITATION, lines, cleanup,
   };
 }

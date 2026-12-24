@@ -1877,6 +1877,43 @@ describe('mc deploy — the disk (disk-pressure.js)', () => {
     assert.equal(timers[0].stopped, true, 'the monitor ends with the script');
   });
 
+  // Below 20 GB the deploy waits for the cleanup going. `turn(disk, waits, going)` is what has happened on the machine at the n:th wait.
+  const REFUSED = 'mc: disk: 18.2 GB free — the deploy script not started: below 20.0 GB after';
+  for (const [name, kind, turn, started, said] of [
+    ['on at a reading of 20 GB while the daily one still goes', 'daily', (disk, n, going) => { if (n === 2) disk.free = 20e9; return going; }, 0, null],
+    ['one for space after a daily one that did not help, refused when that one ends', 'daily', (disk, n, going) => (n === 2 ? null : going?.kind === 'for space' && n === 4 ? null : going), 1,
+      `${REFUSED} tidying; safe candidates are exhausted — nothing was deployed`],
+    ['refused after 45 min of waiting', 'for space', (disk, n, going) => going, 0, `${REFUSED} waiting 45 min for the cleanup (pid 1234) — nothing was deployed`],
+  ]) {
+    it(`below 20 GB: ${name}`, async () => {
+      const WAITING = 'mc: 18.2 GB free, below 20.0 GB — waiting for the cleanup (pid 1234) to make room';
+      work = mkdtempSync(join(tmpdir(), 'mc-deploy-work-'));
+      const files = {};
+      const disk = { free: 18.2e9 };
+      let going = { kind, pid: 1234 };
+      let starts = 0;
+      let sleeps = 0;
+      let now = Date.parse('2026-11-05T12:00:00Z');
+      let spawned = 0;
+      const { out, stdout, stderr } = io();
+      const policy = createDiskPressure({
+        path: '/w/runner/scratch', stateDir: '/w/runner', freeBytes: () => disk.free,
+        read: (path) => files[path] ?? null, writeJson: (path, value) => { files[path] = JSON.stringify(value); },
+        now: () => now, say: (line) => stdout.write(`mc: ${line}\n`),
+        cleanup: { current: () => going, start: () => { starts += 1; going = { kind: 'for space', pid: 1235 }; return { started: true, holder: going }; } },
+      });
+      const code = await run([], {
+        ...deps({ disk: policy, every: () => () => {}, spawnDeploy: async () => { spawned += 1; return { code: 0 }; } }),
+        sleep: async (ms) => { now += ms; sleeps += 1; going = turn(disk, sleeps, going); }, clock: () => now, stdout, stderr,
+      });
+      assert.deepEqual([code, spawned, starts], [said ? 1 : 0, said ? 0 : 1, started], name);
+      assert.ok(out.stdout.split('\n').includes(WAITING), `${name}: ${out.stdout}`);
+      if (said) assert.ok(out.stderr.split('\n').includes(said), `${name}: ${out.stderr}`);
+      else assert.ok(sleeps === 2 && going?.pid === 1234, `${name}: on at the first reading at 20 GB, the cleanup still going`);
+      if (said?.includes('45 min')) assert.equal((now - Date.parse('2026-11-05T12:00:00Z')) / 60000, 45, 'refused after 45 min, not later');
+    });
+  }
+
   it('admission held by another mc process is waited for, bounded, and only a lease still held then refuses', async () => {
     const busy = { admitted: false, busy: true, available: 312e9, reason: 'pid 336571 is admitting work', line: 'disk: 312.1 GB free — the deploy script not started: pid 336571 is admitting work' };
     for (const [busyFor, expected] of [[3, 0], [Infinity, 1]]) {

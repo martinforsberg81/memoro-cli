@@ -308,7 +308,9 @@ export async function ensure({
  * machine, and has no disk policy unless it brings `admitDisk`.
  */
 function realAdmitDisk(env) {
-  return async (options) => (await import('./disk-admission.js')).mcDiskPressure({ env, docker: false }).admit(options);
+  return async (options) => (await import('./disk-admission.js'))
+    .mcDiskPressure({ env, docker: false, say: (line) => process.stderr.write(`mc: ${line}\n`) })
+    .admitWaiting(options);
 }
 
 const DF_TYPES = new Map([
