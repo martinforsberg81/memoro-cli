@@ -5,6 +5,8 @@ import { failureCountSignals } from '../../src/mc/helper-failure-counts.js';
 import { createDiskPressure } from '../../src/mc/disk-pressure.js';
 import { pressureSteps } from '../../src/mc/disk-admission.js';
 import { runCleanup } from '../../src/mc/cleanup-run.js';
+import { createCleanup } from '../../src/mc/cleanup.js';
+import { tidyCommand } from '../../src/mc/commands/tidy.js';
 import * as codexAdapter from '../../src/adapters/codex.js';
 import { effortArgs as codexEffortArgs } from '../../src/adapters/codex.js';
 import { createHash } from 'node:crypto';
@@ -1859,6 +1861,82 @@ test('two lanes asking at once start one cleanup, neither waits for it, and each
     assert.equal(disk.beside.started.length, 1, 'one cleanup for both');
     assert.deepEqual(disk.steps.filter((step) => step === 'tidy'), ['tidy']);
     assert.equal((await runner.pass({ lane: 0 })).ran, ran[0], 'the lane remeasures and starts on a later pass');
+  }
+});
+
+/** A deploy's own disk policy over the fixture, as `mcDiskPressure` builds it: its cleanup is the same claim. */
+function deployPolicy(f, beside, said) {
+  const cleanup = createCleanup({
+    root: '/w', read: f.deps.read, write: f.deps.writeJson, remove: f.deps.remove, mkdir: () => {}, lock: (fn) => fn(),
+    now: () => f.deps.now().getTime(), pid: 4243, alive: f.deps.alive, identity: () => null, launch: f.deps.cleanup.launch, say: (line) => said.push(line),
+  });
+  const policy = createDiskPressure({
+    path: '/w/runner/scratch', stateDir: '/w/runner', freeBytes: f.deps.freeBytes, read: f.deps.read, writeJson: f.deps.writeJson,
+    now: f.deps.now, pid: 4243, alive: f.deps.alive, lock: (fn) => fn(), say: (line) => said.push(line),
+    cleanup: { current: cleanup.current, start: ({ trigger, available }) => cleanup.start({ kind: 'for space', trigger, before_bytes: available }) },
+  });
+  const turn = () => new Promise((resolve) => { setImmediate(resolve); });
+  return { cleanup, admit: () => policy.admitWaiting({ trigger: 'deploy', what: 'the deploy script', hold: true, sleep: turn, clock: () => 0, say: (line) => said.push(line) }) };
+}
+
+test('a cleanup that never ends holds up nothing: a session starts, the chores finish and the disk is read again', async () => {
+  for (const held of ['for space', 'daily']) {
+    const f = goalFixture({ alpha: {} });
+    const disk = onDisk(f, held === 'daily' ? 50 * GBYTES : 25 * GBYTES);
+    const never = new Promise(() => {});
+    disk.gate = never;
+    f.deps.tidy = () => never;
+    const runner = createRunner({ deps: f.deps });
+    if (held === 'daily') await runner.chores();
+    else await runner.diskTick();
+    assert.deepEqual(disk.beside.started.map((one) => one.kind), [held]);
+    disk.free = 25 * GBYTES;
+    assert.equal((await runner.pass()).ran, 1, `${held}: a session starts`);
+    await runner.chores();
+    const reads = disk.read.length;
+    await runner.diskTick();
+    assert.ok(disk.read.length > reads, `${held}: a second reading`);
+    assert.equal(disk.beside.started.length, 1);
+    assert.equal(JSON.parse(f.files['/w/runner/cleanup.json']).kind, held, 'and it is still going');
+  }
+});
+
+test('the daily cleanup, one for space, a deploy and mc tidy --apply at the same time give one process', async () => {
+  for (const first of ['the runner', 'the deploy', 'mc tidy']) {
+    const f = goalFixture({ alpha: {} }, { livePids: [4243] });
+    const disk = onDisk(f, 19 * GBYTES, { tidyFrees: 2 * GBYTES });
+    let open;
+    disk.gate = new Promise((resolve) => { open = resolve; });
+    const tidy = f.deps.tidy;
+    f.deps.tidy = async (options) => { await disk.gate; disk.free += disk.tidyFrees; return tidy(options); };
+    const runner = createRunner({ deps: f.deps });
+    const said = [];
+    const deploy = deployPolicy(f, disk.beside, said);
+    const out = [];
+    const err = [];
+    let byHand = 0;
+    const hand = () => tidyCommand({ apply: true, days: 14 }, {
+      stdout: { write: (text) => { out.push(text); } }, stderr: { write: (text) => { err.push(text); } }, env: f.deps.env, disk: () => null, cleanup: deploy.cleanup,
+      tidy: () => { byHand += 1; return { list: { targets: [], kept: [] }, listPath: '/w/runner/tidy/list.json', outcome: { removed: 0, applied: [] } }; },
+      docker: async () => { await disk.gate; disk.free += disk.tidyFrees; return null; },
+    });
+    const askers = { 'the runner': () => Promise.all([runner.chores(), runner.diskTick()]), 'the deploy': () => deploy.admit(), 'mc tidy': hand };
+    const order = [first, ...Object.keys(askers).filter((name) => name !== first)];
+    const asked = Object.fromEntries(order.map((name) => [name, askers[name]()]));
+    await new Promise((resolve) => { setImmediate(resolve); });
+    await new Promise((resolve) => { setImmediate(resolve); });
+    assert.equal(disk.beside.started.length + byHand, 1, `${first} first: one process`);
+    if (first === 'mc tidy') assert.equal(err.length, 0);
+    else {
+      assert.equal(await asked['mc tidy'], 1);
+      assert.match(err.join(''), /^mc: a cleanup is already going \((for space|daily), pid 70000, since 10:00\) — nothing was started; its output is in .*\/runner\/log\/tidy\.log\n$/u);
+    }
+    open();
+    const admitted = await asked['the deploy'];
+    await Promise.all(Object.values(asked));
+    await disk.beside.settle();
+    assert.equal(admitted.admitted, true, `${first} first: the deploy goes on once there is room`);
+    assert.equal(disk.beside.started.length + byHand, 1, `${first} first: and still one`);
   }
 });
 
