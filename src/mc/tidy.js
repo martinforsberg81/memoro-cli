@@ -2232,13 +2232,17 @@ export const LAST_READ_MS = 10 * 1000;
 
 const asksItself = (kind) => kind === 'plan-goal-worktree' || kind === 'scratch-export' || Object.hasOwn(CACHE_KIND_ROOT, kind);
 
-/** `read()`, made again once the last one is `LAST_READ_MS` old. */
+/**
+ * `read()`, made again once the last one is `LAST_READ_MS` old. The age is
+ * counted from when the read is done: a read of every open file takes seconds,
+ * and counted from its start each removal would make one of its own.
+ */
 function recently(read, clock) {
   let at = null;
   let value;
   return () => {
     const time = clock();
-    if (at === null || time - at >= LAST_READ_MS || time < at) { value = read(); at = time; }
+    if (at === null || time - at >= LAST_READ_MS || time < at) { value = read(); at = clock(); }
     return value;
   };
 }
@@ -2293,7 +2297,12 @@ function lastQuestion({ roots, env, now, clock, facts, list, pressure, tip, seen
     try { running = (doors.cwds || cwdsOfUser)(); } catch { return []; }
     return !running?.length || running.complete === false ? [] : running;
   }, clock);
-  const snapshot = recently(() => doors.openIn || openFilesReader(), clock);
+  const snapshot = recently(() => {
+    if (doors.openIn) return doors.openIn;
+    const reader = openFilesReader();
+    reader(roots.root); // Read now, not on the first question, so its age is known.
+    return reader;
+  }, clock);
   const openIn = (path) => snapshot()(path);
   const references = recently(() => gatherScratchReferences(roots), clock);
   // Shots and Codex transcripts are asked file by file, as their plan asks them:

@@ -182,6 +182,22 @@ function machine() {
   return m;
 }
 
+/**
+ * A dry run writes the list; the apply then runs `use` once, after the list is
+ * written and before the first target's turn, as work the runner starts beside
+ * a cleanup would. `refused` is what stayed, each path with why.
+ */
+function usedBeforeItsTurn(doors, use) {
+  let used = false;
+  const { list, outcome } = runTidy({ openIn: () => [], ...doors, apply: true, progress: ({ phase }) => {
+    if (phase !== 'removing' || used) return;
+    used = true;
+    use();
+  } });
+  const refused = Object.fromEntries(outcome.applied.filter((item) => !item.ok).map((item) => [item.path, item.why]));
+  return { list, outcome, refused };
+}
+
 /** A goal of programme `programme` in layout 2, with its GOAL.json at `stage` and `status`. */
 function goal(m, name, stage = 'build', { programme = 'mc', status = 'ready', text = null } = {}) {
   m.write(join(m.work, 'programs', programme, 'goals', name, 'GOAL.json'), text ?? goalJson({ stage, status }), NOW);
@@ -209,6 +225,34 @@ describe('(G) planning transcripts', () => {
       assert.equal(keptOf(list, join(two, `${ID(2)}.jsonl`)).rule, 'G');
       const all = [...list.targets, ...list.kept].map((item) => item.path);
       assert.ok(!all.some((path) => path.includes('memory')), 'memory/ is never read');
+    } finally { m.cleanup(); }
+  });
+
+  it('put to use before its turn, a transcript or its leftover stays: the newest left, its directory back, its transcript back', () => {
+    const m = machine();
+    try {
+      const staff = join(m.work, 'plan', 'staff');
+      mkdirSync(staff, { recursive: true });
+      const two = join(m.projects, '-mc-plan-staff');
+      m.write(join(two, `${ID(2)}.jsonl`), m.head(staff), NOW - 10 * HOUR);
+      m.write(join(two, `${ID(3)}.jsonl`), m.head(staff), NOW - 4 * DAY);
+      const gone = join(m.home, 'gone');
+      const loose = join(m.projects, '-gone', `${ID(5)}.jsonl`);
+      m.write(loose, m.head(gone), OLD);
+      const leftover = join(m.projects, '-left', ID(6));
+      m.write(join(leftover, 'tool.txt'), 'x', OLD);
+      utimesSync(leftover, new Date(OLD), new Date(OLD));
+      const { refused } = usedBeforeItsTurn(m.doors(), () => {
+        rmSync(join(two, `${ID(2)}.jsonl`));
+        mkdirSync(gone);
+        writeFileSync(`${leftover}.jsonl`, m.head(gone));
+      });
+      assert.deepEqual(refused, {
+        [join(two, `${ID(3)}.jsonl`)]: 're-check: it is now the newest beside it',
+        [loose]: 're-check: its directory is back',
+        [leftover]: 're-check: a transcript is beside it again',
+      });
+      for (const path of Object.keys(refused)) assert.ok(existsSync(path), path);
     } finally { m.cleanup(); }
   });
 });
@@ -264,6 +308,16 @@ describe('(X), (W), (S) and (R): areas and worktrees', () => {
       assert.ok(existsSync(join(m.work, 'work', 'x', 'memoro')));
     } finally { m.cleanup(); }
   });
+
+  it('put to use before its turn, a plan worktree stays: a process stands in it', () => {
+    const m = machine();
+    try {
+      const area = planArea(m);
+      const { refused } = usedBeforeItsTurn(m.doors(), () => { m.cwds.push({ pid: 99, cwd: join(area, 'wt-a', 'src') }); });
+      assert.deepEqual(refused, { [join(area, 'wt-a')]: 're-check: process 99 stands in it' });
+      assert.deepEqual(m.released, []);
+    } finally { m.cleanup(); }
+  });
 });
 
 /**
@@ -300,6 +354,17 @@ describe('(U) a step area left from the retired project steps', () => {
       const person = runTidy({ ...m.doors({ inspect }), person: true, apply: true });
       assert.deepEqual(person.outcome.applied.map((item) => [item.path, item.ok]), [[join(m.work, 'step', 'orphan'), true]]);
       assert.equal(existsSync(join(m.work, 'step', 'orphan')), false);
+    } finally { m.cleanup(); }
+  });
+
+  it('put to use before its turn, it stays: a process stands in it', () => {
+    const m = machine();
+    try {
+      const orphan = join(m.work, 'step', 'orphan');
+      m.write(join(orphan, 'memoro-cli', '.git'), 'gitdir: /fake');
+      const { refused } = usedBeforeItsTurn({ ...m.doors(), person: true }, () => { m.cwds.push({ pid: 99, cwd: orphan }); });
+      assert.deepEqual(refused, { [orphan]: 're-check: process 99 stands in it' });
+      assert.ok(existsSync(join(orphan, 'memoro-cli')));
     } finally { m.cleanup(); }
   });
 });
@@ -356,6 +421,20 @@ describe('(W) what is left under ~/mc/work/', () => {
     await tidyCommand({ apply: false, days: 14 }, { stdout, tidy, docker: async () => null, env: {} });
     await tidyCommand({ apply: false, days: 14 }, { stdout, tidy, docker: async () => null, env: { MC_HEADLESS: '1' } });
     assert.deepEqual(asked, [true, false]);
+  });
+
+  it('put to use before its turn, a retired workarea stays: its checkout is read again', () => {
+    const m = machine();
+    try {
+      const { at, inspect } = retiredAreas(m);
+      const area = join(m.work, 'work', 'landed');
+      let dirty = false;
+      const read = (path, name) => ({ ...inspect(path, name), ...(dirty && path.startsWith(area) ? { uncommitted: 1 } : {}) });
+      const { refused } = usedBeforeItsTurn({ ...m.doors({ inspect: read }), person: true }, () => { dirty = true; });
+      assert.deepEqual(refused, { [area]: 're-check: memoro: 1 uncommitted' });
+      assert.ok(existsSync(at('landed')));
+      assert.deepEqual(m.released, []);
+    } finally { m.cleanup(); }
   });
 });
 
@@ -537,6 +616,24 @@ describe('(I) a planning area\'s own checkouts, while no planning session of the
       assert.deepEqual(tidyPlan(facts({ [['compare', '_worktrees'].join('')]: [{ path: join(m.home, 'compare', 'stray') }] })).targets, []);
       assert.equal(outsideRoots({ kind: 'plan-checkout', path: join(area, 'memoro') }, roots), null);
       assert.match(outsideRoots({ kind: 'plan-checkout', path: join(area, 'other') }, roots), /^not the shape a plan-checkout has/u);
+    } finally { m.cleanup(); }
+  });
+
+  it('put to use before its turn, a checkout stays: its branch moved, or a file in it is open', () => {
+    const m = machine();
+    try {
+      const area = checkoutsOf(m);
+      let open = false;
+      const openIn = (path) => (open && path === join(area, 'memoro-cli') ? [99] : []);
+      const { refused } = usedBeforeItsTurn(m.doors({ openIn }), () => {
+        m.worktreeState.memoro = { branch: 'other' };
+        open = true;
+      });
+      assert.deepEqual(refused, {
+        [join(area, 'memoro')]: 're-check: its branch or HEAD changed since the list',
+        [join(area, 'memoro-cli')]: 're-check: process 99 holds a file open in it',
+      });
+      assert.deepEqual(m.released, []);
     } finally { m.cleanup(); }
   });
 });
@@ -1167,6 +1264,18 @@ describe('(K) slug directories no repository mc knows has, under the gate, its c
       assert.ok(existsSync(known));
     } finally { m.cleanup(); }
   });
+
+  it('put to use before its turn, a slug directory stays: a repository mc knows has its slug now', () => {
+    const m = machine();
+    try {
+      const known = repos(m);
+      const late = { name: 'late', path: join(m.home, 'repos', 'late.git'), checkout: join(m.home, 'repos', 'late') };
+      const orphan = slugTree(m, join(m.work, 'gate', repoFileSlug(late.path)));
+      const { refused } = usedBeforeItsTurn(m.doors({ repos: known }), () => { known.push(late); });
+      assert.deepEqual(refused, { [orphan]: 're-check: a repository mc knows uses it' });
+      assert.ok(existsSync(orphan));
+    } finally { m.cleanup(); }
+  });
 });
 
 describe('(A) gate-cache entries under a known slug, by their last use', () => {
@@ -1257,6 +1366,26 @@ describe('(A) gate-cache entries under a known slug, by their last use', () => {
       mkdirSync(entryPath, { recursive: true });
       assert.equal(outsideRoots({ kind: 'gate-cache-entry', path: entryPath }, roots), null);
       assert.match(outsideRoots({ kind: 'gate-cache-entry', path: join(roots.gate_cache, 'memoro-a66fc130') }, roots), /^not the shape a gate-cache-entry has/u);
+    } finally { m.cleanup(); }
+  });
+
+  it('put to use before its turn, an entry stays: a round used it, a process stands in it, or a file in it is open', () => {
+    const m = machine();
+    try {
+      const { idle, bare, staging } = cacheOf(m);
+      let open = false;
+      const openIn = (path) => (open && path === staging ? [99] : []);
+      const { refused } = usedBeforeItsTurn(m.doors({ repos: repos(m), openIn }), () => {
+        writeFileSync(join(idle, 'meta.json'), JSON.stringify({ key: 'idle', at: NOW }));
+        m.cwds.push({ pid: 99, cwd: bare });
+        open = true;
+      });
+      assert.deepEqual(refused, {
+        [idle]: 're-check: used in the last 14 days',
+        [bare]: 're-check: process 99 stands in it',
+        [staging]: 're-check: process 99 holds a file open in it',
+      });
+      for (const path of Object.keys(refused)) assert.ok(existsSync(path), path);
     } finally { m.cleanup(); }
   });
 });
@@ -1791,6 +1920,24 @@ describe('(S) worktrees and DerivedData in ended runner sessions\' scratch direc
       assert.match(outsideRoots({ kind: 'scratch-worktree', path: dir }, roots), /^not the shape a scratch-worktree has/u);
     } finally { s.m.cleanup(); }
   });
+
+  it('put to use before its turn, both kinds stay: the replay is dirty, the session of the DerivedData runs again', () => {
+    const s = scratchMachine();
+    try {
+      const replay = s.area('replay', { worktree: {} });
+      const built = s.area('built', { derived: true });
+      const { refused } = usedBeforeItsTurn(s.doors(), () => {
+        s.answers[join(replay, 'replay')].status = ' M src.js\n';
+        writeFileSync(join(built, '.mc-scratch.json'), s.marker({ ended: undefined }));
+      });
+      assert.deepEqual(refused, {
+        [join(replay, 'replay')]: 're-check: it has uncommitted changes',
+        [join(built, 'DerivedData')]: 're-check: goal:mc/x has not recorded an end',
+      });
+      for (const path of Object.keys(refused)) assert.ok(existsSync(path), path);
+      assert.deepEqual(s.removed, []);
+    } finally { s.m.cleanup(); }
+  });
 });
 
 describe('(S-whole) an ended runner session\'s scratch directory, taken whole once it is idle and unnamed', () => {
@@ -1995,6 +2142,26 @@ describe('(S-whole) an ended runner session\'s scratch directory, taken whole on
       assert.equal(existsSync(dir), false);
     } finally { w.m.cleanup(); }
   });
+
+  it('put to use before its turn, a session directory stays: written to, running again, or named by a log', () => {
+    const w = wholeMachine();
+    try {
+      const named = w.session('name-later');
+      const written = w.session('written');
+      const resumed = w.session('resumed');
+      const { refused } = usedBeforeItsTurn(w.doors(), () => {
+        goal(w.m, 'later');
+        w.m.write(join(w.m.work, 'programs', 'mc', 'goals', 'later', 'LOG.md'), `Scratch ${named}\n`, NOW);
+        w.m.write(join(written, 'more.txt'), 'x', NOW);
+        writeFileSync(join(resumed, '.mc-scratch.json'), w.marker({ ended: undefined }));
+      });
+      assert.deepEqual(Object.keys(refused).sort(), [named, resumed, written].sort());
+      assert.match(refused[named], /^re-check: named by goal mc\/later LOG\.md/u);
+      assert.equal(refused[written], 're-check: it was written to since the list');
+      assert.equal(refused[resumed], 're-check: goal:mc/x has not recorded an end');
+      for (const path of Object.keys(refused)) assert.ok(existsSync(path), path);
+    } finally { w.m.cleanup(); }
+  });
 });
 
 /**
@@ -2052,6 +2219,27 @@ describe('(C) Codex session transcripts older than seven days, not held open', (
       for (const kept of [youngBeside, open, linked, notes, sqlite, logs, emptyRecent, join(sessions, '2026/09/10'), join(sessions, '2026/09/20')]) {
         assert.ok(existsSync(kept), `${kept} stays`);
       }
+    } finally { m.cleanup(); }
+  });
+
+  it('put to use before its turn, a transcript and an empty day stay: a file open, a process standing', () => {
+    const m = machine();
+    try {
+      const sessions = join(m.env.CODEX_HOME, 'sessions');
+      const old = join(sessions, '2026/09/01/old.jsonl');
+      m.write(old, 'transcript', OLD);
+      const empty = join(sessions, '2026/08/15');
+      mkdirSync(empty, { recursive: true });
+      utimesSync(empty, new Date(OLD), new Date(OLD));
+      let open = false;
+      const filesOpen = (paths) => new Map(paths.map((path) => [path, open && path === old ? [99] : []]));
+      const { refused } = usedBeforeItsTurn(m.doors({ filesOpen }), () => {
+        open = true;
+        m.cwds.push({ pid: 99, cwd: empty });
+      });
+      assert.equal(refused[old], 're-check: process 99 holds a file open in it');
+      assert.equal(refused[empty], 're-check: process 99 stands in it');
+      for (const path of [old, empty]) assert.ok(existsSync(path), path);
     } finally { m.cleanup(); }
   });
 });
@@ -2141,6 +2329,30 @@ describe('(T) agy generated files older than seven days, not held open', () => {
       assert.match(outsideRoots({ kind: 'agy-system-generated', path: join(generated, 'a.txt') }, roots), /not the shape/u);
       assert.match(outsideRoots({ kind: 'agy-system-generated', path: join(brain, ID(1)) }, roots), /not the shape/u);
       assert.match(outsideRoots({ kind: 'agy-system-generated', path: join(m.home, '.gemini', 'antigravity-cli') }, roots), /not under/u);
+    } finally { m.cleanup(); }
+  });
+
+  it('put to use before its turn, a generated tree stays: it was written to, or a file in it is open', () => {
+    const m = machine();
+    try {
+      const brain = join(m.home, '.gemini', 'antigravity-cli', 'brain');
+      const [written, held] = [1, 2].map((n) => {
+        const generated = join(brain, ID(n), '.system_generated');
+        m.write(join(generated, 'logs', 'transcript.jsonl'), '{}\n', OLD);
+        ageEverything(generated, OLD);
+        return generated;
+      });
+      let open = false;
+      const filesOpen = (paths) => new Map(paths.map((path) => [path, open && path.startsWith(held) ? [99] : []]));
+      const { refused } = usedBeforeItsTurn(m.doors({ filesOpen }), () => {
+        m.write(join(written, 'logs', 'late.jsonl'), 'new', NOW);
+        open = true;
+      });
+      assert.deepEqual(refused, {
+        [written]: 're-check: it was written to since the list',
+        [held]: 're-check: process 99 holds a file open in it',
+      });
+      for (const path of Object.keys(refused)) assert.ok(existsSync(path), path);
     } finally { m.cleanup(); }
   });
 });
@@ -2285,6 +2497,59 @@ describe('(F) old Wrangler logs, MC shots and Codex generated images', () => {
       assert.equal(list.targets.some((item) => item.kind === 'mc-shot'), false);
       assert.match(keptOf(list, f.shots).why, /error: EACCES/u);
       assert.ok(existsSync(f.oldShot));
+    } finally { m.cleanup(); }
+  });
+
+  it('put to use before its turn, a log, a shot and an image stay: a file open, or the image group touched', () => {
+    const m = machine();
+    try {
+      const f = generated(m);
+      let open = false;
+      const openIn = (path) => (open && path === f.oldLog ? [99] : []);
+      const filesOpen = (paths) => new Map(paths.map((path) => [path, open && path === f.directShot ? [99] : []]));
+      const { refused } = usedBeforeItsTurn(m.doors({ openIn, filesOpen }), () => {
+        open = true;
+        m.write(join(f.oldGroup, 'metadata.json'), 'again', NOW);
+      });
+      assert.deepEqual(refused, {
+        [f.oldLog]: 're-check: process 99 holds a file open in it',
+        [f.directShot]: 're-check: process 99 holds a file open in it',
+        [f.oldImage]: 're-check: its Codex image session group was touched in the last 72 hours',
+      });
+      for (const path of Object.keys(refused)) assert.ok(existsSync(path), path);
+    } finally { m.cleanup(); }
+  });
+
+  it('one read of open files serves removals for ten seconds from when it is done, however long it took', () => {
+    for (const [between, expected] of [[0, 1], [11_000, 2]]) {
+      const m = machine();
+      try {
+        generated(m);
+        let time = 0;
+        let applying = false;
+        let reads = 0;
+        const filesOpen = (paths) => {
+          if (applying) { reads += 1; time += 15_000; }
+          return new Map(paths.map((path) => [path, []]));
+        };
+        const { outcome } = runTidy({ ...m.doors({ openIn: () => [], filesOpen, clock: () => time }), apply: true,
+          progress: ({ phase }) => { if (phase === 'removing') { applying = true; time += between; } } });
+        assert.equal(outcome.removed, 4, `both screenshots, the log and the image go (${between} ms between)`);
+        assert.equal(reads, expected, `${between} ms between removals`);
+      } finally { m.cleanup(); }
+    }
+  });
+
+  it('a target replaced before its turn stays, whatever its rule', () => {
+    const m = machine();
+    try {
+      const f = generated(m);
+      const { refused } = usedBeforeItsTurn(m.doors({ openIn: () => [] }), () => {
+        rmSync(f.oldLog);
+        m.write(f.oldLog, 'another file', OLD);
+      });
+      assert.deepEqual(refused, { [f.oldLog]: 're-check: it was replaced or changed since the list' });
+      assert.ok(existsSync(f.oldLog));
     } finally { m.cleanup(); }
   });
 });
@@ -3212,6 +3477,27 @@ describe('(E) ended work with backed-up records', () => {
     assert.deepEqual(paths(ruled(result.list, 'E')), []);
     assert.equal(keptOf(result.list, pair[0])?.why, 'rule S receipt inventory unavailable: EACCES: scratch root');
     assert.ok(pair.every(existsSync));
+  });
+
+  it('put to use before its turn, a record pair and a file stay: the goal is live again, or the file is open', (t) => {
+    const m = endedMachine(t);
+    const archived = join(m.roots.ended_programs, 'example', 'goals', '.archive', 'finished');
+    m.record(join(archived, 'LOG.md'), 'archived\n');
+    const binary = join(archived, 'old.bin');
+    m.write(binary, '\0');
+    const [stream] = m.pair('goal-example-finished-20260920T120000Z', { session: 'goal:example/finished' });
+    m.snapshot();
+    let open = false;
+    const openIn = (path) => (open && path === binary ? [99] : []);
+    const { refused } = usedBeforeItsTurn({ ...m.options({ openIn }), daily: true }, () => {
+      mkdirSync(join(m.roots.ended_programs, 'example', 'goals', 'finished'), { recursive: true });
+      open = true;
+    });
+    assert.deepEqual(refused, {
+      [stream]: 're-check: live owner',
+      [binary]: 're-check: process 99 holds a file open in it',
+    });
+    for (const path of Object.keys(refused)) assert.ok(existsSync(path), path);
   });
 });
 
