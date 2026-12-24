@@ -1508,7 +1508,8 @@ test('the chore pass removes no scratch directory by age: what goes from scratch
  */
 function cleanupBeside(f) {
   const going = new Map();
-  const beside = { started: [], settle: async () => { while (going.size) await Promise.all(going.values()); } };
+  // `die` is the process gone where it stands: its claim stays, and nothing of its end is written.
+  const beside = { started: [], die: (pid) => going.delete(pid), settle: async () => { while (going.size) await Promise.all(going.values()); } };
   const others = f.deps.alive;
   f.deps.alive = (pid) => going.has(Number(pid)) || others(pid);
   const stamp = () => f.deps.now().toISOString().replace(/\.\d{3}Z$/u, 'Z');
@@ -1938,6 +1939,31 @@ test('the daily cleanup, one for space, a deploy and mc tidy --apply at the same
     assert.equal(admitted.admitted, true, `${first} first: the deploy goes on once there is room`);
     assert.equal(disk.beside.started.length + byHand, 1, `${first} first: and still one`);
   }
+});
+
+test('a cleanup that dies mid-way releases its claim, leaves one failed daily row and lets the next start; a new runner during it starts none', async () => {
+  const f = goalFixture({ alpha: {} });
+  const disk = onDisk(f, 50 * GBYTES);
+  const never = new Promise(() => {});
+  disk.gate = never;
+  f.deps.tidy = () => never;
+  await createRunner({ deps: f.deps }).chores();
+  const after = createRunner({ deps: f.deps });
+  await after.chores();
+  assert.equal(disk.beside.started.length, 1, 'the new runner starts no second one');
+  assert.deepEqual(runRows(f.files).filter((row) => row.kind === 'tidy'), [], 'and writes no row for one still going');
+
+  disk.beside.die(70000);
+  await after.diskTick();
+  assert.equal('/w/runner/cleanup.json' in f.files, false);
+  await after.chores();
+  await createRunner({ deps: f.deps }).chores();
+  assert.deepEqual(runRows(f.files).filter((row) => row.kind === 'tidy').map((row) => row.exit), ['1'], 'one failed row, and no second try today');
+  assert.match(f.files['/w/runner/log/runner.log'], /tidy \(daily\): failed — the cleanup's process ended without a result; next try tomorrow/u);
+
+  disk.free = 25 * GBYTES;
+  await after.diskTick();
+  assert.deepEqual(disk.beside.started.map((one) => one.kind), ['daily', 'for space']);
 });
 
 test('a cleanup another live process is going means none is started here; a dead one is released and tried again after the pause', async () => {
