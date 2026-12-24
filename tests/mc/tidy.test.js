@@ -4359,7 +4359,7 @@ describe('D — finished desk and runner checkouts', () => {
       ['curation', /changed within 3 days/u], ['curation-generated', /ignored files/u], ['curation-detached', /^detached checkout$/u],
     ]) assert.match(keptOf(dry.list, trees[name])?.why || '', why, name);
 
-    // A server writing between the list and its use grows the bytes and changes no work.
+    // A server writing between the list and its use changes no work.
     write(join(trees.rebuilt, '.wrangler', 'state', 'local.sqlite'), 'more rows than before');
     const applied = applyTidy({ ...options, listPath: dry.listPath, facts: dry.facts, daily: true });
     assert.deepEqual(paths(applied.applied.filter(({ ok }) => ok)).sort(), [...releasable].sort(), JSON.stringify(applied.applied));

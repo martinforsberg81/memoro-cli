@@ -255,9 +255,7 @@ export function applyDesk(listed, fresh, branches, { roots, remove, release, con
     const { path } = target;
     const again = current.get(path);
     if (target.rule !== 'D' || !again) { refuse(path, keeps.get(path) || 'rule D no longer holds'); continue; }
-    // What is rebuilt may grow between the list and its use; a desk worktree's stamp covers the work.
-    const judged = (item) => (deskWorkScope(roots, path) ? { ...item, bytes: 0 } : item);
-    if (!same(judged(again), judged(target))) { refuse(path, 'target, branch or unit changed since the list'); continue; }
+    if (!same(again, target)) { refuse(path, 'target, branch or unit changed since the list'); continue; }
     ready.push(again);
   }
   const checkUnit = (unit, running, stamp, days) => {
