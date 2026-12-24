@@ -7287,7 +7287,8 @@ test('a build session on a version 2 goal is handed the goal as `mc goal show` r
 /**
  * A stopped deploy's repair on the runner's fakes: the request is the real file, the session, GitHub, git and the
  * deploy command are the fixture's. `retries` is every call of the deploy command the runner made, `rows` the
- * deploy record it reads, `pick` what the pick is, `contains` whether the pick holds the landed memoro merge.
+ * deploy record it reads, `contains` whether main holds the landed memoro merge, `standing` the standing deploy
+ * and `round` the open round.
  */
 const DEPLOY_STARTED = '2026-08-29T09:00:00.000Z';
 function deployMendFixture({ started = DEPLOY_STARTED } = {}) {
@@ -7295,9 +7296,10 @@ function deployMendFixture({ started = DEPLOY_STARTED } = {}) {
   f.deployState = { root: '/w', read: f.deps.read, write: f.deps.writeJson, lock: f.deps.lock };
   requestDeployRepair({ ...f.deployState, row: { started, sha: 'a'.repeat(40), stopped_at: 'deployer', note: 'wrangler fell over' }, holder: 'martin@laptop', now: f.deps.now, mkdir: () => {}, copy: () => {} });
   f.entries = () => readDeployMends(f.deployState);
-  f.rows = []; f.retries = []; f.pick = 'pickoid'; f.contains = true; f.prStates = {};
+  f.rows = []; f.retries = []; f.contains = true; f.prStates = {}; f.standing = null; f.round = null;
   f.deps.deploys = () => f.rows;
-  f.deps.pickOf = async () => f.pick;
+  f.deps.standingDeploy = () => f.standing;
+  f.deps.openRound = () => f.round;
   f.retryAnswer = (options) => { f.rows.push({ holder: options.holder.name, outcome: 'deployed', started: '2026-08-29T10:00:00.000Z', ended: '2026-08-29T10:05:00.000Z' }); return 0; };
   f.deps.deployRun = async (argv, options) => { f.retries.push({ argv, options }); return f.retryAnswer(options); };
   const git = f.deps.git; const gh = f.deps.gh; const branches = new Set();
@@ -7413,8 +7415,73 @@ test('a repair whose memoro pull request landed is retried once, as the runner, 
   assert.equal(options.retry, true);
   assert.equal(options.env.MC_HEADLESS, undefined, 'the runner is the deployer of the retry');
   assert.equal(typeof options.onStop, 'function');
+  assert.deepEqual([options.needs, options.version], [['merge70000000000'], undefined], 'a memoro repair needs a green that holds it');
   await f.runner.settleDeployMends();
   assert.equal(f.retries.length, 1, 'once');
+});
+
+/** The retry command standing on a round: the standing deploy is recorded and the command returns. */
+const standsOnRound = (f) => (options) => {
+  f.standing = { id: 'standing-1', runner_holder: options.holder.name, state: 'waiting', lines: ['joining the round'] };
+  options.onStand(f.standing);
+  return 0;
+};
+
+/** How a standing retry ends: what the deploy record and the standing deploy then read, and the request's end. */
+for (const [name, row, ended, state] of [
+  ['shipped', { outcome: 'deployed' }, { state: 'shipped' }, ['deployed', undefined]],
+  ['a round that ended without green', null, { state: 'nothing' }, ['stopped', 'nothing shipped: no green']],
+  ['a deployer that failed', { outcome: 'failed' }, { state: 'nothing' }, ['Martin', 'the retry stopped: nothing shipped: no green']],
+  ['a technical stop before the deployer', null, { state: 'nothing', technical: true }, ['Martin', 'the retry stopped: nothing shipped: no green']],
+]) {
+  test(`a retry that stands on a round is settled when the standing deploy ends: ${name}`, async () => {
+    const f = deployMendFixture();
+    f.retryAnswer = standsOnRound(f);
+    f.answer = f.publishes(['memoro', 7]);
+    await f.runner.pass();
+    await f.runner.settleDeployMends();
+    await f.runner.settleDeployMends();
+    assert.deepEqual([f.entries()[0].state, f.entries()[0].standing], ['retrying', 'standing-1'], 'open while the deploy stands');
+    Object.assign(f.standing, ended, { lines: ['nothing shipped: no green'] });
+    if (row) f.rows.push({ holder: f.standing.runner_holder, started: '2026-08-29T10:00:00.000Z', ended: '2026-08-29T10:05:00.000Z', ...row });
+    await f.runner.settleDeployMends();
+    assert.deepEqual([f.entries()[0].state, f.entries()[0].reason], state);
+    assert.equal(f.retries.length, 1, 'the one retry');
+  });
+}
+
+test('a runner that died after the retry stood on a round leaves it open, and takes up its end', async () => {
+  const f = deployMendFixture();
+  f.answer = f.publishes(['memoro', 7]);
+  await f.runner.pass();
+  updateDeployMendsFor(f, (entry) => Object.assign(entry, { state: 'retrying', retried: true, retry_owner: 999999 }));
+  f.standing = { id: 'standing-1', runner_holder: `runner for martin@laptop, ${DEPLOY_STARTED}`, state: 'preparing', lines: ['joining the round'] };
+  await f.runner.settleDeployMends();
+  assert.equal(f.entries()[0].state, 'retrying');
+  f.standing.state = 'shipped';
+  f.rows.push({ holder: f.standing.runner_holder, outcome: 'deployed', started: '2026-08-29T10:00:00.000Z', ended: '2026-08-29T10:05:00.000Z' });
+  await f.runner.settleDeployMends();
+  assert.equal(f.entries()[0].state, 'deployed');
+  assert.equal(f.retries.length, 0, 'not started again');
+});
+
+test('a memoro repair\'s retry waits while a typed deploy stands or the round in progress lacks the repair', async () => {
+  const f = deployMendFixture();
+  f.answer = f.publishes(['memoro', 7]);
+  await f.runner.pass();
+  f.standing = { id: 'typed', runner_holder: 'runner for someone', state: 'waiting', lines: ['joining'] };
+  await f.runner.settleDeployMends();
+  assert.deepEqual([f.entries()[0].state, f.entries()[0].wait_reason], ['repaired', 'a typed deploy stands']);
+  f.standing = null;
+  f.round = { commit: 'b'.repeat(40), tests: [{ n: 1, commit: 'b'.repeat(40) }] };
+  const git = f.deps.git;
+  f.deps.git = (cwd, args) => (args[1] === '--is-ancestor' && args[3] === 'b'.repeat(40) ? { ok: false, stdout: '' } : git(cwd, args));
+  await f.runner.settleDeployMends();
+  assert.deepEqual([f.entries()[0].state, f.entries()[0].wait_reason], ['repaired', 'the round in progress does not hold the repair']);
+  assert.equal(f.retries.length, 0);
+  f.round = null;
+  await f.runner.settleDeployMends();
+  assert.equal(f.retries.length, 1);
 });
 
 test('the session saying repaired is a repair too, and the retry follows', async () => {
@@ -7429,15 +7496,17 @@ test('the session saying repaired is a repair too, and the retry follows', async
   await f.runner.settleDeployMends();
   assert.equal(f.entries()[0].state, 'deployed');
   assert.equal(f.retries.length, 1);
+  const [{ options }] = f.retries;
+  assert.deepEqual([options.version, options.needs], ['a'.repeat(40), undefined], 'a repair outside memoro retries the same version');
 });
 
-test('the retry waits until the pick holds the landed memoro merge, and starts when it does', async () => {
+test('the retry waits until main holds the landed memoro merge, and starts when it does', async () => {
   const f = deployMendFixture();
   f.answer = f.publishes(['memoro', 7]);
   await f.runner.pass();
   f.contains = false;
   await f.runner.settleDeployMends();
-  assert.equal(f.retries.length, 0, 'the pick does not hold the repair: no retry');
+  assert.equal(f.retries.length, 0, 'main does not hold the repair: no retry');
   assert.deepEqual([f.entries()[0].state, f.entries()[0].waiting], ['repaired', 'green']);
   f.contains = true;
   await f.runner.settleDeployMends();

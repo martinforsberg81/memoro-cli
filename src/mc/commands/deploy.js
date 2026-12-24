@@ -1501,7 +1501,8 @@ export async function run(argv, deps = {}) {
   const versions = production && !opts.rehearseOnly ? readStanding({ root }) : null;
   const refusedPick = versions && plan.pick.green ? refusedVersion(versions, plan.pick.green) : null;
   const lacksRepair = Boolean(plan.pick.green) && Boolean(deps.needs?.some((oid) => git(path, ['merge-base', '--is-ancestor', oid, plan.pick.green]) === null));
-  const stands = Boolean(versions) && !deps.standing && (!plan.pick.green || Boolean(refusedPick) || lacksRepair);
+  // A retry after a repair outside memoro (`deps.version`) ships that version or nothing: it stands on no round.
+  const stands = Boolean(versions) && !deps.standing && !deps.version && (!plan.pick.green || Boolean(refusedPick) || lacksRepair);
   const openRound = () => readRounds({ root: historyRoot }).find((one) => one.repo === REPO && one.state === 'open') || null;
   /** Stand on the round for `after`'s repair, or on the one in progress; followed unless the caller does not follow. */
   const stand = (after = null) => {
@@ -1513,7 +1514,8 @@ export async function run(argv, deps = {}) {
     else stdout.write(`mc: ${deploy.lines.at(-1)}\n`);
     (deps.wake || wakeRunner)(root);
     deps.onStand?.(deploy);
-    if (deps.follow === false) return 0;
+    // The retry is the runner's own call, and the runner is what carries the standing deploy: it must not wait here.
+    if (deps.follow === false || deps.retry) return 0;
     return (deps.followStanding || followStanding)(deploy.id, { root, historyRoot, stdout, stderr, sleep: deps.sleep, said: deploy.lines });
   };
 
@@ -1635,9 +1637,10 @@ export async function run(argv, deps = {}) {
     return 1;
   }
 
-  // A standing deploy ships the version its round made green, or nothing.
-  if (deps.standing && (plan.pick.green !== deps.standing.sha || refusedVersion(versions, deps.standing.sha))) {
-    const why = `${short(deps.standing.sha)} is not a version this deploy can ship`;
+  // A standing deploy ships the version its round made green, and a same-version retry that version — or nothing.
+  const meant = deps.standing?.sha || deps.version;
+  if (meant && (plan.pick.green !== meant || (versions && refusedVersion(versions, meant)))) {
+    const why = `${short(meant)} is not a version this deploy can ship`;
     refuse(why, 'standing');
     stderr.write(`mc: ${why}; nothing was deployed\n`);
     return 1;

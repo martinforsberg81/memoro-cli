@@ -1944,6 +1944,27 @@ describe('mc deploy — the full run of exactly the commit that would ship', () 
     assert.deepEqual([readStanding({ root: work }).deploy, readRounds({ root: work })], [null, []]);
   });
 
+  it('a retry whose repair the newest green lacks stands on a round under the retry\'s own holder, and does not wait', async () => {
+    const stood = [];
+    let followed = 0;
+    const { code, spawned, started } = await attempt([], { extra: {
+      retry: true, needs: ['0000merge'], holder: { name: 'runner for x, t' }, onStand: (deploy) => stood.push(deploy),
+      followStanding: async () => { followed += 1; return 1; }, git: fakeGit({ counts: COUNTS, ancestors: (older) => older !== '0000merge' }),
+    } });
+    assert.deepEqual([code, spawned.length, started.length, followed], [0, 0, 0, 0]);
+    assert.deepEqual(stood.map((deploy) => [deploy.runner_holder, deploy.retry]), [['runner for x, t', true]]);
+    assert.deepEqual(readRounds({ root: work }).map((round) => [round.commit, round.state]), [[SHA, 'open']]);
+  });
+
+  it('a retry of the same version ships it; when it is not green it ships nothing and stands on no round', async () => {
+    const stops = [];
+    const retry = { retry: true, version: SHA, onStop: (found) => stops.push(found.code) };
+    const gone = await attempt([], { runs: [fullRunOf(OLDER)], extra: retry });
+    assert.deepEqual([gone.code, gone.spawned.length, stops, readRounds({ root: work })], [1, 0, ['standing'], []]);
+    const same = await attempt([], { extra: retry });
+    assert.deepEqual([same.code, same.row.sha, same.row.outcome], [0, SHA, 'deployed'], same.out.stderr);
+  });
+
   it('a red suite is queued by the refusal as suite:<name> with its verdict and where its whole output is, once per stop', async () => {
     const dir = '/runner/deploy-prepare/2026-11-15T19-18-00-000Z';
     const outcomes = { perf: 'red', 'perf:output': `${dir}/perf.log`, 'perf:tail': 'verdict: long task 60 ms, bound 50 ms\n' };

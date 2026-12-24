@@ -16,7 +16,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { writeJsonAtomic } from './atomic-write.js';
-import { requestDeployRepair } from './deploy-repair.js';
+import { classifyStop, requestDeployRepair } from './deploy-repair.js';
 import { DEPLOYED, deployAlive, FAILED, readDeploys, recordEnd, REFUSED, RUNNING } from './deploys.js';
 import { joinRound, readRounds, refuseRoundTest, releaseRound } from './full-round.js';
 import { ROUND_REPO, ROUND_TESTS, roundLines, shortSha, testCount } from './full-round-record.js';
@@ -176,8 +176,8 @@ export async function standingStep({
   const { deploy } = record;
   if (!standingActive(deploy)) return { step: 'none' };
   const store = { root, lock };
-  const end = (state, line, { shipped = false } = {}) => {
-    tell(store, deploy.id, line, { state });
+  const end = (state, line, { shipped = false, technical = false } = {}) => {
+    tell(store, deploy.id, line, { state, ...(technical ? { technical } : {}) });
     releaseRound(deploy.round, { root: historyRoot, shipped, lock });
     say(line);
     return { step: 'ended', state, line };
@@ -246,7 +246,8 @@ export async function standingStep({
     } else tell(store, deploy.id, null, { state: 'waiting', sha: null });
     return { step: 'refused' };
   }
-  if (stop && !BUSY.includes(stop.code)) return end('nothing', `nothing shipped: ${stop.note}`);
+  // `technical` is what a retry's request reads: a fault of mc's machinery waits on Martin, a decision ends it.
+  if (stop && !BUSY.includes(stop.code)) return end('nothing', `nothing shipped: ${stop.note}`, { technical: classifyStop({ outcome: 'refused', code: stop.code }) });
   tell(store, deploy.id, null, { state: 'waiting', sha: null });
   return { step: 'wait' };
 }
