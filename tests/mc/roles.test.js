@@ -356,7 +356,7 @@ describe('the role catalogue', () => {
   // It protected that the plan role had a body of its own and carried the goal verbs by reference.
   it('is exactly the roles and verb files mc ships', () => {
     assert.deepEqual(readdirSync(canonRolesDir()).sort(), [
-      'all-sessions.md', 'ask-reader.md', 'build-session.md', 'decision.md', 'desk-prepare.md', 'intake.md', 'learning.md', 'manager.md', 'martin.md', 'mend-session.md', 'programme-review.md', 'repair.md', 'review-session.md',
+      'all-sessions.md', 'ask-reader.md', 'build-session.md', 'decision.md', 'desk-prepare.md', 'intake.md', 'learning.md', 'legal.md', 'manager.md', 'martin.md', 'mend-session.md', 'programme-review.md', 'repair.md', 'review-session.md',
     ]);
   });
 });

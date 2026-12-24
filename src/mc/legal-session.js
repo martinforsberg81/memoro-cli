@@ -17,21 +17,34 @@ import { readModels } from './model-config.js';
 import { runnerDir } from './paths.js';
 import { profileArgs } from './portrait.js';
 import { appendRun, readerWalk, realSession, walkStop } from './programme-review.js';
-import { repoNameOf } from './repos.js';
+import { readKeysDotenv } from './keys-dotenv.js';
+import { defaultRepos } from './repos.js';
 import { instructionsFor, readCanonRole } from './roles.js';
 import { headlessArgs, readSessionOutput, sessionAnswer, sessionFinished } from './run-plan.js';
 import { scrubProviderApiKeysFromEnv } from './runtime-secrets.js';
 import { withoutSessionIdentity } from './session-role.js';
-import { knownRepositories } from './work-area.js';
 
 export const LEGAL_ROLE = 'legal';
 const STEP_LIMIT_MS = 30 * 60_000;
 const TRANSLATION_LIMIT_MS = 20 * 60_000;
 const SNAPSHOT_PATHS = ['src', 'public/js', 'public/lang', 'scripts', 'docs/legal', 'docs/technical', 'package.json'];
 
-/** memoro's checkout here; `MC_LEGAL_MEMORO` names another one. */
+/**
+ * memoro here: `checkout` is mc's own worktree of it on main, which has the installed packages, and `path` what the
+ * merger lands in. `MC_LEGAL_MEMORO` names another checkout for both.
+ */
 export function memoroRepo(env) {
-  return env.MC_LEGAL_MEMORO || knownRepositories(env).find((path) => repoNameOf(path) === 'memoro') || null;
+  if (env.MC_LEGAL_MEMORO) return { checkout: env.MC_LEGAL_MEMORO, path: env.MC_LEGAL_MEMORO };
+  const found = defaultRepos(env).find((repo) => repo.name === 'memoro');
+  return found?.checkout && existsSync(found.checkout) ? { checkout: found.checkout, path: found.path } : null;
+}
+
+/** The provider keys the translation runtime calls with, from mc's shared dotenv source. */
+function translationKeys(env) {
+  try {
+    const { values } = readKeysDotenv({ env, home: env.HOME || process.env.HOME });
+    return Object.fromEntries(Object.entries(values).filter(([name]) => /^(?:OPENAI_API_KEY|ANTHROPIC_API_KEY|LEGAL_TRANSLATION_[A-Z_]+)$/u.test(name)));
+  } catch { return {}; }
 }
 
 /** The ref the cases are read from: main, or `MC_LEGAL_REF` when a change to the runtime is tried before it lands. */
@@ -52,7 +65,7 @@ function removeTree(dir) {
  * translation runtime runs from it with the checkout's installed packages.
  */
 export function memoroSnapshot(env) {
-  const repo = memoroRepo(env);
+  const repo = memoroRepo(env)?.checkout;
   if (!repo) throw new Error('memoro has no checkout here');
   gitIn(repo, ['fetch', '-q', 'origin', 'main']);
   const head = gitIn(repo, ['rev-parse', '--verify', `${memoroRef(env)}^{commit}`]);
@@ -158,7 +171,7 @@ export async function translateUnits({ name, units, env, deps = {} }) {
   rmSync(output, { force: true });
   writeJsonAtomic(input, { name, units: units.map(({ id, en, context }) => ({ id, en, ...(context ? { context } : {}) })) });
   const done = await (deps.run ?? runTool)(process.execPath, [join(dir, 'scripts/legal-translate.mjs'), '--text', input, '--out', output],
-    { cwd: repo, env, timeoutMs: TRANSLATION_LIMIT_MS, group: true });
+    { cwd: repo, env: { ...(deps.keys ?? translationKeys)(env), ...env }, timeoutMs: TRANSLATION_LIMIT_MS, group: true });
   const written = textOrNull(output);
   if (written === null) throw new Error(`the translation runtime wrote no result (exit ${done.status}): ${String(done.stderr || done.stdout || '').trim().slice(-400)}`);
   return JSON.parse(written);
