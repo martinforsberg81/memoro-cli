@@ -1212,8 +1212,17 @@ Disk capacity is the shared admission in `disk-pressure.js`, asked at the spawn
 itself. When another mc process holds the admission lease (the runner holds it
 through a session's allocation and spawn), the deploy says once that it is
 waiting, asks again every second, and refuses with `stopped_at: disk` only if
-the lease is still held after ten minutes. Too little space or an unreadable
-reading refuses at once.
+the lease is still held after ten minutes. Below 20 GB the deploy waits for the
+cleanup: it starts one for space in a process of its own when none is going,
+prints `mc: 18.2 GB free, below 20.0 GB — waiting for the cleanup (pid N) to
+make room`, and goes on as soon as a reading is at 20 GB, also while the cleanup
+still goes. It refuses with `stopped_at: disk` when a cleanup for space has ended
+below 20 GB, when the pause after one that did not help still holds, or after 45
+minutes of waiting in all. An unreadable reading refuses at once. While the
+script runs the disk is read every minute, with or without a runner, and a
+cleanup for space starts below 30 GB; the deploy is never stopped for it
+([mc-tidy.md § Disk pressure](mc-tidy.md#disk-pressure)).
+
 The empty bar `[····]` means waiting or an unknown phase. An unfamiliar script
 step is still shown by its actual label, with no guessed position. A successful
 deployment removes its attempt frame; a failed attempt stays red with its stop

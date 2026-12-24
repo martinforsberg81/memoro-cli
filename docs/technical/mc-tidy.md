@@ -84,7 +84,9 @@ adds the `scratch-export` kind to S, the registered source exports below. Rules
 version 13 adds S-whole, the whole-directory rule for an ended session's scratch,
 and C, the Codex session transcripts, both below (Martin, 2026-11-09). Rules
 version 14 adds T, agy's generated files below. Versions 15–17 add E, Y and D
-respectively. Scratch cleanup follows S and S-whole below and
+respectively. Rules version 18 lets D take a finished desk worktree in
+`~/mc/martin/work/` despite what a test run rebuilds or generates there, and a
+detached one whose commit is in main (Martin, 2026-12-23). Scratch cleanup follows S and S-whole below and
 [Registered source exports](#registered-source-exports); transcripts and logs
 outside the rules' exact roots and shapes are not swept.
 
@@ -106,14 +108,15 @@ uncertain roots and process/open-file evidence fail closed. A cwd in the
 relevant subtree or an open file keeps candidates; the answer comes from the
 pass's one [open-file read](#recursive-open-file-evidence). These rules never read
 image contents or Wrangler log payloads and do not inspect credentials.
-MC screenshots use bounded batches of exact file paths in `lsof`, never a
-recursive open-file walk of the shots root. An unrelated inaccessible hidden
-browser profile cannot block closed screenshots. An opened file stays; failed,
-malformed or doubtful evidence keeps its entire batch (which warnings are a
-doubt: [below](#recursive-open-file-evidence)). macOS `lsof`
-returns exit 1 for a mixed batch of open and closed requested files; valid
-NUL-delimited matches with no diagnostics identify the open files. Other
-failures keep the batch.
+MC screenshots are asked file by file, never by a recursive open-file walk of
+the shots root, so an unrelated inaccessible hidden browser profile cannot
+block closed screenshots. An opened file stays, and failed, malformed or
+doubtful evidence keeps what it was asked about (which warnings are a doubt:
+[below](#recursive-open-file-evidence)). A file whose path `lsof` would print
+escaped is asked in a batch of exact paths instead. macOS `lsof` returns exit 1
+for a mixed batch of open and closed requested files; valid NUL-delimited
+matches with no diagnostics identify the open files. Other failures keep the
+batch.
 
 **T — agy's generated files (rules version 14).** agy keeps a conversation in
 `~/.gemini/antigravity-cli/brain/<UUID>/`; under it `.system_generated/` holds
@@ -121,7 +124,7 @@ what agy made for itself (logs, the full transcript, tool results). T lists
 `brain/<UUID>/.system_generated/` and removes it whole, through `rmTree`, when:
 every entry in it is a regular file or a directory (a link of any kind keeps
 it); the newest mtime anywhere in it is older than seven days; and no process
-holds anything in it open (one `lsof` batch over the directories old enough).
+holds anything in it open (the pass's one open-file read).
 Each condition is read again at `--apply`. It is the one thing T touches: a
 conversation's transcript, its database under `conversations/`, its
 annotations, agy's settings, hooks and skills, and every other file under
@@ -176,8 +179,8 @@ Any other ignored entry (`.mc/local.json`, a local database,
 `origin/main` keep the checkout unless every one is already on
 `origin/goal/<goal>`: when a checkout is ahead, P runs one `git fetch -q origin`
 per owning repository per pass (in `repo.path`, never in the checkout, never
-with `--prune`, a refspec or `--force`), asks the same repository with
-`git ls-remote --exit-code --heads origin refs/heads/goal/<goal>` whether origin
+with `--prune`, a refspec or `--force`), asks the same repository once, with
+`git ls-remote --heads origin`, whether origin
 still has the branch, and then counts the commits on `origin/goal/<goal>`. A
 fetch that fails, or a branch origin does not have, keeps the checkout; a stale
 local tracking ref alone does not prove remote existence. A pass with nothing
@@ -277,7 +280,10 @@ paths. This is used by ordinary unattended tidy and disk-pressure passes.
   runtime stay; a cwd elsewhere in `${MC_HOME}/build` keeps its derived cache.
 
 Shared caches and worker bundles retain **72 hours**, independent of `--days`,
-judged by the newest mtime anywhere in the cache, directories included. Every
+judged by the newest mtime anywhere in the cache, directories included.
+Ownership and use are asked before a cache is walked, and the walk ends at the
+first file that is too new (the native-phone outputs, which have no age delay,
+are walked whole). Every
 cache needs complete cwd and open-file evidence. Symlinks in the path to a
 cache are refused; links inside a cache are unlinked without following them.
 Unexpected file types and unreadable metadata retain the cache. Discovery
@@ -285,9 +291,9 @@ reads directory/file metadata, the runner ownership record and the owning
 goal metadata; cache payloads and authentication files are never read.
 
 The preview records a hash of the complete tree metadata and its owner.
-Apply inventories the candidates again and, immediately before each removal,
-rechecks that candidate's ownership, process/server state, open files and full
-tree hash. A replaced directory, nested edit, new writer, changed owner or
+Immediately before each removal, apply gathers that one cache's facts again:
+ownership, process/server state, open files and full tree hash, with use asked
+once more after the walk. A replaced directory, nested edit, new writer, changed owner or
 unregistered worktree is retained. Only exact cache shapes can be removed,
 even if a list is edited to name a broader parent. A cache inside a worktree
 or area already selected for removal is omitted as a separate target, avoiding
@@ -333,8 +339,9 @@ stays with the first that is not:
 - the pass's open-file read answers, and no process holds a file open in the candidate.
 
 A worktree is removed with `git worktree remove` in its own repository,
-without `--force`, after apply rechecks registration, clean state, identity,
-HEAD, any legacy receipts, process/open-file state and retention. A changed
+without `--force`, after the [last question](#the-last-question) rechecks
+registration, clean state, identity, HEAD, any legacy receipts,
+process/open-file state and retention. A changed
 tree, session directory identity (device/inode/birth time), worktree identity
 or receipt stays. `DerivedData` uses `rmTree`. Logs, patches,
 receipts, memory, other scratch children (except B's exact generated-cache
@@ -353,9 +360,9 @@ that sweep is gone.
 - *Unfinished* is any goal whose GOAL.json does not validly say `done` or `dropped`. A goal whose GOAL.json is missing or does not parse is read as unfinished: what it names is kept, and nothing else is held. *Waiting proposal* is a file `areas/<repo>/<area>/proposals/*.md` under the work root; `archive/` names nothing, and neither the old root `proposals/` nor a programme's `proposals/` is read. A goal or proposal file that exists but cannot be read keeps every directory, with its why.
 - A directory named by an unfinished goal or a waiting proposal is kept whatever its age, and its why names the reference (`S-named`).
 - A directory is kept when a process stands in it or holds a file open in it; when it still holds a git worktree (a `.git` at depth 0 to 2) after S's worktree step, so a clean worktree S removes first goes through git and retains a detached HEAD as S always does; when S or B keeps something in it for its own reason (a dirty worktree, a registered export that does not verify, a marker-less `DerivedData`, a B cache whose goal is unfinished); when `exports/` holds an entry no receipt names; or when any fact cannot be read.
-- Removal is `rmTree`, after the list. At apply the directory is judged again on fresh facts, and it is kept when its identity changed, when it became named or touched since the list was written, or when a worktree is still in it.
+- Removal is `rmTree`, after the list. Right before it the directory is judged again on fresh facts, and it is kept when its identity changed, when it became named or touched since the list was written, or when a worktree is still in it.
 
-**C — Codex session transcripts.** A Codex session transcript under `~/.codex/sessions/` goes once older than 7 days and not held open; Codex's databases are never touched. The rule takes a regular `sessions/YYYY/MM/DD/*.jsonl` file (never a symbolic link), judged by its mtime and by one `lsof` batch over the candidates old enough to go, and a date directory whose entries are all such transcripts goes with them, through `rmdir` only when it is empty. An empty date directory untouched for 7 days goes too. `CODEX_HOME` is honoured. Nothing else under the Codex home is read or removed: the `thread_history_*.sqlite` and `logs_*.sqlite` databases, `generated_images/` (F), and every entry outside `sessions/`. A compressed `sessions/*.jsonl.gz` is not a `*.jsonl` file, so C keeps it, as "not a session transcript"; whether C should cover it is a question for planning.
+**C — Codex session transcripts.** A Codex session transcript under `~/.codex/sessions/` goes once older than 7 days and not held open; Codex's databases are never touched. The rule takes a regular `sessions/YYYY/MM/DD/*.jsonl` file (never a symbolic link), judged by its mtime and by the pass's one [open-file read](#recursive-open-file-evidence), and a date directory whose entries are all such transcripts goes with them, through `rmdir` only when it is empty. An empty date directory untouched for 7 days goes too. `CODEX_HOME` is honoured. Nothing else under the Codex home is read or removed: the `thread_history_*.sqlite` and `logs_*.sqlite` databases, `generated_images/` (F), and every entry outside `sessions/`. A compressed `sessions/*.jsonl.gz` is not a `*.jsonl` file, so C keeps it, as "not a session transcript"; whether C should cover it is a question for planning.
 
 ### E — residue of ended work
 
@@ -367,8 +374,9 @@ reached more than 30 days ago. An open or reopened horizon and a refused
 archive still in its live location are not units. The unit stays; only
 eligible contents go.
 
-At listing and again at apply, its record must match byte for byte at the
-same relative path in the backup clone's `refs/remotes/origin/main`. For a
+At listing and again before the removal, its record must match byte for byte at
+the same relative path in the backup clone's `refs/remotes/origin/main`; the
+match is by git object id, read from one listing of that ref. For a
 goal that means `LOG.md` (or `README.md` if absent); for a programme the
 reverse; for a horizon `horizon.json`. A nested goal needs its own match
 even inside a backed-up programme. Missing or differing records keep the
@@ -445,7 +453,9 @@ carried, even if a ref reads back correctly; a later run can verify an
 already stored tip without pushing it again. A scan match or failed archive
 read, push or verification does not block unrelated landed deletions.
 
-Apply checks the repository, verdict, holds and tip again. It deletes only
+Before deleting, apply checks the repository again, reads origin, the open
+pull requests and the local holds again, and keeps a branch whose verdict can
+no longer stand on them. It deletes only
 the exact listed local tip, and a refusal is recorded for the next run to
 retry. After Y removes one or more heads in a repository it runs `git gc`
 with Git's default prune grace. The list uses kind `branch` and names the
@@ -459,14 +469,34 @@ namespaces.
   or `runner/work/manager-curation/` is eligible only when its newest
   filesystem change is more than 3 days old, no process stands in it, and
   its branch passes Y disregarding only this checkout's own registration.
-  A known exact PR landing must be more than 3 days old too. A detached,
-  locked, missing or ambiguous checkout stays. Git must prove the index is
+  A known exact PR landing must be more than 3 days old too. A locked,
+  missing or ambiguous checkout stays, and so does a detached one outside
+  `martin/work/`. Git must prove the index is
   ordinary (no assume-unchanged or skip-worktree entries) and the checkout
   clean, including untracked files and ignored files outside rebuildable
-  directories. Apply rechecks the registration, tree, branch and cleanliness.
+  directories. Apply rechecks the registration, tree, branch and cleanliness,
+  and right before the removal asks again that no process stands in the
+  checkout and that no file in it is open.
   An ended tip must be archived and verified before release. Git removes the
   checkout without force, then tidy rechecks branch holds and deletes only
   the inspected tip.
+- **What a test run leaves in a desk worktree.** Below `martin/work/` alone:
+  - *Age.* `node_modules/` and `.wrangler/` at any depth and `public/dist/`
+    at the worktree's root do not count, and neither does the modification time
+    of a directory that holds one of them (its other files do). Every other
+    file counts, the generated ones below too.
+  - *Ignored files.* Beside the rebuildable directories, these keep nothing: a
+    `node_modules` link at the root, `wrangler.staging.json`,
+    `tail-worker/wrangler.staging.json`, `infra/google/.build/`, and
+    `infra/google/.terraform/` when it holds no state. A
+    `.terraform/terraform.tfstate` holds none only when it names a backend
+    type other than `local` and lists no resources. Any other ignored file
+    keeps the checkout.
+  - *A detached worktree* goes on the same conditions, 3 days after its last
+    change, when its commit is in main; no branch is removed. A commit that is
+    not in main keeps it.
+  - A worktree with a rebase, merge, bisect, cherry-pick or revert under way
+    stays.
 - **Design work.** An idle entry in `martin/design-work/` untouched for
   30 days can lose `node_modules/`, `.wrangler/`, `shots/`, binary
   files and files over 50 MiB, with E's file and tree protections. Checkouts
@@ -611,14 +641,25 @@ the candidate nor lies in it. `lsof` prints it on every call while a Docker
 container runs, for namespaces and overlays the user may not read, and it says
 nothing about files elsewhere. Every other diagnostic keeps the candidate.
 
-A tidy plan asks about hundreds of directories, and an `lsof` per directory
-costs a scan of every process each time. The plan therefore reads every open
-file once, with `lsof -nP +w -F0pn`, and matches the names against each
-directory's real path. Apply gathers its facts, and so this read, again. A
-real path that `lsof` would print escaped (a backslash, or anything outside
-printable ASCII) gets its own recursive check. The checks made right before a
-removal, for a cache, a goal checkout and a source export, stay recursive and
-fresh.
+A tidy plan asks about hundreds of directories and files, and an `lsof` per
+question costs a scan of every process each time. The plan therefore reads every
+open file once, with `lsof -nP +w -F0pn`, and matches the names against each
+directory's and each file's real path. A real path that `lsof` would print
+escaped (a backslash, or anything outside printable ASCII) gets its own check:
+recursive for a directory, a batch of exact paths for files.
+
+### The last question
+
+A pass makes one inventory: the list is written from it, and apply does not look
+through the disk again. Right before each removal that target alone is asked
+again: the file or directory is the one that was listed, no process stands in
+it, no file in it is open, and its rule's own conditions still hold on what is
+there now (the record, the owner, the git state, the age). A target that does
+not answer yes is kept with the reason. One read of the open files, of the
+processes' working directories, of what goals and proposals name and of the
+mc-state listing may serve several removals, for at most ten seconds after it
+was read. A cache, a goal checkout and a source export make their own recursive
+and fresh checks.
 
 ## Disk pressure
 
@@ -644,42 +685,74 @@ never kills running work or changes what production runs. A running external
 operation may use more than the headroom; the monitor then reports pressure
 and blocks new mc work.
 
+**A process of its own.** A cleanup is the daily one, one for space or a
+person's `mc tidy --apply`, and one goes at a time on the machine, whoever
+starts it (`src/mc/cleanup.js`). The runner, a deploy and a Docker start launch
+`src/mc/cleanup-run.js` detached, at nice 10, with its output appended to
+`~/mc/runner/log/tidy.log`. It writes its own result, so it
+goes on when the runner stops, is updated or dies, and a new runner starts no
+second one. A restart of the server, or of the systemd unit the runner lives in,
+ends it. `mc tidy --apply` cleans in its own process and holds the same claim.
+
+The claim is `~/mc/runner/cleanup.json`: the process by pid, start time and boot,
+the kind (`daily`, `for space`, `by hand`), when it began and how far it has
+come. A claim whose process is gone is released by whoever finds it, and what
+the dead cleanup owed is written then: a daily one that left no `tidy` row gets a
+failed one and is not tried again until the next day; one for space starts the
+five-minute pause. The runner ends a cleanup that has written no progress for 30
+minutes (its process group; of a by-hand one only its own process), and it
+counts as dead.
+
 **When it reads.** The runner reads every minute on its own timer
-(`diskTick`), independent of the chores, the nightly and the lanes; the
-deployer reads every minute while its script runs, with or without a
-runner. A healthy reading writes nothing. Admission is asked at the top of a
-lane's pass and before worktree/dependency allocation, after waiting for a slot,
-then rechecked just before spawning; by the
-deployer at the spawn; by `ensure` before it starts a stopped runtime. An
+(`diskTick`), independent of the chores, the nightly and the lanes, and each
+tick also looks after that claim; the deployer reads every minute while its
+script runs, with or without a runner. A healthy reading writes nothing.
+Admission is asked at the top of a lane's pass and before worktree/dependency
+allocation, after waiting for a slot, then rechecked just before spawning; by
+the deployer at the spawn; by `ensure` before it starts a stopped runtime. An
 up runtime is not asked. A reading that fails is written as `unknown`, shown,
 and refuses admission; cleanup and `mc tidy` still work.
 
-**The pass.** Below 30 GB a pass runs at once, unless a cooldown holds. Its
-steps, each measured after it, stop at 40 GB:
+**Below the lines.** A monitor's reading below 30 GB, and an admission below
+20 GB, starts a cleanup for space at once, unless a cleanup of any kind is going
+or a cooldown holds. At 20 GB or more nobody waits for it. Below 20 GB the runner
+starts no session: the refusal names the cleanup (`below 20.0 GB; pid N is
+reclaiming space now`), the same refusal asked again is not a new event, and a
+session starts as soon as a reading is at 20 GB, also while the cleanup still
+goes. A deploy and a Docker start wait instead: while any cleanup goes they read
+every 5 seconds, say once that they wait, and go on at 20 GB. With none going
+they start one for space, also after a daily or by-hand one that did not help.
+They are refused when a cleanup for space they waited for has ended below 20 GB,
+while a cooldown holds and no cleanup goes, when free space cannot be read, or
+after 45 minutes of waiting in all.
 
-1. (runner only) finished goals archived through `archiveGoal`, as at every
-   chore pass, with every refusal kept and logged as before; no goal is set
-   done to free space;
+**The pass.** A cleanup for space takes these steps, each measured after it, and
+stops at 40 GB. One started below 30 GB finishes its pass even if the disk has
+risen since.
+
+1. finished goals archived through `archiveGoal`, as at every chore pass, by the
+   runner before it starts the cleanup, because this writes the goals' state;
+   every refusal is kept and logged as before, and no goal is set done to free
+   space. A cleanup that a deploy or a Docker start begins has no such step;
 2. tidy's pressure-eligible rules (`runTidy --apply`): rule S among them,
    but never E, Y or D;
 3. Docker's images unused for three days, on a runtime that is already up
    (`tidyDocker` without `start`). A failed prune fails the pass. A runtime
-   that is down is left down. `ensure`'s own pass has no Docker step, so a start
-   does not prune through the runtime it is starting.
+   that is down is left down. A cleanup that a Docker start begins has no Docker
+   step, so a start does not prune through the runtime it is starting.
 
 The build cache is never pruned (§ Docker): no `builder prune`, no `system
 prune`, no cap. A pass that ends below 30 GB — exhausted, no progress, failed
 — sets `cooldown_until` five minutes ahead, persisted, so a restart does not
-repeat it; a healthy reading clears it and the pressure state. Passes are
-single-flight in a policy instance. Cleanup and admissions use separate
-persisted leases (`lease` and `admission_lease`) taken under a strict runner
-lock: lock failure refuses new work. Cleanup never blocks a new session when
-at least 20 GB is available. Each lease excludes other holders of its own
-kind, including ones with the same pid, without an age-based takeover. Only
-a dead holder is replaced. An admission keeps its lease through allocation
-and the synchronous spawn boundary, not the lifetime of the work. Competing
-admissions defer and remeasure on retry. Below 20 GB, a pending cleanup does
-not admit work; the next attempt measures available space again.
+repeat it; so does a cleanup for space that could not be started or left no
+result. A healthy reading clears it and the pressure state. The pass and the
+admissions use separate persisted leases (`lease` and `admission_lease`) taken
+under a strict runner lock: lock failure refuses new work. A lease names its
+process by pid, boot and start time. Only a dead holder is replaced, without an
+age-based takeover, and each lease excludes other holders of its own kind,
+including ones with the same pid. An admission keeps its lease through
+allocation and the synchronous spawn boundary, not the lifetime of the work.
+Competing admissions defer and remeasure on retry.
 
 A person's `mc tidy --docker --apply` is recovery and may start the runtime
 under pressure; nothing else starts one to inspect or to clean.
@@ -693,7 +766,8 @@ estimate_bytes, removed, kept, errors, available_after }], errors, failed,
 outcome, shortfall_bytes, admission }`, with at most 20 kept reasons and
 errors per step. The estimate is what the candidates were said to hold; the
 measured delta is what the disk gave back, and the two are never merged. A
-refused admission with no pass is an event too. `disk.json` still carries the
+refused admission with no pass is an event too, and so is a cleanup for space
+that left no result (`outcome: died`). `disk.json` still carries the
 runner's refusal as historical diagnostic data; it does not define current
 page state.
 
@@ -714,6 +788,16 @@ keeps `last_refusal` and `last_cleanup` as named diagnostic history alongside
 the current `available_bytes` and `status`; history is not erased to simplify
 the human presentation.
 
+While a cleanup is going, its line follows the disk line, in the page and in
+`mc tidy`. The word in brackets is `daily`, `for space` or `by hand`; what is
+back is the measured change in free space since it began:
+
+```
+disk: cleaning since 07:34 (for space) — looking through the disk
+disk: cleaning since 07:34 (for space) — 129 of 340 removed, 3.2 GB back (measured)
+disk: cleaning since 07:34 (for space) — Docker's images
+```
+
 The 18 GB lost in two hours that started this goal has not been attributed:
 neither Docker nor any other writer is named as its cause here.
 
@@ -728,9 +812,10 @@ Y and D, permits younger P worktrees and uses the shorter S-whole window.
 A P target also records goal stage/status and exact metadata, branch,
 HEAD, owner, Git common directory,
 worktree identity, and activity time.
-`--apply` reads that file back and acts on its `targets` only. Each one is
-asked again: its realpath must lie under the root its kind allows, in the
-shape that kind has, and its rule must still say so on facts read now. For F,
+`--apply` reads that file back and acts on its `targets` only. Each one gets
+[the last question](#the-last-question): its realpath must lie under the root
+its kind allows, in the shape that kind has, and its rule must still say so on
+what is there now. For F,
 the target must also still be the same regular file (device, inode, size and
 mtime) as the written list. A target that fails a check, or whose check
 throws, is kept with the reason.
@@ -743,12 +828,21 @@ newest 30 list files are kept.
 
 `mc tidy` by hand prints the disk (§ Disk pressure), the counts and bytes per
 rule, the first ten targets, every keep worth reading, and the list file;
-`--json` prints the list with `disk`. The bytes are the list's estimate. The
-runner applies tidy once a day by its own `runs.tsv` row (kind `tidy`,
-note `freed=<bytes>,items=<n>,kept=<k>`, with Y's GC result when present).
-E, Y and D appear in an ordinary dry run, but only that daily runner apply
-can remove their targets. Neither a manual `mc tidy --apply` nor a
-disk-pressure pass enables them; `--days` does not change their windows.
+`--json` prints the list with `disk`. The bytes are the list's estimate. The dry
+run removes nothing and may always run. `mc tidy --apply` holds the machine's
+one claim while it works: while another cleanup is going it starts nothing,
+exits 1 and says `a cleanup is already going (daily, pid 1234, since 07:34) —
+nothing was started; its output is in ~/mc/runner/log/tidy.log`.
+
+The runner runs tidy once a day: its chore pass starts the daily cleanup in a
+process of its own (`tidy (daily): started beside the work, pid N`) and goes on.
+While another cleanup is going it starts none, and a later pass does. The
+cleanup writes the day's `runs.tsv` row (kind `tidy`, note
+`freed=<bytes>,items=<n>,kept=<k>`, with Y's GC result when present) and the
+`tidy (daily): …` line in `runner.log`, also when it fails. E, Y and D appear in
+an ordinary dry run, but only the daily cleanup can remove their targets.
+Neither a manual `mc tidy --apply` nor a disk-pressure pass enables them;
+`--days` does not change their windows.
 S-whole and C run both daily and under pressure: a pressure pass takes an
 ended scratch directory after 72 hours instead of 7 days, and C's seven
 days hold in both. In the chore pass `runner.log` moves to `runner.log.1`
@@ -767,7 +861,7 @@ is printed as a line and makes the run exit 1. The file half still stands.
 
 The runtime is asked through `runtimeOf`, which on OrbStack means
 `orbctl status`, because any `docker` call starts the VM. A runtime that is
-down is never started, not by the runner's run and not by `mc tidy --apply`.
+down is never started, not by the daily cleanup and not by `mc tidy --apply`.
 It is left down and the output says so. `mc tidy --docker` tidies Docker and
 nothing else. With `--apply` it starts the runtime through `ensure`, under a
 lease for its own pid, and releases the lease when it is done, so the
@@ -786,7 +880,7 @@ registry.cloudflare.com re-uploaded them for most of an hour before a layer
 commit timed out. Martin removed both on 2026-10-25. BuildKit's own GC bounds
 the cache.
 
-The runner's tidy line ends with what Docker reclaimed
+The daily cleanup's `tidy (daily)` line ends with what Docker reclaimed
 (`· docker: images 12.4GB`), and has no such ending when
 the runtime was down.
 
