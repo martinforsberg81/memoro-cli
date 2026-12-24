@@ -91,7 +91,7 @@ import { fileURLToPath } from 'node:url';
 import { stripAnsi } from '../../lib/prompt.js';
 import { defaultRepos } from '../brief-collect.js';
 import {
-  closeAbandoned, DEPLOYED, FAILED, lastDeploy as lastDeployRow, readDeploys, recordEnd, recordPid, recordRefusal, recordStart, REFUSED, takenBackShas,
+  DEPLOYED, deployLogPath, FAILED, lastDeploy as lastDeployRow, readDeploys, recordEnd, recordPid, recordRefusal, recordStart, REFUSED, takenBackShas,
   runningDeploy, versionCells, withDeploysLock,
 } from '../deploys.js';
 import { attemptInFlight, checkWords, takeBeforeReading } from '../deploy-check.js';
@@ -142,7 +142,8 @@ import { wakeRunner } from '../run-control.js';
 import { currentHolder } from '../repo-lease.js';
 import { removeShippedChecks } from '../release-checks.js';
 import {
-  followStanding, liftRehearsalRefusals, readStanding, recordRefusedVersion, refusalOf as versionRefusal, refusedVersion, standForRound, standingActive, withdrawStanding,
+  closeInterrupted, followStanding, liftRehearsalRefusals, readStanding, recordRefusedVersion, refusalOf as versionRefusal, refusedVersion, standForRound,
+  standingActive, withdrawStanding,
 } from '../deploy-standing.js';
 import { readRounds } from '../full-round.js';
 import { pushProduction } from '../production-branch.js';
@@ -1090,7 +1091,7 @@ export async function continueRelease(deps) {
   }
   if (release.state === 'deploying') {
     if ((deps.alive || processAlive)(release.deployer?.pid)) return null;
-    const [row] = closeAbandoned({ alive: deps.alive || processAlive }, env).filter((row) => row.started === release.deployer.key.started);
+    const [row] = closeInterrupted({ alive: deps.alive || processAlive, root, repair: deps.queueRepair, mend: deps.mend }, env).filter((row) => row.started === release.deployer.key.started);
     const failed = row || readDeploys(env).find((row) => row.started === release.deployer.key.started);
     if (failed) stopRelease(release, { ...deps, retry: release.deployer.retry }, failed, 'deployer');
     return null;
@@ -1850,7 +1851,7 @@ export async function run(argv, deps = {}) {
   // an abandoned row, the deployer's start and its row are one step.
   const startDeployer = deps.startDeployer || startDeployerDefault;
   // The same lock the row writers take, and held once: `withDeploysLock` runs
-  // the writers called inside this step (`recordStart`, `closeAbandoned`,
+  // the writers called inside this step (`recordStart`, `closeInterrupted`,
   // `recordRefusal`) within this hold instead of waiting for it.
   const started = admit(() => {
     const prior = readRelease(root);
@@ -1887,8 +1888,9 @@ export async function run(argv, deps = {}) {
       return null;
     }
     // A row still `running` whose process is gone is a deploy that died
-    // without completing it.
-    for (const row of closeAbandoned({ alive }, env)) {
+    // without completing it: its repair is queued before this deployer empties
+    // the log it left.
+    for (const row of closeInterrupted({ alive, root, repair: deps.queueRepair, mend: deps.mend }, env)) {
       const when = String(row.started).slice(0, 16).replace('T', ' ');
       stdout.write(`mc: the deploy of ${short(row.sha)} started ${when} never came back — its row now says failed\n`);
     }
@@ -2828,10 +2830,7 @@ async function stopPreparation(reason, { env, stdout, stderr, deps }) {
 
 const DEPLOYER_RUN = fileURLToPath(new URL('../deploy-run.js', import.meta.url));
 
-/** Where the deployer writes what the script says: one deploy at a time, so one file. */
-export function deployLogPath(root) {
-  return join(root, 'runner', 'log', 'deploy.log');
-}
+export { deployLogPath };
 
 /**
  * The deployer, started detached: `deploy-run.js` with the job as its one

@@ -259,6 +259,17 @@ export function deployAlive(row, { alive = processAlive } = {}) {
   return Number.isInteger(pid) && pid > 0 && alive(pid) === true;
 }
 
+/** A row still `running` whose process is gone. */
+export const abandonedRow = (row, { alive = processAlive } = {}) => row?.outcome === RUNNING && !row.ended && !deployAlive(row, { alive });
+
+/** A deploy that never came back: its row was closed by a reader, which cannot say when it ended. */
+export const cameBackNever = (row) => row?.outcome === FAILED && !row.ended;
+
+/** Where the deployer writes what the script says: one deploy at a time, so one file. */
+export function deployLogPath(root) {
+  return join(root, 'runner', 'log', 'deploy.log');
+}
+
 /**
  * The deploy in progress on this machine, or null: the last row `deployAlive`
  * says is. Since 2026-10-07 the lease no longer says a deploy is running — it
@@ -422,22 +433,25 @@ function readingCells(takeBack) {
  * stopped is not known — and the note says how it was found out, so the page
  * stops calling a deploy from yesterday the one that is running.
  *
+ * `before` is given the rows as they are about to be written, inside the same
+ * hold: `closeInterrupted` (deploy-standing.js) queues their repair there, and
+ * is what a caller uses. `found` is how the note says they were found out.
  * Returns the rows it closed, as they were.
  */
 export function closeAbandoned(options = {}, env = process.env) {
   return withDeploysLock(env, () => closeRows(options, env));
 }
 
-function closeRows({ at = new Date().toISOString(), alive = processAlive } = {}, env) {
+function closeRows({ at = new Date().toISOString(), alive = processAlive, found = 'the next deploy began', before = () => {} } = {}, env) {
   const text = readFile(env);
   const header = fileHeader(text);
   const rows = parseDeploys(text);
-  const abandoned = rows.filter((row) => row.outcome === RUNNING && !row.ended && !deployAlive(row, { alive }));
+  const abandoned = rows.filter((row) => abandonedRow(row, { alive }));
   if (!abandoned.length) return [];
-  const note = `never came back — its process was gone when the next deploy began at ${at}`;
-  rewrite(env, header, rows.map((row) => (
-    abandoned.includes(row) ? { ...row, outcome: FAILED, note: row.note ? `${row.note}; ${note}` : note } : row
-  )));
+  const note = `never came back — its process was gone when ${found} at ${at}`;
+  const closed = new Map(abandoned.map((row) => [row, { ...row, outcome: FAILED, note: row.note ? `${row.note}; ${note}` : note }]));
+  before([...closed.values()]);
+  rewrite(env, header, rows.map((row) => closed.get(row) || row));
   return abandoned;
 }
 

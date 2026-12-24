@@ -24,7 +24,7 @@ import {
   worktreeState, DISK_BUSY_WAIT_MS, takenBackFloor,
 } from '../../../src/mc/commands/deploy.js';
 import { beforePath, readBeforeFile, statePath, takeBeforeReading } from '../../../src/mc/deploy-check.js';
-import { classifyStop, readDeployMends, requestDeployRepair, retryVerdict } from '../../../src/mc/deploy-repair.js';
+import { classifyStop, readDeployMends, requestDeployRepair, retryHolder, retryVerdict, updateDeployMends } from '../../../src/mc/deploy-repair.js';
 import { answerMainMend, readMainMends, requestMainRepair, updateMainMends } from '../../../src/mc/main-repair.js';
 import { createDiskPressure } from '../../../src/mc/disk-pressure.js';
 import { exerciseApp, gateSet, measureGate, pickCommit } from '../../../src/mc/deploy-gate.js';
@@ -54,7 +54,7 @@ import { realLock } from '../../../src/mc/runner-lock.js';
 import { runSuites } from '../../../src/mc/test-environment.js';
 import { whyCell } from '../../../src/mc/take-back.js';
 import { bindRehearsal, readRehearsal, startingPoint, updateRehearsal } from '../../../src/mc/rehearsal.js';
-import { readStanding, standingPath, standingStep, withdrawStanding } from '../../../src/mc/deploy-standing.js';
+import { closeInterrupted, readStanding, standingPath, standingStep, withdrawStanding } from '../../../src/mc/deploy-standing.js';
 import { readRounds, ROUNDS_SCHEMA, roundsPath } from '../../../src/mc/full-round-record.js';
 import { advanceRound } from '../../../src/mc/full-round.js';
 import { readChecks, readStagingDeploy } from '../../../src/mc/rehearsal-staging.js';
@@ -1691,9 +1691,11 @@ describe('a deploy that was stopped', () => {
     assert.equal(leftoverStamps({ worktree: dir, dirty: worktreeState({ worktree: dir }).dirty }), false);
   });
 
-  it('a row left running is closed when the next deploy takes the lease', async () => {
+  it('a row left running is closed when the next deploy takes the lease, its one repair queued with the log it left', async () => {
     const env = { MC_WORK_ROOT: work };
     recordStart({ sha: LIVE, holder: 'martin@laptop', started: '2026-10-05T20:04:38.428Z' }, env);
+    mkdirSync(dirname(deployLogPath(work)), { recursive: true });
+    writeFileSync(deployLogPath(work), 'uploading, then the power went\n');
     const { out, stdout, stderr } = io();
     await run([], { ...deps({ spawnDeploy: fakeScript({ steps: FULL_RUN }) }), stdout, stderr });
 
@@ -1703,6 +1705,10 @@ describe('a deploy that was stopped', () => {
     assert.match(old.note, /never came back — its process was gone when the next deploy began/u);
     assert.equal(now.outcome, 'deployed');
     assert.match(out.stdout, /the deploy of 9f8e7d6 started 2026-10-05 20:04 never came back/u);
+    const [request, ...others] = readDeployMends({ root: work });
+    assert.deepEqual([others.length, request.state, request.rows.map((row) => [row.started, row.holder, row.note])],
+      [0, 'queued', [[old.started, 'martin@laptop', old.note]]]);
+    assert.equal(readFileSync(join(request.rows[0].copies, 'deploy.log'), 'utf8'), 'uploading, then the power went\n');
   });
 
   it('says the deploy was stopped, and what production runs', async () => {
@@ -5977,13 +5983,13 @@ describe('the standing deploy — the runner carries it, and ships at most once'
     writeFileSync(roundsPath(work), JSON.stringify({ schema: ROUNDS_SCHEMA, version: 1, rounds: [{ ...round, tests }] }));
   };
   /** One pass of one runner: nothing is kept between two of them but what is written. */
-  async function pass({ extra = {}, deployer = null, alive = () => false, ...fakeOptions } = {}) {
+  async function pass({ extra = {}, deployer = null, alive = () => false, queue = null, ...fakeOptions } = {}) {
     const started = [];
     const repairs = [];
     const { out, stdout, stderr } = io();
     const fake = gateFake(fakeOptions);
     const result = await standingStep({
-      env: env(), root: work, historyRoot: work, repos: REPOS, alive, repair: (request) => { repairs.push(request); },
+      env: env(), root: work, historyRoot: work, repos: REPOS, alive, repair: (request) => { repairs.push(request); return queue?.(request); },
       deployRun: (argv, given) => run(argv, {
         ...deps({
           gate: fake.gate,
@@ -6050,6 +6056,36 @@ describe('the standing deploy — the runner carries it, and ships at most once'
     assert.match(dead.line, /^nothing shipped: the deploy of 1a2b3c4 was interrupted — a repair and one retry are queued$/u);
     assert.equal(lastAttempt({ MC_WORK_ROOT: work }).outcome, 'failed');
     assert.deepEqual([(await pass()).step, readDeploys(env()).length], ['none', 1]);
+  });
+
+  it('a deploy that stood on no round and whose deployer is gone is one repair by the runner, and its interrupted retry is none', async () => {
+    const running = (pid) => pid === HELD;
+    assert.equal((await attempt([], { extra: { startDeployer: () => ({ pid: HELD }), follow: false, alive: running } })).code, 0);
+    assert.equal(stands(), null);
+    assert.deepEqual([(await pass({ alive: running })).repairs.length, lastAttempt(env()).outcome], [0, 'running']);
+    const gone = await pass({ queue: requestDeployRepair });
+    const [row] = readDeploys(env());
+    assert.deepEqual([gone.repairs.length, gone.started.length, row.outcome, row.ended], [1, 0, 'failed', '']);
+    assert.match(row.note, /^never came back — its process was gone when the runner looked at /u);
+    const [request] = readDeployMends({ root: work });
+    assert.deepEqual([request.state, request.rows.map((one) => one.started)], ['queued', [row.started]]);
+    assert.equal((await pass()).repairs.length, 0);
+
+    updateDeployMends({ root: work }, ([entry]) => { Object.assign(entry, { state: 'retrying', retried: true }); });
+    recordStart({ sha: SHA, holder: retryHolder(request), pid: HELD }, env());
+    assert.deepEqual([(await pass()).repairs.length, lastAttempt(env()).outcome], [0, 'failed']);
+    assert.equal(readDeployMends({ root: work })[0].rows.length, 1);
+  });
+
+  it('a standing deploy whose dead row another reader closed first still ends interrupted, with the one repair that reader queued', async () => {
+    const { holder } = await typed();
+    tested([SHA, 'green']);
+    await pass({ deployer: { pid: HELD }, alive: (pid) => pid === HELD });
+    closeInterrupted({ alive: () => false }, env());
+    const next = await pass();
+    assert.deepEqual([next.state, next.repairs.length, next.started.length], ['nothing', 0, 0]);
+    assert.equal(next.line, 'nothing shipped: the deploy of 1a2b3c4 was interrupted — a repair and one retry are queued');
+    assert.deepEqual(readDeployMends({ root: work }).map((entry) => entry.rows.map((row) => row.holder)), [[holder]]);
   });
 
   it('a runner restarted after its deployer failed, before the deploy was closed, starts no second one', async () => {

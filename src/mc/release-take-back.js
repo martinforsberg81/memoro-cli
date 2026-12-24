@@ -28,9 +28,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { takeBeforeReading } from './deploy-check.js';
+import { closeInterrupted } from './deploy-standing.js';
 import { deployWorktreePath, takeHolder } from './deploy-worktree.js';
 import {
-  DEPLOYED, FAILED, closeAbandoned, isTakeBackRow, readDeploys, recordEnd, recordStart, runningDeploy, withDeploysLock,
+  DEPLOYED, FAILED, isTakeBackRow, readDeploys, recordEnd, recordStart, runningDeploy, withDeploysLock,
 } from './deploys.js';
 import { exportAtRev, reasonLine } from './export-at-rev.js';
 import { baseUrl } from './helper-collect.js';
@@ -307,7 +308,7 @@ export async function takeBack({
       if (!again.ok) return { refused: again };
       const other = runningDeploy(env, { alive });
       if (other) return { refused: stop('running', `a deploy of ${short(other.sha)} is running (pid ${other.pid}) — nothing is taken back while one runs`) };
-      closeAbandoned({ alive }, env);
+      closeInterrupted({ alive }, env);
       const key = { started: (deps.now ? deps.now() : new Date()).toISOString(), sha: again.returnsTo.sha };
       recordStart({
         sha: again.returnsTo.sha,

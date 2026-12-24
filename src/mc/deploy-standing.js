@@ -13,11 +13,14 @@
 
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 
 import { writeJsonAtomic } from './atomic-write.js';
-import { classifyStop, requestDeployRepair } from './deploy-repair.js';
-import { DEPLOYED, deployAlive, FAILED, readDeploys, recordEnd, REFUSED, RUNNING } from './deploys.js';
+import { readPreparation, recordLogPath } from './deploy-prepare.js';
+import { classifyStop, readDeployMends, requestDeployRepair, requestHolder } from './deploy-repair.js';
+import {
+  abandonedRow, cameBackNever, closeAbandoned, DEPLOYED, deployAlive, deployLogPath, isTakeBackRow, readDeploys, REFUSED, withDeploysLock,
+} from './deploys.js';
 import { joinRound, readRounds, refuseRoundTest, releaseRound } from './full-round.js';
 import { ROUND_REPO, ROUND_TESTS, roundLines, shortSha, testCount } from './full-round-record.js';
 import { mcHome, workRoot } from './paths.js';
@@ -163,16 +166,56 @@ export async function followStanding(id, {
   }
 }
 
+/** The holder of a deploy the runner started (`standForRound`, `retryHolder`): for whom, and the moment it names. */
+const RUNNER_HOLDER = /^runner for (.*), (\d{4}-\d{2}-\d{2}T[\d:.]+Z)$/su;
+
+/**
+ * Close every row whose deployer is gone without ending it (killed, the power
+ * lost), and queue the one repair of each: an interrupted deploy is a technical
+ * stop whoever started it, and nothing is left of it to queue its own. Every
+ * reader that closes a row does it here, so it does not matter which is first.
+ * The repair is queued before the row is closed, in one hold of the lock: a
+ * process lost in between finds the row again, and the request it joins holds it.
+ *
+ * No repair here for a release's row (`stopRelease` queues it), a take-back
+ * (its reaction does) or the runner's one retry, which was the last attempt.
+ * Returns the rows it closed, as they were.
+ */
+export function closeInterrupted({ alive, root, found, repair = requestDeployRepair, mend = {}, say = () => {} } = {}, env = process.env) {
+  if (!readDeploys(env).some((row) => abandonedRow(row, { alive }))) return [];
+  const at = root || workRoot(env);
+  const queue = (row) => {
+    if (row.release_branch || isTakeBackRow(row)) return;
+    try {
+      const [, typedBy, moment] = RUNNER_HOLDER.exec(row.holder) || [];
+      const retry = moment && readDeployMends({ root: at, ...mend })
+        .some((entry) => requestHolder(entry) === typedBy && entry.rows.some((one) => one.started === moment));
+      if (retry) return;
+      // The preparation on record is this deploy's only while no later one has begun.
+      const preparation = readPreparation(at);
+      const own = preparation?.started <= row.started ? recordLogPath(at, preparation) : null;
+      const asked = repair({
+        row, holder: typedBy || row.holder, root: at, lock: held, ...mend,
+        logs: [{ name: 'deploy.log', path: deployLogPath(at) }, ...(own ? [{ name: basename(own), path: own }] : [])],
+      });
+      if (asked?.skipped) throw new Error(asked.skipped);
+    } catch (error) { say(`no repair was queued for the interrupted deploy of ${shortSha(row.sha)} — ${error?.message || error}`); }
+  };
+  return withDeploysLock(env, () => closeAbandoned({ alive, found, before: (rows) => rows.forEach(queue) }, env), { root: at, strict: true });
+}
+
 const sink = { write: () => true };
 
 /**
  * The runner's step: end the standing deploy, wait, or ship the version its
  * round made green (`deployRun`, the `mc deploy` verb). Returns what it did.
+ * First it closes what an interrupted deploy left running, standing or not.
  */
 export async function standingStep({
   env = process.env, root = workRoot(env), historyRoot = mcHome(env), deployRun, repos, lock, say = () => {},
-  alive, repair = requestDeployRepair,
+  alive, repair,
 }) {
+  closeInterrupted({ alive, root, found: 'the runner looked', repair, say }, env);
   const record = readStanding({ root });
   const { deploy } = record;
   if (!standingActive(deploy)) return { step: 'none' };
@@ -188,13 +231,11 @@ export async function standingStep({
   const settle = (row) => {
     if (deployAlive(row, { alive })) return { step: 'wait' };
     if (row.outcome === DEPLOYED) return end('shipped', `deployed ${shortSha(row.sha)} as build ${row.live_build || row.build || '?'}`, { shipped: true });
-    if (row.outcome === RUNNING) {
-      // Interrupted: the technical fault — one repair and its retry, never a second deployer for this command.
-      const closed = recordEnd({ started: row.started, sha: row.sha }, { outcome: FAILED, note: 'never came back — the deploy was interrupted' }, env);
-      // An interrupted retry was the last attempt.
-      if (deploy.retry) return end('nothing', `nothing shipped: the deploy of ${shortSha(row.sha)} was interrupted — that was the retry`);
-      try { repair({ row: closed, holder: deploy.holder, root }); } catch (error) { say(`no repair was queued for the interrupted deploy — ${error?.message || error}`); }
-      return end('nothing', `nothing shipped: the deploy of ${shortSha(row.sha)} was interrupted — a repair and one retry are queued`);
+    // Its deployer went after this step closed what it found: the next step closes the row.
+    if (abandonedRow(row, { alive })) return { step: 'wait' };
+    if (cameBackNever(row)) {
+      // Interrupted: the technical fault — one repair and its retry (`closeInterrupted`), never a second deployer for this command.
+      return end('nothing', `nothing shipped: the deploy of ${shortSha(row.sha)} was interrupted — ${deploy.retry ? 'that was the retry' : 'a repair and one retry are queued'}`);
     }
     return end('nothing', `nothing shipped: the deploy of ${shortSha(row.sha)} failed — ${row.note || row.stopped_at || 'see mc deploy --follow'}`);
   };
