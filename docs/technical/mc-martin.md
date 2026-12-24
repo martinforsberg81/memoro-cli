@@ -991,7 +991,7 @@ assigned branch, clean (including untracked and ignored files), and have
 complete cwd evidence that no process stands in it. Its head must be reachable
 from `origin/main` or its published tracking branch. Immediately before
 removal, the [recursive open-file check](mc-tidy.md#recursive-open-file-evidence)
-must return a silent empty scan, ruling out open files even by processes
+must return a clear scan, ruling out open files even by processes
 standing elsewhere.
 Removal is through Git without force, then the local branch is retired;
 the remote branch is not changed. Uncertain, occupied, dirty or unpushed

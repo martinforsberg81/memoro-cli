@@ -21,6 +21,7 @@
  * map keyed on its own paths keeps working; the actual cwd rides along.
  */
 import { execFileSync, spawnSync } from 'node:child_process';
+import { realpathSync } from 'node:fs';
 import { userInfo } from 'node:os';
 
 /**
@@ -88,7 +89,10 @@ export function openFilesIn(path, { run = spawnSync } = {}) {
     // -t implies -w, hiding warnings that distinguish a partial scan from no matches.
     r = run('lsof', ['-nP', '+w', '-Fp', '+D', path], { encoding: 'utf8', timeout: 120_000, maxBuffer: 8 * 1024 * 1024 });
   } catch { return null; }
-  if (r.error || r.signal || r.stderr !== '' || (r.status !== 0 && r.status !== 1)) return null;
+  if (r.error || r.signal || (r.status !== 0 && r.status !== 1)) return null;
+  if (r.stderr !== '') {
+    try { if (lsofDoubts(r.stderr, [realpathSync(path)])) return null; } catch { return null; }
+  }
   // lsof uses exit 1 both for no matches and for failure. Only a silent
   // exit 1 is clear; it can also report a PID before exiting with that status.
   if (r.status === 1 && r.stdout === '') return [];
@@ -98,4 +102,60 @@ export function openFilesIn(path, { run = spawnSync } = {}) {
   const pids = records.map(line => Number(line.slice(1)));
   if (pids.some(pid => !Number.isSafeInteger(pid))) return null;
   return [...new Set(pids)];
+}
+
+const within = (path, root) => path === root || path.startsWith(root.endsWith('/') ? root : `${root}/`);
+
+/**
+ * Whether lsof's diagnostics leave these real paths in doubt. A mount this
+ * user may not stat (Docker's namespaces and overlays, on every call while a
+ * container runs) says nothing about a path outside it; anything else does.
+ */
+export function lsofDoubts(stderr, paths) {
+  const lines = String(stderr ?? '').split('\n').filter((line) => line.trim());
+  for (let i = 0; i < lines.length; i += 2) {
+    const mount = /^lsof: WARNING: can't stat\(\) \S+ file system (\/.*)$/u.exec(lines[i])?.[1];
+    if (!mount || lines[i + 1]?.trim() !== 'Output information may be incomplete.') return true;
+    if (paths.some((path) => within(path, mount) || within(mount, path))) return true;
+  }
+  return false;
+}
+
+/** Every open file lsof can name, `{ pid, name }`, with its diagnostics; null when the read failed. */
+function everyOpenFile(run) {
+  let r;
+  try {
+    r = run('lsof', ['-nP', '+w', '-F0pn'], { encoding: 'utf8', timeout: 120_000, maxBuffer: 64 * 1024 * 1024 });
+  } catch { return null; }
+  if (r.error || r.signal || r.status !== 0 || !r.stdout?.endsWith('\n')) return null;
+  const files = [];
+  let pid = null;
+  for (const raw of r.stdout.split('\0')) {
+    const field = raw.replace(/^\n+/u, '');
+    if (!field) continue;
+    if (/^p[1-9]\d*$/u.test(field)) pid = Number(field.slice(1));
+    else if (field.startsWith('n') && pid) files.push({ pid, name: field.slice(1) });
+    else if (!field.startsWith('f') || !pid) return null;
+  }
+  // lsof always sees at least the process that asked.
+  return files.length ? { files, stderr: r.stderr } : null;
+}
+
+/**
+ * `openFilesIn` for many directories: one read of every open file, made at the
+ * first question and matched by path here. A scan per directory costs a whole
+ * lsof each and held the runner for hours over a full inventory. For a plan's
+ * inventory only: a check right before a removal asks `openFilesIn` afresh.
+ */
+export function openFilesReader({ run = spawnSync } = {}) {
+  let read;
+  return (path) => {
+    let real;
+    try { real = realpathSync(path); } catch { return null; }
+    // lsof escapes a backslash and anything outside printable ASCII, so such a name cannot be matched as text.
+    if (!/^[\x20-\x5b\x5d-\x7e]+$/u.test(real)) return openFilesIn(path, { run });
+    if (read === undefined) read = everyOpenFile(run);
+    if (!read || lsofDoubts(read.stderr, [real])) return null;
+    return [...new Set(read.files.filter(({ name }) => within(name, real)).map(({ pid }) => pid))];
+  };
 }

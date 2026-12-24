@@ -32,6 +32,7 @@ import { createExport } from '../../src/mc/scratch.js';
 import { blobId as gitBlobId, gitModel } from './_helpers/git-model.js';
 import { codeRepository, gitOk as g, stateTransport } from './_helpers/backup-git.js';
 import { fakeGitModel } from '../_fake-git-default.mjs';
+import { openFilesIn, openFilesReader } from '../../src/mc/standing.js';
 import { releaseWorktree } from '../../src/mc/work-area.js';
 import {
   LIST_KEEP, PROGRAMME_TRANSCRIPT_KEEP_MS, applyTidy, areaOf, gatherTidyFacts, openFilesAmong, orphanSlug, outsideRoots, runTidy,
@@ -2502,6 +2503,45 @@ describe('file-scoped screenshot open-file evidence', () => {
       const applied = applyTidy({ listPath: preview.listPath, ...doors });
       assert.equal(applied.applied.find((x) => x.path === closed).ok, true);
       assert.ok(!existsSync(closed) && existsSync(opened) && existsSync(hidden));
+    } finally { m.cleanup(); }
+  });
+
+  it('answers for every directory from one lsof read, and doubts only a warning that can concern the directory', () => {
+    const m = machine();
+    try {
+      const [held, closed, sibling, odd] = ['a', 'b', 'a-sibling', 'å'].map((name) => {
+        m.write(join(m.home, name, 'file.png'));
+        return realpathSync(join(m.home, name));
+      });
+      const warn = (mount) => `lsof: WARNING: can't stat() overlay file system ${mount}\n      Output information may be incomplete.\n`;
+      const docker = warn('/run/docker/netns/default') + warn('/var/lib/docker/rootfs/overlayfs/1');
+      const listing = `p42\0\nfcwd\0n${held}\0\nf3\0n${held}/file.png\0\np43\0\nn/proc/43/cwd (readlink: Permission denied)\0\n`;
+      const calls = [];
+      const reader = (result) => openFilesReader({ run: (cmd, args) => {
+        calls.push(args);
+        return args.includes('+D') ? { status: 1, stdout: '', stderr: '' } : result;
+      } });
+      const open = reader({ status: 0, stdout: listing, stderr: docker });
+      assert.deepEqual([held, closed, sibling].map(open), [[42], [], []]);
+      assert.equal(calls.length, 1);
+      assert.deepEqual(open(odd), []);
+      assert.deepEqual(calls[1].slice(-2), ['+D', odd], 'a name lsof escapes is asked about by itself');
+      assert.equal(open(join(m.home, 'gone')), null);
+
+      for (const result of [
+        { status: 0, stdout: listing, stderr: warn(dirname(closed)) },
+        { status: 0, stdout: listing, stderr: warn(join(closed, 'mount')) },
+        { status: 0, stdout: listing, stderr: `${docker}lsof: no pwd entry for UID 7\n` },
+        { status: 1, stdout: listing, stderr: '' }, { status: 0, stdout: listing.slice(0, -1), stderr: '' },
+        { status: 0, stdout: `x${listing}`, stderr: '' }, { status: 0, stdout: '', stderr: '' }, { error: new Error('timeout') },
+      ]) assert.equal(reader(result)(closed), null);
+
+      const scan = (stderr) => openFilesIn(closed, { run: () => ({ status: 1, stdout: '', stderr }) });
+      assert.deepEqual(scan(docker), []);
+      assert.equal(scan(warn(closed)), null);
+      const batch = (stderr) => openFilesAmong([join(closed, 'file.png')], { run: () => ({ status: 1, stdout: '', stderr }) });
+      assert.deepEqual([...batch(docker).values()], [[]]);
+      assert.equal(batch(warn(closed)), null);
     } finally { m.cleanup(); }
   });
 
