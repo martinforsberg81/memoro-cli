@@ -8,7 +8,7 @@
 import { readFileSync } from 'node:fs';
 
 import { writeJsonAtomic } from './atomic-write.js';
-import { createCleanup } from './cleanup.js';
+import { createCleanup, processIdentity } from './cleanup.js';
 import { FOR_SPACE, createDiskPressure } from './disk-pressure.js';
 import { tidyDocker } from './docker.js';
 import { log } from './logger.js';
@@ -79,6 +79,7 @@ export function diskPolicy({ env = process.env, say = (line) => log('disk', { li
     now: () => Date.now(),
     pid: process.pid,
     alive: pidAlive,
+    identity: processIdentity,
     lock: (fn) => realLock(workRoot(env), fn, { strict: true, name: 'disk-pressure' }),
     say,
     steps,

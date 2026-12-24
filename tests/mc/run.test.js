@@ -1530,7 +1530,7 @@ function cleanupBeside(f) {
     };
     const disk = createDiskPressure({
       path: '/w/runner/scratch', stateDir: '/w/runner', freeBytes: f.deps.freeBytes, read: f.deps.read,
-      writeJson: (at, value) => { f.files[at] = JSON.stringify(value); }, now: f.deps.now, pid: claim.pid, alive: f.deps.alive,
+      writeJson: (at, value) => { f.files[at] = JSON.stringify(value); }, now: f.deps.now, pid: claim.pid, alive: f.deps.alive, identity: (pid) => f.deps.cleanup.identity(pid),
       lock: (fn) => fn(), say,
       steps: pressureSteps({ env: f.deps.env, docker: claim.docker !== false, progress, tidy: (options) => f.deps.pressureTidy(options), images: (options) => f.deps.pressureDocker(options) }),
     });
@@ -1990,6 +1990,51 @@ test('a cleanup another live process is going means none is started here; a dead
   await disk.beside.settle();
   assert.equal((await createRunner({ deps: f.deps }).pass()).ran, 1);
   assert.deepEqual([disk.steps, pressureState(f).lease], [['tidy', 'docker'], null]);
+});
+
+test('a dead cleanup for space whose number another process now has holds nothing: the next one runs its steps', async () => {
+  for (const next of ['another number', 'the same number']) {
+    let clock = Date.parse('2026-08-29T10:00:00Z');
+    const reused = next === 'the same number' ? 70001 : 70000;
+    const f = goalFixture({ alpha: {} });
+    f.deps.now = () => new Date(clock);
+    const disk = onDisk(f, 15 * GBYTES, { tidyFrees: 10 * GBYTES });
+    let boot = 'before';
+    f.deps.cleanup.identity = (pid) => ({ bootId: boot, starttime: String(pid), state: 'S' });
+    disk.gate = new Promise(() => {});
+    await createRunner({ deps: f.deps }).diskTick();
+    await turns();
+    assert.deepEqual([disk.steps, pressureState(f).lease.pid], [['tidy'], 70000], 'killed in its first step, holding the pass');
+
+    // The server restarts: the cleanup is gone, and its number goes to a process that is not mc's.
+    disk.beside.die(70000);
+    boot = 'after';
+    disk.gate = null;
+    const others = f.deps.alive;
+    f.deps.alive = (pid) => pid === reused || others(pid);
+    f.files['/w/runner/disk-pressure.json'] = JSON.stringify({ ...pressureState(f), lease: { ...pressureState(f).lease, pid: reused } });
+    const runner = createRunner({ deps: f.deps });
+    await runner.diskTick();
+    assert.equal('/w/runner/cleanup.json' in f.files, false, 'its claim is released');
+    clock += COOLDOWN_MS;
+    await runner.diskTick();
+    await disk.beside.settle();
+    assert.deepEqual(disk.steps, ['tidy', 'tidy', 'docker'], `${next}: the next cleanup runs`);
+    assert.deepEqual([pressureState(f).lease, passEvents(f).at(-1).after_bytes], [null, 25 * GBYTES]);
+    assert.equal((await runner.pass()).ran, 1);
+  }
+});
+
+test('a cleanup for space that finds the pass held says that nothing was tidied, and the ordinary pause follows', async () => {
+  const f = goalFixture({ alpha: {} }, { livePids: [777] });
+  const disk = onDisk(f, 15 * GBYTES);
+  f.files['/w/runner/disk-pressure.json'] = JSON.stringify({ lease: { pid: 777, token: 'other' } });
+  const runner = createRunner({ deps: f.deps });
+  await runner.diskTick();
+  await disk.beside.settle();
+  assert.match(f.files['/w/runner/log/runner.log'], /disk: pressure pass \(monitor\) failed — pid 777 holds the pressure pass; nothing was tidied; next pass after 2026-08-29T10:05Z$/mu);
+  await runner.diskTick();
+  assert.deepEqual([disk.steps, disk.beside.started.length], [[], 1], 'the pause holds the next one');
 });
 
 test('the event history keeps the newest EVENTS_KEEP: the oldest goes when one more is written', async () => {

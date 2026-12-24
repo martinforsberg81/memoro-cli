@@ -20,8 +20,8 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { writeJsonAtomic } from './atomic-write.js';
-import { linuxIdentityStatus, readLinuxIdentity } from './linux-runner-service.js';
-import { BY_HAND, DAILY, FOR_SPACE } from './disk-pressure.js';
+import { readLinuxIdentity } from './linux-runner-service.js';
+import { BY_HAND, DAILY, FOR_SPACE, ownerAlive } from './disk-pressure.js';
 import { sourceLinkedInstallations } from './repo-status.js';
 import { TIDY_KIND, tsvHeader, tsvRow } from './run-plan.js';
 import { realLock } from './runner-lock.js';
@@ -75,7 +75,7 @@ export function processIdentity(pid) {
 /** The cleanup going now, read only: a dead claim is no cleanup, and is left for `reap`. */
 export function liveCleanup(root, { read = realRead, alive = pidAlive, identity = processIdentity } = {}) {
   const claim = readClaim(root, read);
-  return claim && claimAlive(claim, { alive, identity }) ? claim : null;
+  return ownerAlive(claim, { alive, identity }) ? claim : null;
 }
 
 /**
@@ -86,16 +86,6 @@ export function cleanupScript(env = process.env) {
   const install = sourceLinkedInstallations(env).find((item) => item.command === 'mc');
   const path = install ? join(install.root, 'src', 'mc', 'cleanup-run.js') : null;
   return path && existsSync(path) ? path : CLEANUP_RUN;
-}
-
-/** Whether the claim's own process still runs. A reused number is another process; a zombie runs nothing. */
-export function claimAlive(claim, { alive = pidAlive, identity = processIdentity } = {}) {
-  if (!claim || !alive(claim.pid)) return false;
-  const observed = identity(claim.pid);
-  // No identity: `/proc` cannot say, or the process was reaped since it was asked for.
-  if (!observed) return alive(claim.pid);
-  if (observed.state === 'Z' || observed.state === 'X') return false;
-  return linuxIdentityStatus(claim, observed, true) !== 'stale';
 }
 
 /**
@@ -179,7 +169,7 @@ export function createCleanup({
 } = {}) {
   const iso = (ms = now()) => new Date(ms).toISOString();
   const stored = () => readClaim(root, read);
-  const living = (claim) => claimAlive(claim, { alive, identity });
+  const living = (claim) => ownerAlive(claim, { alive, identity });
 
   function critical(fn) {
     mkdir(join(root, 'runner'));

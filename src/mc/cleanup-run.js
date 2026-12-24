@@ -54,7 +54,9 @@ async function daily({ claim, progress, doors }) {
 export async function runCleanup({ claim, progress = () => {}, doors }) {
   if (claim.kind === DAILY) return daily({ claim, progress, doors });
   try {
-    await doors.disk.relieve({ trigger: claim.trigger || 'cleanup', before: claim.before_bytes, prior: claim.prior || [] });
+    const relief = await doors.disk.relieve({ trigger: claim.trigger || 'cleanup', before: claim.before_bytes, prior: claim.prior || [] });
+    // This process has the claim, so a lease held elsewhere is no cleanup it can lean on: nothing was tidied.
+    if (relief?.skipped === 'busy') throw new Error(`pid ${relief.holder.pid} holds the pressure pass; nothing was tidied`);
     return 'ran';
   } catch (error) {
     doors.say(`disk: pressure pass (${claim.trigger}) failed — ${message(error)}; ${doors.disk.died(`the cleanup failed: ${message(error)}`, { trigger: claim.trigger })}`);

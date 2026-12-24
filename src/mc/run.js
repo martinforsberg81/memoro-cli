@@ -801,7 +801,7 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
   }) : null;
   const disk = deps.freeBytes ? createDiskPressure({
     path: paths.scratch, stateDir: join(root, 'runner'), freeBytes: deps.freeBytes, read: deps.read, writeJson,
-    now: deps.now, pid, alive, lock: (fn) => lock(root, fn, { strict: true, name: 'disk-pressure' }), say,
+    now: deps.now, pid, alive, identity: deps.cleanup?.identity, lock: (fn) => lock(root, fn, { strict: true, name: 'disk-pressure' }), say,
     cleanup: cleanup ? {
       current: () => cleanup.current(),
       // Archiving finished goals writes their state, so it stays here, ahead of the process that removes.

@@ -25,7 +25,9 @@
  *     processes cleanup holds `lease` and admissions hold `admission_lease` in
  *     `disk-pressure.json`, taken under the runner lock. Cleanup never excludes
  *     admission at or above 20 GB. Each lease excludes other holders of the
- *     same kind, including another instance in the same process.
+ *     same kind, including another instance in the same process, and names its
+ *     process by number, start time and boot, so a dead holder's reused number
+ *     holds nothing.
  *     Admission holds exclusion through allocation and spawn, then releases it;
  *     competing starts defer and remeasure on retry, never sharing a stale reading.
  *   - **A pass that cannot help waits.** One that ends below the pressure line
@@ -42,6 +44,8 @@
 import { randomUUID } from 'node:crypto';
 import { statfsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+
+import { linuxIdentityStatus } from './linux-runner-service.js';
 
 export const GB = 1e9;
 export const RESERVE_BYTES = 20 * GB;
@@ -95,6 +99,20 @@ export function statfsAvailable(path) {
   }
 }
 
+/**
+ * Whether the process a claim or a lease names still runs. With its boot and
+ * start time recorded, a reused number is another process; a zombie runs
+ * nothing. Where either side has no identity, the number alone decides.
+ */
+export function ownerAlive(owner, { alive, identity }) {
+  if (!owner || !alive(owner.pid)) return false;
+  const observed = identity(owner.pid);
+  // No identity: `/proc` cannot say, or the process was reaped since it was asked for.
+  if (!observed) return alive(owner.pid);
+  if (observed.state === 'Z' || observed.state === 'X') return false;
+  return linuxIdentityStatus(owner, observed, true) !== 'stale';
+}
+
 function message(error) {
   return String(error?.message || error).split('\n')[0].slice(0, 200);
 }
@@ -105,7 +123,8 @@ function message(error) {
  *   - `path` — where to measure; `stateDir` — where state and events live.
  *   - `freeBytes(path)` — available bytes, null or a throw is unknown.
  *   - `read(path)` text or null, `writeJson(path, value)` whole.
- *   - `now()` a Date or epoch ms; `pid`; `alive(pid)`.
+ *   - `now()` a Date or epoch ms; `pid`; `alive(pid)`; `identity(pid)` — its
+ *     `{ bootId, starttime, state }`, or null when that cannot be read.
  *   - `lock(fn)` — a short cross-process critical section (runner-lock.js).
  *   - `steps` — the pressure pass, in order: `{ name, run }`, `run()` resolving
  *     `{ ok, estimate_bytes, removed, kept: [{ path, why }], errors: [] }`.
@@ -118,7 +137,7 @@ function message(error) {
  */
 export function createDiskPressure({
   path, stateDir, freeBytes = statfsAvailable, read, writeJson, now = () => Date.now(), pid = process.pid,
-  alive = () => false, lock = (fn) => fn(), steps = [], say = () => {}, cleanup = null,
+  alive = () => false, identity = () => null, lock = (fn) => fn(), steps = [], say = () => {}, cleanup = null,
 } = {}) {
   const token = randomUUID();
   // All state/event read-modify-writes share the strict short filesystem lock.
@@ -185,13 +204,17 @@ export function createDiskPressure({
     say('disk: free space could not be measured — no new heavy work is admitted until it can');
   }
 
+  /** Whether a lease's own process still runs: this one counts, also through another instance. */
+  const leaseLive = (held) => ownerAlive(held, { alive: (target) => target === pid || alive(target), identity });
+
   /** The lease: true when this process holds it now, else the holder. */
   function takeLease(trigger, field = 'lease') {
     return critical(() => {
       const state = readState();
       const held = state?.[field];
-      if (held && (held.pid === pid || alive(held.pid))) return { ok: false, holder: held };
-      writeState({ [field]: { pid, token, since: iso(), trigger } });
+      if (leaseLive(held)) return { ok: false, holder: held };
+      const own = identity(pid);
+      writeState({ [field]: { pid, bootId: own?.bootId || null, starttime: own?.starttime || null, token, since: iso(), trigger } });
       return { ok: true };
     });
   }
@@ -321,7 +344,7 @@ export function createDiskPressure({
     if (!reading.known || reading.available >= PRESSURE_BYTES) {
       critical(() => {
         const state = readState();
-        if (state?.lease && (state.lease.pid === pid || alive(state.lease.pid))) return;
+        if (leaseLive(state?.lease)) return;
         if (!reading.known) unknown(state);
         else healthy(reading, state);
       });
@@ -348,7 +371,7 @@ export function createDiskPressure({
     if (reading.known && reading.available < ADMISSION_BYTES) {
       const held = cleanup ? null : readState()?.lease;
       try {
-        relief = held && (held.pid === pid || alive(held.pid))
+        relief = leaseLive(held)
           ? { skipped: 'busy', holder: held }
           : await relieve({ trigger });
       } catch (error) { return lockRefusal(error, what); }
