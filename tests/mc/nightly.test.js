@@ -33,7 +33,7 @@ import { nightlyReading, readNightlyHistory, recordNightlyRun } from '../../src/
 import { fullRun, fullRunDue, fullRunTick, loggedTick, repairFromRun, scheduledRound, sweepHistory, sweepRun, sweepRound, sweepStatus, sweepTick } from '../../src/mc/nightly-loop.js';
 import { readDeployMends, requestDeployRepair } from '../../src/mc/deploy-repair.js';
 import { requestMainRepair, readMainMends, updateMainMends } from '../../src/mc/main-repair.js';
-import { advanceRound, followRound, newestOnMain, readRounds, roundByHand, roundLines, startRound } from '../../src/mc/full-round.js';
+import { advanceRound, followRound, loggedRound, newestOnMain, readRounds, roundByHand, roundLines, startNightRound, startRound } from '../../src/mc/full-round.js';
 import { gate } from '../../src/mc/commands/repo.js';
 import { moveProduction, pushProduction, readProductionRecord } from '../../src/mc/production-branch.js';
 import { addClaimGroup, awaitClaim, claimFullRun, liveClaims, releaseClaim } from '../../src/mc/full-run-claim.js';
@@ -399,6 +399,16 @@ describe('a full run follows main: a pass starts what main or the runner left un
       const { asked, outcome } = await pass(root, { repos: [REPOS[0]], head: () => OTHER, running });
       assert.deepEqual(asked, []);
       assert.deepEqual(outcome.running, ['memoro']);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  it('main\'s move starts no whole test of the repository that tests in rounds', async () => {
+    const root = home();
+    try {
+      seedAt(root, 5);
+      const { asked, outcome } = await pass(root, { head: () => OTHER, roundRepo: 'memoro' });
+      assert.deepEqual(asked, ['/repos/memoro-cli']);
+      assert.match(outcome.waiting[0].why, /rounds: at night, by hand or for a typed deploy/u);
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 
@@ -1756,6 +1766,71 @@ describe('a round of whole tests', () => {
     assert.equal(code, 2);
     assert.equal(stderr, 'mc: a whole test of memoro is started by a person, not by an unattended session\n');
     assert.deepEqual(readRounds({ root }), []);
+  });
+});
+
+describe('the night\'s round', () => {
+  // Swedish time is UTC+1 in January and UTC+2 in July.
+  const at = (stamp) => () => new Date(stamp);
+  const greenAt = (commit) => () => [{ commit, at: '2027-01-04T12:00:00.000Z', red: [] }];
+  const night = (f, stamp, extra = {}) => startNightRound(f.repo, {
+    root: f.root, now: at(stamp), head: () => MAIN[2], runs: greenAt(MAIN[0]), ...extra,
+  });
+  const fixture = (t) => {
+    const root = home();
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    return { root, repo: REPOS[0] };
+  };
+
+  it('starts at 02:00 Swedish time when main has moved, once a night, winter and summer', (t) => {
+    const f = fixture(t);
+    assert.equal(night(f, '2027-01-05T00:59:00.000Z').step, 'none', 'not before 02:00');
+    assert.equal(night(f, '2027-01-05T01:00:00.000Z').step, 'started');
+    assert.equal(night(f, '2027-01-05T01:00:15.000Z').step, 'none');
+    assert.deepEqual(readRounds({ root: f.root }).map((round) => [round.commit, round.state]), [[MAIN[2], 'open']]);
+    const summer = fixture(t);
+    assert.equal(night(summer, '2027-07-05T00:00:00.000Z').step, 'started');
+  });
+
+  it('is made up until 06:00 by a runner that was down, and skipped after it', (t) => {
+    const late = fixture(t);
+    assert.equal(night(late, '2027-01-05T04:59:00.000Z').step, 'started');
+    const missed = fixture(t);
+    assert.equal(night(missed, '2027-01-05T05:00:00.000Z').step, 'none');
+    assert.deepEqual(readRounds({ root: missed.root }), []);
+  });
+
+  it('starts nothing when main stands where it was last green, and decides again only for a main it could read', (t) => {
+    const still = fixture(t);
+    assert.equal(night(still, '2027-01-05T01:00:00.000Z', { runs: greenAt(MAIN[2]) }).step, 'still');
+    assert.equal(night(still, '2027-01-05T02:00:00.000Z').step, 'none', 'a push later in the night waits for the next one');
+    assert.equal(night(still, '2027-01-06T01:00:00.000Z').step, 'started');
+    const unread = fixture(t);
+    assert.equal(night(unread, '2027-01-05T01:00:00.000Z', { head: () => null }).step, 'none');
+    assert.equal(night(unread, '2027-01-05T01:15:00.000Z', { runs: () => [] }).step, 'started', 'never green is moved');
+  });
+
+  it('is the round in progress at 02:00, and no second one follows it that night', async (t) => {
+    const f = roundFixture(t, [green]);
+    assert.equal(night(f, '2027-01-05T01:30:00.000Z').step, 'covered');
+    await f.step();
+    assert.equal(f.record().state, 'green');
+    assert.equal(night(f, '2027-01-05T02:00:00.000Z').step, 'none');
+    assert.equal(readRounds({ root: f.root }).length, 1);
+  });
+
+  it('is started by the runner\'s own step', async (t) => {
+    const f = fixture(t);
+    const said = [];
+    const measured = [];
+    const got = loggedRound({
+      root: f.root, mendRoot: f.root, repo: f.repo, env: { MC_WORK_ROOT: f.root, MC_HOME: f.root }, running: new Map(),
+      head: () => MAIN[2], now: at('2027-01-05T01:00:00.000Z'), say: (line) => said.push(line),
+      run: async (repo, { sha }) => { measured.push(sha); return null; },
+    });
+    await got.done;
+    assert.deepEqual(measured, [MAIN[2]]);
+    assert.match(said[0], /^night: main has moved since its last green test — round started at ccccccc$/u);
   });
 });
 

@@ -3221,24 +3221,23 @@ test('the runs in flight are ended through their signal before the runner leaves
   assert.equal(running.size, 1, 'the map is the pass\'s to empty, not the runner\'s');
 });
 
-test('the chores take the open round\'s step, and start no full run of memoro beside it', async () => {
+test('the chores take the round\'s step, and main\'s move starts no full run of memoro', async () => {
   const f = fixture({});
   const steps = [];
-  let open = true;
-  f.deps.roundTick = (options) => { steps.push(options); return { step: 'wait' }; };
-  f.deps.roundOpen = () => open;
+  const moves = [];
+  f.deps.roundTick = (options) => { steps.push(options); return { step: 'none' }; };
+  f.deps.productionTick = ({ repo }) => { moves.push(repo.name); return { step: 'none' }; };
   const runner = createRunner({ deps: f.deps });
   await runner.chores();
   assert.equal(steps.length, 1);
+  assert.equal(steps[0].repo.name, 'memoro', 'the night tests memoro');
   assert.equal(steps[0].running, f.calls.ticks[0].running, 'the round\'s test is held with the other full runs');
   assert.deepEqual([steps[0].signal, steps[0].handover], [f.calls.ticks[0].signal, f.calls.ticks[0].handover]);
-  assert.equal(f.calls.ticks[0].deferRepo, 'memoro');
-  open = false;
-  await runner.chores();
-  assert.equal(f.calls.ticks[1].deferRepo, undefined);
+  assert.equal(f.calls.ticks[0].roundRepo, 'memoro');
+  assert.deepEqual(moves, ['memoro']);
   f.files['/w/runner/STOP'] = '';
   assert.equal(runner.runRound(), null);
-  assert.equal(steps.length, 2, 'a stopping runner takes no step');
+  assert.equal(steps.length, 1, 'a stopping runner takes no step');
 });
 
 test('the round and the care of the sessions run on timers of their own, stopped with the runner', async () => {

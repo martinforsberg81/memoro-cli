@@ -37,7 +37,8 @@
  * `mc deps`, once a day each. The last a chore pass does is `runNightly`: every
  * pass starts, without waiting for it, a full run of each repository whose
  * origin/main moved since its last measured full run and that has none in
- * flight — the full run follows main (Martin, 2026-11-15). `mc run stop` starts no further run and ends the
+ * flight — the full run follows main (Martin, 2026-11-15), except memoro's,
+ * whose rounds start at night, by hand or for a typed deploy (`runRound`). `mc run stop` starts no further run and ends the
  * runs in flight before the runner leaves; `--once` runs no chores and so no
  * full run.
  *
@@ -80,7 +81,9 @@ import { drainingOwners, drainState, drainWaiting, fullRunWords, handOver, mcChe
 import { collectHelper, describeDigest, HELPER_REPOS, unreadableSections } from './helper-collect.js';
 import { describeTurn, drainIntake, PROMPT_LIMIT_BYTES, runHelperTurn } from './helper-turn.js';
 import { loggedTick, repairReleaseRun, sweepTick } from './nightly-loop.js';
-import { ROUND_POLL_MS, loggedRound, openRound, readRounds } from './full-round.js';
+import { ROUND_POLL_MS, loggedRound } from './full-round.js';
+import { ROUND_REPO } from './full-round-record.js';
+import { moveProduction } from './production-branch.js';
 import { SESSION_CARE_MS, lowerBrowserScopes, lowerPriority, sessionShims } from './session-priority.js';
 import { realSession as headlessTurn } from './desk-learning.js';
 import { readNightlyHistory } from './nightly-history.js';
@@ -109,7 +112,8 @@ import { profileArgs } from './portrait.js';
 import { DEFAULT_LANES, readLaneCount } from './lane-count.js';
 import { answerMainMend, belongsToRelease, buildWaitsForMain, failMainMend, mainMendBranch, mainMendPrompt, mainRepairWaits, readMainMends, removeFinishedWorktrees, updateMainMends } from './main-repair.js';
 import { answerDeployMend, deployMendBranch, deployMendPrompt, deployMendRelease, failDeployMend, readDeployMends, REPOS as DEPLOY_REPOS, removeCopies, retryFailed, retryHolder, retryVerdict, updateDeployMends, FINISHED as DEPLOY_MEND_FINISHED } from './deploy-repair.js';
-import { deployAlive, readDeploys } from './deploys.js';
+import { deployAlive, readDeploys, runningDeploy } from './deploys.js';
+import { preparationState, readPreparation } from './deploy-prepare.js';
 import { deployCheckTick } from './deploy-check.js';
 import { takeBackTick } from './take-back-run.js';
 import { pickWork } from './lane-pick.js';
@@ -663,7 +667,6 @@ export function realDeps(env = process.env) {
     // A step of the round of whole tests (`full-round.js`), and whether one is
     // open. Dependencies for the same reason.
     roundTick: (options) => loggedRound({ env, ...options }),
-    roundOpen: () => Boolean(openRound(readRounds({ root: mcHome(env) }))),
     // The check after a deploy (`deploy-check.js`): started detached for a
     // deployed row without a verdict. A dependency so a test drives the chore
     // without a process behind it and without writing under the real home.
@@ -689,6 +692,12 @@ export function realDeps(env = process.env) {
     pickOf: async (repoPath) => (await (await import('./commands/deploy.js')).deployPlan({ path: repoPath, env })).sha || null,
     deployRun: async (argv, options) => (await import('./commands/deploy.js')).run(argv, options),
     releaseTick: async (options) => (await import('./commands/deploy.js')).continueRelease(options),
+    // `production` stays where it is while a version is prepared or deployed, so
+    // the deploy script, which runs on that branch, ships the version tested.
+    productionTick: ({ repo }) => moveProduction({
+      path: repo.path, root: workRoot(env), runs: readNightlyHistory(repo.path, { root: mcHome(env) }).runs,
+      held: () => preparationState(readPreparation(workRoot(env))) === 'running' || Boolean(runningDeploy(env)),
+    }),
     releaseAttempt: async (release, options) => (await import('./commands/deploy.js')).attemptRelease(release, options),
     deploys: () => readDeploys(env),
     startMerger: (options) => startMerger({ env, ...options }),
@@ -1394,7 +1403,8 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
 
   /**
    * The full runs follow main: every chore pass, each repository's whole suite on
-   * its main when main moved since its last measured full run, beside the
+   * its main when main moved since its last measured full run — memoro's aside,
+   * which runs in rounds (`runRound`) — beside the
    * sessions and the merge rounds (Martin, 2026-11-15). Returns 'ran' when a run was started,
    * 'stopped', 'failed', or null when none was due.
    *
@@ -1452,14 +1462,15 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
     } catch (error) { say(`sweep: pass failed — ${error.message}; trying again at the next pass`); }
   }
 
-  // The round of whole tests of memoro: the runner takes its next step, so it
-  // goes on with no terminal (`full-round.js`). Its test is held with the other
-  // full runs, so STOP ends it and UPDATE finishes it.
+  // The round of whole tests of memoro: the runner starts the night's and takes
+  // the open one's next step, so it goes on with no terminal (`full-round.js`).
+  // Its test is held with the other full runs, so STOP ends it and UPDATE
+  // finishes it.
   function runRound() {
     if (!deps.roundTick || stopRequested() || updateRequested()) return null;
     try {
       return deps.roundTick({
-        running: fullRuns, signal: fullRunsAbort.signal, handover: handoverAbort.signal,
+        repo: repoOf(ROUND_REPO), running: fullRuns, signal: fullRunsAbort.signal, handover: handoverAbort.signal,
         shouldStop: () => stopRequested() || updateRequested(), say: (message) => say(`round: ${message}`),
       });
     } catch (error) {
@@ -1468,9 +1479,16 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
     }
   }
 
-  /** Whether a round is open: its tests are the only whole tests of memoro until it ends. */
-  function roundUnderWay() {
-    try { return Boolean(deps.roundOpen?.()); } catch (error) { say(`round: its record could not be read — ${error?.message || error}`); return false; }
+  // `production` follows the newest recorded green (`production-branch.js`). A
+  // push that failed is made again here, from the same record.
+  function runProduction() {
+    const repo = repoOf(ROUND_REPO);
+    if (!repo || !deps.productionTick || stopRequested() || updateRequested()) return;
+    try {
+      const moved = deps.productionTick({ repo });
+      if (moved?.step === 'moved') say(`production: moved to ${moved.sha.slice(0, 7)}`);
+      if (moved?.step === 'failed') say(`production: not moved to ${moved.sha.slice(0, 7)} — ${moved.why}; tried again at the next pass`);
+    } catch (error) { say(`production: not moved — ${error?.message || error}; tried again at the next pass`); }
   }
 
   /**
@@ -1489,20 +1507,19 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
     if (stopRequested() || updateRequested()) return null;
     // No once-a-day gate (Martin, 2026-11-15): every pass asks `fullRunDue` of
     // every repository, and only one whose main moved, or whose last run the
-    // runner cut short, is started.
+    // runner cut short, is started. The round's repository is not followed.
     const t0 = deps.now().getTime();
     const took = () => Math.round((deps.now().getTime() - t0) / 1000);
     let outcome = null;
     let note = '';
     try {
-      const release = deps.releaseTick ? openRelease(root, deps.read) : null;
       const tick = await deps.nightlyTick({
         say: (message) => say(`full run: ${message}`),
         shouldStop: () => stopRequested() || updateRequested(),
         running: fullRuns,
         signal: fullRunsAbort.signal,
         handover: handoverAbort.signal,
-        ...(roundUnderWay() || (['measuring', 'sweeping'].includes(release?.state) && !release.stop && !release.drop_reason) ? { deferRepo: 'memoro' } : {}),
+        roundRepo: ROUND_REPO,
       });
       const started = tick?.started || [];
       if (started.length) {
@@ -4227,6 +4244,7 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
     await runDepsDaily();
     runRelease();
     runRound();
+    runProduction();
     await runNightly();
     await runSweep();
     await runDeployCheck();
@@ -4381,7 +4399,7 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
   };
 
   return {
-    paths, repos, say, pass, nextWork, decisionOne, mainMendTicket, deployMendTicket, settleDeployMends, claims, chores, diskTick, disk, runHelperDay, runIntakeDrain, runDepsDaily, runTidyDaily, runNightly, runRound, sessionCare, runRelease, runDeployCheck, runTakeBackFallback, settleFullRuns, fireHandover, fullRunsMeasuring, askGithub, stopRequested, startCapacityTicker,
+    paths, repos, say, pass, nextWork, decisionOne, mainMendTicket, deployMendTicket, settleDeployMends, claims, chores, diskTick, disk, runHelperDay, runIntakeDrain, runDepsDaily, runTidyDaily, runNightly, runRound, runProduction, sessionCare, runRelease, runDeployCheck, runTakeBackFallback, settleFullRuns, fireHandover, fullRunsMeasuring, askGithub, stopRequested, startCapacityTicker,
     updateRequested, holdUpdate, replaced, stillHeld, stepsHeld, laneHolder, pid, generation: () => marked?.generation, markRunner, dropPredecessor, clearRunner, retireOwner,
   };
 }
@@ -4636,7 +4654,7 @@ export async function runLoop({
   const stopMonitor = !once && deps.every ? deps.every(DISK_POLL_MS, () => runner.diskTick()) : null;
   // The round's next step is taken on its own timer: a repair that lands starts
   // the next test without waiting out the chores' sleep.
-  const stopRounds = !once && deps.every && deps.roundTick ? deps.every(ROUND_POLL_MS, () => runner.runRound()) : null;
+  const stopRounds = !once && deps.every && deps.roundTick ? deps.every(ROUND_POLL_MS, () => { runner.runRound(); runner.runProduction(); }) : null;
   const stopCare = !once && deps.every && deps.lowerBrowsers ? deps.every(SESSION_CARE_MS, () => runner.sessionCare()) : null;
   try {
     if (!once) {

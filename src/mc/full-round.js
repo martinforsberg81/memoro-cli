@@ -21,11 +21,13 @@ import { uptime } from 'node:os';
 import { writeJsonAtomic } from './atomic-write.js';
 import { liveClaims } from './full-run-claim.js';
 import {
-  ROUNDS_SCHEMA, ROUND_REPO, ROUND_TESTS, memberList, openRound, readRounds, roundLines, roundsPath, shortSha, testCount, testLine,
+  ROUNDS_SCHEMA, ROUND_REPO, ROUND_TESTS, memberList, openRound, readRounds, readRoundsRecord, roundLines, roundsPath, shortSha, testCount, testLine,
 } from './full-round-record.js';
+import { fullRunVerdict } from './deploy-gate.js';
 import { readMainMends, requestMainRepair } from './main-repair.js';
 import { fullRun, remoteHead, scheduledRound } from './nightly-loop.js';
 import { appendNightlyLog } from './nightly.js';
+import { readNightlyHistory } from './nightly-history.js';
 import { mcHome, workRoot } from './paths.js';
 import { run as runGit } from './git.js';
 import { realLock } from './runner-lock.js';
@@ -42,9 +44,11 @@ const ROUNDS_KEPT = 50;
 /** Every read-patch-write of the record: the runner, its successor and a shell may all write. */
 function updateRounds({ root, lock = realLock }, change) {
   return lock(root, () => {
-    const rounds = readRounds({ root });
-    const result = change(rounds);
-    writeJsonAtomic(roundsPath(root), { schema: ROUNDS_SCHEMA, version: 1, rounds: rounds.slice(-ROUNDS_KEPT) }, { mode: 0o600 });
+    const record = readRoundsRecord({ root });
+    const result = change(record.rounds, record);
+    writeJsonAtomic(roundsPath(root), {
+      schema: ROUNDS_SCHEMA, version: 1, ...(record.night ? { night: record.night } : {}), rounds: record.rounds.slice(-ROUNDS_KEPT),
+    }, { mode: 0o600 });
     return result;
   }, { name: 'full-round', strict: true });
 }
@@ -56,15 +60,71 @@ const updateRound = (options, id, change) => updateRounds(options, (rounds) => {
   return structuredClone(round);
 });
 
+const newRound = (repo, { commit, now }) => (
+  { id: randomUUID(), repo: repo.name, path: repo.path, started_at: now().toISOString(), commit, tests: [], state: 'open', end: null }
+);
+
 /** The open round of `repo`, or a new one of `commit`. A start during a round is that round. */
 export function startRound(repo, { root = mcHome(), commit, now = () => new Date(), lock } = {}) {
   return updateRounds({ root, lock }, (rounds) => {
     const open = openRound(rounds, repo.name);
     if (open) return { round: open, started: false };
-    const round = { id: randomUUID(), repo: repo.name, path: repo.path, started_at: now().toISOString(), commit, tests: [], state: 'open', end: null };
+    const round = newRound(repo, { commit, now });
     rounds.push(round);
     return { round, started: true };
   });
+}
+
+/* ----------------------------------------------------------------- the night */
+
+/** The hour, Swedish time, from which a night's round starts, and the one from which a missed night is skipped. */
+export const NIGHT_HOUR = 2;
+export const NIGHT_END_HOUR = 6;
+
+const SWEDISH = new Intl.DateTimeFormat('sv-SE', {
+  timeZone: 'Europe/Stockholm', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', hourCycle: 'h23',
+});
+
+/** The Swedish date and hour at `at`. */
+export function swedishClock(at) {
+  const parts = Object.fromEntries(SWEDISH.formatToParts(at).map((part) => [part.type, part.value]));
+  return { date: `${parts.year}-${parts.month}-${parts.day}`, hour: Number(parts.hour) };
+}
+
+/**
+ * The night's round: decided once a night, at 02:00 Swedish time or, where no
+ * runner was up then, by the first one that looks before 06:00. A round under
+ * way is the night's. Otherwise one starts when main has moved since its last
+ * green test. A main that cannot be read decides nothing: it is read again.
+ * `{ step: 'none' | 'covered' | 'still' | 'started', round }`.
+ */
+export function startNightRound(repo, {
+  root = mcHome(), now = () => new Date(), head = remoteHead, lock, say = () => {},
+  runs = () => readNightlyHistory(repo.path, { root }).runs,
+} = {}) {
+  const { date, hour } = swedishClock(now());
+  if (hour < NIGHT_HOUR || hour >= NIGHT_END_HOUR) return { step: 'none' };
+  const record = readRoundsRecord({ root });
+  if (record.night === date) return { step: 'none' };
+  const decide = (step, commit = null) => updateRounds({ root, lock }, (rounds, stored) => {
+    if (stored.night === date) return { step: 'none' };
+    stored.night = date;
+    const open = openRound(rounds, repo.name);
+    if (open) return { step: 'covered', round: open };
+    if (step !== 'started') return { step };
+    const round = newRound(repo, { commit, now });
+    rounds.push(round);
+    return { step, round };
+  });
+  if (openRound(record.rounds, repo.name)) return decide('covered');
+  const commit = head(repo.path);
+  if (!commit) return { step: 'none' };
+  const history = runs();
+  const green = history.findLast((run) => run.commit && fullRunVerdict(history, run.commit).state === 'green');
+  if (green?.commit === commit) return decide('still');
+  const decided = decide('started', commit);
+  if (decided.step === 'started') say(`night: main has moved since its last green test — round started at ${shortSha(commit)}`);
+  return decided;
 }
 
 /* ------------------------------------------------------------------- the end */
@@ -270,12 +330,21 @@ export function advanceRound({
   return { step: 'test', test, done: tracked };
 }
 
-/** The runner's step, with its test's narration in the nightly log like any full run's. */
-export function loggedRound({ root = mcHome(), say = () => {}, ...rest } = {}) {
+/**
+ * The runner's step — the night's round where one is due, then the open round's
+ * next — with its test's narration in the nightly log like any full run's.
+ * `repo` is the repository the night tests.
+ */
+export function loggedRound({ root = mcHome(), say = () => {}, repo = null, head, ...rest } = {}) {
   const write = (message) => {
     try { appendNightlyLog(`${new Date().toISOString()}  ${message}\n`, { root }); } catch { /* a log that cannot be written is not a test that failed */ }
   };
-  return advanceRound({ root, ...rest, narrate: write, say: (message) => { write(message); say(message); } });
+  const told = (message) => { write(message); say(message); };
+  if (repo && !rest.shouldStop?.()) {
+    try { startNightRound(repo, { root, head, now: rest.now, lock: rest.lock, say: told }); }
+    catch (error) { told(`night: no round started — ${error?.message || error}`); }
+  }
+  return advanceRound({ root, ...rest, narrate: write, say: told });
 }
 
 /* ------------------------------------------------------- start and follow it */
