@@ -54,9 +54,8 @@ export const DEPLOYS_HEADER = [
  * The gate's four columns (2026-11-14): the commit of the full run the deploy
  * stood on and its verdict (`green`, `red`, `stalled`, or `none` for a deploy
  * that was refused because no run measured that commit), each suite's result
- * as `name:state` joined by commas, and the reason `--accept-red` gave when a
- * red was accepted — empty otherwise, so an empty cell is a deploy that
- * accepted nothing.
+ * as `name:state` joined by commas. `accepted_red` holds the reason a red was
+ * accepted on the rows written while that was possible; no deploy writes it now.
  */
 export const GATE_COLUMNS = ['full_commit', 'full_verdict', 'suites', 'accepted_red', 'output_path'];
 

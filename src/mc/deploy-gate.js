@@ -21,8 +21,7 @@
  *    suite exiting with the declared skip code is named as skipped, with its
  *    reason, and does not.
  *
- * `--accept-red "<reason>"` is the only way past a red, and the reason is
- * written into the record. Nothing here deploys, asks or refuses by itself:
+ * Nothing goes past a red. Nothing here deploys, asks or refuses by itself:
  * `commands/deploy.js` owns the refusals and the start, and this file only
  * measures and words what it found. Every boundary — history, the full run,
  * the mends, the servers, the suites — is on `deps`, so the whole gate runs in
@@ -249,15 +248,14 @@ export function withMendsNow(full, { env = process.env, deps = {} } = {}) {
 /**
  * Both measurements of the commit that would ship — the full run, then the app
  * used — and nothing said about them: `{ full, exercise }`, `exercise` null when
- * the full run already refuses the deploy and nobody accepts that (the suites
- * cost minutes and the answer is known), or when it measured nothing about this
- * tree. A dry run and an accepted red both run the suites, so that the reading
- * shows everything. `stage` is told `full-run`, then `suites`, as each begins.
+ * the full run already refuses the deploy (the suites cost minutes and the
+ * answer is known), or when it measured nothing about this tree. A dry run runs
+ * the suites past a red too, so that the reading shows everything. `stage` is told `full-run`, then `suites`, as each begins.
  * This is what the deploy's preparation runs in its own process
  * (`deploy-prepare.js`); the judging is the asker's (`judgeGate`).
  */
 export async function measureGate({
-  sha, path, acceptRed = false, dryRun = false, env = process.env, say = () => {}, deps = {}, suites = {}, stage = () => {}, own = false,
+  sha, path, dryRun = false, env = process.env, say = () => {}, deps = {}, suites = {}, stage = () => {}, own = false,
   outputDir = null, branch = null, recorded = null, deferMainRepair = false, signal = null, preparation = null, onLocalSpawn = null,
 }) {
   stage('full-run');
@@ -267,7 +265,7 @@ export async function measureGate({
   if (signal?.aborted) throw new Error('the preparation was stopped');
   const unmeasured = full.state === 'unmeasured' || full.state === 'moved';
   const redFull = full.state === 'red' || full.state === 'stalled';
-  if (unmeasured || (redFull && !dryRun && !acceptRed)) return { full, exercise: null };
+  if (unmeasured || (redFull && !dryRun)) return { full, exercise: null };
   if (stage('suites', full) === false) return { full, exercise: null, superseded: true };
   say(`mc: suites — starting a local server of ${short(sha)} and running what .mc/test.json declares`);
   const exercise = await exerciseApp({ sha, env, say, deps: suites, own, outputDir, gateRef: branch ? sha : GATE_REF, branch, path, signal, onLocalSpawn });
@@ -285,7 +283,7 @@ export function fullRunLines({ state, run, sha, mends = [], started = false, out
       return [`mc: full run — ${where} measured whole${started ? ' just now' : ''}: green, ${tests}${of}`];
     case 'red': {
       const files = mends.map((entry) => entry.file);
-      // Every name: a reading that says "and N more" hides what a person accepts or what passed the tip over.
+      // Every name: a reading that says "and N more" hides what passed the tip over.
       const names = run.red.join(', ');
       return [
         `mc: full run — ${where} measured whole: RED, ${run.red.length} red, ${of}`,
@@ -849,7 +847,7 @@ export function reds({ full, exercise }) {
  * accepted. An exercise that never began, or a full run never asked, leaves the
  * cell empty — which says it was not measured, not that it passed.
  */
-export function gateRecord({ full = null, exercise = null, accepted = '', rehearsal = null, without = '' }) {
+export function gateRecord({ full = null, exercise = null, rehearsal = null, without = '' }) {
   const paths = [
     ...(full && (full.state === 'red' || full.state === 'stalled') && full.output ? [full.output] : []),
     ...(exercise?.suites || []).filter((suite) => suite.state === 'red' || suite.state === 'cannot-run').map((suite) => suite.output_path),
@@ -858,7 +856,6 @@ export function gateRecord({ full = null, exercise = null, accepted = '', rehear
     full_commit: full?.run?.commit || full?.commit || '',
     full_verdict: full && full.state !== 'needed' ? full.state : '',
     suites: exercise?.error ? `cannot-run:${exercise.error}` : (exercise?.suites || []).map((suite) => `${suite.name}:${suite.state}`).join(','),
-    accepted_red: accepted || '',
     // Where the whole output of what failed is: the full run's log and each failed suite's file.
     output_path: paths.join(','),
     ...(rehearsal ? { rehearsal: rehearsal.state, rehearsal_min: String(rehearsal.minutes ?? ''), rehearsal_why: oneLine(rehearsal.reason) } : {}),

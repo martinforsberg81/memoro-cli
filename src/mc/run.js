@@ -3080,7 +3080,7 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
     return row ? { row, outcome: row.outcome === 'running' && !deployAlive(row, { alive }) ? 'failed' : row.outcome } : { row: null, outcome: null };
   }
 
-  /** The one retry: the same deploy, through the same pick, gate and admission, under the runner's holder and with no `--accept-red`. */
+  /** The one retry: the same deploy, through the same pick, gate and admission, under the runner's holder. */
   async function retryDeploy(entry) {
     const holder = retryHolder(entry);
     let stop = null;

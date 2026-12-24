@@ -102,11 +102,10 @@ const newest = (entry) => entry.rows.map((row) => row.started).sort().at(-1);
 /**
  * Queue (or join) the repair of a technical stop. One request at most is unfinished: a later stop joins it
  * with its own copies of the logs (the logs are one file each, emptied by the next deploy). The joined
- * request carries `--accept-red` if any row did, keeps the first row's holder and counts its age from the
- * newest row. A failed write or copy never changes the deploy: this never throws.
+ * request keeps the first row's holder and counts its age from the newest row. A failed write or copy never changes the deploy: this never throws.
  * `logs`: `[{ name, path }]`, copied to `runner/deploy-mend/<id>/<row.started>/`.
  */
-export function requestDeployRepair({ row, holder = '', acceptRed = false, release = null, logs = [], origin = 'deploy', repo = '', holders = [], now = () => new Date(), copy = copyFileSync, mkdir = mkdirSync, ...state }) {
+export function requestDeployRepair({ row, holder = '', release = null, logs = [], origin = 'deploy', repo = '', holders = [], now = () => new Date(), copy = copyFileSync, mkdir = mkdirSync, ...state }) {
   try {
     if (!row?.started) return { skipped: 'no row' };
     const root = state.root || workRoot();
@@ -123,7 +122,7 @@ export function requestDeployRepair({ row, holder = '', acceptRed = false, relea
         for (const log of logs) { try { copy(log.path, join(copies, log.name)); kept.push(log.name); } catch { /* a log that is not there */ } }
       } catch { /* the copies are evidence, not the request */ }
       target.rows.push({ started: row.started, sha: row.sha || '', stopped_at: row.stopped_at || '', note: row.note || '',
-        holder: holder || row.holder || '', accept_red: Boolean(acceptRed), copies, logs: kept,
+        holder: holder || row.holder || '', copies, logs: kept,
         ...(release ? { release: { branch: release.branch, at: release.cut.at } } : {}),
         // `full-run`: not a deploy but a full run that could not start; who held it is named for the session.
         ...(origin === 'full-run' ? { origin, repo: String(repo || ''), holders: (holders || []).map(({ pid, command = null, cwd = null }) => ({ pid, command, cwd })) } : {}),
@@ -146,7 +145,6 @@ export function fullRunHeld(row) {
   return holders.map(({ pid, command, cwd }) => `pid ${pid}${command ? ` (${command})` : ''}${cwd ? ` standing in ${cwd}` : ''}`).join('; ');
 }
 
-export const requestAcceptsRed =(entry) => entry.rows.some((row) => row.accept_red);
 export const requestHolder = (entry) => entry.rows[0]?.holder || '';
 
 /** Two failed repairs put the request on Martin; the first returns it to the queue. A spent retry is `retryFailed`'s. */
@@ -272,12 +270,11 @@ export function removeCopies({ root = workRoot(), id, rm = rmSync }) {
  * Whether the one retry may start now. `{ retry: true }`, `{ wait: reason }` (repaired, the runner's own code
  * or the pick does not yet hold the landed repairs), or `{ drop: reason }` (ends "repaired, not retried").
  * `shippedSince(isoTime)` says a deploy shipped after it; `contained()` answers `{ ok, why }` for the landed
- * repairs. The order is the order of the bounds: accept-red, age, a deploy since, then the wait.
+ * repairs. The order is the order of the bounds: age, a deploy since, then the wait.
  */
 export function retryVerdict({ entry, now = new Date(), shippedSince = () => false, contained = () => ({ ok: true }) }) {
   if (entry.retried) return { drop: 'the one retry of this request was spent' };
   if (onlyFullRun(entry)) return { drop: 'a full run is not a deploy: the repair is landed and the next full run measures; no deploy is retried' };
-  if (requestAcceptsRed(entry)) return { drop: 'the deploy carried --accept-red; a red accepted by a person is not accepted again by the runner' };
   const last = newest(entry);
   if (now.getTime() - Date.parse(last) > RETRY_WINDOW_MS) return { drop: `the stop is older than 24 hours (${last})` };
   if (shippedSince(last)) return { drop: 'a deploy has shipped since the stop' };

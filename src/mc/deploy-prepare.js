@@ -11,7 +11,7 @@
  * `commands/deploy.js`) with a record on disk, `runner/deploy-prepare.json`,
  * that any later `mc deploy`, and the page, find again:
  *
- *   `{ sha, pid, started, stage, log, accept_red, holder, ended, result, error, output_dir }`
+ *   `{ sha, pid, started, stage, log, holder, ended, result, error, output_dir }`
  *
  * `output_dir` is where the whole output of each suite and command of this
  * preparation is (`gate-output.js`, `<suite>.log`); a record written before
@@ -19,8 +19,9 @@
  *
  * `stage` is `starting`, `full-run`, `suites` or `done`. `result` is the gate's
  * two measurements, `{ full, exercise }`, exactly as `measureGate` made them;
- * the judging — the refusals, `--accept-red`, the lines — is the asker's, so a
- * preparation measures and decides nothing. Joining one judges it the same way. A record whose pid is gone and which has no `ended` is a
+ * the judging — the refusals, the lines — is the asker's, so a preparation
+ * measures and decides nothing. Joining one judges it the same way. A record
+ * whose pid is gone and which has no `ended` is a
  * preparation that was interrupted (its process was killed); the next
  * `mc deploy` of that commit starts a new one.
  *
@@ -193,31 +194,30 @@ export function preparationState(record, { alive = processAlive, now = Date.now(
 }
 
 /**
- * Whether a finished preparation answers an asker's flags: the suites are only
- * run for a red full run when `--accept-red` wants them, so one that skipped
- * them does not serve a deploy that accepts the red.
+ * Whether a finished preparation answers an asker: one whose full run let the
+ * suites run has them, and a rehearsal when the asker wants one.
  */
-export function preparationServes(record, { acceptRed = false, rehearse = false } = {}) {
+export function preparationServes(record, { rehearse = false } = {}) {
   const result = record?.result;
-  if (result?.sweep?.outcome === 'red') return !acceptRed;
+  if (result?.sweep?.outcome === 'red') return true;
   if (result?.superseded) return true;
   if (!result?.full) return false;
-  if (needsExercise(result.full, acceptRed) && !result.exercise) return false;
-  return !rehearse || !admissible(result, acceptRed) || Boolean(result.rehearsal);
+  if (needsExercise(result.full) && !result.exercise) return false;
+  return !rehearse || !admissible(result) || Boolean(result.rehearsal);
 }
 
-/** The suites are run unless the full run already refuses the deploy (and nobody accepts that). */
-export function needsExercise(full, acceptRed) {
+/** The suites are run unless the full run already refuses the deploy. */
+export function needsExercise(full) {
   if (full.state === 'unmeasured' || full.state === 'moved') return false;
-  if ((full.state === 'red' || full.state === 'stalled') && !acceptRed) return false;
+  if (full.state === 'red' || full.state === 'stalled') return false;
   return true;
 }
 
-/** Whether the gate would let the measured commit through; `--accept-red` covers its reds and no rehearsal's. */
-export function admissible(measured, acceptRed) {
+/** Whether the gate would let the measured commit through. */
+export function admissible(measured) {
   const { full, exercise } = measured || {};
   if (!full || !exercise || full.state === 'unmeasured' || full.state === 'moved') return false;
-  return Boolean(acceptRed) || !reds({ full, exercise }).length;
+  return !reds({ full, exercise }).length;
 }
 
 /**
@@ -302,7 +302,7 @@ export async function prepare(job, {
     };
     const repo = { name: 'memoro', path: job.path };
     const historyRoot = deps.gate?.root ?? mcHome(env);
-    if (release?.repairs?.length && !job.acceptRed && release.sweep?.head !== job.sha &&
+    if (release?.repairs?.length && release.sweep?.head !== job.sha &&
         (deps.sweepDeclared || sweepDeclared)(repo, { root: historyRoot, sha: job.sha })) {
       const options = { root: job.root, env };
       stage = 'sweep';
@@ -334,7 +334,7 @@ export async function prepare(job, {
       return 0;
     }
     const measured = await measureGate({
-      sha: job.sha, path: job.path, acceptRed: Boolean(job.acceptRed), own: Boolean(job.ownWorktree), branch: job.branch, env, say,
+      sha: job.sha, path: job.path, own: Boolean(job.ownWorktree), branch: job.branch, env, say,
       outputDir: dir, recorded: job.recorded, deferMainRepair: job.deferMainRepair, signal, preparation: job.started,
       onLocalSpawn: signal ? (pgid) => recordLocalGroup(job, pgid, lock) : null,
       deps: deps.gate || {}, suites: deps.suites || {}, stage: (next, full) => {
@@ -352,7 +352,7 @@ export async function prepare(job, {
     if (stopped()) return 1;
     // Only a commit the gate would let through is rehearsed, and it is
     // rehearsed here so that a lost terminal does not stop it half way.
-    if (job.rehearse && admissible(measured, job.acceptRed) && currentHead()) {
+    if (job.rehearse && admissible(measured) && currentHead()) {
       stage = 'rehearsal';
       patch({ stage });
       const ops = (deps.stagingOps || (await import('./rehearsal-staging.js')).stagingOps)({

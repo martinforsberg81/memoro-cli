@@ -7101,7 +7101,6 @@ for (const failure of [null, 'technical', 'suite', 'sweep-red', 'sweep-green', '
     const typed = { ...options, env: { ...env, MC_HEADLESS: '' }, repos: [{ name: 'memoro', path }],
       stdout: { write: () => {} }, stderr: { write: () => {} }, startPreparer: () => assert.fail('second preparation') };
     assert.equal(await deployCommand([], typed), 0, 'a typed deploy neither cuts nor measures another release');
-    assert.equal(await deployCommand(['--accept-red', 'not during the full run'], typed), 1);
     assert.deepEqual(fixtureGit(fx.dir, 'ls-remote --heads origin').split('\n').filter((line) => line.includes('\trefs/heads/release/')),
       [`${currentHead}\trefs/heads/${branch}`]);
     finishFull();
@@ -7291,10 +7290,10 @@ test('a build session on a version 2 goal is handed the goal as `mc goal show` r
  * deploy record it reads, `pick` what the pick is, `contains` whether the pick holds the landed memoro merge.
  */
 const DEPLOY_STARTED = '2026-08-29T09:00:00.000Z';
-function deployMendFixture({ started = DEPLOY_STARTED, acceptRed = false } = {}) {
+function deployMendFixture({ started = DEPLOY_STARTED } = {}) {
   const f = goalFixture({});
   f.deployState = { root: '/w', read: f.deps.read, write: f.deps.writeJson, lock: f.deps.lock };
-  requestDeployRepair({ ...f.deployState, row: { started, sha: 'a'.repeat(40), stopped_at: 'deployer', note: 'wrangler fell over' }, holder: 'martin@laptop', acceptRed, now: f.deps.now, mkdir: () => {}, copy: () => {} });
+  requestDeployRepair({ ...f.deployState, row: { started, sha: 'a'.repeat(40), stopped_at: 'deployer', note: 'wrangler fell over' }, holder: 'martin@laptop', now: f.deps.now, mkdir: () => {}, copy: () => {} });
   f.entries = () => readDeployMends(f.deployState);
   f.rows = []; f.retries = []; f.pick = 'pickoid'; f.contains = true; f.prStates = {};
   f.deps.deploys = () => f.rows;
@@ -7400,7 +7399,7 @@ test('two attempts that publish nothing put a deploy repair on Martin, and no th
   assert.equal(f.retries.length, 0, 'nothing was repaired, so nothing is retried');
 });
 
-test('a repair whose memoro pull request landed is retried once, as the runner, with no --accept-red, through the deploy command', async () => {
+test('a repair whose memoro pull request landed is retried once, as the runner, through the deploy command', async () => {
   const f = deployMendFixture();
   f.answer = f.publishes(['memoro', 7]);
   await f.runner.pass();
@@ -7453,16 +7452,6 @@ test('a landed repair of the runner\'s own code waits for the handover, and the 
   await f.runner.settleDeployMends();
   assert.equal(f.retries.length, 0);
   assert.deepEqual([f.entries()[0].state, f.entries()[0].waiting], ['repaired', 'handover']);
-});
-
-test('a request that carried --accept-red is repaired and not retried', async () => {
-  const f = deployMendFixture({ acceptRed: true });
-  f.answer = f.publishes(['memoro', 7]);
-  await f.runner.pass();
-  await f.runner.settleDeployMends();
-  assert.equal(f.retries.length, 0);
-  assert.equal(f.entries()[0].state, 'not-retried');
-  assert.match(f.entries()[0].reason, /accept-red/u);
 });
 
 test('a request whose newest stop is older than 24 hours is repaired and not retried', async () => {
