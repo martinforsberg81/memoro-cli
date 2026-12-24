@@ -94,15 +94,18 @@ this set. In memoro-cli, a changed root package in the npm lockfile is also a
 source for tests that directly import it. Bare `mc gate` and the merge round use
 the same scope without cost deferral or command gates.
 
-The full run, which follows main, retains every test, including deferred tests and main-only
+The whole test retains every test. For memoro it runs in rounds of at most
+three, started at night, by hand or by a typed deploy; for memoro-cli it follows
+main. Main may carry a red that a merge did not look for. Its repair is made on
+main, and only a version whose whole test is green reaches production (Martin,
+2026-12-23).
+
+The whole test is the full run: every test, including deferred tests and main-only
 ratchets, every CI binding command and all three contract suites, including
 `test:browser-contracts`. The wide selection remains available through
 `mc gate --whole-selection`; named gates and `mc test <repo> --full` remain
 optional tools, never landing requirements. Wide regression protection belongs
-to the full run and before a deploy, not to a merge. Main may carry a
-red this merge did not look for: the runner's full run starts when main moves, finds it within
-one run's length and sends it to a main-red mend; the deploy gate keeps it from production. Until the
-separate deploy-gate goal lands, the person deploying must read that full run.
+to the full run and before a deploy, not to a merge.
 
 Browser journeys, live integrations, AI evaluations and performance evidence
 still use their commissioned existing levels and environments. No suite is
