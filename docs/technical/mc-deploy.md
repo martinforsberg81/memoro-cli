@@ -419,10 +419,9 @@ the deploy, so it is refused.
 | the newest green version is refused, with no repair to come and no round open | 1 | `nothing shipped: <sha> was refused by the <by> (<why>) and main has nothing newer` |
 | a deploy already stands | 0 | reports it; `--follow` watches it |
 | the standing deploy's version is no longer one it can ship | 1 | `<sha> is not a version this deploy can ship`; code `standing`, not technical |
-| **the pick's full run is stalled, unmeasured or of another commit** | 1 | names which; refused row, the gate's cells filled |
+| **the pick's recorded full run is no longer green when the preparation reads it** (a newer run of the same commit was recorded since the pick) | 1 | names what the history says now; refused row, the gate's cells filled |
 | **a gate suite is red** | 1 | names the suite and what it states: its closing `verdict: ` lines, at most ten, verbatim and without the prefix, then `whole output: <path>`; a red suite that closes with none is *"suite `<name>` failed (exit N) and states no verdict; whole output: `<path>`"*. Says that a repair is queued and which (the main-red mend's member `suite:<name>`); code `red`; refused row |
 | **a suite could not run** (the server never came up, a suite never started, a holder's pid gone and never released) | 1 | names the suite and why, with `whole output: <path>` where there is one; code `suites`, technical: queues the deploy mend; refused row |
-| **the full run of the pick cannot start or finish** (its worktree held, a lease, a reservation, its base, the run threw) | 1 | names the commit, the stop and what held it; code `full-run`, technical: queues the deploy mend as a deploy row naming what held it, and the one retry applies; refused row |
 | another deploy is running | 1 | names its sha, start and pid; refused row. There is no queue |
 | **a language run is running** | 1 | names its manifest, start and pid; refused row *"a language run of `<manifest>` is running"*. A language run writes to the same production ([`mc-language.md`](mc-language.md)) |
 | the deployer could not be started | 1 | row completed `failed`, stopped at `start` |
@@ -441,8 +440,8 @@ them if they exist.
 Which of these stops is **technical** is one function (`classifyStop`, `src/mc/deploy-repair.js`), and it is read from the
 stop, not from a list of notes: a row `failed` at any `stopped_at`, and a refusal because mc's machinery could not do its part
 (the deploy worktree could not be made or placed, `git status` failed in it, mc's own deploy worktree is dirty or
-ahead of `origin/main` — state mc owns, which a repair may mend — the preparation could not run, a gate suite *cannot run*, the suites could not start, or the full run of the pick could not start or finish for a reason of
-mc's own — code `full-run`). These are not: a usage error, `--dry-run`, the headless refusal, another deploy or a language run
+ahead of `origin/main` — state mc owns, which a repair may mend — the preparation could not run, a gate suite *cannot run*, or the suites
+could not start). These are not: a usage error, `--dry-run`, the headless refusal, another deploy or a language run
 in progress, a pick that would move production backwards, an unmeasured pick, a red gate suite or a red or stalled full run (a run that names `cut_files`, files it never finished, is read as stalled) (code `red`: a measured red is
 memoro's and goes to the main-red mend, below; `red` stays outside the classification so a refusal on it starts no deploy retry), a
 replaced or deliberately stopped preparation, and a standing deploy's version that can no longer ship. A
@@ -474,9 +473,9 @@ is the preparer for the recorded sha and start. It writes `ended`,
 completion cannot overwrite that stop; an existing watcher can still read it
 if a newer preparation replaces the active record.
 
-SIGTERM and SIGHUP abort the preparer's full run, local exercise and rehearsal. The stop
-waits up to 60 seconds for the preparer and its recorded full-run and local
-suite or server groups to end. It then kills remaining processes only where
+SIGTERM and SIGHUP abort the preparer's local exercise and rehearsal. The stop
+waits up to 60 seconds for the preparer and its recorded local suite or server
+groups to end. It then kills remaining processes only where
 their identities still match, and checks that they ended. An unverified live
 group is not signalled by number. If shutdown cannot be confirmed, the command
 reports that the stop was recorded and exits 1, not success.
@@ -505,10 +504,11 @@ newest first, stops at the live commit, and takes the first commit whose full ru
 is `green`; a commit that is not a descendant of the live one is never a
 candidate. It may be behind the tip, and the reading says how far and why
 (*"1 commit behind main's tip 1a2b3c4 — its full run is RED (2): …"*, or *"not
-measured: no full run of it"*). The history is read as it stands and no run is
-started to find a candidate; only the pick itself is prepared. With no green
-candidate the deploy [stands on a round](#a-deploy-that-stands-on-a-round);
-`--dry-run` then prepares the tip as it is, and says so.
+measured: no full run of it"*). The history is read as it stands: a
+deploy starts no full run of its own, and only a green pick is prepared. With no
+green candidate the deploy [stands on a round](#a-deploy-that-stands-on-a-round);
+`--dry-run` then says which round the deploy would join or start, and starts and
+prepares nothing (`--dry-run — nothing was started`).
 
 **The floor: a taken-back commit is no pick.** A commit that is the
 `takes_back_sha` of a take-back row, in any outcome, and every commit before it on
@@ -528,21 +528,24 @@ run of an older commit is no run of this one. A run that stopped because of the
 machine or the runner (`fetch`, `lease`, `busy`, …) measured nothing and is
 passed over. What is left says:
 
-| state | what the gate does |
+| state | what it means for the commit |
 |---|---|
-| `green` | says so, with the run's time, duration and counts, and goes on |
-| none | the preparation starts `fullRun` — the runner's full run's own round, so the same history and the same main-red mends — and the terminal follows it; its answer is read as a history run is. `--dry-run` starts nothing and says one is needed |
-| `red` | refuses, naming the commit measured, the red files and commands, `whole output: <path>` (the file the full run keeps, where the nightly run keeps it) and the main-red mend that holds them. When no mend holds it, the preparation queues one itself, once per stop, from the run's history (*A red is queued, once per stop*) |
-| `stalled` | a run that began and never finished its suite: refuses like a red |
-| `unmeasured` | the run stopped for a reason that is not the machine's and measured nothing: refuses, never green. A deploy starts a run only when there is none, so every later deploy of that sha reads the same run; the refusal names the way out — `mc test memoro --full`, which writes the history the gate reads |
-| `moved` | the run measured another commit than the one it was started for: refuses |
+| `green` | it can be the pick; the gate says so, with the run's time, duration and counts, and goes on |
+| none | not measured: passed over |
+| `red` | passed over; the reading names the red files and commands |
+| `stalled` | a run that began and never finished its suite: passed over like a red |
+| `unmeasured` | the run stopped for a reason that is not the machine's and measured nothing: passed over, never green. What measures `main` again is a round — a deploy's own, or `mc test memoro --full` |
 
-**The preparation, in a process of its own (2026-11-14).** The full run is
-tens of minutes, and a deploy started from the page over SSH ran it in the
-page's own process: the connection closed, the process died, and the round had
-a start and no end. Everything the verb does before its deployer — the
-measuring above and the suites below — is therefore a *preparation*, run by a
-detached process ([`src/mc/deploy-prepare-run.js`](../../src/mc/deploy-prepare-run.js),
+The preparation reads the pick's run once more. If a newer run of the same
+commit was recorded since the pick and is not green, the gate refuses before the
+suites, naming the commit, what the run says and, for a red, `whole output:
+<path>` and the main-red mend that holds it.
+
+**The preparation, in a process of its own (2026-11-14).** The suites and the
+rehearsal take many minutes, and must survive the terminal or the page's SSH
+connection that asked for them. Everything the verb does before its deployer —
+reading the pick's recorded full run, the suites below and the rehearsal — is
+therefore a *preparation*, run by a detached process ([`src/mc/deploy-prepare-run.js`](../../src/mc/deploy-prepare-run.js),
 [`src/mc/deploy-prepare.js`](../../src/mc/deploy-prepare.js), started with
 `startDetached` like the deployer) and recorded in
 `~/mc/runner/deploy-prepare.json` (`{ sha, pid, started, stage, log,
@@ -550,8 +553,8 @@ ended, result, reason, error, output_dir }`, with `holds` (the `production
 holds …` line) when the pick is green, `rehearse` and
 `live` when the preparation rehearses and `rehearse_only` for `--rehearse`;
 `output_dir` names the directory for whole suite and command output when
-present). `stage` is `starting`, `full-run`, `suites`,
-`rehearsal` or `done`. The terminal and the page's deploy
+present). `stage` is `starting`, `full-run` (the recorded run is being read;
+none is started), `suites`, `rehearsal` or `done`. The terminal and the page's deploy
 panel only watch it: ^C, a closed SSH session or a restarted page stops
 the watching, not the work. The record is found again from disk.
 
@@ -578,38 +581,34 @@ two terminals cannot both start one (`prepareStage`):
 | stopped by a person | *"the preparation of `<sha>` was stopped: `<reason>`"*, and a new one when asked and its preparer and local groups have let go |
 | done, and the deploy rehearses | the finished rehearsal is reused only when it was green, of this commit, with production where it then was; otherwise the commit is prepared and rehearsed again |
 
-**A measuring preparation is never silent (2026-11-14).** The full run is tens of
-minutes and the suites more; a watcher that sees nothing for that long cannot tell
-a long run from a stuck one. Whatever stage the preparation is in, its log has a
-line at least once a minute, and the terminal (`mc deploy`, `--follow`) shows that
-log as it grows, as the page's deploy panel shows its last line and when it was
-said. Two things write them:
+**A preparation is never silent (2026-11-14).** The suites and the rehearsal take
+minutes; a watcher that sees nothing for that long cannot tell a long stage from
+a stuck one. Whatever stage the preparation is in, its log has a line at least
+once a minute, and the terminal (`mc deploy`, `--follow`) shows that log as it
+grows, as the page's deploy panel shows its last line and when it was said. A
+minute with no line from the stage itself gets the preparation's own beat
+(`prepare`, `PREPARE_BEAT_MS`): `mc: still preparing — <stage>, <n> min so far`.
 
-- the **round's progress line** — `progress — <done> of <files> test files done,
-  <n> running, <n> red so far, <m> min <s> s elapsed` — written by the test run
-  itself each minute (`suiteProgressLine` in `repo-gate.js`; a batch of files
-  counts its own files exactly, a whole suite against the tracked test files,
-  `~`). Files done and running are counted from a test file's process starting and
-  exiting (`test-progress-preload.mjs`), which node's reporter shows only after the
-  files before it have reported; a red is a failed test counted once, not the
-  suites that failed because it did. A run that cannot count files says
-  `test files not counted` and still gives the reds and the elapsed time;
-- the **preparation's own beat** (`prepare`, `PREPARE_BEAT_MS`): a minute with no
-  line from anyone — a stage that reports no progress, such as the suites, or a
-  full run followed in another process — says `mc: still preparing — <stage>, <n>
-  min so far`. A starter that waits for another full run (`awaitClaim`) says the
-  same once a minute: `still following the full run of <sha> (<holder>), <n> min
-  so far`. The holder is named as below.
+`--dry-run` starts no preparation: with a green pick it reads the full run and
+runs the suites in its own process. `--follow` follows a preparation as it
+follows a deploy.
 
-A deploy's full run is never lost to a lease: it runs isolated and holds no
-repository lease (`holdLease: false`), like the runner's full run. `--dry-run` starts
-nothing and says a preparation is in flight; `--follow` follows a preparation as
-it follows a deploy.
+**What a full run says while it runs.** The test run writes a progress line each
+minute — `progress — <done> of <files> test files done, <n> running, <n> red so
+far, <m> min <s> s elapsed` (`suiteProgressLine` in `repo-gate.js`; a batch of
+files counts its own files exactly, a whole suite against the tracked test files,
+`~`). Files done and running are counted from a test file's process starting and
+exiting (`test-progress-preload.mjs`), which node's reporter shows only after the
+files before it have reported; a red is a failed test counted once, not the
+suites that failed because it did. A run that cannot count files says
+`test files not counted` and still gives the reds and the elapsed time. A starter
+that follows another full run (`awaitClaim`) says once a minute `still following
+the full run of <sha> (<holder>), <n> min so far`; the holder is named as below.
 
-**One full run of a sha at a time, whoever starts it.** Three doors start a full
-run: this preparation, `mc test <repo> --full`, and the runner — for memoro the
-last two are a [round](mc-merge.md#rounds-of-memoros-whole-test), which the
-runner carries.
+**One full run of a sha at a time, whoever starts it.** Two doors start a full
+run: `mc test <repo> --full` and the runner. For memoro both are a
+[round](mc-merge.md#rounds-of-memoros-whole-test), which the runner carries. A
+deploy starts none.
 Each claims the run first in `<mc home>/full-runs.json`
 ([`src/mc/full-run-claim.js`](../../src/mc/full-run-claim.js)): `{ repo, sha,
 pid, started, verb, groups }`, decided under a lock of the history's own root.
@@ -624,11 +623,7 @@ without writing one is no answer, and the follower starts its own once the
 claim ends. A known, different sha is another tree and
 waits for the run in flight (`waitFor`), then claims: a repository has one
 checkout for its full run (`<slug>/full`), and a second run must never prepare
-it under the first. A deploy waiting for another commit's full run reserves
-the next opening under the same lock. Waiting deploys take openings in arrival
-order. The runner and manual runs can still follow an active measurement of the
-same commit. A reservation is removed when its process exits or when the deploy
-starts or joins a measurement. A full run takes its own checkout and no
+it under the first. A full run takes its own checkout and no
 repository lease (2026-11-14: it stopped twice at `lease` because the merger
 held memoro.git) and is written to the history. Wait lines name `pid <pid>` while the starter
 holds the claim, or `the suite of a stopped starter (group <pgid>)` when only
@@ -704,8 +699,7 @@ made them gates, so they ran under load, went red and refused the deploy. Now
   declaration must still be valid — it is what the suites run from.
 
 The tip is `origin/main` as it stands when the suites start,
-after the deploy's fetch; a full run started by the deploy may have fetched
-again, and a newer tip is still main's word. The check after a deploy
+after the deploy's fetch; a tip fetched since is still main's word. The check after a deploy
 (`deploy-check.js`) uses the same rule: `gatedByTip` keeps the deployed commit's
 suites and how they run, and lets main's tip say which of them gate. A suite
 the tip does not declare does not gate. When the tip's declaration cannot be
@@ -731,7 +725,7 @@ delay a deploy; it is recorded with what was slow and by how much
 ends — the round's no-progress stall, the never-ends bound of a test, a server
 or an account that never came up, a tool that never answers, a preparation
 whose process is gone — and it is a fault, repaired, not a slow test. A wait
-the preparation makes for another run or for a holder is said each minute and
+the preparation makes for a server slot or for a holder is said each minute and
 is no refusal while the thing waited for is alive.
 
 **What a suite says of itself, and where its whole output is (2026-11-16).**
@@ -761,24 +755,21 @@ code (78) is named as skipped with its reason and does not refuse.
 
 ### A red is queued, once per stop
 
-A red is memoro's and is repaired by the main-red mend, which the gate used to
-leave to the nightly run. The preparation that meets one queues it
-(`queueMainRed`, `commands/deploy.js`), once per stop — a stop already held by an
-unfinished member is said, not queued again — with the path of the whole output,
-which the request holds while it is unfinished:
+A red is memoro's and is repaired by the main-red mend. The preparation that
+meets a red gate suite queues it (`queueMainRed`, `commands/deploy.js`), once per
+stop — a stop already held by an unfinished member is said, not queued again —
+with the path of the whole output, which the request holds while it is
+unfinished. The member is `suite:<name>`
+(`{ name, exit, verdict, output_path, sha }`), deduplicated by that key;
+`mainMendPrompt` gives its verdict lines and the path, and no `mc gate` of a
+file by that name.
 
-- **a red gate suite** is the member `suite:<name>`
-  (`{ name, exit, verdict, output_path, sha }`), deduplicated by that key;
-  `mainMendPrompt` gives its verdict lines and the path, and no `mc gate` of a
-  file by that name;
-- **a red or stalled full run** that no mend holds is queued as the members of
-  the run's files and commands, named by the step the nightly's `repairFromRun`
-  uses (the report's red files, red tests and commands); where the history
-  names no file, the member is `full-run:<commit>`, naming the run and its output.
+A full run's reds are queued by the full run that measured them
+(`repairFromRun`, [`mc-merge.md`](mc-merge.md#rounds-of-memoros-whole-test)), so
+a deploy that passes over a red commit finds its repair already queued.
 
 A stop that is mc's own — a suite that could not run, a server that never came
-up, a full run that cannot start or finish — is the deploy mend's, never the
-main-red mend's (*A stop that is repaired*).
+up — is the deploy mend's, never the main-red mend's (*A stop that is repaired*).
 
 **The reading** shows both results beside the nightly line, and each suite on
 a line of its own; then, with no refusal, the admission and the deployer.
@@ -786,9 +777,9 @@ a line of its own; then, with no refusal, the admission and the deployer.
 **Nothing goes past a red.** No flag ships a commit whose full run or gate suite
 is red: it is repaired and the repaired commit is measured, and the refusal
 says so (`nothing goes past a red — it is repaired and the repaired commit is
-measured`). A `red` or `stalled` run refuses before the suites run; in
-`--dry-run` the suites run too, so that the whole reading is in front of whoever
-reads it.
+measured`). A commit whose full run is not green is never the pick. With a green
+pick `--dry-run` runs the suites too, so that the whole reading is in front of
+whoever reads it.
 
 **Headless.** `MC_HEADLESS=1` refuses a deploy before any fetch, full run or
 suite. An unattended session is told it does not deploy, because nobody typed that deploy, and that `--dry-run` is the reading. `--dry-run` and
@@ -1019,11 +1010,8 @@ while it is running with no pull request recorded. A session that ends with neit
 closed or red pull request; a session [cut short by its provider](mc-run.md#the-session) with no pull request and its
 row still `running` is none, and the request goes back to the queue. The request is **repaired** when every recorded pull request landed, or the session said so.
 
-**A full run that cannot start (2026-11-16).** The hourly full run has no deploy row, and a full run that
-stops at `worktree` (held by a process), `threw`, `lease`, `reservation` or `base` is mc's own fault, neither red nor said
-before. A typed deploy refused for it with the code `full-run` is a deploy's technical stop like any other: its row keeps
-origin `deploy`, names the repository and what held its full run (`holders`, *the full run of `<repo>` was held by* in the
-mend prompt), and the one retry below applies to it unchanged. The nightly loop queues a request of its own for every
+**A full run that cannot start (2026-11-16).** A full run has no deploy row, and one that
+stops at `worktree` (held by a process), `threw`, `lease`, `reservation` or `base` is mc's own fault, not a red. The nightly loop queues a request of its own for every
 run of its own that stopped at one of those steps (`FULL_RUN_FAULTS`: `worktree`, `threw`, `lease`, `reservation`, `base`;
 `requestDeployRepair`, origin `full-run`): the note names the repository, the stop and what held it — the pids, their
 command lines and working directory; the request joins the open one when a full-run row of that repository is already in
@@ -1531,9 +1519,10 @@ The rehearsal and the release checks' removal are tested there too, with
 staging's operations faked (`stagingOps`), so no test reaches a deployed staging.
 The gate has one test per case in the same file, its boundaries — the history,
 the full run, the mends, the servers and the suites — on `deps` too: a green run
-reaches the deployer, asked nothing; an older commit, a red run and a stalled run each refuse; no
-run starts one and follows it; `--dry-run` starts nothing; every refused case asserts that
-`deploy.mjs` was not started. The suites have a modelled runner (all pass, one
+reaches the deployer, asked nothing; with no run, only an older commit green, a
+red, a stalled or an unmeasured run the deploy stands on a round, and no full
+run, suite or deployer is started; `--dry-run` with nothing green starts no
+round; every refused case asserts that `deploy.mjs` was not started. The suites have a modelled runner (all pass, one
 fails, one cannot start, one exits with the skip code) and assert the commit the
 server was started on. The pick has a case per decision (newest green after the live
 commit, red and stalled and unmeasured tips passed over, nothing green, live
@@ -1544,9 +1533,7 @@ have one case each. The whole output has cases of its own: a suite that prints
 5000 lines keeps all of them in its file and gives the closing `verdict: ` lines
 (and one that states none is refused as stating none, with the path); the
 settled stop removes the earlier preparations' directories and keeps one a queued
-repair names; a red suite and a red full run are queued as members, once per
-stop; a typed deploy whose full run cannot start queues a deploy row naming
-what held it, and its retry applies; a nightly full run stopped at any of
+repair names; a red suite is queued as a member, once per stop; a nightly full run stopped at any of
 `FULL_RUN_FAULTS` is queued as the deploy mend's and never retried as a deploy
 (`tests/mc/nightly.test.js`); a refusal on the code `red` is not technical and starts no
 retry; and a live holder is waited for without a refusal while a dead one is

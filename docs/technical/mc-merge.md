@@ -669,8 +669,8 @@ sends it to a main-red mend; the deploy gate keeps it from production: `mc deplo
 ships a commit only when a completed full run of exactly that commit is green
 (with none to ship it stands on a round) and the app's declared suites have been run
 against a local server of it, and a headless session cannot deploy
-([`mc-deploy.md`](mc-deploy.md), *The gate*). Neither is a merge's duty, and the
-deploy's full run never refuses or delays a merge.
+([`mc-deploy.md`](mc-deploy.md), *The gate*). Neither is a merge's duty, and
+neither refuses or delays a merge.
 
 The shipped declarations' `select` commands serve the change scope;
 `select_whole` serves the optional wide diff scope and `select_full` the
@@ -1644,7 +1644,7 @@ start while one is open is that round:
   refused with exit 2 (`mc: a whole test of memoro is started by a person, not by
   an unattended session`). With no runner it says `mc: no runner is running —
   the round goes on when \`mc run\` does`;
-- **for a deploy**: a typed `mc deploy memoro` with nothing green to ship
+- **for a deploy**: a typed `mc deploy` with nothing green to ship
   [stands on a round](mc-deploy.md#a-deploy-that-stands-on-a-round).
 
 **The tests.** Test 1 is main's commit when the round started. A red goes to the
