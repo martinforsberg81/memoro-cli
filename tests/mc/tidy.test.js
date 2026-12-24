@@ -2827,6 +2827,30 @@ describe('file-scoped screenshot open-file evidence', () => {
     } finally { m.cleanup(); }
   });
 
+  it('answers a cleanup\'s questions about files and directories from that one read', () => {
+    const m = machine();
+    try {
+      const roots = tidyRoots(m.env);
+      const shot = join(roots.shots, 'old.png');
+      const heldShot = join(roots.shots, 'held.png');
+      const rollout = join(roots.codex_sessions, '2026', '09', '01', `rollout-${ID(1)}.jsonl`);
+      const [closed, held] = [1, 2].map((n) => join(roots.agy_brain, ID(n), '.system_generated'));
+      const log = join(roots.wrangler_logs, 'old.log');
+      for (const path of [log, shot, heldShot, rollout, join(closed, 'steps', '1.txt'), join(held, 'steps', '1.txt')]) m.write(path);
+      for (const tree of [closed, held]) ageEverything(tree, OLD);
+      const listing = `p42\0\nf3\0n${heldShot}\0\nf4\0n${join(held, 'steps', '1.txt')}\0\n`;
+      const calls = [];
+      const openIn = openFilesReader({ run: (cmd, args) => { calls.push(args); return { status: 0, stdout: listing, stderr: '' }; } });
+
+      const { list } = runTidy(m.doors({ openIn, filesOpen: undefined }));
+
+      assert.equal(calls.length, 1);
+      const targets = new Set(list.targets.map((item) => item.path));
+      for (const path of [log, shot, rollout, closed]) assert.ok(targets.has(path), `${path} is a target`);
+      for (const path of [heldShot, held]) assert.match(keptOf(list, path).why, /process 42/u);
+    } finally { m.cleanup(); }
+  });
+
   it('bounds exact-file lsof batches, accepts mixed open/closed results and rejects malformed or failed evidence', () => {
     const m = machine();
     try {

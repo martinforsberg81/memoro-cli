@@ -300,7 +300,7 @@ function realGit(cwd, args, { encoding = 'utf8', timeoutMs, readOnly = false } =
 export function gatherTidyFacts({
   env = process.env, now = Date.now(), gh = null, git = realGit, cwds = cwdsOfUser,
   inspect = inspectWorktree, pullAtTip = null, repos = defaultRepos(env), command = commandOf, readDir = readdirSync,
-  servers = serversFor, openIn = openFilesReader(), filesOpen = openFilesAmong, alive = pidAlive, commandLine = commandLineOf,
+  servers = serversFor, openIn = openFilesReader(), filesOpen = openIn.file ? filesAmongSnapshot(openIn) : openFilesAmong, alive = pidAlive, commandLine = commandLineOf,
   ended = false, branches = false, branchPulls, branchTransport,
 } = {}) {
   const roots = tidyRoots(env);
@@ -1202,6 +1202,27 @@ function readJsonOrNull(path) {
 /** The names in a directory; none when it cannot be read. */
 function listNames(dir) {
   try { return readdirSync(dir).filter((name) => !name.startsWith('.')).sort(); } catch { return []; }
+}
+
+/**
+ * `openFilesAmong` answered from the inventory's one read of every open file: a
+ * scan per hundred files reads every process each time and was most of a
+ * cleanup for space. A name that read cannot hold is asked as before.
+ */
+export function filesAmongSnapshot(reader, { among = openFilesAmong } = {}) {
+  return (paths) => {
+    const opened = new Map();
+    const unmatched = [];
+    for (const path of paths) {
+      const pids = reader.file(path);
+      if (pids === null) return null;
+      if (pids === undefined) unmatched.push(path);
+      else opened.set(path, pids);
+    }
+    if (!unmatched.length) return opened;
+    const rest = among(unmatched);
+    return rest && new Map([...opened, ...rest]);
+  };
 }
 
 /** File-scoped, bounded lsof evidence; hidden browser profiles are never traversed. */
