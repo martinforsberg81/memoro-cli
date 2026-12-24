@@ -55,6 +55,7 @@ import { isDesk, releaseRepair, repairReleaseState } from '../repair-release.js'
 import { setDeskRepairState } from '../repair-reconcile.js';
 import { disposeRepair, REPAIR_DISPOSITIONS, stopRepair } from '../repair-stop.js';
 import { countedGoals, goalParts, isDocumentationPart, partName, partSections, partsOrder, unreadablePartHeadings } from '../programme-turn.js';
+import { approvalOnMain } from '../legal-publish.js';
 import { cutFromOrder } from '../goal-parts.js';
 
 export function usage() {
@@ -448,6 +449,7 @@ function stateVerb({ positional, flags = {} }, { env, stdout, stderr, lock, now 
   }
   const at = now instanceof Date ? now : new Date();
   try {
+    if (targetState === 'ready' && refusesUnapprovedLegalText(name, readTextOrNull(join(dir, 'README.md')) ?? '', env, stderr)) return 1;
     const found = readRecord(dir).record;
     // A part of an order waits for the part before it unless it says it runs in parallel with it: ready writes the
     // record's dependencies from that in the same write. A repair-owned order is released by its own verbs and is not read here,
@@ -491,6 +493,26 @@ function stateVerb({ positional, flags = {} }, { env, stdout, stderr, lock, now 
     stderr.write(`mc: could not set ${name} state: ${error.message}\n`);
     return 1;
   }
+}
+
+/**
+ * A part whose feature shows a text of legal weight holds the line ``Legal text: `<case>`.``, and the order is not
+ * ready until that case's approval record is on memoro's main. Says each missing one and answers whether any is.
+ */
+function refusesUnapprovedLegalText(name, order, env, stderr) {
+  let refused = false;
+  for (const [number, section] of partSections(order)) {
+    const prose = section.replace(/^(`{3,}|~{3,})[^\n]*\n[\s\S]*?^\1[^\n]*$/gmu, '');
+    for (const [, text] of prose.matchAll(/^Legal text: `([^`\n]+)`\.?[ \t]*$/gmu)) {
+      const found = approvalOnMain(env, text);
+      if (found.read && found.record !== null) continue;
+      refused = true;
+      stderr.write(found.read
+        ? `mc: ${name} is not ready — Part ${number} needs the approved text ${text}; open it with mc legal ${text}\n`
+        : `mc: ${name} is not ready — Part ${number} needs the approved text ${text}, and memoro's main could not be read: ${found.reason}\n`);
+    }
+  }
+  return refused;
 }
 
 /**

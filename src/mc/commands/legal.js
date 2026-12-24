@@ -149,9 +149,8 @@ async function open(name, io) {
   const named = name ? readCase(env, name) : null;
   if (name && !named) { stderr.write(`mc: no legal case ${name} — report the need with mc legal need --file <path|->\n`); return 1; }
   if (named && !waitsForMartin(named)) { stdout.write(`${name} — ${statusOf(named)}\n`); return 0; }
-  const refusal = personCommandRefusal('mc legal', { env, cwd: io.cwd });
-  if (refusal || env.MC_HEADLESS === '1' || !io.interactive(env)) {
-    stderr.write(`mc: ${refusal ?? 'mc legal is read and approved by Martin at a terminal'} — mc legal list shows the cases\n`);
+  if (personCommandRefusal('mc legal', { env, cwd: io.cwd }) || env.MC_HEADLESS === '1' || !io.interactive(env)) {
+    stderr.write('mc: a legal text is read and approved by Martin at a terminal, not by a session — mc legal list shows the cases\n');
     return 2;
   }
   // Ready cases first; one that did not finish needs more of him.
