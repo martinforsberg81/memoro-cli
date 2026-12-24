@@ -84,6 +84,7 @@ import { loggedTick, repairReleaseRun, sweepTick } from './nightly-loop.js';
 import { ROUND_POLL_MS, loggedRound } from './full-round.js';
 import { ROUND_REPO } from './full-round-record.js';
 import { moveProduction } from './production-branch.js';
+import { readStanding, standingStep } from './deploy-standing.js';
 import { SESSION_CARE_MS, lowerBrowserScopes, lowerPriority, sessionShims } from './session-priority.js';
 import { realSession as headlessTurn } from './desk-learning.js';
 import { readNightlyHistory } from './nightly-history.js';
@@ -692,11 +693,14 @@ export function realDeps(env = process.env) {
     pickOf: async (repoPath) => (await (await import('./commands/deploy.js')).deployPlan({ path: repoPath, env })).sha || null,
     deployRun: async (argv, options) => (await import('./commands/deploy.js')).run(argv, options),
     releaseTick: async (options) => (await import('./commands/deploy.js')).continueRelease(options),
+    // The typed deploy that stands on a round (`deploy-standing.js`): it ends, waits or ships what the round made green.
+    standingTick: ({ repos, deployRun, say }) => standingStep({ env, root: workRoot(env), deployRun, repos, say }),
     // `production` stays where it is while a version is prepared or deployed, so
     // the deploy script, which runs on that branch, ships the version tested.
     productionTick: ({ repo }) => moveProduction({
       path: repo.path, root: workRoot(env), runs: readNightlyHistory(repo.path, { root: mcHome(env) }).runs,
-      held: () => preparationState(readPreparation(workRoot(env))) === 'running' || Boolean(runningDeploy(env)),
+      held: () => preparationState(readPreparation(workRoot(env))) === 'running' || Boolean(runningDeploy(env))
+        || readStanding({ root: workRoot(env) }).deploy?.state === 'preparing',
     }),
     releaseAttempt: async (release, options) => (await import('./commands/deploy.js')).attemptRelease(release, options),
     deploys: () => readDeploys(env),
@@ -1489,6 +1493,18 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
       if (moved?.step === 'moved') say(`production: moved to ${moved.sha.slice(0, 7)}`);
       if (moved?.step === 'failed') say(`production: not moved to ${moved.sha.slice(0, 7)} — ${moved.why}; tried again at the next pass`);
     } catch (error) { say(`production: not moved — ${error?.message || error}; tried again at the next pass`); }
+  }
+
+  // The deploy a person typed goes on here when nothing was green to ship, so a
+  // closed terminal does not end it. One step at a time: its preparation is long.
+  let standing = null;
+  function runStanding() {
+    if (!deps.standingTick || stopRequested() || updateRequested()) return null;
+    standing ??= Promise.resolve()
+      .then(() => deps.standingTick({ repos, deployRun: deps.deployRun, say: (message) => say(`deploy: ${message}`) }))
+      .catch((error) => say(`deploy: the standing deploy was not continued — ${error?.message || error}`))
+      .finally(() => { standing = null; });
+    return standing;
   }
 
   /**
@@ -4245,6 +4261,7 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
     runRelease();
     runRound();
     runProduction();
+    runStanding();
     await runNightly();
     await runSweep();
     await runDeployCheck();
@@ -4399,7 +4416,7 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
   };
 
   return {
-    paths, repos, say, pass, nextWork, decisionOne, mainMendTicket, deployMendTicket, settleDeployMends, claims, chores, diskTick, disk, runHelperDay, runIntakeDrain, runDepsDaily, runTidyDaily, runNightly, runRound, runProduction, sessionCare, runRelease, runDeployCheck, runTakeBackFallback, settleFullRuns, fireHandover, fullRunsMeasuring, askGithub, stopRequested, startCapacityTicker,
+    paths, repos, say, pass, nextWork, decisionOne, mainMendTicket, deployMendTicket, settleDeployMends, claims, chores, diskTick, disk, runHelperDay, runIntakeDrain, runDepsDaily, runTidyDaily, runNightly, runRound, runProduction, runStanding, sessionCare, runRelease, runDeployCheck, runTakeBackFallback, settleFullRuns, fireHandover, fullRunsMeasuring, askGithub, stopRequested, startCapacityTicker,
     updateRequested, holdUpdate, replaced, stillHeld, stepsHeld, laneHolder, pid, generation: () => marked?.generation, markRunner, dropPredecessor, clearRunner, retireOwner,
   };
 }
@@ -4654,7 +4671,7 @@ export async function runLoop({
   const stopMonitor = !once && deps.every ? deps.every(DISK_POLL_MS, () => runner.diskTick()) : null;
   // The round's next step is taken on its own timer: a repair that lands starts
   // the next test without waiting out the chores' sleep.
-  const stopRounds = !once && deps.every && deps.roundTick ? deps.every(ROUND_POLL_MS, () => { runner.runRound(); runner.runProduction(); }) : null;
+  const stopRounds = !once && deps.every && deps.roundTick ? deps.every(ROUND_POLL_MS, () => { runner.runRound(); runner.runProduction(); runner.runStanding(); }) : null;
   const stopCare = !once && deps.every && deps.lowerBrowsers ? deps.every(SESSION_CARE_MS, () => runner.sessionCare()) : null;
   try {
     if (!once) {
