@@ -446,8 +446,22 @@ describe('mc publish', () => {
 
   it('a pull request against memoro\'s production is refused before anything is pushed', async () => {
     const { out, deps } = fixture();
-    assert.equal(await run(['--base', 'production'], deps), 1);
-    assert.equal(out.stderr, 'mc: production takes no pull requests; it moves by itself to the newest green version — base this on main\n');
+    assert.equal(await run(['--base', 'production'], deps), 2);
+    assert.equal(out.stderr, 'mc: production takes only the repairs mc asked for there — base this on main\n');
+    assert.deepEqual([out.pushed, out.gh, out.merged], [[], [], []]);
+    // A branch named like a repair that nothing asked for is no repair.
+    const named = fixture({ branch: 'mend/production-memoro-abc123' });
+    assert.equal(await run(['--base', 'production'], named.deps), 2);
+    assert.equal(named.out.stderr, out.stderr);
+    assert.deepEqual([named.out.pushed, named.out.gh, named.out.merged], [[], [], []]);
+  });
+
+  it('the way back is refused once its branch no longer holds production\'s commit', async () => {
+    const { out, deps } = fixture({ branch: 'mend/back-abcdef012345' });
+    const git = deps.git;
+    deps.git = (args) => (args[0] === 'merge-base' && args.includes('abcdef012345') ? null : git(args));
+    assert.equal(await run([], deps), 2);
+    assert.match(out.stderr, /no longer holds production's commit/u);
     assert.deepEqual([out.pushed, out.gh, out.merged], [[], [], []]);
   });
 
