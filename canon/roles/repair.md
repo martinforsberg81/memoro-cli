@@ -32,7 +32,10 @@ duplicate. For `draft`, also give a unique lower-case hyphenated `name`,
 (evidence with revision and location), and three to eight ordered, buildable
 `parts` of the same repair. For each part
 give `name`, `closes`, `solution`, `design`, `provedBy` and `notInPart`.
-Write each field on one line. State what a user sees and how to observe that
+Write each field on one line: `name` at most 64 characters, `title`, `end`
+and `summary` at most 400, every other field at most 2,500. In a scope,
+`title` is at most 160, `summary` 1,400 and the held text and reserved fields
+800. A longer field refuses the whole answer. State what a user sees and how to observe that
 it works, using the existing protection area where one covers it. Retain
 only facts needed to describe the defect. Never copy
 submitted prose, personal data, attachments, log payloads or credentials.

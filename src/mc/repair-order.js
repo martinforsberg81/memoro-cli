@@ -9,7 +9,7 @@ import { readTextOrNull } from './goals.js';
 import { archivedProgramsHome, programsHome, workRoot } from './paths.js';
 import { changeProgrammeRecord, readRecord, validRepairScope } from './programme-record.js';
 import { isRepairAuthor, withRepairAuthor } from './repair-authority.js';
-import { oneLine } from './repair-draft.js';
+import { oneLine, TEXT_MAX } from './repair-draft.js';
 import { repairDigest, repairSnapshot, sameRepairSnapshot } from './repair-manifest.js';
 import { needsRepairReview, releaseRepair, reopenRepair, repairReleaseState } from './repair-release.js';
 import { currentRepairReview } from './repair-review.js';
@@ -21,10 +21,12 @@ import { wakeRunner } from './run-control.js';
 import { realLock } from './runner-lock.js';
 
 const MAX_READINGS = 3;
+// A part's line as the page holds it: its label, then the text.
+const LINE_WITH_LABEL = TEXT_MAX + 20;
 const editable = /^(?:Closes|Solution|Design|Proved by|Not in this part): /u;
 
 function revisedPage(text, { edits, reading }) {
-  if (!Array.isArray(edits) || edits.length > 16 || !oneLine(reading, 1000)) throw new Error('the repair revision is incomplete');
+  if (!Array.isArray(edits) || edits.length > 16 || !oneLine(reading, TEXT_MAX)) throw new Error('the repair revision is incomplete');
   const lines = text.split('\n');
   const parts = lines.indexOf('## Parts');
   const end = lines.indexOf('## Order', parts);
@@ -37,7 +39,7 @@ function revisedPage(text, { edits, reading }) {
     if (start === -1) throw new Error(`the repair revision names an unknown Part ${part}`);
     const nextPart = lines.findIndex((line, index) => index > start && index < end && line.startsWith('### Part '));
     const stop = nextPart === -1 ? end : nextPart;
-    if (!oneLine(before, 1500) || !oneLine(after, 1500) || !editable.test(before) || !editable.test(after)
+    if (!oneLine(before, LINE_WITH_LABEL) || !oneLine(after, LINE_WITH_LABEL) || !editable.test(before) || !editable.test(after)
         || before.split(':', 1)[0] !== after.split(':', 1)[0]) throw new Error('the repair revision contains an invalid edit');
     const at = lines.indexOf(before, start + 1);
     const another = lines.indexOf(before, at + 1);
@@ -150,7 +152,7 @@ export async function finishRepair({ name }, deps = {}) {
       const answer = await revise({ env: lease, revision: {
         order: current.snapshot.text, evidence, findings: current.findings,
       } });
-      if (answer?.status === 'insufficient' && oneLine(answer.reason, 800)) {
+      if (answer?.status === 'insufficient' && oneLine(answer.reason, TEXT_MAX)) {
         say(`repair programme ${name} — insufficient evidence: ${answer.reason}`);
         return 0;
       }

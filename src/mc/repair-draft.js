@@ -27,6 +27,11 @@ const EVIDENCE = 'evidence/repair-source.md';
 const REPOS = ['memoro', 'memoro-cli'];
 export const oneLine = (value, max = 400) => typeof value === 'string' && value.trim() === value
   && value.length > 0 && value.length <= max && !/[\r\n\p{Cc}]/u.test(value);
+// What canon/roles/repair.md tells the session: a name, a title or summary, and every longer field.
+const NAME_MAX = 64;
+const LINE_MAX = 400;
+export const TEXT_MAX = 2500;
+const PART_FIELDS = ['name', 'closes', 'solution', 'design', 'provedBy', 'notInPart'];
 const paragraph = value => value.replace(/^([#>])/u, '\\$1');
 const label = name => String(name).replace(/[\p{Cc}]/gu, '?');
 const read = path => { try { return readFileSync(path, 'utf8'); } catch (e) { if (e.code === 'ENOENT') return null; throw e; } };
@@ -247,13 +252,17 @@ function archiveResolved(primary, source, reason) {
 
 function draftPage(answer, refs, proposal) {
   const { name, title, repositories, end, reason, today, parts } = answer;
-  if (!oneLine(name, 64) || !NAME_RE.test(name) || !oneLine(title) || !oneLine(end) || !oneLine(reason)
-    || !oneLine(today, 800) || !Array.isArray(repositories) || !repositories.length
-    || new Set(repositories).size !== repositories.length || !repositories.every(repo => REPOS.includes(repo))
-    || !Array.isArray(parts) || parts.length < 3 || parts.length > 8
-    || !parts.every(part => part && ['name', 'closes', 'solution', 'design', 'provedBy', 'notInPart'].every(key => oneLine(part[key], 1000)))) {
-    throw new Error('repair session did not return a complete programme document');
-  }
+  const faults = [
+    ['name', oneLine(name, NAME_MAX) && NAME_RE.test(name)],
+    ['title', oneLine(title, LINE_MAX)], ['end', oneLine(end, LINE_MAX)],
+    ['reason', oneLine(reason, TEXT_MAX)], ['today', oneLine(today, TEXT_MAX)],
+    ['repositories', Array.isArray(repositories) && repositories.length > 0
+      && new Set(repositories).size === repositories.length && repositories.every(repo => REPOS.includes(repo))],
+    ['parts', Array.isArray(parts) && parts.length >= 3 && parts.length <= 8],
+    ...(Array.isArray(parts) ? parts : []).flatMap((part, i) => PART_FIELDS
+      .map(key => [`part ${i + 1} ${key}`, oneLine(part?.[key], TEXT_MAX)])),
+  ].filter(([, ok]) => !ok).map(([field]) => field);
+  if (faults.length) throw new Error(`repair session did not return a complete programme document: ${faults.join(', ')}`);
   const lines = [
     `# ${name} — ${title}`, '', paragraph(reason), '', `Repositories: ${repositories.join(', ')}.`, '',
     '## What it is for', '', paragraph(title), '', '## End', '', paragraph(end), '',
@@ -274,10 +283,11 @@ function draftPage(answer, refs, proposal) {
 }
 
 function settle(source, answer, ctx) {
-  if (!answer || !oneLine(answer.reason, 800)
-    || !['draft', 'resolved', 'insufficient', 'ambiguous'].includes(answer.status)) {
-    throw new Error('repair session did not return a valid decision');
-  }
+  const faults = [
+    ['status', ['draft', 'resolved', 'insufficient', 'ambiguous'].includes(answer?.status)],
+    ['reason', oneLine(answer?.reason, TEXT_MAX)],
+  ].filter(([, ok]) => !ok).map(([field]) => field);
+  if (faults.length) throw new Error(`repair session did not return a valid decision: ${faults.join(', ')}`);
   const repo = source.repo ?? source.associated?.repo ?? answer.repository;
   if (!REPOS.includes(repo)) throw new Error('repair session did not identify the affected repository');
   if (answer.area && (!AREA_RE.test(answer.area) || !answer.area.startsWith(`${repo}/`))) throw new Error('repair session did not identify a valid area');
