@@ -28,7 +28,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { takeBeforeReading } from './deploy-check.js';
-import { closeInterrupted } from './deploy-standing.js';
+import { closeInterrupted } from './deploy-repair.js';
 import { deployWorktreePath, takeHolder } from './deploy-worktree.js';
 import {
   DEPLOYED, FAILED, isTakeBackRow, readDeploys, recordEnd, recordStart, runningDeploy, withDeploysLock,

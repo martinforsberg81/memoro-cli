@@ -9,10 +9,12 @@
  */
 import { createHash, randomUUID } from 'node:crypto';
 import { copyFileSync, mkdirSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { writeJsonAtomic } from './atomic-write.js';
-import { readDeploys } from './deploys.js';
+import { readPreparation, recordLogPath } from './deploy-prepare-record.js';
+import { abandonedRow, closeAbandoned, deployLogPath, isTakeBackRow, readDeploys, withDeploysLock } from './deploys.js';
 import { openRelease, writeRelease } from './deploy-release.js';
+import { shortSha } from './full-round-record.js';
 import { readTextOrNull } from './goals.js';
 import { realLock } from './runner-lock.js';
 import { workRoot } from './paths.js';
@@ -285,6 +287,44 @@ export function retryVerdict({ entry, now = new Date(), shippedSince = () => fal
 
 /** The holder a retry is written under. */
 export const retryHolder = (entry) => `runner for ${requestHolder(entry)}, ${newest(entry)}`;
+
+/** The holder of a deploy the runner started (`retryHolder`, `standForRound`): for whom, and the moment it names. */
+const RUNNER_HOLDER = /^runner for (.*), (\d{4}-\d{2}-\d{2}T[\d:.]+Z)$/su;
+
+/**
+ * Close every row whose deployer is gone without ending it (killed, the power
+ * lost), and queue the one repair of each: an interrupted deploy is a technical
+ * stop whoever started it, and nothing is left of it to queue its own. Every
+ * reader that closes a row does it here, so it does not matter which is first.
+ * The repair is queued before the row is closed, in one hold of the lock: a
+ * process lost in between finds the row again, and the request it joins holds it.
+ *
+ * No repair here for a release's row (`stopRelease` queues it), a take-back
+ * (its reaction does) or the runner's one retry, which was the last attempt.
+ * Returns the rows it closed, as they were.
+ */
+export function closeInterrupted({ alive, root, found, repair = requestDeployRepair, mend = {}, say = () => {} } = {}, env = process.env) {
+  if (!readDeploys(env).some((row) => abandonedRow(row, { alive }))) return [];
+  const at = root || workRoot(env);
+  const queue = (row) => {
+    if (row.release_branch || isTakeBackRow(row)) return;
+    try {
+      const [, typedBy, moment] = RUNNER_HOLDER.exec(row.holder) || [];
+      const retry = moment && readDeployMends({ root: at, ...mend })
+        .some((entry) => requestHolder(entry) === typedBy && entry.rows.some((one) => one.started === moment));
+      if (retry) return;
+      // The preparation on record is this deploy's only while no later one has begun.
+      const preparation = readPreparation(at);
+      const own = preparation?.started <= row.started ? recordLogPath(at, preparation) : null;
+      const asked = repair({
+        row, holder: typedBy || row.holder, root: at, lock: (_root, change) => change(), ...mend,
+        logs: [{ name: 'deploy.log', path: deployLogPath(at) }, ...(own ? [{ name: basename(own), path: own }] : [])],
+      });
+      if (asked?.skipped) throw new Error(asked.skipped);
+    } catch (error) { say(`no repair was queued for the interrupted deploy of ${shortSha(row.sha)} — ${error?.message || error}`); }
+  };
+  return withDeploysLock(env, () => closeAbandoned({ alive, found, before: (rows) => rows.forEach(queue) }, env), { root: at, strict: true });
+}
 
 /** What `mc deploy`'s reading says about an open request, or the reason of one that ended unretried. */
 export function deployMendLine(entry, { now = new Date() } = {}) {

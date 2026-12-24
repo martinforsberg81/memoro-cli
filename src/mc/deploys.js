@@ -434,7 +434,7 @@ function readingCells(takeBack) {
  * stops calling a deploy from yesterday the one that is running.
  *
  * `before` is given the rows as they are about to be written, inside the same
- * hold: `closeInterrupted` (deploy-standing.js) queues their repair there, and
+ * hold: `closeInterrupted` (deploy-repair.js) queues their repair there, and
  * is what a caller uses. `found` is how the note says they were found out.
  * Returns the rows it closed, as they were.
  */

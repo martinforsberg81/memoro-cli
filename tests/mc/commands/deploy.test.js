@@ -24,7 +24,7 @@ import {
   worktreeState, DISK_BUSY_WAIT_MS, takenBackFloor,
 } from '../../../src/mc/commands/deploy.js';
 import { beforePath, readBeforeFile, statePath, takeBeforeReading } from '../../../src/mc/deploy-check.js';
-import { classifyStop, readDeployMends, requestDeployRepair, retryHolder, retryVerdict, updateDeployMends } from '../../../src/mc/deploy-repair.js';
+import { classifyStop, closeInterrupted, readDeployMends, requestDeployRepair, retryHolder, retryVerdict, updateDeployMends } from '../../../src/mc/deploy-repair.js';
 import { answerMainMend, readMainMends, requestMainRepair, updateMainMends } from '../../../src/mc/main-repair.js';
 import { createDiskPressure } from '../../../src/mc/disk-pressure.js';
 import { exerciseApp, gateSet, measureGate, pickCommit } from '../../../src/mc/deploy-gate.js';
@@ -54,7 +54,7 @@ import { realLock } from '../../../src/mc/runner-lock.js';
 import { runSuites } from '../../../src/mc/test-environment.js';
 import { whyCell } from '../../../src/mc/take-back.js';
 import { bindRehearsal, readRehearsal, startingPoint, updateRehearsal } from '../../../src/mc/rehearsal.js';
-import { closeInterrupted, readStanding, standingPath, standingStep, withdrawStanding } from '../../../src/mc/deploy-standing.js';
+import { readStanding, standingPath, standingStep, withdrawStanding } from '../../../src/mc/deploy-standing.js';
 import { readRounds, ROUNDS_SCHEMA, roundsPath } from '../../../src/mc/full-round-record.js';
 import { advanceRound } from '../../../src/mc/full-round.js';
 import { readChecks, readStagingDeploy } from '../../../src/mc/rehearsal-staging.js';

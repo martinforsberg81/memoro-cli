@@ -44,6 +44,7 @@ import { mkdirSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { basename, join } from 'node:path';
 
 import { writeJsonAtomic } from './atomic-write.js';
+import { PREPARATION_SCHEMA, preparationLogPath, preparationPath, readPreparation, recordLogPath } from './deploy-prepare-record.js';
 import { measureGate, reds } from './deploy-gate.js';
 import { readDeployMends, UNFINISHED } from './deploy-repair.js';
 import { changeRelease } from './release-return.js';
@@ -59,7 +60,7 @@ import { tryGit } from './git.js';
 import { rehearse } from './rehearsal.js';
 import { recordedGreen } from './release-checks.js';
 
-export const PREPARATION_SCHEMA = 'mc-deploy-prepare';
+export { PREPARATION_SCHEMA, preparationLogPath, preparationPath, readPreparation, recordLogPath };
 
 /** A record with no pid yet is a start in progress for this long, then an interruption. */
 export const START_GRACE_MS = 60 * 1000;
@@ -85,30 +86,10 @@ export const STAGE_WORDS = Object.freeze({
   done: 'done',
 });
 
-export function preparationPath(root) {
-  return join(root, 'runner', 'deploy-prepare.json');
-}
-
 /** A preparation's log is kept this many days after its last write. */
 export const PREPARATION_LOG_DAYS = 30;
 
 const LOG_NAME = /^deploy-prepare-.+\.log$/u;
-
-/**
- * What the preparation started at `started` says while it runs, one file per
- * preparation beside `deploy.log`. Without `started`, the one shared file the
- * preparations wrote before each had its own: a record from then names it.
- */
-export function preparationLogPath(root, started = null) {
-  const dir = join(root, 'runner', 'log');
-  if (!started) return join(dir, 'deploy-prepare.log');
-  return join(dir, `deploy-prepare-${String(started).replace(/[^0-9A-Za-z._-]/gu, '-')}.log`);
-}
-
-/** The log a preparation record names, or the shared one a record from before per-preparation logs used. */
-export function recordLogPath(root, record) {
-  return record?.log || preparationLogPath(root);
-}
 
 // Keep per-start details beside the log even if a newer preparation takes the
 // register. A watcher must still see an intentional stop, and a stop must
@@ -169,16 +150,6 @@ export function prunePreparationLogs(root, {
     } catch { /* gone already, or not ours to remove */ }
   }
   return removed;
-}
-
-/** The record, or null: absent, unreadable or another schema all read as none. */
-export function readPreparation(root) {
-  try {
-    const record = JSON.parse(readFileSync(preparationPath(root), 'utf8'));
-    return record?.schema === PREPARATION_SCHEMA && record.sha ? record : null;
-  } catch {
-    return null;
-  }
 }
 
 /**

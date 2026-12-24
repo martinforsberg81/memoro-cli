@@ -106,7 +106,7 @@ import {
 import { changeRelease, ensureMergeBack, finishReleaseRow, settleReleaseReturn } from '../release-return.js';
 import { awaitClaim, claimsOf, liveClaims, overlaps, recordedGroupState } from '../full-run-claim.js';
 import {
-  classifyStop, deployMendLine, deployMendReading, FINISHED, gateStopCode, readDeployMends, requestDeployRepair,
+  classifyStop, closeInterrupted, deployMendLine, deployMendReading, FINISHED, gateStopCode, readDeployMends, requestDeployRepair,
 } from '../deploy-repair.js';
 import {
   deployWorktreePath, ensureReleaseWorktree, isOwnWorktree, leftoverStamps, placeWorktree, STAMP_FILES, strayLines, strayPaths, takeHolder, worktreeState,
@@ -142,8 +142,7 @@ import { wakeRunner } from '../run-control.js';
 import { currentHolder } from '../repo-lease.js';
 import { removeShippedChecks } from '../release-checks.js';
 import {
-  closeInterrupted, followStanding, liftRehearsalRefusals, readStanding, recordRefusedVersion, refusalOf as versionRefusal, refusedVersion, standForRound,
-  standingActive, withdrawStanding,
+  followStanding, liftRehearsalRefusals, readStanding, recordRefusedVersion, refusalOf as versionRefusal, refusedVersion, standForRound, standingActive, withdrawStanding,
 } from '../deploy-standing.js';
 import { readRounds } from '../full-round.js';
 import { pushProduction } from '../production-branch.js';

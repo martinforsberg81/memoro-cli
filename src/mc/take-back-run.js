@@ -30,7 +30,7 @@ import {
   LedgerError, heldBy, newEntry, readLedger, readLedgerSafe, updateLedger,
 } from './check-red-ledger.js';
 import { readVerdictFile, startReactionDefault, verdictPath } from './deploy-check.js';
-import { closeInterrupted } from './deploy-standing.js';
+import { closeInterrupted } from './deploy-repair.js';
 import { deployWorktreePath } from './deploy-worktree.js';
 import {
   DEPLOYED, FAILED, RUNNING, isTakeBackRow, readDeploys, takeBackRowsOf,

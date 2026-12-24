@@ -13,14 +13,11 @@
 
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import { join } from 'node:path';
 
 import { writeJsonAtomic } from './atomic-write.js';
-import { readPreparation, recordLogPath } from './deploy-prepare.js';
-import { classifyStop, readDeployMends, requestDeployRepair, requestHolder } from './deploy-repair.js';
-import {
-  abandonedRow, cameBackNever, closeAbandoned, DEPLOYED, deployAlive, deployLogPath, isTakeBackRow, readDeploys, REFUSED, withDeploysLock,
-} from './deploys.js';
+import { classifyStop, closeInterrupted, requestDeployRepair } from './deploy-repair.js';
+import { abandonedRow, cameBackNever, DEPLOYED, deployAlive, readDeploys, REFUSED } from './deploys.js';
 import { joinRound, readRounds, refuseRoundTest, releaseRound } from './full-round.js';
 import { ROUND_REPO, ROUND_TESTS, roundLines, shortSha, testCount } from './full-round-record.js';
 import { mcHome, workRoot } from './paths.js';
@@ -164,44 +161,6 @@ export async function followStanding(id, {
     if (!standingActive(deploy)) return deploy.state === 'shipped' ? 0 : 1;
     await sleep(pollMs);
   }
-}
-
-/** The holder of a deploy the runner started (`standForRound`, `retryHolder`): for whom, and the moment it names. */
-const RUNNER_HOLDER = /^runner for (.*), (\d{4}-\d{2}-\d{2}T[\d:.]+Z)$/su;
-
-/**
- * Close every row whose deployer is gone without ending it (killed, the power
- * lost), and queue the one repair of each: an interrupted deploy is a technical
- * stop whoever started it, and nothing is left of it to queue its own. Every
- * reader that closes a row does it here, so it does not matter which is first.
- * The repair is queued before the row is closed, in one hold of the lock: a
- * process lost in between finds the row again, and the request it joins holds it.
- *
- * No repair here for a release's row (`stopRelease` queues it), a take-back
- * (its reaction does) or the runner's one retry, which was the last attempt.
- * Returns the rows it closed, as they were.
- */
-export function closeInterrupted({ alive, root, found, repair = requestDeployRepair, mend = {}, say = () => {} } = {}, env = process.env) {
-  if (!readDeploys(env).some((row) => abandonedRow(row, { alive }))) return [];
-  const at = root || workRoot(env);
-  const queue = (row) => {
-    if (row.release_branch || isTakeBackRow(row)) return;
-    try {
-      const [, typedBy, moment] = RUNNER_HOLDER.exec(row.holder) || [];
-      const retry = moment && readDeployMends({ root: at, ...mend })
-        .some((entry) => requestHolder(entry) === typedBy && entry.rows.some((one) => one.started === moment));
-      if (retry) return;
-      // The preparation on record is this deploy's only while no later one has begun.
-      const preparation = readPreparation(at);
-      const own = preparation?.started <= row.started ? recordLogPath(at, preparation) : null;
-      const asked = repair({
-        row, holder: typedBy || row.holder, root: at, lock: held, ...mend,
-        logs: [{ name: 'deploy.log', path: deployLogPath(at) }, ...(own ? [{ name: basename(own), path: own }] : [])],
-      });
-      if (asked?.skipped) throw new Error(asked.skipped);
-    } catch (error) { say(`no repair was queued for the interrupted deploy of ${shortSha(row.sha)} — ${error?.message || error}`); }
-  };
-  return withDeploysLock(env, () => closeAbandoned({ alive, found, before: (rows) => rows.forEach(queue) }, env), { root: at, strict: true });
 }
 
 const sink = { write: () => true };
