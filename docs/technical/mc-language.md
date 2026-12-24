@@ -74,8 +74,10 @@ failure: the anchors script exits 1 whenever anchors are missing. The reads
 need no key. They run on wrangler's login, with every `CLOUDFLARE_*` taken out
 of their environment.
 
-The worktree is prepared the way `mc deploy` prepares it: `main` found or
-made, fetched and fast-forwarded. Any of the following refuses, touching
+The worktree is a checkout of memoro's `main`: the one that has it checked
+out, or else mc's deploy worktree
+([`mc-deploy.md`](mc-deploy.md#mcs-own-deploy-worktree)), made or switched to
+`main`. It is fetched and fast-forwarded. Any of the following refuses, touching
 nothing:
 
 - a deploy running;

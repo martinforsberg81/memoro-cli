@@ -21,9 +21,11 @@ ratchets, every CI binding command and all three contract suites, including
 `mc gate --whole-selection`; named gates and `mc test <repo> --full` remain
 optional tools, never landing requirements. Wide regression protection belongs
 to the full run and before a deploy, not to a merge. Main may carry a
-red this merge did not look for: the runner's full run starts when main moves, finds it within
-one run's length and sends it to a main-red mend; the deploy gate keeps it from production. Until the
-separate deploy-gate goal lands, the person deploying must read that full run.
+red this merge did not look for. The runner's full run finds it: in memoro-cli
+when `main` has moved, in memoro in a round of the whole test
+([mc-merge.md](mc-merge.md#rounds-of-memoros-whole-test)). The red is sent to a
+main-red mend, and `mc deploy` ships no memoro commit that a round has not found
+green ([mc-deploy.md](mc-deploy.md#the-gate)).
 
 
 `mc gate` freezes the base commit and fingerprints the launch worktree before
