@@ -93,7 +93,9 @@ This identity is printed even without a known repository.
 
 The worktrees are the one `cwd` stands
 in, or — in a workarea — each child directory that is a worktree of a
-repository `defaultRepos` names, decided by the shared git directory. For each,
+repository `defaultRepos` names, decided by the shared git directory. A child
+without `.git` is passed over before git is asked: a session in `/tmp` stands
+among tens of thousands of directories. For each,
 from local refs only (no fetch, so it is instant): branch, behind and ahead of
 `origin/main`, changed files, a live dev server from the `mc dev` inventory,
 and how old `FETCH_HEAD` is. Warnings, each with the one command that answers
