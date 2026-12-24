@@ -141,22 +141,64 @@ function everyOpenFile(run) {
   return files.length ? { files, stderr: r.stderr } : null;
 }
 
+// lsof escapes a backslash and anything outside printable ASCII, so such a name cannot be matched as text.
+const MATCHABLE = /^[\x20-\x5b\x5d-\x7e]+$/u;
+
 /**
  * `openFilesIn` for many directories: one read of every open file, made at the
  * first question and matched by path here. A scan per directory costs a whole
  * lsof each and held the runner for hours over a full inventory. One reader
  * serves a plan's inventory; the last question before a removal makes a new one
- * every ten seconds (`LAST_READ_MS` in tidy.js).
+ * every ten seconds (`LAST_READ_MS` in tidy.js). `.file` answers for one file
+ * itself from the same read.
  */
 export function openFilesReader({ run = spawnSync } = {}) {
   let read;
-  return (path) => {
+  let byName;
+  let sorted; // the open files by name, so that a directory is two ranges of them and not a pass over all
+  const under = (root) => {
+    sorted ??= read.files.map((file, at) => ({ ...file, at })).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+    const found = [];
+    const range = (from, matches) => {
+      let low = 0;
+      let high = sorted.length;
+      while (low < high) {
+        const middle = (low + high) >> 1;
+        if (sorted[middle].name < from) low = middle + 1; else high = middle;
+      }
+      for (; low < sorted.length && matches(sorted[low].name); low++) found.push(sorted[low]);
+    };
+    const prefix = root.endsWith('/') ? root : `${root}/`;
+    if (prefix !== root) range(root, (name) => name === root);
+    range(prefix, (name) => name.startsWith(prefix));
+    // The pids in the order lsof named them.
+    return [...new Set(found.sort((a, b) => a.at - b.at).map(({ pid }) => pid))];
+  };
+  const answers = (real) => {
+    if (read === undefined) read = everyOpenFile(run);
+    return Boolean(read) && !lsofDoubts(read.stderr, [real]);
+  };
+  const reader = (path) => {
     let real;
     try { real = realpathSync(path); } catch { return null; }
-    // lsof escapes a backslash and anything outside printable ASCII, so such a name cannot be matched as text.
-    if (!/^[\x20-\x5b\x5d-\x7e]+$/u.test(real)) return openFilesIn(path, { run });
-    if (read === undefined) read = everyOpenFile(run);
-    if (!read || lsofDoubts(read.stderr, [real])) return null;
-    return [...new Set(read.files.filter(({ name }) => within(name, real)).map(({ pid }) => pid))];
+    if (!MATCHABLE.test(real)) return openFilesIn(path, { run });
+    if (!answers(real)) return null;
+    return under(real);
   };
+  /** The pids holding this file; null when unknown, undefined when its name cannot be matched. */
+  reader.file = (path) => {
+    let real;
+    try { real = realpathSync(path); } catch { return null; }
+    if (!MATCHABLE.test(real)) return undefined;
+    if (!answers(real)) return null;
+    if (!byName) {
+      byName = new Map();
+      for (const { pid, name } of read.files) {
+        if (!byName.has(name)) byName.set(name, new Set());
+        byName.get(name).add(pid);
+      }
+    }
+    return [...(byName.get(real) || [])];
+  };
+  return reader;
 }

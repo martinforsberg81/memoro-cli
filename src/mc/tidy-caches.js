@@ -64,7 +64,7 @@ export function cachePathAllowed({ kind, path }, roots) {
 }
 
 /** Do not follow even an in-root symlink while locating a cache. Inner links are unlinked only. */
-function cacheSnapshot(path, base) {
+function cacheSnapshot(path, base, { tooNew = () => false } = {}) {
   const rel = relative(base, path);
   if (!rel || rel.startsWith('../') || rel.startsWith('/')) throw new Error('cache escapes its approved root');
   if (!lstatSync(base).isDirectory() || lstatSync(base).isSymbolicLink()) throw new Error('cache root is not a regular directory');
@@ -81,12 +81,16 @@ function cacheSnapshot(path, base) {
     const s = lstatSync(file);
     if (!s.isDirectory() && !s.isFile() && !s.isSymbolicLink()) throw new Error('unexpected file type in cache');
     newest = Math.max(newest, s.mtimeMs);
+    // Nothing further is read of a cache the age rule already keeps.
+    if (tooNew(s.mtimeMs)) return false;
     hash.update(JSON.stringify([relative(path, file), s.dev, s.ino, s.mode, s.size, s.mtimeMs, s.ctimeMs]));
     if (s.isDirectory()) {
-      for (const name of readdirSync(file).sort()) walk(join(file, name));
-    } else if (s.isFile()) bytes += s.size;
+      return readdirSync(file).sort().every((name) => walk(join(file, name)));
+    }
+    if (s.isFile()) bytes += s.size;
+    return true;
   };
-  walk(path);
+  if (!walk(path)) return { identity: null, newest_ms: newest, bytes: 0 };
   return { identity: hash.digest('hex'), newest_ms: newest, bytes };
 }
 
@@ -101,7 +105,7 @@ export function gatherCacheFacts({ roots, repos, git, running, openIn, servers, 
       try { lstatSync(path); } catch (error) { if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return; throw error; }
       items.push(item);
       if (!cachePathAllowed(item, roots)) throw new Error('not an approved cache path');
-      Object.assign(item, cacheSnapshot(path, roots[CACHE_KIND_ROOT[kind]]));
+      // The cheap questions first: who owns it and who uses it are settled before its tree is walked.
       if (kind === 'native-cache') {
         if (!lstatSync(join(guard, '.mc-scratch.json')).isFile() || lstatSync(join(guard, '.mc-scratch.json')).isSymbolicLink()) {
           throw new Error('scratch ownership record is not a regular file');
@@ -117,15 +121,26 @@ export function gatherCacheFacts({ roots, repos, git, running, openIn, servers, 
       }
       if (running === null) throw new Error('could not establish process cwd evidence');
       item.active = running.some((p) => typeof p.cwd === 'string' && (p.cwd === guard || p.cwd.startsWith(guard + '/')));
-      if (item.active || (kind !== 'native-cache' && item.newest_ms >= now - CACHE_KEEP_MS)) return;
-      if (kind === 'dev-bundle') {
-        const live = servers(guard);
-        if (!Array.isArray(live)) throw new Error('could not establish dev-server state');
-        if (live.length) { item.active = true; return; }
+      if (item.active) return;
+      const readUse = () => {
+        if (kind === 'dev-bundle') {
+          const live = servers(guard);
+          if (!Array.isArray(live)) throw new Error('could not establish dev-server state');
+          if (live.length) { item.active = true; return; }
+        }
+        const openRoot = kind === 'native-cache' ? guard : path;
+        if (!opens.has(openRoot)) opens.set(openRoot, openIn(openRoot));
+        item.open = opens.get(openRoot);
+      };
+      if (!only) {
+        readUse();
+        if (item.active || !Array.isArray(item.open) || item.open.length) return;
       }
-      const openRoot = kind === 'native-cache' ? guard : path;
-      if (!opens.has(openRoot)) opens.set(openRoot, openIn(openRoot));
-      item.open = opens.get(openRoot);
+      Object.assign(item, cacheSnapshot(path, roots[CACHE_KIND_ROOT[kind]], {
+        tooNew: kind === 'native-cache' ? undefined : (mtime) => mtime >= now - CACHE_KEEP_MS,
+      }));
+      // Right before a removal its use is asked after the walk, which takes time.
+      if (only && (kind === 'native-cache' || item.newest_ms < now - CACHE_KEEP_MS)) readUse();
     } catch (error) {
       if (!items.includes(item)) items.push(item);
       item.error = String(error.message || error);

@@ -706,9 +706,12 @@ export function gatherExports({ stemDir, id = null, env = process.env, git = rea
     item.ended = Boolean(marker.ended) || (!explicit && runnerGone(marker) != null);
     if (entry.error) continue;
     if (!entry.receipt || entry.receipt.state === 'released') continue;
+    if (!explicit && !item.ended) continue;
     try {
       item.live = standing(item.path, { excludePid });
       item.open = item.live === null ? null : openIn(item.path);
+      // Its content is verified, through git, only for one that nothing cheaper keeps.
+      if (item.live?.length || !Array.isArray(item.open) || item.open.length) continue;
       item.verify = verifyExport({ stemDir, id: entry.id, receipt: entry.receipt, git, repos, allowMissing: entry.receipt.state === 'removing' });
       item.bytes = entry.receipt.bytes || 0;
     } catch (error) {

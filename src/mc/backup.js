@@ -40,7 +40,8 @@ import { ORIGIN_HOME_FILE, originHomeText } from './origin-home.js';
 export const BACKUP_REMOTE = 'https://github.com/martinforsberg81/mc-state.git';
 const SCOPE_FILE = 'src/mc/backup-scope.js';
 const ALLOW_FILE = 'src/mc/backup-allow.js';
-const BATCH = 50;
+const BATCH = 500;
+const COMMIT_GROUP = 100;
 const PUSH_BATCH = 500;
 
 export function backupClonePath(env = process.env) { return join(mcHome(env), 'backup'); }
@@ -256,7 +257,7 @@ function pruneClone(clone, kept) {
 
 // ---- the scan ----
 
-/** `rev:path` blobs as Buffers, by the name asked for. */
+/** The blobs among `objects` as Buffers, by the name asked for. */
 function readBlobs(cwd, objects) {
   const found = new Map();
   for (let at = 0; at < objects.length; at += BATCH) {
@@ -286,28 +287,50 @@ function allowed(allow, { repo = null, path, pattern }) {
 }
 
 /**
+ * What each commit adds or changes against its parent, asked for them all in one
+ * `diff-tree`: `sha → [{ path, before, after }]`, the blobs by object id and
+ * `before` null for an added file. A commit that changes nothing is not named.
+ */
+function changesOf(cwd, commits) {
+  const input = commits.map(({ sha, parent }) => (parent ? `${sha} ${parent}` : sha)).join('\n');
+  const fields = zList(out(cwd, ['diff-tree', '--stdin', '-r', '--root', '-z', '--no-renames', '--no-abbrev'], { input: `${input}\n` }));
+  const changes = new Map();
+  let files;
+  for (let at = 0; at < fields.length; at += 1) {
+    if (!fields[at].startsWith(':')) { changes.set(fields[at], files = []); continue; }
+    const [, , before, after, status] = fields[at].split(' ');
+    const path = fields[at += 1];
+    if (status === 'A') files.push({ path, before: null, after });
+    else if (status === 'M' || status === 'T') files.push({ path, before, after });
+  }
+  return changes;
+}
+
+/**
  * The lines each commit adds, scanned. `commits` are `{ sha, parent }`, the
  * parent null for a root. Returns the matches, the first per file and pattern
- * in each commit: `{ sha, path, pattern }`.
+ * in each commit: `{ sha, path, pattern }`. Git is asked once per
+ * `COMMIT_GROUP` commits for their files and once for those files' contents,
+ * so a long history costs no process per commit.
  */
 function scanCommits({ cwd, commits, allow, repo = null }) {
   const matches = [];
-  for (const { sha, parent } of commits) {
-    const added = parent ? zList(out(cwd, ['diff', '--name-only', '-z', '--no-renames', '--diff-filter=A', parent, sha])) : zList(out(cwd, ['ls-tree', '-r', '--name-only', '-z', sha]));
-    const modified = parent ? zList(out(cwd, ['diff', '--name-only', '-z', '--no-renames', '--diff-filter=MT', parent, sha])) : [];
-    if (!added.length && !modified.length) continue;
-    const after = readBlobs(cwd, [...added, ...modified].map((path) => `${sha}:${path}`));
-    const before = modified.length ? readBlobs(cwd, modified.map((path) => `${parent}:${path}`)) : new Map();
-    for (const path of [...added, ...modified].sort()) {
-      const body = after.get(`${sha}:${path}`);
-      if (!body || body.subarray(0, BINARY_PROBE_BYTES).includes(0)) continue;
-      const old = before.get(`${parent}:${path}`);
-      const known = new Set(old && !old.subarray(0, BINARY_PROBE_BYTES).includes(0) ? old.toString('utf8').split('\n') : []);
-      const lines = body.toString('utf8').split('\n').filter((line) => !known.has(line));
-      for (const { name, regex } of SECRET_PATTERNS) {
-        if (!lines.some((line) => regex.test(line))) continue;
-        if (allowed(allow, { repo, path, pattern: name })) continue;
-        matches.push({ sha, path, pattern: name });
+  for (let at = 0; at < commits.length; at += COMMIT_GROUP) {
+    const group = commits.slice(at, at + COMMIT_GROUP);
+    const changes = changesOf(cwd, group);
+    const blobs = readBlobs(cwd, [...new Set([...changes.values()].flat().flatMap(({ before, after }) => (before ? [before, after] : [after])))]);
+    for (const { sha } of group) {
+      for (const { path, before, after } of (changes.get(sha) ?? []).sort((a, b) => (a.path < b.path ? -1 : 1))) {
+        const body = blobs.get(after);
+        if (!body || body.subarray(0, BINARY_PROBE_BYTES).includes(0)) continue;
+        const old = blobs.get(before);
+        const known = new Set(old && !old.subarray(0, BINARY_PROBE_BYTES).includes(0) ? old.toString('utf8').split('\n') : []);
+        const lines = body.toString('utf8').split('\n').filter((line) => !known.has(line));
+        for (const { name, regex } of SECRET_PATTERNS) {
+          if (!lines.some((line) => regex.test(line))) continue;
+          if (allowed(allow, { repo, path, pattern: name })) continue;
+          matches.push({ sha, path, pattern: name });
+        }
       }
     }
   }

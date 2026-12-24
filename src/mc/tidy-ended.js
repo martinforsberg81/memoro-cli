@@ -175,7 +175,26 @@ function checkoutRemoval(path, names, git, remotes) {
   return { method: markerStat.isFile() ? 'worktree' : 'tree', head, common };
 }
 
-function authority({ root, backup, revision, git, now }, unit) {
+/** Whether mc-state holds a unit record as it is on disk, listed in one git read. */
+export function heldInMcState({ root, backup }, git) {
+  const revision = git(backup, ['rev-parse', '--verify', `${SNAPSHOT_REF}^{commit}`])?.trim();
+  const listed = revision ? git(backup, ['ls-tree', '-r', '-z', '--full-tree', revision, '--', REPOSITORY_DIRECTORY.mc]) : null;
+  const blobs = new Map(String(listed ?? '').split('\0').filter(Boolean).map((entry) => {
+    const tab = entry.indexOf('\t');
+    return [entry.slice(tab + 1), entry.slice(0, tab).split(' ')[2]];
+  }));
+  return (record, content) => {
+    const held = blobs.get(`${REPOSITORY_DIRECTORY.mc}/${relative(root, record)}`);
+    if (!held) return false;
+    try {
+      const local = content ?? readFileSync(record);
+      // The object id git gives these bytes, by the repository's own hash.
+      return createHash(held.length === 64 ? 'sha256' : 'sha1').update(`blob ${local.length}\0`).update(local).digest('hex') === held;
+    } catch { return false; }
+  };
+}
+
+function authority({ inMcState, now }, unit) {
   const names = unit.kind === 'horizon' ? ['horizon.json']
     : unit.kind === 'goal' ? ['LOG.md', 'README.md'] : ['README.md', 'LOG.md'];
   try {
@@ -192,8 +211,7 @@ function authority({ root, backup, revision, git, now }, unit) {
       if (horizon.state !== 'dropped' &&
           !(horizon.state === 'reached' && Date.parse(horizon.reached_at) < now - 30 * DAY)) return { skip: true };
     }
-    const blob = revision && git(backup, ['show', `${revision}:${REPOSITORY_DIRECTORY.mc}/${relative(root, record)}`], { encoding: 'buffer' });
-    if (!Buffer.isBuffer(blob) || !local.equals(blob)) return { why: 'not yet in mc-state' };
+    if (!inMcState(record, local)) return { why: 'not yet in mc-state' };
     return { receipt: { path: record, identity: identity(stat) } };
   } catch (error) { return { why: `not yet in mc-state: ${error.message}` }; }
 }
@@ -438,8 +456,8 @@ export function gatherEnded(roots, context) {
     if (keep) kept.push({ path, rule: 'E', why: keep });
     else targets.push({ path, kind: 'ended', rule: 'E', class: residue, why: info.owner ? `ended owner ${info.owner}` : residue, ...info });
   };
-  const revision = context.git(roots.backup, ['rev-parse', '--verify', `${SNAPSHOT_REF}^{commit}`])?.trim();
-  const units = scanUnits({ ...context, root: roots.root, backup: roots.backup, revision }, roots, emit);
+  const inMcState = heldInMcState(roots, context.git);
+  const units = scanUnits({ ...context, root: roots.root, inMcState }, roots, emit);
   scanTranscripts(roots, context, units, emit);
   return { targets, kept };
 }
@@ -455,10 +473,9 @@ export function outsideEndedRoots(path, roots) {
   return null;
 }
 
-/** The fresh plan proves the rule again; at removal nothing may have replaced its recorded files. */
-export function removeEnded(target, again, { root, git, remove, removeWorktree, pairOpen, scratchReceiptHold }) {
+/** At removal nothing may have replaced the files the list recorded. */
+export function removeEnded(target, { root, git, remove, removeWorktree, pairOpen, scratchReceiptHold }) {
   const same = (left, right) => JSON.stringify(left) === JSON.stringify(right);
-  if (!same(target, again)) return 'its identity, owner or backup receipt changed since the list';
   const check = (path, expect) => same(identity(checkedPath(root, path)), expect);
   if (target.receipt && !check(target.receipt.path, target.receipt.identity)) return 'its unit record changed';
   if (target.evidence && !check(...target.evidence)) return 'its session record changed';
@@ -472,7 +489,8 @@ export function removeEnded(target, again, { root, git, remove, removeWorktree, 
     unlinkSync(target.companion);
   } else if (stat.isDirectory()) {
     if (target.class === 'checkout') {
-      const current = checkoutRemoval(path, readdirSync(path), git, new Map());
+      let current;
+      try { current = checkoutRemoval(path, readdirSync(path), git, new Map()); } catch (error) { return error.message; }
       if (current.method !== target.method || current.head !== target.head || current.common !== target.common) return 'its Git evidence changed';
     }
     if (treeIdentity(root, path).stamp !== target.stamp) return 'its tree changed';

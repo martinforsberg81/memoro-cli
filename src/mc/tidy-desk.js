@@ -186,7 +186,10 @@ export function gatherDesk(roots, branches, context) {
   return { targets, kept };
 }
 
-/** The fresh list re-proves whole-unit age, then recheck the selected path immediately before removal. */
+/**
+ * What the inventory still names is matched against the list; then each unit is walked once, for its age and
+ * that nothing in it changed, and the selected path is rechecked immediately before its removal.
+ */
 export function applyDesk(listed, fresh, branches, { roots, remove, release, context, cwds, openIn = openFilesReader(), ...doors }) {
   const unopened = (path) => {
     const pids = openIn(path);
@@ -233,7 +236,7 @@ export function applyDesk(listed, fresh, branches, { roots, remove, release, con
   }, doors);
   for (const [path, result] of results) applied.set(path, result);
 
-  // The list and the fresh plan checked whole-unit age. A removal here can
+  // The list checked whole-unit age. A removal here can
   // itself change the unit's mtime, so compare the target (and job state), not the unit again.
   const residue = ready.filter(({ method }) => method !== 'checkout');
   if (residue.length) {
