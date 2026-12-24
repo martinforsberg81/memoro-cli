@@ -59,7 +59,8 @@ never remembered per session.
   and losing SSH or closing the attaching terminal leaves the provider in
   Claude's background daemon. After attach returns, mc reports whether the
   session is still running and names the entrance to rejoin.
-- With `--bg` on the persistent path (Linux over SSH, or a configured server),
+- With `--bg` on the persistent path (Linux over SSH, a configured server, or
+  `--bg --new` from an open desk session on Linux, [mc-martin.md](mc-martin.md)),
   start and join run no `claude attach`. They print two lines and return 0:
   - `mc: <name> is running[ on <host>]. Open it in the Claude app or at claude.ai/code: session "<name>".`
   - `mc: terminal view: mc <entrance>[ <programme>]`

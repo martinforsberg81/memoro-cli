@@ -793,6 +793,9 @@ describe('Linux SSH interactive continuity', () => {
       assert.equal(entersPersistentSession({ ...base, ...change }), false);
     }
     for (const verb of ['manager', 'brief', 'martin']) assert.equal(entersPersistentSession({ ...base, verb }), true);
+    const fromDesk = { ...base, env: {}, isInteractive: () => false, fromDesk: true };
+    assert.equal(entersPersistentSession(fromDesk), true, 'asked for by an open desk session');
+    for (const change of [{ platform: 'darwin' }, { env: { MC_HEADLESS: '1' } }]) assert.equal(entersPersistentSession({ ...fromDesk, ...change }), false);
   });
 
   it('passes current nonsecret environment to what mc starts for a desk', () => {

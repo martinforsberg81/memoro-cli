@@ -5,7 +5,9 @@ Linux SSH interactive launches keep their provider alive past the terminal ([Cla
 `mc martin` is Martin's foreground interactive decision desk in
 `~/mc/martin/`. It has a distinct owner and conversation identity. `--new`,
 `--resume [id]`, `--codex`/`--claude` and `--model` follow `openInWorkArea`;
-the interactive desk has no unattended launch. The bounded
+the interactive desk has no unattended launch. An open desk session may start
+another on Martin's word, only as `mc martin --bg --new` and without a terminal
+(`MC_ROLE=martin`, not headless, not the signals pass; Martin, 2026-12-24). The bounded
 [signals pass](#signals-pass) is the sole system-started `mc martin` session
 (Martin, 2026-12-19), not an interactive conversation. A resumed
 conversation receives a refresh of the same opening as a reply, not what it
@@ -159,7 +161,7 @@ successful opening, or the store's `first_sync_at` before the first opening.
 Each launch that succeeds writes `~/mc/martin/last-open.json` as
 `{ "at": <launch time> }`, after the session has started. A file that does not
 hold a valid time refuses the launch with exit 1 and is not replaced by a
-fresh history. An unattended interactive launch is refused with exit 2:
+fresh history. Any other launch without a terminal is refused with exit 2:
 `mc: martin is an interactive-only desk; unattended launch refused`. The
 signals subcommand does not advance this interactive opening marker.
 
