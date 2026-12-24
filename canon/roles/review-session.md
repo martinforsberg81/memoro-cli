@@ -92,6 +92,8 @@ the worktree is yours to change; the route to `main` is the merger's, after you.
    cost as well as named-test time. Retirement must name lost protection and
    its replacement or the residual risk accepted in planning. Green alone is
    not evidence that a test is worth keeping. Use the test-writing skill.
+   Reject a new or changed test whose pull request does not say what fault it
+   protects against and how it was seen to fail.
 
    When the commissioned criterion requires a source mutation, use the bounded
    [independent fault replay procedure](../tasks/scratch-and-probes.md#independent-fault-replay).

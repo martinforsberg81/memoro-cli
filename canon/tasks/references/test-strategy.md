@@ -34,8 +34,7 @@ A test-cost optimisation is commissioned only from a measured cost that matters
 for the affected round, never from inspection alone. Documentation drift is
 fixed by the work that touches the document, or in one bounded pass per
 repository. Anything else is declined with its reason and a one-line residual
-risk. A weak but harmless test stays as it is: rewriting a test that works is
-a cost, not a gain.
+risk. A test that protects nothing in the table is removed when it is found.
 
 ## Use the cheapest credible level
 
@@ -114,13 +113,12 @@ lane, timeout increase or threshold weakening is part of this strategy.
 
 ## Apply the strategy to the existing estate
 
-Existing checks are revisited only where a consequential area lacks credible
-evidence, a cost is measured, or a test blocks work. There is no estate-wide
-audit, path-by-path disposition or closeout: an untouched legacy test is
-neither certified nor scheduled. For each decision taken, record the path,
-protected behaviour, evidence examined, keep/rebuild/consolidate/retire
-verdict and next action. Use measured runtime when available; static
-inspection is not a timing result.
+The whole estate is gone through once (Martin, 2026-12-24). After that,
+existing checks are revisited only where a consequential area lacks credible
+evidence, a cost is measured, or a test blocks work. For each decision taken,
+record the path, protected behaviour, evidence examined,
+keep/rebuild/consolidate/retire verdict and next action. Use measured runtime
+when available; static inspection is not a timing result.
 
 Before retiring a check, identify any unique protection, the replacement that
 actually covers it, or the residual risk accepted in planning. Keep useful
