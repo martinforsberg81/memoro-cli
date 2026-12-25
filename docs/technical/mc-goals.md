@@ -265,9 +265,9 @@ part is left out. An item's fields are shown with the spelling of the flags that
 write them (`upheld-by`, `settled-by`), as the log entries of `item set` and
 `item remove` give them, not as the JSON keys (`upheld_by`, `settled_by`). That text is the brief the runner gives a goal's build and review
 session, after the lines that say where the goal is (`goalPrompt`,
-`goalReviewPrompt` in `run-plan.js`). `mc goal list` and the
-goal rows on the page say `criteria <met>/<all>`; the page's is green when all
-are met.
+`goalReviewPrompt` in `run-plan.js`). `mc goal list` says
+`criteria <met>/<all>`; the page draws no criteria, and `mc --json` carries them
+as `criteria` (`{ met, all }`) on each goal row.
 
 The list's Next cell and goal detail show the latest recorded build dispatch
 outcome when available, including a repair build after rejection. A tool
@@ -684,7 +684,8 @@ Twenty-one verbs: `stage` moves the stage; `blocked`, `ready`, `done` and
   for the next pass, with no log entry; the session's end resolves it. Any
   other refusal the runner gets is
   written once into the goal's LOG.md, as a runner entry, and not again at
-  every pass; the page shows it under NEEDS ATTENTION (`archive_refused`).
+  every pass; the page shows it under STUCK and on the
+  programme's view (`archive_refused`).
   The runner's separate [programme archive turn](mc-run.md#programme-archive-turn)
   handles eligible programmes after their goals have finished.
 - **A goal's branch is made when the goal can start.** A goal in a later phase
@@ -847,10 +848,10 @@ desk's opening all ask it; none keeps a rule of its own.
   a phase there is a part's number, nothing is renumbered and holes stay
   (*A goal that is a part*).
 - **Seen.** `mc goal list` groups by phase and names the phase in progress;
-  `mc goal show` gives the goal's phase. On the page a goal in a phase not
-  open is in the waiting colour (yellow, `docs/technical/mc-ui.md`) under a
-  heading `Phase <n> · after phase <c>` — the phase the programme is in, for a
-  sequential one — and its row in `mc --json` (`programmes[].goals[]`) carries
+  `mc goal show` gives the goal's phase. In the page's programme view
+  ([mc-ui.md](mc-ui.md#the-programme-view)) a goal in a phase not open stands as
+  `○` with what its part waits for, `after <n>[, <n>…]` — the phase the
+  programme is in, for a sequential one — and its row in `mc --json` (`programmes[].goals[]`) carries
   `phase` and `held`; a stated programme says it with its own words
   (*Stated order*).
 
@@ -943,16 +944,16 @@ programme:
   (PROGRAMME.json) is invalid — no goal is started in it until
   it is repaired (…; mc programs show <prog>)`). `mc goal list` prints `<prog> ·
   record invalid — no phase is open` above the phases, each unfinished phase
-  `waiting`; the page holds every unfinished goal and says `record invalid` on
-  the programme (`record_invalid` in `--json`); tidy rule P releases nothing on
+  `waiting`; the page holds every unfinished goal and says `its record cannot be
+  read` on the programme's view and under STUCK (`record_invalid` in `--json`); tidy rule P releases nothing on
   the ground of the phase; the desk's opening counts nothing as blocked. A
   missing record is no record and is the sequential rule.
 - **Seen, stated.** `mc goal list` ends a phase line `· after phase <m>[,
   <m>…]` in every state, then `· after <programme>[ part <n>][, …]` for what it
-  still waits for outside (the page heads it the same way, and `--json` carries
-  `outside` on such a phase), and its state reads `done`, `in progress` (open) or
-  `waiting`. The page heads a waiting phase `Phase <n> · after phase <m>[,
-  <m>…]`; each phase in `--json` carries `after` (`[]` when none) and `state`;
+  still waits for outside (`--json` carries `outside` on such a phase), and its state reads `done`, `in progress` (open) or
+  `waiting`. Beside a waiting part's goal the page's programme view says
+  `after <m>[, <m>…]` for the parts still unfinished, and `after <programme>
+  part <n>` (`parts <n>, <n>` for several) for those outside; each phase in `--json` carries `after` (`[]` when none) and `state`;
   `held` is true when the goal is unfinished and its phase is not open. Tidy's
   reason reads `phase <n> waits for phase <m>[, <m>…] of its programme`; the
   desk says `blocks <n> goals of <programme> whose phases wait for it` for the
@@ -1084,8 +1085,9 @@ Each session is a row in `runs.tsv` named `goal:<p>/<g>`, of kind
 `goal` (read as the build they were). A `plan` row named `goal:<p>/<g>` is a
 historical planning session on that goal, and a `plan` row named
 `programme:<p>` a programme planning turn from before the cut of a ready order
-became code; the runner writes neither any more. On the page
-it is a `BUILD`, `REVIEW`, `REPAIR` or `MEND` row (`FINISH` for an old row, `PLAN` for a historical one) under its goal.
+became code; the runner writes neither any more. In the page's
+programme view a running one stands on its goal's row as `build`, `review`,
+`repair` or `mend`.
 A build waits behind every review for a free lane; a repair build
 and merge-failure mend rank as finish ranked, before review; no pre-merge mend exists ([mc-run.md](mc-run.md) § *The pick*).
 
@@ -1594,10 +1596,9 @@ Each stage has one owner, and a goal passes each once:
   accepts an old merger answer.
 
 `Martin`, in any stage, starts no delivery session; its desk item goes through preparation and the decision pass ([mc-martin.md](mc-martin.md)). The existing display still says it waits on Martin: `mc goal list` says `<stage> · Martin, waits on
-a person`, and the page leads the row's tail with `waits on a person` and the
-last entry's comment, in the colour of what waits on a person. `mc goal ready`
-sets it ready in the same stage. A person, interactive Martin or decision may move a stage backward. The
-page's goal rows, `mc goal show`, `mc goal list` and `mc --json`
+a person`, and the page's programme view marks its row `!` with the first line
+of its last comment or question under it in red. `mc goal ready`
+sets it ready in the same stage. A person, interactive Martin or decision may move a stage backward. `mc goal show`, `mc goal list` and `mc --json`
 (`programmes[].goals[]`, with `stage` and `status`) all say `stage · status`.
 
 ## What a goal does not have

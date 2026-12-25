@@ -82,7 +82,7 @@ store writes. A refused or failed launch leaves `last-open.json` intact.
 
 The opening's data is built in `src/mc/desk-opening.js`, with no sync, lock or
 writer: texts, acts, the untested item, follow-ups, stuck, not ready, decided, signals and cost,
-and the reading of `last-open.json`. `martin.js` re-exports them. The page's DESK section ([mc-ui.md](mc-ui.md#desk))
+and the reading of `last-open.json`. `martin.js` re-exports them. The page's desk read ([mc-ui.md](mc-ui.md#desk))
 calls the same functions, so it reads the same texts, acts, untested item, due follow-ups,
 decided, not ready and cost from the store as the last sync left it. The page runs no sync, takes
 no lock and writes nothing. The module also holds the page's ledger reader,
@@ -473,8 +473,8 @@ days away or nearer, `last day <day> has passed` after it, and no last day where
 the act has none. Under **Follow-ups that are stopped** it lists each open act
 that waits for a failed one, read from the records of every programme and open
 horizon, the longest stopped first: `<programme> act <n>, stopped since <day>:
-act <m> failed`. The page lists the due ones ([mc-ui.md](mc-ui.md#desk)) and not
-the stopped ones.
+act <m> failed`. The page lists the due ones under FOR YOU
+([mc-ui.md](mc-ui.md#the-first-page)) and says of no act that it is stopped.
 
 ## Repair scope stops
 
@@ -485,8 +485,8 @@ programme, the scope excursion, the item id and the Swedish brief, including
 work already landed. A linked text change or reserved act is named by item id;
 its brief remains in its own section. Repair records a proposed held-text
 change through the existing text brief and a reserved act through the act
-brief. The act is performed only on the person's word. The live overview adds
-no section.
+brief. The act is performed only on the person's word. The page adds no section:
+an open stop is a row under STUCK.
 
 `mc martin item <id>` reads the scope brief and its eventual disposition.
 Ordinary sync projects a missing item from the programme and keeps it open
@@ -618,8 +618,8 @@ open: [{ slug, title, position }], unreadable: [<directory names>] }`, present
 only when the store holds a horizon or an unreadable record. Reached horizons are
 those with `reached_at` in `(since, now]`, oldest first.
 
-**What does not read horizons.** The page reads them to order its overview
-(HORIZONS, [mc-ui.md](mc-ui.md#horizons)), and the runner's follow-up round and
+**What does not read horizons.** The page reads them for HORIZONS and the horizon
+view ([mc-ui.md](mc-ui.md#horizons)), and the runner's follow-up round and
 the opening read the open ones' acts ([Follow-ups](#follow-ups)). The runner's
 pick, `PRIORITY.json` and `mc programs` do not: the order of the horizons does not change
 which programme the runner works on. No other reader takes them: the manager has no horizon turn and creates no

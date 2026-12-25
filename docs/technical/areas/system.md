@@ -25,7 +25,7 @@ Measured, with the baselines of 2026-11-14 (programme `mc`):
 
 On main now:
 
-- Opening or resuming the desk supplies a fresh snapshot and tells the session to wait for Martin's instruction. The overview groups programmes under their open horizons and shows the rest separately.
+- Opening or resuming the desk supplies a fresh snapshot and tells the session to wait for Martin's instruction. The page's first page draws the open horizons, and a horizon's view the programmes that serve it; programmes that serve none share the row `No horizon`.
 - Ordinary programme review is advisory. The desk reads the current order for
   feedback and returns to review only when a changed part needs it; the
   ordinary `state ready` command does not enforce review.
@@ -64,7 +64,7 @@ On main now:
 - The runner's archive turn and `mc programs archive <programme>` share one
   writer. For a ready programme with at least one done goal, no live goals and
   no open desk act, the runner can archive without a second write-back reading or an
-  archive-reader session. The overview and `mc programs list` show a
+  archive-reader session. The page and `mc programs list` show a
   programme's archive status and attention reason, and read live programme
   membership only from `~/mc/programs/` and live goals: a repository's
   `docs/project/<programme>/` never keeps or revives a programme there, and no
