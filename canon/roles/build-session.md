@@ -171,7 +171,9 @@ case's entry in `docs/legal/register.json`, commit, then run
 the move to review. A statement that does not hold is corrected in the build;
 when the approved solution itself has to change, report the need again. When
 memoro's `legal:gate` says a file changed under a statement, run the check
-again; it needs no new approval.
+again; it needs no new approval. The check takes a reader on another tool than
+yours while one can run and otherwise a separate session on yours, so a spent
+plan is no reason to wait.
 
 ## A goal that is a part
 

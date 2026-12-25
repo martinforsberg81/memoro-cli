@@ -11,10 +11,12 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 
+import { getAdapter } from '../../../src/adapters/index.js';
 import { run } from '../../../src/mc/commands/legal.js';
 import { listCases, openCase, parseNeed, readCase } from '../../../src/mc/legal-case.js';
 import { approvalRecord, publishApproval, replaceWording } from '../../../src/mc/legal-publish.js';
 import { legalWork } from '../../../src/mc/legal-runner.js';
+import { askModel } from '../../../src/mc/legal-session.js';
 import { git, makeTempRepo } from '../_helpers/git-fixture.js';
 
 const NOW = new Date('2026-11-14T10:00:00Z');
@@ -311,7 +313,7 @@ describe('approval', () => {
     } finally { memoro.cleanup(); a.done(); }
   });
 
-  it('stores no receipt for a build that contradicts an approved statement, and one for a build that holds', async () => {
+  it('stores no receipt for a build that contradicts an approved statement, and one for a build that holds, read by another tool while one can run', async () => {
     const a = home();
     const memoro = makeTempRepo({ name: 'memoro' });
     const receipt = join(memoro.dir, 'docs/legal/receipts/calendar-connect.json');
@@ -322,11 +324,22 @@ describe('approval', () => {
       git(memoro.dir, 'commit -q -m build');
     };
     // The reading answers from the copy of the build it was given, not from the checkout.
-    const reading = async ({ prompt }) => {
-      const holds = !readFileSync(join(prompt.dir, 'src/calendar.js'), 'utf8').includes('attendees');
-      return { answer: { statements: [{ id: 'F1', holds, files: ['src/calendar.js'], why: holds ? 'reads titles' : 'it reads attendees too' }, { id: 'F2', holds: true, files: ['src/calendar.js'] }] }, tool: 'fixed', model: 'fixed' };
+    const answer = (dir) => {
+      const holds = !readFileSync(join(dir, 'src/calendar.js'), 'utf8').includes('attendees');
+      const said = JSON.stringify({ statements: [{ id: 'F1', holds, files: ['src/calendar.js'], why: holds ? 'reads titles' : 'it reads attendees too' }, { id: 'F2', holds: true, files: ['src/calendar.js'] }] });
+      return [{ type: 'result', subtype: 'success', result: said, session_id: 's' }, { type: 'item.completed', item: { type: 'agent_message', text: said } }, { type: 'turn.completed', usage: {} }];
     };
-    const check = () => mc(['check', CASE], { ...a.env, MC_HEADLESS: '1' }, { cwd: memoro.dir, reading });
+    // Which tools can be launched; the choice between them is the real one's first live candidate.
+    let live = ['claude', 'codex'];
+    const ids = { claude: 'claude-code', codex: 'codex' };
+    const reading = (call) => askModel({ ...call, env: a.env, deps: {
+      catalog: { review: [{ tool: 'claude', model: 'opus', effort: 'medium' }, { tool: 'codex', model: 'sol', effort: 'medium' }] }, capacity: {},
+      choose: ({ cls, catalog }) => ({ ok: true, candidate: catalog[cls][0], billing: 'plan' }),
+      launch: (tool) => (live.includes(tool) ? { ok: true, id: ids[tool], shortName: tool, adapter: getAdapter(ids[tool]), spec: { bin: '/fixed' } } : { ok: false, hint: `${tool} is spent` }),
+      billingRoute: () => ({ billing: 'plan' }), logRun: () => {},
+      session: async ({ env }) => ({ status: 0, stderr: '', stdout: answer(call.prompt.dir).filter((one) => (env.MC_TOOL === 'claude') === (one.type === 'result')).map((one) => JSON.stringify(one)).join('\n') }),
+    } });
+    const check = () => mc(['check', CASE], { ...a.env, MC_HEADLESS: '1', MC_TOOL: 'claude', MC_MODEL: 'opus' }, { cwd: memoro.dir, reading });
     try {
       const unbuilt = [{ id: 'F1', statement: 'Only event titles are read.', built: false, files: [] }, { id: 'F2', statement: 'Nothing is written back.', built: false, files: [] }];
       await ready(a.env, { text: { ...TEXT, facts: unbuilt }, tools: fixed(() => ({ facts: [{ id: 'F1', holds: true }, { id: 'F2', holds: true }] })) });
@@ -353,6 +366,15 @@ describe('approval', () => {
       assert.deepEqual([stored.approval, stored.statements.map((one) => [one.id, one.files['src/calendar.js']])],
         [readCase(a.env, CASE).approval.id, [['F1', hash], ['F2', hash]]]);
       assert.equal(readFileSync(register, 'utf8'), '--adopt calendar-connect\n');
+      assert.deepEqual(stored.by, { tool: 'codex', model: 'sol', other: true });
+
+      git(memoro.dir, 'add -A');
+      git(memoro.dir, 'commit -q -m receipt');
+      live = ['claude'];
+      const alone = await check();
+      assert.equal(alone.code, 0, alone.err);
+      assert.match(alone.out, /read by claude opus, the same tool as this session: no other could run/u);
+      assert.deepEqual(JSON.parse(readFileSync(receipt, 'utf8')).by, { tool: 'claude', model: 'opus', other: false });
     } finally { memoro.cleanup(); a.done(); }
   });
 

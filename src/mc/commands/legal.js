@@ -95,7 +95,7 @@ async function check(argv, { env, cwd, stdout, stderr, now, reading }) {
   if (refusal) { stderr.write(`mc: mc legal check: ${refusal}\n`); return 2; }
   const [name] = positional;
   let done;
-  try { done = await checkBuild(name, { env, cwd, now, ...(reading ? { ask: reading } : {}) }); }
+  try { done = await checkBuild(name, { env, cwd, avoid: deskTool(env), now, ...(reading ? { ask: reading } : {}) }); }
   catch (failed) { stderr.write(`mc: ${name} — the check did not end (${failed.message}); nothing is stored, run it again\n`); return 1; }
   if (done.refused) { stderr.write(`mc: ${name} — ${done.refused}\n`); return 2; }
   if (done.failed) {
@@ -103,7 +103,9 @@ async function check(argv, { env, cwd, stdout, stderr, now, reading }) {
     stderr.write('mc: nothing is stored — correct the build and check again; if the approved solution itself has to change, report the need again with mc legal need\n');
     return 1;
   }
-  stdout.write(`mc: ${name} — every approved statement holds; commit ${done.written.join(' and ')}\n`);
+  const { by } = done;
+  const reader = by ? ` (read by ${by.tool} ${by.model}${by.other === false ? ', the same tool as this session: no other could run' : ''})` : '';
+  stdout.write(`mc: ${name} — every approved statement holds${reader}; commit ${done.written.join(' and ')}\n`);
   return 0;
 }
 
