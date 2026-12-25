@@ -25,8 +25,8 @@ need → written → read → ready → approved → published
 | `mc legal read <case>` | the desk | One reading by a separate session. |
 | `mc legal answer <case> --file <path\|->` | the desk | Takes or declines each open objection. |
 | `mc legal translate <case>` | the desk | Swedish and Danish through memoro's translation runtime. |
-| `mc legal page <case>` | the desk | Prints the page Martin reads, in Swedish. |
-| `mc legal approve <case> --words <text>` | the desk | Stores the approval with Martin's words and makes memoro's pull request. |
+| `mc legal page <case>` | the desk | Prints the page Martin reads, in Swedish, and notes that it was printed. An approved case prints the page it was approved on. |
+| `mc legal approve <case> --words <text>` | the desk | Stores the approval with Martin's words and the page he read, and makes memoro's pull request. Refused until the page of the text as it stands has been printed. |
 | `mc legal drop <case> --reason <text>` | the desk | Ends a case nobody needs. |
 | `mc legal check <case>` | a build session, in its memoro checkout | Holds the committed build to the approved statements and stores the receipt `legal:gate` reads. |
 
@@ -49,13 +49,15 @@ prints the form). Beside the text it holds what the text rests on:
   it true;
 - `positions`: for a new kind of data, purpose or recipient only, each with at
   least one source given by URL and the words relied on;
-- `decided`: what Martin has decided for this text, in his words;
+- `decided`: what Martin has decided for this text, in his words. It is kept in this text's approval record and
+  is no position: other texts do not rest on it;
 - `existing`: where the app already shows the text. A text in the language
   files is named by its key (`{ "ref": "…", "key": "site.privacy.…" }`) and
   the tool reads its place and current wording in each language from memoro's
   main; any other place is given per language;
 - `units`: the English original, each unit naming the passages and facts it
-  rests on (`rests_on`) and the existing text it replaces, if any.
+  rests on (`rests_on`) and the existing text it replaces, if any. A unit whose edit mends the English alone
+  says `"english_only": true`; its place must have wording in all three languages. No unit is named `summary`.
 
 The code checks the ground before anything is stored, and names every fault
 in one answer: a quoted passage must stand in its document (read as plain
@@ -73,8 +75,12 @@ cut at paragraph breaks and sentence ends):
 - the reading is given the same list, and the texts that leave the app, and
   judges the change, not the sentences left alone;
 - the translation is handed the existing wording in each language, and is not
-  taken when it takes out or puts in more sentences than the English edit
-  did. `mc legal translate` then names them and changes nothing;
+  taken when it does not change what the English edit changed: more sentences
+  taken out or put in than the English edit's own, none where the English has
+  some, or, where both languages cut the text into as many sentences, other
+  sentences than the English edit's. `mc legal translate` then names them and
+  changes nothing. A unit marked `english_only` is not handed to the
+  translator: the Swedish and the Danish of its place stand;
 - Martin's page shows, in English and Swedish, the sentences that go and the
   ones that come, and says how many stand as they are.
 
@@ -89,10 +95,13 @@ holds the text against its ground and answers:
 - for each fact, whether the code does what it states; for each covered
   passage, whether it covers what is claimed; for each position, whether it
   holds against its sources;
-- ten checks: terminology, the writing standard, the public commitments, the
-  provider and data facts, outside requirements, the ordinary reader; and that
+- eleven checks: terminology, the writing standard, the public commitments, the
+  provider and data facts, outside requirements, the ordinary reader; that
   every sentence is true, everything done with the data is covered, all data
-  fetched is needed, and the benefit survives;
+  fetched is needed, and the benefit survives; and that the Swedish account
+  at the top of Martin's page (what the user gets, what happens to the data,
+  where it stands, what a press means, the risks) says what the English text
+  and its ground say;
 - objections, each naming what an ordinary user would be misled about or which
   requirement is broken, with the smallest exact edit (`find`, `replace`)
   where one mends it;
@@ -102,7 +111,8 @@ holds the text against its ground and answers:
 An objection that names neither what misleads nor what is broken is struck.
 A fact, passage or position the reading failed without objecting to it
 becomes an objection of its own, as does a failed check when the reading
-raised no objection at all.
+raised no objection at all. A failed check of the Swedish account always
+becomes one, on the unit `summary`.
 
 A reading that does not end, or does not answer in the form, changes nothing
 and is run again.
@@ -117,9 +127,9 @@ The ceiling does not hold it: the desk runs it with Martin present.
 the reading's own edit as an exact replacement, and `{ "objection": "O2",
 "taken": false, "reason": "…" }` declines it. A declined objection stands on
 Martin's page with the desk's reason and in the approval record. An objection
-about a fact, a passage or a position cannot be declined: the ground is
-corrected and the text written again. So is an objection without an exact
-edit.
+about a fact, a passage, a position or the Swedish account cannot be declined:
+the ground or the account is corrected and the text written again. So is an
+objection without an exact edit.
 
 A text the desk writes again is read again. A round has three readings; after
 them, or once the case is ready, `mc legal write` needs `--round <why>`, which
@@ -144,12 +154,18 @@ with the desk's reason; risks; and who read it. The desk shows it in the
 conversation.
 
 `mc legal approve` is refused unless the case is ready, has taken in every
-need and carries his words. The approval is stored first and once: what he
-read, his words, the statements with the hash of each file the reading saw,
-and the objections he approved over. From it mc makes one pull request in
-memoro: the record in `docs/legal/approvals/<case>.md`, the positions in
-`docs/legal/positions/`, and the new wording where the app already shows the
-text and the code does what it states. A pull request that fails is made again
+need, carries his words, and the page of the text as it stands has been
+printed with `mc legal page`: an approval is given on one page, and words he
+said before that page approve nothing. A text that is written, answered or
+translated again has a new page. The approval is stored first and once: the
+page he read, his words, what he decided for the text, the statements with
+the hash of each file the reading saw, and the objections he approved over.
+From it mc makes one pull request in memoro: the record in
+`docs/legal/approvals/<case>.md`, with the page and his decisions in it, the
+positions the text states in `docs/legal/positions/`, and the new wording
+where the app already shows the text and the code does what it states. What
+Martin decided for one text makes no position; a position he decided against
+gets a page that points to the text's record. A pull request that fails is made again
 by the runner from the stored approval; it is the only thing the runner does
 with a legal case.
 

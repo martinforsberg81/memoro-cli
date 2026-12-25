@@ -1,5 +1,6 @@
 /**
- * From a stored approval to memoro: one pull request with the approval record, the positions it rests on and,
+ * From a stored approval to memoro: one pull request with the approval record (what Martin decided for the text
+ * and the page he read are in it), the positions it rests on and,
  * where the text already stands in the app and its statements hold, the changed wording. Everything is made from
  * what the case stored when Martin approved it, so a run that fails is made again without him, and a second run
  * finds the pull request the first one opened.
@@ -69,8 +70,10 @@ export function approvalRecord(name, approval) {
     ...(statements.length ? ['## What the text states about the app', '', statements.map((one) => `- ${one.id}: ${one.statement} — ${one.built ? one.files.map((file) => `\`${file}\``).join(', ') : 'not built when approved'}`).join('\n'), ''] : []),
     ...(removes.length ? ['## Texts the app no longer shows once built', '', removes.map((one) => `- \`${one.key}\``).join('\n'), ''] : []),
     ...(approval.standing?.length ? ['## Objections Martin approved over', '', approval.standing.map((one) => `- ${one.unit}: ${one.misled || one.requirement || one.about} — declined because: ${one.declined_because}`).join('\n'), ''] : []),
+    ...(approval.decided?.length ? ['## Decided by Martin for this text', '', approval.decided.map((one) => `- ${one.question} ${one.decision} In his words: “${one.words}” (${one.at})`).join('\n'), ''] : []),
     '## Positions', '', approval.positions.length ? approval.positions.map((one) => `- [${one.slug}](../positions/${one.slug}.md)`).join('\n') : 'No new position: the case is covered by what was approved before.', '',
     '## The need', '', approval.need.map((one) => quoted(one.trim())).join('\n\n'), '',
+    ...(approval.page ? ['## The page Martin read', '', quoted(approval.page.trim()), ''] : []),
     '## As data', '', '```json', JSON.stringify(data, null, 2), '```', '',
   ].join('\n');
 }
@@ -83,24 +86,24 @@ export function positionPage(name, approval, position) {
     ...(position.facts ? ['', `Facts it rests on: ${position.facts}`] : []),
     ...(position.sources?.length ? ['', '## Sources', '', ...position.sources.map((source) => `- <${source.url}> — ${source.quote ?? ''}`)] : []),
     '',
-    `${position.by === 'Martin' ? 'Decided by Martin' : 'Approved'}: ${approval.at.slice(0, 10)}, with the case \`${name}\`.`,
+    `Approved: ${approval.at.slice(0, 10)}, with the case \`${name}\`.`,
     '',
   ].join('\n');
 }
 
-/** The page of an earlier position that Martin's decision replaced: later cases start from what is on these pages. */
-const replacedPage = (slug, approval, by) => `# ${slug}\n\nNo longer applies. Replaced by [${by}](${by}.md), decided by Martin: ${approval.at.slice(0, 10)}.\n`;
+/** The page of an earlier position that Martin decided against: later cases start from what is on these pages. */
+const replacedPage = (slug, name, approval) => `# ${slug}\n\nNo longer applies. Martin decided otherwise with the case \`${name}\`, ${approval.at.slice(0, 10)}: see [its approval record](../approvals/${name}.md).\n`;
 
-/** The positions' pages. A page that stood for a position he decided against says what replaced it. */
+/**
+ * The positions' pages. What Martin decided for one text stays in that text's record and makes no page; a page
+ * that stood for a position he decided against says where his decision is.
+ */
 function writePositions(tree, name, approval) {
-  mkdirSync(join(tree, 'docs/legal/positions'), { recursive: true });
   const own = new Set(approval.positions.map((one) => one.slug));
-  for (const one of approval.positions) {
-    writeFileSync(join(tree, positionPath(one.slug)), positionPage(name, approval, one));
-    for (const slug of one.replaces ?? []) {
-      if (!own.has(slug) && existsSync(join(tree, positionPath(slug)))) writeFileSync(join(tree, positionPath(slug)), replacedPage(slug, approval, one.slug));
-    }
-  }
+  const replaced = (approval.decided ?? []).flatMap((one) => one.replaces ?? []).filter((slug) => !own.has(slug) && existsSync(join(tree, positionPath(slug))));
+  if (approval.positions.length || replaced.length) mkdirSync(join(tree, 'docs/legal/positions'), { recursive: true });
+  for (const one of approval.positions) writeFileSync(join(tree, positionPath(one.slug)), positionPage(name, approval, one));
+  for (const slug of replaced) writeFileSync(join(tree, positionPath(slug)), replacedPage(slug, name, approval));
 }
 
 /**

@@ -10,11 +10,11 @@
  * answers with objections, each with the smallest exact edit where one mends it. The desk takes an edit, which
  * the code applies as written, or declines it with a reason, which Martin sees. Text the desk rewrites itself is
  * read again, at most three readings a round. So the page Martin reads is the text the last reading saw, changed
- * only by that reading's own edits.
+ * only by that reading's own edits, and his approval is stored only for a page that was printed as it stands.
  *
  * Nothing here runs by itself, and a reading is asked about this text only: it opens no other case.
  */
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -28,6 +28,8 @@ const ID = /^[A-Za-z0-9_-]+$/u;
 const KINDS = ['permission', 'agreement', 'information'];
 const LOCALES = ['en-US', 'sv-SE', 'da-DK'];
 const BESIDE_MAX = 3;
+/** The name the reading gives the Swedish account at the top of Martin's page. */
+const SUMMARY = 'summary';
 
 export const realTools = (env, deps = {}) => ({
   ask: (call) => askModel({ ...call, env, deps }),
@@ -51,10 +53,11 @@ export const TEXT_SHAPE = `{
   "positions": [ { "slug": "…", "question": "…", "position": "…", "sources": [ { "url": "https://…", "quote": "…" } ] } ],
   "decided": [ { "question": "…", "decision": "…", "words": "Martin's words", "at": "YYYY-MM-DD", "replaces": [ "<slug of an approved position it replaces>" ] } ],
   "existing": [ { "ref": "…", "key": "a.language.key" } | { "ref": "…", "files": { "en-US": null | <place>, "sv-SE": null | <place>, "da-DK": null | <place> } } ],
-  "units": [ { "id": "…", "en": "the English original", "context": "for the translator", "rests_on": [ "C1", "F1" ], "replaces": null | "<existing ref>" } ],
+  "units": [ { "id": "…", "en": "the English original", "context": "for the translator", "rests_on": [ "C1", "F1" ], "replaces": null | "<existing ref>", "english_only": true } ],
   "removes": [ { "key": "a registered language key the app no longer shows", "sv": "the words that go, in Swedish" } ]
 }
 an existing text named by its language key gets its place and current words in each language from memoro
+"english_only" is set on a unit whose edit mends the English alone: the Swedish and the Danish of its place stand as they are
 a <place> is ${PLACE_SHAPE}`;
 
 /** Every string of a document as one line of plain words: tags out, entities for quotes and dashes left as they are. */
@@ -100,6 +103,17 @@ export function edit(before, after) {
   const is = sentences(after);
   return { out: was.filter((one) => !is.includes(one)), in: is.filter((one) => !was.includes(one)), kept: is.filter((one) => was.includes(one)).length };
 }
+
+/** Where an edit took out and put in: the sentences' numbers in the text before and in the text after. */
+function places(before, after) {
+  const was = sentences(before);
+  const is = sentences(after);
+  const at = (list, other) => list.flatMap((one, index) => (other.includes(one) ? [] : [index + 1]));
+  return { was: was.length, is: is.length, out: at(was, is), in: at(is, was) };
+}
+
+/** The page's fingerprint: an approval is given on one page, and names it. */
+export const pageHash = (text) => createHash('sha256').update(text).digest('hex');
 
 /** The wording a unit replaces, per language, or null for a new text. */
 export function previousOf(written, unit) {
@@ -182,6 +196,12 @@ function textProblems(input, context) {
     for (const each of list(one.rests_on)) if (!ground.has(each)) say(`the unit ${id} rests on ${each}, which is no covering passage or fact here`);
     // Taken for a new text, or beside another unit in the same place, its wording would never reach the app.
     if (one.replaces && !free.delete(one.replaces)) say(`the unit ${id} replaces ${one.replaces}, which is no existing text or already replaced`);
+    // The reading names the Swedish account Martin reads by this word.
+    if (id === SUMMARY) say(`a unit cannot be named ${SUMMARY}: the reading uses that name for the Swedish account Martin reads`);
+    if (one.english_only === true) {
+      const files = list(input.existing).find((each) => each?.ref === one.replaces)?.files;
+      if (!LOCALES.every((locale) => text(files?.[locale]?.text))) say(`the unit ${id} mends the English alone, and its place has no wording in all three languages to stand`);
+    }
   }
   for (const one of list(input.removes)) if (!text(one?.key) || !text(one.sv)) say('a removed text lacks its key or its Swedish words');
   return problems;
@@ -196,7 +216,7 @@ const fields = (input) => ({
   positions: list(input.positions).map((one) => ({ slug: one.slug, question: text(one.question), position: text(one.position), sources: list(one.sources) })),
   decided: list(input.decided).map((one) => ({ question: text(one.question), decision: text(one.decision), words: text(one.words), at: text(one.at), replaces: list(one.replaces) })),
   existing: list(input.existing).map((one) => ({ ref: one.ref, files: one.files })),
-  units: list(input.units).map((one) => ({ id: one.id, en: text(one.en), context: text(one.context), rests_on: list(one.rests_on), replaces: one.replaces || null })),
+  units: list(input.units).map((one) => ({ id: one.id, en: text(one.en), context: text(one.context), rests_on: list(one.rests_on), replaces: one.replaces || null, ...(one.english_only === true ? { english_only: true } : {}) })),
   removes: list(input.removes).map((one) => ({ key: text(one.key), sv: text(one.sv) })),
 });
 
@@ -228,7 +248,7 @@ export function writeText(env, name, input, { by, round = null, now = new Date()
     for (const one of current.objections) if (one.status === 'open') one.status = 'corrected';
     current.text = { ...fields(input), by, at: now.toISOString() };
     current.title = current.text.title;
-    for (const key of ['reading', 'statements', 'translations', 'unread_need']) delete current[key];
+    for (const key of ['reading', 'statements', 'translations', 'unread_need', 'shown']) delete current[key];
     Object.assign(current, { stage: 'written', seq: current.seq + 1 });
     return true;
   }, { now });
@@ -249,6 +269,7 @@ const REVIEW = [
   ['covered', 'everything done with the data is covered by the text, the Privacy Policy or the Terms'],
   ['needed', 'all data fetched is needed for the benefit'],
   ['benefit', 'the benefit survives the text'],
+  [SUMMARY, 'the Swedish account Martin reads (what the user gets, what happens to the data, where it stands, what a press means, the risks) says what the English text and its ground say: nothing in it is untrue of them, and nothing that would change his decision is left out'],
 ];
 
 const OBJECTION_SHAPE = '{ "unit": "<unit id>", "about": "…", "misled": "what an ordinary user would be misled about, or empty", "requirement": "the requirement that is broken, or empty", "find": "exact words of the unit that stand in it once, or empty", "replace": "the words that take their place, or empty", "returns": null | "O3", "summary_sv": "…", "means_sv": "…", "recommendation_sv": "…" }';
@@ -279,6 +300,7 @@ function readingPrompt(env, found, context) {
       `- "checks": ${REVIEW.map(([key, against]) => `"${key}" — ${against}.`).join(' ')}`,
       '- A unit that replaces wording the app already shows is judged by what it changes; the sentences it leaves alone are not this text\'s. A text that leaves the app is judged too: is it true that the app no longer needs it.',
       '- "objections": object only where you can name what an ordinary user would be misled about or which requirement is broken. Where the smallest change is a replacement of words inside one unit, give it exactly in "find" and "replace"; it is applied as you write it. Set "returns" when an objection already dealt with is back.',
+      `- The Swedish account is what Martin reads before he approves. An objection to it names the unit "${SUMMARY}" and has no exact edit: the desk writes it again.`,
       `- "beside": a fault in the app you could not avoid seeing that does not bear on this text, one line each, at most ${BESIDE_MAX}. You are not asked to look for any, and an empty list is the usual answer.`,
       '',
       'Answer with one JSON object in a ```json block, in exactly this shape:', '', '```', READING_SHAPE, '```', '',
@@ -291,6 +313,7 @@ function readingPrompt(env, found, context) {
       block('Facts about the app', written.facts.length ? written.facts : 'None stated.'),
       written.positions.length ? block('Positions', written.positions) : null,
       written.decided.length ? block('Martin has decided, and it is not reopened', written.decided) : null,
+      block('The Swedish account Martin reads', { 'what the user gets': written.benefit_sv, 'what happens to the data': written.data_sv, 'where it stands': written.where_sv, 'what a press means': written.press_sv || '(nothing to press)', risks: written.risks_sv }),
       earlier.length ? block('Objections already dealt with', earlier) : null,
       block('The Privacy Policy (en-US)', context.privacy), block('The Terms (en-US)', context.terms),
       block('Approved positions', context.positions.length ? context.positions.map((one) => `### ${one.slug}\n\n${one.text}`).join('\n\n') : 'None yet.'),
@@ -315,7 +338,8 @@ const once = (whole, part) => Boolean(part) && whole.split(part).length === 2;
 /**
  * What the reading objected to, as the case keeps it. An objection counts only when it names what misleads or
  * what is broken; the others are struck. A fact, passage, position or check the reading failed without objecting
- * to it becomes an objection of its own, so nothing it found untrue is passed over.
+ * to it becomes an objection of its own, so nothing it found untrue is passed over. So does a failed check of
+ * the Swedish account Martin reads, whatever else was objected to.
  */
 function objectionsOf(found, answer, written) {
   const units = new Map(written.units.map((one) => [one.id, one]));
@@ -325,8 +349,12 @@ function objectionsOf(found, answer, written) {
     .map((one) => ({ unit: `${label}:${one[id]}`, about: text(one.why), requirement, summary_sv: text(one.why) }));
   if (!named.size) {
     for (const [key, against] of REVIEW) {
-      if (answer.checks[key].ok === false) raised.push({ unit: `check:${key}`, about: text(answer.checks[key].why), requirement: against, summary_sv: text(answer.checks[key].why) });
+      if (key !== SUMMARY && answer.checks[key].ok === false) raised.push({ unit: `check:${key}`, about: text(answer.checks[key].why), requirement: against, summary_sv: text(answer.checks[key].why) });
     }
+  }
+  // What Martin is told is never passed over, whatever else the reading objected to.
+  if (answer.checks[SUMMARY].ok === false && !named.has(SUMMARY)) {
+    raised.push({ unit: SUMMARY, about: text(answer.checks[SUMMARY].why), requirement: REVIEW.find(([key]) => key === SUMMARY)[1], summary_sv: text(answer.checks[SUMMARY].why) });
   }
   raised.push(...failed('facts', 'id', 'fact', 'the code does what the fact states'), ...failed('covered', 'id', 'covered', 'the quoted passage covers what it is said to cover'),
     ...failed('positions', 'slug', 'position', 'the position holds against its sources'));
@@ -411,7 +439,7 @@ export function answerObjections(env, name, answers, { now = new Date() } = {}) 
     } else if (one.taken === false) {
       if (!text(one.reason)) problems.push(`${objection.id} is declined without a reason`);
       // What the text rests on is right or it is not: Martin is not asked to approve over an untrue fact.
-      else if (!found.text.units.some((unit) => unit.id === objection.unit) && !objection.unit.startsWith('check:')) problems.push(`${objection.id} is about ${objection.unit} — correct the ground and write the text again; it cannot be declined`);
+      else if (!found.text.units.some((unit) => unit.id === objection.unit) && !objection.unit.startsWith('check:')) problems.push(`${objection.id} is about ${objection.unit} — correct ${objection.unit === SUMMARY ? 'the Swedish account' : 'the ground'} and write the text again; it cannot be declined`);
     } else problems.push(`${objection.id} is neither taken nor declined`);
   }
   if (problems.length) return { problems };
@@ -423,6 +451,7 @@ export function answerObjections(env, name, answers, { now = new Date() } = {}) 
     }
     for (const unit of current.text.units) unit.en = units.get(unit.id);
     delete current.translations;
+    delete current.shown;
     current.seq += 1;
     return true;
   }, { now });
@@ -434,29 +463,41 @@ export function answerObjections(env, name, answers, { now = new Date() } = {}) 
 /**
  * The units as the translation runtime takes them. One that replaces a text the app already shows carries that
  * text's wording in each language, so the translation changes what the English changed and keeps the rest of an
- * approved translation as it stands.
+ * approved translation as it stands. One whose edit mends the English alone is not handed over: its translations
+ * stand.
  */
 export function unitsToTranslate(written) {
-  return written.units.map((unit) => {
+  return written.units.filter((unit) => !unit.english_only).map((unit) => {
     const previous = previousOf(written, unit);
     return { id: unit.id, en: unit.en, context: unit.context, ...(previous ? { previous } : {}) };
   });
 }
 
 /**
- * Where a translation changed more of an existing text than the English did: sentences put in or taken out
- * beyond the English edit's own. The rest of an approved translation is not this case's to rewrite.
+ * Where a translation of an edit does not change what the English changed: more sentences taken out or put in
+ * than the English edit's own, none where the English has some, or other sentences than the English edit's.
+ * The rest of an approved translation is not this case's to rewrite, and an edit the translation misses would
+ * leave the old meaning standing in that language.
  */
 function drift(written, translations) {
+  const said = (list) => (list.length ? list.map((one) => `“${one}”`).join(' ') : 'nothing');
+  const numbered = (list) => (list.length ? list.join(', ') : 'none');
   return written.units.flatMap((unit) => {
     const previous = previousOf(written, unit);
-    if (!previous) return [];
+    if (!previous || unit.english_only) return [];
     const english = edit(previous['en-US'], unit.en);
+    const where = places(previous['en-US'], unit.en);
     return LOCALES.slice(1).filter((locale) => previous[locale]).flatMap((locale) => {
       const made = edit(previous[locale], translations[locale][unit.id]);
-      if (made.in.length <= english.in.length && made.out.length <= english.out.length) return [];
-      const said = (list) => (list.length ? list.map((one) => `“${one}”`).join(' ') : 'nothing');
-      return [`${locale} ${unit.id}: the English edit takes out ${english.out.length} and puts in ${english.in.length}; the translation takes out ${said(made.out)} and puts in ${said(made.in)}`];
+      const counts = `the English edit takes out ${english.out.length} and puts in ${english.in.length}; the translation takes out ${said(made.out)} and puts in ${said(made.in)}`;
+      if (made.in.length > english.in.length || made.out.length > english.out.length) return [`${locale} ${unit.id}: ${counts}`];
+      if ((english.out.length && !made.out.length) || (english.in.length && !made.in.length)) return [`${locale} ${unit.id}: ${counts} — the edit is missing from the translation`];
+      // Sentence for sentence where both languages cut the text alike: the edit stands in the same sentences.
+      const there = places(previous[locale], translations[locale][unit.id]);
+      if (there.was === where.was && there.is === where.is && (String(there.out) !== String(where.out) || String(there.in) !== String(where.in))) {
+        return [`${locale} ${unit.id}: the English edit takes out sentence ${numbered(where.out)} and puts in sentence ${numbered(where.in)}; the translation takes out sentence ${numbered(there.out)} and puts in sentence ${numbered(there.in)}`];
+      }
+      return [];
     });
   });
 }
@@ -468,20 +509,29 @@ export async function translateText(env, name, { now = () => new Date(), tools =
   if (found.stage !== 'read') return { refused: found.stage === 'ready' ? `${name} is already translated` : `${name} is ${found.stage}; a text is translated when it has been read` };
   const open = openObjections(found);
   if (open.length) return { refused: `${name} has ${open.length} unanswered objection${open.length === 1 ? '' : 's'} (${open.map((one) => one.id).join(', ')}) — mc legal answer ${name} --file <path>` };
-  let result;
-  try { result = await tools.translate({ name, units: unitsToTranslate(found.text) }); } catch (error) { return { failed: error.message || String(error) }; }
-  const missing = LOCALES.slice(1).flatMap((locale) => found.text.units.filter((one) => !text(result.translations?.[locale]?.[one.id])).map((one) => `${locale} ${one.id}`));
+  const units = unitsToTranslate(found.text);
+  let result = { status: 'model-clean', translationModel: null, translations: {} };
+  if (units.length) {
+    try { result = await tools.translate({ name, units }); } catch (error) { return { failed: error.message || String(error) }; }
+  }
+  const translations = Object.fromEntries(LOCALES.slice(1).map((locale) => [locale, { ...result.translations?.[locale] }]));
+  // An edit that mends the English alone keeps the wording its place has in the other languages.
+  for (const unit of found.text.units.filter((one) => one.english_only)) {
+    for (const locale of LOCALES.slice(1)) translations[locale][unit.id] = previousOf(found.text, unit)[locale];
+  }
+  const missing = LOCALES.slice(1).flatMap((locale) => found.text.units.filter((one) => !text(translations[locale][one.id])).map((one) => `${locale} ${one.id}`));
   if (result.status !== 'model-clean' || missing.length) {
     return { unclean: missing.length ? `no translation of ${missing.join(', ')}` : 'the translation is not clean after the runtime\'s attempts — write the English more simply (mc legal write)' };
   }
-  const drifted = drift(found.text, result.translations);
-  if (drifted.length) return { unclean: `the translation rewrote more of an existing text than the English edit did; nothing changed, run it again\n  ${drifted.join('\n  ')}` };
+  const drifted = drift(found.text, translations);
+  if (drifted.length) return { unclean: `the translation did not change what the English edit changed; nothing changed, run it again\n  ${drifted.join('\n  ')}` };
   const at = now();
   const ready = changeCase(env, name, (current) => {
     if (current.seq !== found.seq) return false;
     current.steps += 1;
     writeJsonAtomic(join(caseDir(env, name), 'steps', `${String(current.steps).padStart(2, '0')}-translation.json`), { step: 'translation', at: at.toISOString(), cycle: current.cycle, model: result.translationModel ?? null, answer: result });
-    current.translations = result.translations;
+    current.translations = translations;
+    delete current.shown;
     Object.assign(current, { stage: 'ready', seq: current.seq + 1 });
     return true;
   }, { now: at });
@@ -495,15 +545,21 @@ const coveredWords = (written) => (written.covered.length
   : 'Nothing in the Privacy Policy or the Terms is relied on.');
 
 /**
- * Martin's approval, stored once and first: what he read, as he read it, with his words. Everything after this
- * is made from the stored record. Returns `{ refused }` or `{ approved }`.
+ * Martin's approval, stored once and first: what he read, as he read it, with his words. It is given on one page,
+ * so it is refused until the page of exactly this text has been printed (`mc legal page`), and that page is kept
+ * with it. `render` makes the page. Everything after this is made from the stored record. Returns `{ refused }`
+ * or `{ approved }`.
  */
-export function approve(env, name, { words, now = new Date() }) {
+export function approve(env, name, { words, render, now = new Date() }) {
   const found = readCase(env, name);
   if (!found) return { refused: `no legal case ${name}` };
   if (found.stage !== 'ready') return { refused: `${name} is ${found.stage}, not ready: Martin approves a text that is read and translated (mc legal page ${name})` };
   if (found.unread_need) return { refused: `${name} has a new need the text has not taken in — read it (mc legal ${name}) and write the text again` };
   if (!text(words)) return { refused: 'an approval carries Martin\'s words: --words "<what he said>"' };
+  const page = render(found);
+  if (found.shown?.sha256 !== pageHash(page)) {
+    return { refused: `the page of ${name} as it stands has not been shown — print it (mc legal page ${name}), show Martin all of it, and approve on what he says after it; words he said before it approve nothing` };
+  }
   const approved = changeCase(env, name, (current) => {
     if (current.seq !== found.seq) return false;
     const written = current.text;
@@ -518,19 +574,31 @@ export function approve(env, name, { words, now = new Date() }) {
         id: one.id, 'en-US': one.en, 'sv-SE': current.translations['sv-SE'][one.id], 'da-DK': current.translations['da-DK'][one.id],
         replaces: one.replaces && existing.has(one.replaces) ? existing.get(one.replaces) : null,
       })),
-      positions: [...written.positions, ...written.decided.map((one, at) => ({ slug: `${name}-decision-${at + 1}`, question: one.question, position: one.decision, by: 'Martin', words: one.words, at: one.at || now.toISOString().slice(0, 10), ...(one.replaces.length ? { replaces: one.replaces } : {}) }))],
+      positions: written.positions,
+      // What he decided for this text is part of its record; it is no position for other texts to rest on.
+      decided: written.decided.map((one) => ({ ...one, at: one.at || now.toISOString().slice(0, 10) })),
       statements: current.statements ?? [],
       standing: standingObjections(current).map(({ id, unit, about, misled, requirement, reason }) => ({ id, unit, about, misled, requirement, declined_because: reason })),
       checked_by: current.reading?.by ?? null,
       removes: written.removes,
       written_by: written.by,
       need: current.needs.map((one) => readFileSync(join(caseDir(env, name), one.file), 'utf8')),
+      page, shown: current.shown.at,
     };
     current.publication = { state: 'pending', attempts: 0 };
     Object.assign(current, { stage: 'approved', seq: current.seq + 1 });
     return true;
   }, { now });
   return approved ? { approved } : { refused: `${name} changed meanwhile — show Martin the page again` };
+}
+
+/** Note that the page as it stands was printed for Martin, so an approval can name it. Returns the case, or null. */
+export function pageShown(env, name, page, { now = new Date() } = {}) {
+  return changeCase(env, name, (current) => {
+    if (current.stage !== 'ready') return false;
+    current.shown = { sha256: pageHash(page), at: now.toISOString() };
+    return true;
+  }, { now });
 }
 
 /** A case nobody needs any more. An approved one is never dropped: its record is in memoro. */
