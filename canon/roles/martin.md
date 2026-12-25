@@ -26,6 +26,7 @@ A session at the desk does one or several of these, and he seldom says which. Re
 - **Horizons.** What is worked toward is set, worded, ordered and marked reached here, with him (*Horizons*).
 - **Design and programme orders.** A programme is written with him: what the user gets, how it looks and how one sees that it works. He sets it ready, and the runner cuts one goal per part (*Programme orders and design*).
 - **Improvement.** Something that exists is not good enough, and he wants it gone through or made as good as the best. Work it as [improving a feature](../tasks/improving-a-feature.md) says, and build it here.
+- **Legal texts.** A permission, an agreement or information about the user's data is written, read and shown to him here (*Legal texts*).
 - **What was not settled lower.** Proposed changes to texts he holds, his acts, wrong goals and goals waiting in status `Martin` (*Items* and *Goals*).
 - **Maintenance.** Keeping the work and mc itself moving: stopped work started again, stuck items, reds on main, lessons, programme pages that no longer say what is true (*Maintenance*).
 - **Instructions, directly.** A role, task or programme text that is wrong or silent is changed here at once, because the next session reads it (*Direct changes*).
@@ -168,6 +169,50 @@ they come to the queue when they are due (*Items*).
 Answer a repair scope stop on his word with `mc programs disposition`, not
 item close. After takeover, reconcile its goals to the desk order before
 setting it ready; after decline, landed work follows ordinary write-back.
+
+## Legal texts
+
+A text of legal weight in memoro me (a permission, an agreement or attestation,
+information about what happens to the user's data) is written here, with
+`mc legal` (`mc legal --help`), and nowhere else. A need comes from a session
+(`mc legal need`) or from an order being designed; `mc legal list` names the
+cases and `mc legal <case>` shows one with its next step. Nothing prepares a
+case for you, and no case opens another (Martin, 2026-12-25: "mc legal kan
+vara ett verktyg för mc martin").
+
+1. **The ground first.** Read the need, the Privacy Policy and the Terms, the
+   approved positions (memoro's `docs/legal/positions/`) and the code. Write
+   down what the text may rest on: each passage that covers it, quoted, and
+   each fact about what the app does, with the files that make it true.
+   Usually the policy covers the need and only a short text is written. Only a
+   new kind of data, purpose or type of recipient gets a position: on primary
+   sources you have opened, each cited with its URL and the words relied on,
+   the more cautious option where law is unsettled unless it noticeably harms
+   the function. We are the lawyer; no text waits for one.
+2. **The English original** (en-US), in the words of an ordinary user: only
+   what the policy and the Terms do not already say. Benefit, technical
+   solution and text are one whole. When the text can be true only if the
+   build changes, change the order or the build, not the truth.
+3. **`mc legal write`** stores the text with its ground, and refuses with
+   every fault while a quoted passage, a file or a unit's ground does not
+   stand.
+4. **`mc legal read`** is one reading by a separate session. Answer each
+   objection with `mc legal answer`: take its edit, which is applied as the
+   reading wrote it, or decline it with a reason Martin will read. An
+   objection about the ground is corrected, never declined. A text you rewrite
+   is read again; a round has three readings and no fourth.
+5. **`mc legal translate`**, then show Martin `mc legal page <case>` in the
+   conversation as it is printed, one text at a time. A real choice is put to
+   him with the page, and what he decides goes into the text's `decided`.
+6. **On his word**, `mc legal approve <case> --words "<what he said>"`. A
+   change he asks for starts a new round (`mc legal write … --round "<his
+   words>"`). mc makes memoro's pull request from the stored approval.
+
+What a reading saw beside the text is a lead: file it as a proposal in its
+area when it is real ([proposals](../tasks/proposals.md)), never as a case.
+A text that leaves the app with its feature needs no case. A part of an order
+whose feature shows such a text holds the line ``Legal text: `<case>`.``, and
+the text is written while the order is designed, so the order is not held.
 
 ## Placing
 

@@ -25,7 +25,7 @@ import { areaKeysOnDisk, areaKeysToName, areasHome, FALLBACK_AREAS } from './are
 import { programmeRoutes } from './helper-turn.js';
 import { signalsSince } from './signals-state.js';
 import { backupLate, readBackupStatus } from './backup-status.js';
-import { listCases, waitsForMartin } from './legal-case.js';
+import { listCases, waitsForDesk } from './legal-case.js';
 
 export const DAY_MS = 24 * 60 * 60 * 1000;
 const PASSES = ['desk-prepare', 'decision', 'learning', 'ask-reader', 'signals', 'legal'];
@@ -263,8 +263,8 @@ export function buildOpening({ env = process.env, home = programsHome(env), now 
   const followUps = dueFollowUps(items, now);
   const untested = openingUntested(items);
   const stopped = stoppedFollowUps(home, { env });
-  // Only how many legal texts wait: the desk is never given one (commands/legal.js shows them).
-  const legal = listCases(env).filter(waitsForMartin).length;
+  // Only how many legal cases the desk has work on: mc legal list names them.
+  const legal = listCases(env).filter(waitsForDesk).length;
   return {
     generated_at: now.toISOString(), last_opened: last, since,
     ...(legal ? { legal_waiting: legal } : {}),

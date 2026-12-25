@@ -155,11 +155,15 @@ Sort every text your change adds or changes in memoro me. A **permission**
 logins, analytics), an **agreement or attestation** (the user agrees or
 declares: Terms, a purchase, being 18, responsibility when recording) and
 **information** about the user's data (what is deleted at disconnect, the
-Privacy Policy, support articles about data) are approved in `mc legal` before
-they are released. **Ordinary interface text** (buttons, errors, status) is not.
+Privacy Policy, support articles about data) are written at the desk and
+approved by Martin before they are released. **Ordinary interface text**
+(buttons, errors, status) is not.
 
 Write none of the first three yourself and change none: report the need with
-`mc legal need --file <path|->` and build what does not depend on the text. An
+`mc legal need --file <path|->` and build what does not depend on the text.
+The need waits for the desk; nothing prepares it meanwhile. A text that leaves
+the app together with its feature needs no case: remove its name from
+`docs/legal/register.json` in the same change. An
 approved text stands in memoro's `docs/legal/approvals/<case>.md`. Place its
 words unchanged in all three languages, name their keys or passages in the
 case's entry in `docs/legal/register.json`, commit, then run

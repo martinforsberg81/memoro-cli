@@ -93,7 +93,10 @@ the worktree is yours to change; the route to `main` is the merger's, after you.
    keys or passages in memoro's `docs/legal/register.json` and a receipt from
    `mc legal check`; **ordinary interface text** (buttons, errors, status) needs
    none. `legal:gate` holds registered texts only, so one of the first three
-   that the diff adds unregistered or unapproved is a finding.
+   that the diff adds unregistered or unapproved is a finding. A registered
+   text that leaves the app with its feature needs no case, and its name leaves
+   the register in the same diff; one removed while what it asked for or told
+   of still runs is a finding.
 5. **Test value.** Compare additions and removals with commissioned protection.
    Reject uncommissioned expansion, duplicate or implementation-pinning checks,
    mocked-away mechanisms and unsupported fault-detection claims. Check setup
