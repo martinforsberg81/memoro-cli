@@ -25,7 +25,8 @@ import {
 } from '../../../src/mc/commands/deploy.js';
 import { beforePath, readBeforeFile, statePath, takeBeforeReading } from '../../../src/mc/deploy-check.js';
 import { classifyStop, closeInterrupted, readDeployMends, requestDeployRepair, retryHolder, retryVerdict, updateDeployMends } from '../../../src/mc/deploy-repair.js';
-import { readMainMends, requestMainRepair } from '../../../src/mc/main-repair.js';
+import { readMainMends, requestMainRepair, updateMainMends } from '../../../src/mc/main-repair.js';
+import { writeProductionRepairs } from '../../../src/mc/production-repair.js';
 import { createDiskPressure } from '../../../src/mc/disk-pressure.js';
 import { exerciseApp, gateSet } from '../../../src/mc/deploy-gate.js';
 import { admit, refusalText } from '../../../src/mc/dev-servers.js';
@@ -5031,6 +5032,76 @@ const rehearsedNewer = (argv, world, extra = {}) => rehearsed(argv, world,
   { runs: [fullRunOf(NEWER)], served: NEWER, head: NEWER });
 
 const withdrawn = async (world) => assert.equal((await rehearsed(['--stop-preparation', 'looking at it'], world)).code, 0);
+
+// What a typed deploy does while a move is in progress, with `--newest`, and behind a way back that stands.
+describe('mc deploy — a move in progress, --newest, and the way back', () => {
+  const seed = (...moves) => {
+    mkdirSync(dirname(movesPath(work)), { recursive: true });
+    writeFileSync(movesPath(work), JSON.stringify({ ...readMovesRecord({ root: work }), moves }));
+  };
+  const open = (commit = SHA) => ({
+    id: 'm-open', kind: 'move', at: new Date(Date.now() - 31 * 60_000).toISOString(), state: 'testing', commit, head: commit, runs: [], red: [], unanswered: [],
+  });
+  const ids = () => readMoves({ root: work }).map((move) => move.id);
+  const nothingRan = ({ spawned, started, calls }) => assert.deepEqual([spawned.length, started.length, calls.fullRun.length, calls.suites.length], [0, 0, 0, 0]);
+
+  it('typed during a move it stands on that move and starts no second one; --dry-run and a second deploy move nothing', async () => {
+    seed(open());
+    const dry = await attempt(['--dry-run'], { runs: [] });
+    assert.match(dry.out.stdout, /^mc: mc deploy would stand on the move in progress and ship what it makes when it is tested$/mu);
+    assert.deepEqual([ids(), readStanding({ root: work }).deploy], [['m-open'], null]);
+
+    const first = await attempt([], { runs: [] });
+    nothingRan(first);
+    assert.match(first.out.stdout, /^mc: a move is in progress at 1a2b3c4 \(whole test, 31 min\) — the deploy ships it when it is tested$/mu);
+    assert.deepEqual([ids(), readStanding({ root: work }).deploy.move], [['m-open'], 'm-open']);
+
+    const second = await attempt([], { runs: [] });
+    nothingRan(second);
+    assert.equal(second.code, 0);
+    assert.match(second.out.stdout, /it ships by itself when it is tested/u);
+    assert.deepEqual(ids(), ['m-open']);
+  });
+
+  it('--newest makes a move although a tested version waits, and does not ship the older one', async () => {
+    seed(movedTo(MID));
+    const result = await attempt(['--newest'], { extra: { git: fakeGit({ held: MID, counts: COUNTS }) }, runs: [] });
+    nothingRan(result);
+    assert.match(result.out.stdout, /^mc: the tested version 5b2d000 is not main's newest — moving main to production now; the deploy ships it when it is tested$/mu);
+    assert.equal(ids().length, 2);
+    assert.equal(readStanding({ root: work }).deploy.move, ids()[1]);
+  });
+
+  it('--newest during a move that lacks main\'s newest commit stands on the move made after it', async () => {
+    seed(open(MID));
+    const result = await attempt(['--newest'], { extra: { git: fakeGit({ held: MID, counts: { ...COUNTS, [`${MID}..${TIP}`]: 3 } }) }, runs: [] });
+    nothingRan(result);
+    assert.match(result.out.stdout, /^mc: a move is in progress at 5b2d000 and main has 3 newer changes — the deploy ships the move made after it$/mu);
+    const { deploy } = readStanding({ root: work });
+    assert.notEqual(deploy.move, 'm-open');
+    assert.ok(readMovesRecord({ root: work }).due, 'the move after it is asked for');
+    assert.deepEqual(ids(), ['m-open']);
+  });
+
+  it('while the way back is at the desk it is refused and names the item: it does not wait', async () => {
+    writeProductionRepairs({ root: work }, { version: 1, records: [], backs: [{ head: LOW, pr: 17310, state: 'open' }] });
+    updateMainMends({ root: work, repo: 'memoro' }, (entries) => { entries.push({ id: 'm-back', back: LOW, state: 'Martin' }); });
+    const result = await attempt([], { runs: [] });
+    nothingRan(result);
+    assert.equal(result.code, 1);
+    assert.match(result.out.stderr, /^mc: nothing moved: the repairs before are not back on main \(memoro#17310, at the desk\)$/mu);
+    assert.deepEqual([ids(), readStanding({ root: work }).deploy], [[], null]);
+  });
+
+  it('--rehearse during a move says so and rehearses nothing', async () => {
+    seed(movedTo(MID), open());
+    const world = stagingWorld();
+    const result = await attempt(['--rehearse'], { extra: { git: fakeGit({ held: SHA }), missingStagingKeys: () => [], stagingOps: world.ops } });
+    assert.equal(result.code, 1);
+    assert.match(result.out.stderr, /^mc: a move is in progress at 1a2b3c4 — nothing was rehearsed$/mu);
+    assert.deepEqual([world.deploys, result.spawned.length], [[], 0]);
+  });
+});
 
 describe('the standing deploy — the runner carries it, and ships at most once', () => {
   const HELD = 31337;

@@ -895,7 +895,9 @@ function backAtDesk({ root, deps }) {
 function moveToStandOn({ open, plan, newest, needs = [], path, git, now = Date.now() }) {
   const whenTested = 'the deploy ships it when it is tested';
   if (!open) {
-    const than = plan.live ? `nothing tested is newer than live ${short(plan.live)}` : 'no tested version is known';
+    const waiting = plan.pick?.green && plan.sha !== plan.live;
+    const than = waiting ? `the tested version ${short(plan.sha)} is not main's newest`
+      : plan.live ? `nothing tested is newer than live ${short(plan.live)}` : 'no tested version is known';
     return { join: false, after: false, line: `${than} — moving main to production now; ${whenTested}`, would: 'move main to production' };
   }
   const at = short(open.head || open.commit);
