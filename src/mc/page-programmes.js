@@ -150,9 +150,10 @@ function whenWords(act, due) {
 /** The heading: the name, the figure at the right edge, the aim under them and what is wrong with the programme. */
 function heading(c, wide, group, standing, numbers) {
   const written = group.draft_parts?.length || numbers.length;
-  // An archive that is due says so here; one that needs someone is a row of its own, below.
+  // An archive that is due says so here; one that needs someone is a row of its own, below. While parts are still
+  // being built an open desk act holds nothing back, and it stands under LATER.
   const attention = group.archive?.status === 'attention';
-  const archive = attention ? waitsForAct(group.programme, group.archive.reason) && 'archive waits for a desk act'
+  const archive = attention ? standing.built && waitsForAct(group.programme, group.archive.reason) && 'archive waits for a desk act'
     : group.archive?.status === 'pending' && 'archive pending';
   const figure = joined(c, [
     ...(standing.draft

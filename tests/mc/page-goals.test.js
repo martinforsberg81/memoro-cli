@@ -113,6 +113,8 @@ describe('a programme opened', () => {
       prs: [{ repo: 'memoro', number: 40, title: 'A plan nobody carries' }],
       sessions: [{ verb: 'project', tool: 'claude', model: 'opus', age_seconds: 600 }],
       open_acts: [{ n: 1, after: ['deploy:part-5'], text: 'Fill in the mark on the mail that is there' }],
+      // Every programme with an open act has this, built or not.
+      archive: { status: 'attention', reason: 'mail: not archived — open desk act 1: Fill in the mark on the mail that is there' },
     });
     group.phases.find((phase) => phase.number === 6).outside = ['own-mail-address#6', 'own-mail-address#7'];
     Object.assign(group.phases.find((phase) => phase.number === 6), { state: 'waiting', after: [5] });
@@ -155,6 +157,9 @@ describe('a programme opened', () => {
     const painted = view(data, { colour: true });
     assert.ok(painted.some((line) => line.includes('\u001b[31m!\u001b[0m The tests')), 'a stuck part is marked in red');
     assert.equal(painted.filter((line) => /^ {8}\u001b\[31m/u.test(line)).length, 2, 'and its reason is red');
+    // Once every part is built, the act is what the programme waits for.
+    Object.assign(data.programmes.programmes[0], { goals: [], phases: [] });
+    assert.match(drawn(view(data))[0], / 6 of 6 · priority 70 · archive waits for a desk act$/u);
   });
 
   it('keeps every part, session, pull request and act at a narrow and at a wide terminal, the reason in two rows at most', () => {
