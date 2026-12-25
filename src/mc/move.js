@@ -12,7 +12,7 @@ import { availableParallelism, uptime } from 'node:os';
 import { writeJsonAtomic } from './atomic-write.js';
 import { requestDeployRepair } from './deploy-repair.js';
 import { addClaimGroup, claimFullRun, liveClaims, releaseClaim } from './full-run-claim.js';
-import { openRound, readRoundsRecord, roundsPath } from './full-round-record.js';
+import { ROUNDS_SCHEMA, openRound, readRoundsRecord, roundsPath } from './full-round-record.js';
 import { run as runGit } from './git.js';
 import { FINISHED, readMainMends, requestMainRepair } from './main-repair.js';
 import {
@@ -185,7 +185,7 @@ export function endOpenRound({ root = mcHome(), lock = realLock, now = () => new
     round.replaced = true; // no failure to show at the desk
     round.end = { at: now().toISOString(), green: false, reason, line: `round ended without green: ${reason}` };
     delete round.waiting;
-    writeJsonAtomic(roundsPath(root), record, { mode: 0o600 });
+    writeJsonAtomic(roundsPath(root), { schema: ROUNDS_SCHEMA, version: 1, ...record }, { mode: 0o600 });
     return round;
   }, { name: 'full-round', strict: true });
   if (ended?.deploy) startMove({ root }, { why: 'deploy', now });

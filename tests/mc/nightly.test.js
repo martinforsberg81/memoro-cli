@@ -33,7 +33,8 @@ import { nightlyReading, readNightlyHistory, recordNightlyRun } from '../../src/
 import { fullRun, fullRunDue, fullRunTick, loggedTick, repairFromRun, scheduledRound, sweepHistory, sweepRun, sweepRound, sweepStatus, sweepTick } from '../../src/mc/nightly-loop.js';
 import { readDeployMends, requestDeployRepair } from '../../src/mc/deploy-repair.js';
 import { landOnProduction, requestMainRepair, readMainMends, updateMainMends } from '../../src/mc/main-repair.js';
-import { advanceMove, closeDeployCycle, deployRed, startMove, startScheduledMove } from '../../src/mc/move.js';
+import { advanceMove, closeDeployCycle, deployRed, endOpenRound, startMove, startScheduledMove } from '../../src/mc/move.js';
+import { ROUNDS_SCHEMA, readRounds, roundsPath } from '../../src/mc/full-round-record.js';
 import { readMovesRecord, untestedItem } from '../../src/mc/move-record.js';
 import { readProductionRepairs } from '../../src/mc/production-repair.js';
 import { gate } from '../../src/mc/commands/repo.js';
@@ -1714,6 +1715,19 @@ describe('a move of main to production', () => {
     assert.equal(f.scheduled('2027-01-05T07:00:00.000Z'), 'skipped', 'a move is in progress');
     assert.equal(readMovesRecord({ root: f.root }).moves.length, 1);
     assert.equal(f.holds(), null, 'the start alone moves nothing');
+  });
+
+  it('ends a round open at the landing, and the deploy that stood on it gets a move', (t) => {
+    const f = moveFixture(t);
+    writeFileSync(roundsPath(f.root), JSON.stringify({ schema: ROUNDS_SCHEMA, version: 1,
+      rounds: [{ id: 'round-1', repo: 'memoro', state: 'open', deploy: 'deploy-1', waiting: 'a repair', at: f.clock.at }] }));
+    assert.equal(endOpenRound({ root: f.root, now: f.now }).id, 'round-1');
+    const [round] = readRounds({ root: f.root });
+    assert.deepEqual([round.state, round.replaced, round.waiting, round.end.reason],
+      ['not-green', true, undefined, 'rounds are replaced by the move to production']);
+    assert.equal(readMovesRecord({ root: f.root }).moves.length, 1);
+    assert.equal(endOpenRound({ root: f.root, now: f.now }), null, 'ended once');
+    assert.equal(readMovesRecord({ root: f.root }).moves.length, 1);
   });
 
   it('is skipped while a deploy ships, and for nothing new only when production is tested', async (t) => {

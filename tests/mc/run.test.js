@@ -3465,6 +3465,19 @@ test('the chores take the move\'s step, and it starts no full run of memoro', as
   assert.deepEqual([steps.length, carried], [1, 1], 'a stopping runner takes no step');
 });
 
+test('memoro\'s main is not repaired: a queued repair is dropped, a running one is left, and no goal waits for either', async () => {
+  const f = noProgressFixture('memoro');
+  f.deps.moveTick = () => ({ step: 'none' });
+  f.files[`${GOALS}/stuck/LOG.md`] += waitLog();
+  const rows = [['m1', 'queued'], ['m2', 'published']].map(([id, state]) => ({ id, state, repo: 'memoro', file: `tests/${id}.test.js`, branch: `main-red/${id}`, owner: `main-red:${id}`, base: 'main-head', worktree: null, pr: null }));
+  f.files['/w/runner/main-mend/memoro.json'] = JSON.stringify({ version: 1, entries: rows });
+  const pick = createRunner({ deps: f.deps }).nextWork();
+  assert.equal(pick.kind, 'build', 'the goal is not held');
+  const after = JSON.parse(f.files['/w/runner/main-mend/memoro.json']).entries;
+  assert.deepEqual(after.map((entry) => entry.state), ['dropped', 'published']);
+  assert.match(after[0].answered.reason, /main is no longer repaired/u);
+});
+
 test('the move and the care of the sessions run on timers of their own, stopped with the runner', async () => {
   const f = goalFixture({ alpha: {} });
   f.deps.laneCount = () => ({ lanes: 1 });
