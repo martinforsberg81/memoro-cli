@@ -151,6 +151,13 @@ of such a repair begins by saying so: the worktree was made from
 `origin/production`'s head. Never merge main into it, run bare `mc gate` as
 `mc gate --base origin/production`, and publish with `mc publish --base production`.
 
+The red was measured at the moved commit, and another repair may have landed on
+`production` since. When your named checks are GREEN with `--fresh` at
+`production`'s head and such a repair is the cause, change nothing and end without
+a PR, naming that repair: the runner records it, and the move runs the red again.
+This does not hold for a `check:` member, or for a red that is green with no
+repair that explains it.
+
 A member keyed `check:<part>@<started>` is not a test red: production's check
 after a deploy was red for that part. Read the verdict file and the check log the
 member names, find the cause at base, and repair it in memoro; prove the repair

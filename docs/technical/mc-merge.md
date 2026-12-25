@@ -914,7 +914,9 @@ role, with these differences:
   `production` ([`production` takes only the repairs mc asked
   for](#production-takes-only-the-repairs-mc-asked-for)).
 - A second failure drops the entry instead of holding it for Martin, with the
-  last session log in its reason, and the move ends untested.
+  last session log in its reason, and the move ends untested. A session that found
+  the red already repaired on `production` is not a failure
+  ([mc-run.md](mc-run.md#goal-less-main-red-mend)).
 
 The mend of a way back that did not land is held for Martin after three failures
 and cannot be dropped: `mc repo mend … drop` answers `main-red <label> is the

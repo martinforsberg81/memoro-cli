@@ -1613,7 +1613,11 @@ running or published finishes. What is queued for memoro is one of two things
   `mend/production-memoro-<digest>`, from `origin/production`. The prompt says so:
   never merge main into it, run `mc gate --base origin/production`, publish with
   `--base production`. It has two attempts; the second failure drops it, naming
-  the last session's log, and the move ends untested. One still unfinished when
+  the last session's log, and the move ends untested. A session that ends well
+  with nothing changed, on a head of `production` that holds a repair the red was
+  measured without, is not a failure (`repairedBefore`): the entry reads landed at
+  that head, and the move runs the red again there, which decides. A `check:`
+  member is excepted, since no run measures it again. One still unfinished when
   its move or deploy ends is stopped and its pull request closed.
 - **The mend of the way back.** The landed repairs go back to main through a
   branch cut at `production`'s head (`mend/back-<head>`) and one pull request,
