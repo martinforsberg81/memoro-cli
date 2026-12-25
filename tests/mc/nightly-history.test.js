@@ -91,6 +91,43 @@ it('a deploy full run pins its requested main commit even when origin/main moves
   assert.equal(fullRunVerdict(runs, movedTip).state, 'none');
 });
 
+it('a whole test with a planned member that gave no verdict is never green', async (t) => {
+  const model = fakeGitModel();
+  if (model) {
+    model.cmd_reset = function ({ dir, gitDir }) {
+      const { repo, worktree, state } = this.worktreeOf(dir, gitDir);
+      this.checkout(repo, state, worktree, this.headSha(repo, state));
+      return '';
+    };
+    t.after(() => { delete model.cmd_reset; });
+  }
+  const fx = fixture({ name: 'unanswered-member', gh: true });
+  t.after(fx.cleanup);
+  mkdirSync(join(fx.dir, '.mc'));
+  writeFileSync(join(fx.dir, '.mc', 'test.json'), JSON.stringify({
+    prepare: null, prepare_why: 'no dependencies', suite: 'node main-suite.js', suite_why: 'fixture main suite',
+    select: 'node select.js', select_full: 'node select.js --full',
+  }));
+  git(fx.dir, 'add .mc/test.json');
+  git(fx.dir, 'commit -qm "Declare a full plan"');
+  git(fx.dir, 'push -q origin main');
+  git(fx.dir, 'symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main');
+  const env = { ...process.env, ...fx.env, PATH: `${fx.bin}:${process.env.PATH}` };
+  const ran = await fullRun({ path: fx.dir, name: 'repo' }, {
+    root: fx.mcHome, env,
+    repair: () => {},
+    round: (options) => scheduledRound({ ...options, gate: (options) => runGate({
+      ...options, candidateCwds: () => [],
+      select: async () => ({ ok: true, files: ['tests/a.test.js', 'tests/b.test.js'], commands: [], classes: {}, full: true }),
+      tests: async () => ({ code: 0, tap: 'TAP version 13\n1..1\nok 1 - a\n# tests 1\n# pass 1\n# fail 0\n', tests: [], cut: [], answered: ['tests/a.test.js'] }),
+    }) }),
+  });
+  assert.deepEqual(ran.red, [], ran.reason);
+  assert.deepEqual(ran.unanswered, ['tests/b.test.js']);
+  const { runs } = readNightlyHistory(fx.dir, { root: fx.mcHome });
+  assert.equal(fullRunVerdict(runs, ran.commit).state, 'unmeasured');
+});
+
 /** One measured run: it reached its summary, and these names were red. */
 function measured(n, red, { commit = `${n}`.repeat(40).slice(0, 40), tests = 17_982 } = {}) {
   return {

@@ -77,6 +77,8 @@ function normalized(run) {
     // The files a run never finished: a stall as surely as a run stopped as one (`classify`).
     ...(Array.isArray(run?.cut_files) && run.cut_files.length ? { cut_files: [...run.cut_files] } : {}),
     ...(Array.isArray(run?.stalled_files) && run.stalled_files.length ? { stalled_files: [...run.stalled_files] } : {}),
+    // Members of the plan that gave no verdict: never green (`classify`).
+    ...(Array.isArray(run?.unanswered) && run.unanswered.length ? { unanswered: [...run.unanswered] } : {}),
   };
 }
 
@@ -104,7 +106,7 @@ export function fullRunVerdict(runs, sha) {
 function classify(run) {
   if (run.red?.length) return 'red';
   if (run.stopped_at === 'stalled' || run.cut_files?.length || run.stalled_files?.length) return 'stalled';
-  return run.measured ? 'green' : 'unmeasured';
+  return run.measured && !run.unanswered?.length ? 'green' : 'unmeasured';
 }
 
 /**

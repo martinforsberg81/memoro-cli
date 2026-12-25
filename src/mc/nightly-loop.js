@@ -225,6 +225,8 @@ export function runOfReport(repo, report, { startedAt = Date.now(), clock = () =
     } catch { redReport = null; }
   }
   const incomplete = report.stopped_at === 'stalled' || report.cut_files?.length;
+  // The members of the plan that gave no verdict (`repo-gate.js`).
+  const unanswered = [...(report.unanswered?.files || []), ...(report.unanswered?.commands || []).map((name) => `command:${name}`)];
   return {
     repo: repo.name,
     path: repo.path,
@@ -249,6 +251,7 @@ export function runOfReport(repo, report, { startedAt = Date.now(), clock = () =
       : incomplete && !testReds?.length ? null : testReds ?? null,
     tests: report.candidate?.totals?.tests ?? null,
     ...(report.holders?.length ? { holders: report.holders } : {}),
+    ...(unanswered.length ? { unanswered } : {}),
   };
 }
 
