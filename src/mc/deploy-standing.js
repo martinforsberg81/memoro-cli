@@ -110,6 +110,14 @@ export function standOnMove({ root, id = randomUUID(), move, line, holder, retry
 /** A standing deploy whose own run was red waits again, on `move`. */
 export const standAgain = ({ root, lock }, id, { move, line }) => tell({ root, lock }, id, line, { state: 'waiting', sha: null, move });
 
+/** Whether the standing deploy is shipping, or about to: its move is tested. No move starts or goes on meanwhile. */
+export function standingShips({ root, historyRoot }) {
+  const { deploy } = readStanding({ root });
+  if (!standingActive(deploy)) return false;
+  if (deploy.state === 'preparing') return true;
+  return readMovesRecord({ root: historyRoot }).moves.some((move) => move.id === deploy.move && move.state === 'tested');
+}
+
 /** The version a standing deploy is about: the one being shipped, else its move's latest head. */
 export function standingSha(deploy, historyRoot) {
   if (deploy.sha) return deploy.sha;

@@ -7410,9 +7410,9 @@ test('a repair whose memoro pull request landed is retried once, as the runner, 
   assert.equal(f.retries.length, 1, 'once');
 });
 
-/** The retry command standing on a round: the standing deploy is recorded and the command returns. */
-const standsOnRound = (f) => (options) => {
-  f.standing = { id: 'standing-1', runner_holder: options.holder.name, state: 'waiting', lines: ['joining the round'] };
+/** The retry command standing on a move: the standing deploy is recorded and the command returns. */
+const standsOnMove = (f) => (options) => {
+  f.standing = { id: 'standing-1', runner_holder: options.holder.name, state: 'waiting', lines: ['standing on the move'] };
   options.onStand(f.standing);
   return 0;
 };
@@ -7420,13 +7420,13 @@ const standsOnRound = (f) => (options) => {
 /** How a standing retry ends: what the deploy record and the standing deploy then read, and the request's end. */
 for (const [name, row, ended, state] of [
   ['shipped', { outcome: 'deployed' }, { state: 'shipped' }, ['deployed', undefined]],
-  ['a round that ended without green', null, { state: 'nothing' }, ['stopped', 'nothing shipped: no green']],
+  ['a move that ended untested', null, { state: 'nothing' }, ['stopped', 'nothing shipped: no green']],
   ['a deployer that failed', { outcome: 'failed' }, { state: 'nothing' }, ['Martin', 'the retry stopped: nothing shipped: no green']],
   ['a technical stop before the deployer', null, { state: 'nothing', technical: true }, ['Martin', 'the retry stopped: nothing shipped: no green']],
 ]) {
-  test(`a retry that stands on a round is settled when the standing deploy ends: ${name}`, async () => {
+  test(`a retry that stands on a move is settled when the standing deploy ends: ${name}`, async () => {
     const f = deployMendFixture();
-    f.retryAnswer = standsOnRound(f);
+    f.retryAnswer = standsOnMove(f);
     f.answer = f.publishes(['memoro', 7]);
     await f.runner.pass();
     await f.runner.settleDeployMends();
@@ -7440,12 +7440,12 @@ for (const [name, row, ended, state] of [
   });
 }
 
-test('a runner that died after the retry stood on a round leaves it open, and takes up its end', async () => {
+test('a runner that died after the retry stood on a move leaves it open, and takes up its end', async () => {
   const f = deployMendFixture();
   f.answer = f.publishes(['memoro', 7]);
   await f.runner.pass();
   updateDeployMendsFor(f, (entry) => Object.assign(entry, { state: 'retrying', retried: true, retry_owner: 999999 }));
-  f.standing = { id: 'standing-1', runner_holder: `runner for martin@laptop, ${DEPLOY_STARTED}`, state: 'preparing', lines: ['joining the round'] };
+  f.standing = { id: 'standing-1', runner_holder: `runner for martin@laptop, ${DEPLOY_STARTED}`, state: 'preparing', lines: ['standing on the move'] };
   await f.runner.settleDeployMends();
   assert.equal(f.entries()[0].state, 'retrying');
   f.standing.state = 'shipped';

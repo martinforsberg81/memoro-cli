@@ -53,7 +53,7 @@ import { realLock } from '../../../src/mc/runner-lock.js';
 import { runSuites } from '../../../src/mc/test-environment.js';
 import { whyCell } from '../../../src/mc/take-back.js';
 import { bindRehearsal, readRehearsal, startingPoint } from '../../../src/mc/rehearsal.js';
-import { readStanding, standingPath, standingStep, withdrawStanding } from '../../../src/mc/deploy-standing.js';
+import { readStanding, standingPath, standingShips, standingStep, withdrawStanding } from '../../../src/mc/deploy-standing.js';
 import { movesPath, readMoves, readMovesRecord } from '../../../src/mc/move-record.js';
 import { readChecks, readStagingDeploy } from '../../../src/mc/rehearsal-staging.js';
 
@@ -5150,6 +5150,16 @@ describe('the standing deploy — the runner carries it, and ships at most once'
     assert.equal(stands().state, 'shipped');
     const after = await pass();
     assert.deepEqual([after.step, after.started.length], ['none', 0]);
+  });
+
+  it('from its move being tested until its version has shipped, no move may start', async () => {
+    const ships = () => standingShips({ root: work, historyRoot: work });
+    await typed();
+    assert.equal(ships(), false, 'its own move must be able to run');
+    moved();
+    assert.equal(ships(), true);
+    await pass({ runs: [] });
+    assert.equal(ships(), false);
   });
 
   it('withdrawn, before the move is tested or while the version is prepared, it ships nothing and the move is left', async () => {

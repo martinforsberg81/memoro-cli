@@ -85,7 +85,7 @@ import { describeTurn, drainIntake, PROMPT_LIMIT_BYTES, runHelperTurn } from './
 import { loggedTick, sweepTick } from './nightly-loop.js';
 import { MOVE_POLL_MS, loggedMove } from './move.js';
 import { MOVE_REPO, openMove, readMoves } from './move-record.js';
-import { readStanding, standingActive, standingStep } from './deploy-standing.js';
+import { readStanding, standingActive, standingShips, standingStep } from './deploy-standing.js';
 import { SESSION_CARE_MS, lowerBrowserScopes, lowerPriority, sessionShims } from './session-priority.js';
 import { realSession as headlessTurn } from './desk-learning.js';
 import { rotateIfLarge } from './logger.js';
@@ -670,7 +670,7 @@ export function realDeps(env = process.env) {
     moveTick: (options) => loggedMove({
       env, ...options,
       busy: () => preparationState(readPreparation(workRoot(env))) === 'running' || Boolean(runningDeploy(env))
-        || readStanding({ root: workRoot(env) }).deploy?.state === 'preparing',
+        || standingShips({ root: workRoot(env), historyRoot: mcHome(env) }),
     }),
     // The check after a deploy (`deploy-check.js`): started detached for a
     // deployed row without a verdict. A dependency so a test drives the chore
@@ -688,12 +688,12 @@ export function realDeps(env = process.env) {
     // same call `mc merge` makes, in process because the runner is mc.
     // Dependencies so a test drives them without a real merger, suite or remote.
     queueMerge: (options) => queueMerge({ env, ...options }),
-    // A deploy-mend's retry (deploy-repair.js): the deploy itself, what stands on a round and what was deployed —
+    // A deploy-mend's retry (deploy-repair.js): the deploy itself, what stands on a move and what was deployed —
     // dependencies so a test drives the retry with no production, no gate and no checkout behind it.
     standingDeploy: () => readStanding({ root: workRoot(env) }).deploy,
     openMove: () => openMove(readMoves({ root: mcHome(env) })),
     deployRun: async (argv, options) => (await import('./commands/deploy.js')).run(argv, options),
-    // The typed deploy that stands on a round (`deploy-standing.js`): it ends, waits or ships what the round made green.
+    // The typed deploy that stands on a move (`deploy-standing.js`): it ends, waits or ships what the move tested.
     standingTick: ({ repos, deployRun, say }) => standingStep({ env, root: workRoot(env), deployRun, repos, say }),
     deploys: () => readDeploys(env),
     startMerger: (options) => startMerger({ env, ...options }),
@@ -2984,7 +2984,7 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
 
   /**
    * The repaired request's two conditions (D5): the runner's own code has every landed memoro-cli merge commit
-   * as an ancestor, and main, whose new green the retry ships, descends from every landed memoro merge commit.
+   * as an ancestor, and main, which the retry's move takes, descends from every landed memoro merge commit.
    */
   function deployMendContained(entry) {
     const own = mergedIn(entry, 'memoro-cli');
@@ -3018,8 +3018,8 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
 
   /**
    * The one retry, through the same gate and admission, under the runner's holder. A repair outside memoro
-   * retries the same version. A repair in memoro needs a new green: the retry ships the newest one holding it,
-   * or stands on a round that measures it (`deploy-standing.js`).
+   * retries the same version. A repair in memoro needs a tested version holding it: the retry ships that one,
+   * or makes a move and stands on it (`deploy-standing.js`).
    */
   async function retryDeploy(entry) {
     const holder = retryHolder(entry);
@@ -3095,7 +3095,7 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
     const stands = entry.state === 'retrying' && !deployMendSettling.has(`retry:${id}`) ? deps.standingDeploy?.() : null;
     const stoodFor = stands && stands.runner_holder === retryHolder(entry) ? stands : null;
     if (entry.state === 'retrying' && !deployMendSettling.has(`retry:${id}`) && (entry.standing || stoodFor)) {
-      // The retry stands on a round: the standing deploy's end is the retry's.
+      // The retry stands on a move: the standing deploy's end is the retry's.
       const { outcome } = deployOutcomeOf(retryHolder(entry));
       if (standingActive(stoodFor) || outcome === 'running') return;
       const said = stoodFor?.lines.at(-1) || 'the standing deploy ended without shipping';
