@@ -19,7 +19,8 @@ import { parseGoal } from '../../src/mc/goals.js';
 import { writeRedDetail } from '../../src/mc/merge-red.js';
 import { deployMendPath, publishDeployMend, readDeployMends, requestDeployRepair, updateDeployMends } from '../../src/mc/deploy-repair.js';
 import { mainMendPath, mainMendPrompt, publishMainMend, readMainMends, removeFinishedWorktrees, requestMainRepair, updateMainMends } from '../../src/mc/main-repair.js';
-import { mergesPath, parseQueue } from '../../src/mc/merge-queue.js';
+import { endRepairRecord, openRepairRecord, readProductionRepairs } from '../../src/mc/production-repair.js';
+import { mergesPath, nextJob, parseQueue } from '../../src/mc/merge-queue.js';
 import { mergesSection } from '../../src/mc/page-collect.js';
 import {
   landerFor, landJob, MAX_REQUEUES, mayOffline, mergerPath, OFFLINE_BLOCK_AFTER, offlineBackoffMs, queueMerge, readMerger, releaseMerger,
@@ -1890,5 +1891,54 @@ describe('what failed is kept and said, for every failed stop', () => {
     for (const stop of ['red', 'selected-gate', 'extra-gate', 'pr-tests', 'stalled', 'prepare', 'derived']) {
       assert.ok(writeRedDetail({ root, repo: 'memoro', pr: 2, report: { ok: false, stopped_at: stop, reason: `${stop} said why` } }), stop);
     }
+  });
+});
+
+describe('a repair on production — the one pull request production takes', () => {
+  const job = { repo: 'memoro', repo_path: '/repos/memoro', pr: 11, branch: null, holder: { name: 'repair' } };
+  const landedReport = { ok: true, merged: true, merge_commit: 'new-head', merged_into: 'production', off_default: true, production: true,
+    pr: { number: 11, base: 'production' }, stopped_at: null, gate: { main_repair: { files: ['tests/x.test.js'], base: 'b' } } };
+  /** A move with one repair published as #11 and one, of a later run, still queued. */
+  function published() {
+    openRepairRecord({ root, id: 'move-1' });
+    const ask = (run, file) => requestMainRepair({ root, repo: 'memoro', base: 'head', files: [file], production: { record: 'move-1', run } });
+    ask('run-1', 'tests/a.test.js');
+    ask('run-2', 'tests/b.test.js');
+    let branch;
+    updateMainMends({ root, repo: 'memoro' }, (entries) => {
+      branch = `mend/production-memoro-${'a'.repeat(12)}`;
+      Object.assign(entries[0], { state: 'running', branch });
+    });
+    publishMainMend({ root, repo: 'memoro', branch, pr: 11 });
+    return { ...job, branch };
+  }
+
+  it('is landed on the merge check, said with what is left, written on its move, and asks no repair of main', async () => {
+    const one = published();
+    const asked = []; const pulled = [];
+    const m = machine([landedReport], { repairMain: (request) => { asked.push(request); return { created: ['x'] }; },
+      afterLanding: async () => { pulled.push(1); } });
+    const [answer] = await landJob(one, m.deps);
+    assert.equal(answer.landed, true);
+    assert.ok(m.said.includes('mc: repair landed on production: memoro#11 (tests/a.test.js) — 1 left'), m.said.join('\n'));
+    assert.deepEqual(readProductionRepairs({ root }).records[0].repairs.map((repair) => [repair.pr, repair.commit]), [[11, 'new-head']]);
+    assert.deepEqual([asked, pulled], [[], []], 'main\'s checkout is not moved by it');
+  });
+
+  it('merged on GitHub is landed while its move runs, and not after it has ended', async () => {
+    const facts = () => ({ status: 0, stdout: JSON.stringify({ state: 'MERGED', mergeCommit: { oid: 'new-head' }, baseRefName: 'production' }) });
+    const one = published();
+    const [open] = await landJob([one], machine([], { gh: facts }).deps);
+    assert.equal(open.landed, true);
+    updateMainMends({ root, repo: 'memoro' }, (entries) => { entries[0].state = 'published'; });
+    endRepairRecord({ root, id: 'move-1' });
+    const [late] = await landJob([one], machine([], { gh: facts }).deps);
+    assert.deepEqual([late.landed, late.report.reason], [false, 'merged on GitHub into production, not the authorized base']);
+  });
+
+  it('the way back is the next job, ahead of what has waited longer', () => {
+    const waiting = { ...job, pr: 3, state: 'queued', since: '2026-01-01T00:00:00Z' };
+    const back = { ...job, pr: 9, state: 'queued', since: '2026-01-02T00:00:00Z', branch: 'mend/back-0123456789ab' };
+    assert.equal(nextJob([waiting, back]).pr, 9);
   });
 });

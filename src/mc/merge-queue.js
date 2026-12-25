@@ -26,6 +26,7 @@
  * written whole under the register's lock by its caller (`merger.js`).
  */
 import { join } from 'node:path';
+import { isBackBranch } from './production-repair.js';
 
 /**
  * One pull request, in one repository. Two repositories number their pull
@@ -160,12 +161,14 @@ export function redEntries(entries) {
 }
 
 /**
- * Oldest first: the one that has been waiting longest is the one to land.
+ * Oldest first: the one that has been waiting longest is the one to land, but the way back from
+ * `production` goes before them all.
  * Queued in the same second — `mc merge <repo> <pr> <pr>` — they keep the
  * file's order, which is the order they were given in.
  */
 export function queueOrder(entries) {
-  return [...entries].sort((a, b) => String(a.since ?? '').localeCompare(String(b.since ?? '')));
+  return [...entries].sort((a, b) => isBackBranch(b.branch) - isBackBranch(a.branch)
+    || String(a.since ?? '').localeCompare(String(b.since ?? '')));
 }
 
 /**

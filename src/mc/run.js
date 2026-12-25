@@ -109,6 +109,8 @@ import { mergePrs } from './page-cache.js';
 import { profileArgs } from './portrait.js';
 import { DEFAULT_LANES, readLaneCount } from './lane-count.js';
 import { answerMainMend, buildWaitsForMain, failMainMend, mainMendBranch, mainMendPrompt, mainRepairWaits, readMainMends, removeFinishedWorktrees, updateMainMends } from './main-repair.js';
+import { settleProductionRepairs } from './production-return.js';
+import { PRODUCTION_BRANCH, PRODUCTION_REPO } from './production-name.js';
 import { answerDeployMend, deployMendBranch, deployMendPrompt, deployMendRelease, failDeployMend, readDeployMends, REPOS as DEPLOY_REPOS, removeCopies, retryFailed, retryHolder, retryVerdict, updateDeployMends, FINISHED as DEPLOY_MEND_FINISHED } from './deploy-repair.js';
 import { deployAlive, readDeploys, runningDeploy } from './deploys.js';
 import { preparationState, readPreparation } from './deploy-prepare.js';
@@ -2527,7 +2529,8 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
       }
       const groups = new Map();
       for (const entry of entries.filter((entry) => entry.state === 'queued' && !entry.release_branch)) {
-        const key = entry.branch || entry.finder;
+        // One batch per member set: a repair on production belongs to its move or deploy and its run.
+        const key = entry.branch || (entry.production ? `${entry.production}:${entry.run}` : entry.finder);
         if (!groups.has(key)) groups.set(key, []);
         groups.get(key).push(entry);
       }
@@ -2583,8 +2586,12 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
       if (!deps.exists(worktree)) {
         const fetched = deps.git(repo.path, ['fetch', '--quiet', 'origin']);
         if (!fetched.ok) return 'skipped:fetch';
-        const added = addBranchWorktree({ git: deps.git, bare: repo.path, path: worktree, branch });
+        // A repair on production starts from production's head, and the mend of the way back from its branch.
+        const [first] = item.mainMend;
+        const start = first.production ? `origin/${PRODUCTION_BRANCH}` : first.back ? `origin/${branch}` : undefined;
+        const added = addBranchWorktree({ git: deps.git, bare: repo.path, path: worktree, branch, ...(start ? { start } : {}) });
         if (!added.ok) { say(`${name}: worktree not made — ${added.stderr || 'git failed'}`); return 'skipped:worktree'; }
+        if (first.back && added.existed && !deps.git(worktree, ['merge', '--ff-only', `origin/${branch}`]).ok) say(`${name}: ${branch} is not fast-forwarded to origin — mc publish will not force it`);
       }
       await deps.attachDeps(worktree);
       const rechecked = await admission.recheck?.();
@@ -2959,6 +2966,16 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
     }
   }
 
+  /** The repairs on `production`: what has ended is stopped, and its landed repairs go back to main. */
+  function settleProduction() {
+    const repo = repos.find((one) => one.name === PRODUCTION_REPO);
+    if (!repo) return;
+    settleProductionRepairs({ root, repoPath: repo.path, git: deps.git, gh: deps.gh, read: deps.read, write: writeJson, lock, say, now: deps.now,
+      queueMerge: deps.queueMerge, pendingMerges: (at) => deps.pendingMerges ? deps.pendingMerges(at) : [],
+      sessions: () => paths.currents().map((path) => { try { return JSON.parse(deps.read(path)); } catch { return null; } }),
+      kill: (pid, signal) => (deps.killSession || process.kill.bind(process))(pid, signal) });
+  }
+
   /** The repository's checkout by name, or null. */
   const repoOf = (name) => repos.find((repo) => repo.name === name) || null;
   /** Requests being settled now: a retry is one await long, and the next five-minute pass never starts a second. */
@@ -3182,6 +3199,7 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
     if (at - lastSettle < SETTLE_EVERY_MS) return;
     lastSettle = at;
     settleMainMends();
+    settleProduction();
     void settleDeployMends().catch((error) => say(`deploy-mend: not settled — ${error.message}`));
     /** GitHub's `state` of a goal's pull request — `OPEN`, `MERGED`, `CLOSED` — or null when it cannot say. */
     const readState = ({ repo: repoName, pr }) => {

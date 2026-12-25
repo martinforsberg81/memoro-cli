@@ -15,7 +15,7 @@
  *  2. run the gate inside that lease;
  *  3. check the ground has not moved — the base is still the commit the round
  *     merged into the candidate, and the lease is still ours;
- *  4. squash-merge;
+ *  4. squash-merge — the way back from production alone with a merge commit;
  *  5. pull the source-linked installation, because on this machine that is
  *     what deploying means;
  *  6. write one line to the merge log;
@@ -37,10 +37,12 @@ import { isNetworkFailure } from './network-failure.js';
 import { currentHolder } from './work-identity.js';
 import { log } from './logger.js';
 import { gateRedFiles } from './merge-red.js';
-import { mcHome } from './paths.js';
+import { mcHome, workRoot } from './paths.js';
 import { repoNameOf } from './repos.js';
 import { NO_PULLS, takesNoPulls } from './production-name.js';
 import { recordLandingMainRed } from './selector-miss.js';
+import { productionAdmits } from './main-repair.js';
+import { isBackBranch, readProductionRepairs } from './production-repair.js';
 import { runGate, verdictPhrase } from './repo-gate.js';
 import { sourceLinkedInstallations } from './repo-status.js';
 import { declarationFor } from './repo-gate-table.js';
@@ -128,8 +130,12 @@ export async function runMergeRound({
   const askGit = git || ((args, options = {}) => runGitAsync(options.cwd, args, { env }));
   const askGh = gh || run('gh');
   const repo = repoNameOf(repoPath);
-  // `production` takes no pull requests: refused before the gate measures and after it has read the base.
-  const admitPr = ({ base }) => takesNoPulls(repo, base) ? { stop: 'merge', reason: NO_PULLS } : {};
+  // `production` takes only the repairs mc asked for: refused before the gate measures, after it has read
+  // the base, and again before the merge, since what asked for a repair can end during the round.
+  // That state is the runner's, under the work root; `root` is mc's own home (leases, main's red evidence).
+  const work = workRoot(env);
+  const admits = (number, branch) => productionAdmits({ repo, pr: number, branch, root: work });
+  const admitPr = ({ base, number, head }) => takesNoPulls(repo, base) && !admits(number, head) ? { stop: 'merge', reason: NO_PULLS } : {};
 
   const report = {
     schema: MERGE_SCHEMA,
@@ -355,7 +361,20 @@ export async function runMergeRound({
       if (allowed !== true) return typeof allowed === 'string'
         ? finish('repair-release', allowed)
         : finish('dropped', `#${number} belongs only to a dropped goal; delivery is abandoned`);
-      const merged = await askGh(['pr', 'merge', String(number), '--squash', ...(pin ? ['--match-head-commit', pin] : [])], { cwd: repoPath });
+      const branch = batch ? (verdict.prs || []).find(item => item.number === number)?.head : verdict.pr.head;
+      if (takesNoPulls(repo, verdict.pr.base)) {
+        if (!admits(number, branch)) return finish('dropped', `#${number} is a repair on production whose move or deploy has ended — not merged`);
+        report.production = true;
+      }
+      // The way back takes production's head into main's history, so it is merged with a merge commit and
+      // never squashed; a branch that no longer holds that head is not the way back.
+      const wayBack = isBackBranch(branch);
+      const back = wayBack ? readProductionRepairs({ root: work }).backs.find((one) => one.branch === branch) : null;
+      if (back) {
+        const held = await askGit(['merge-base', '--is-ancestor', back.head, pin || branch], { cwd: repoPath });
+        if (held.status !== 0) return finish('merge', `#${number} no longer holds production's commit ${short(back.head)} — the way back rewrites nothing; not merged`);
+      }
+      const merged = await askGh(['pr', 'merge', String(number), wayBack ? '--merge' : '--squash', ...(pin ? ['--match-head-commit', pin] : [])], { cwd: repoPath });
       if (merged.status !== 0) {
         // A failed call is not a failed merge. On #10844 GitHub took the call,
         // performed it, and timed out on the reply; the round said "nothing was
@@ -413,7 +432,7 @@ export async function runMergeRound({
         const landedTree = trim((await askGit(['rev-parse', `${base}^{tree}`], { cwd: repoPath })).stdout) || null;
         if (landedTree === expectTree) {
           if (report.tree_identical !== false) report.tree_identical = true;
-          if (!recordLandingMainRed({ root, repo: repoPath, commit: landed, baseCommit: evidenceBase,
+          if (!report.production && !recordLandingMainRed({ root, repo: repoPath, commit: landed, baseCommit: evidenceBase,
             verdict, at: new Date(clock()).toISOString() })) say(`WARNING: could not write main evidence for ${short(landed)}`);
           say(batch
             ? `#${number} landed byte-identical to the measured build (tree ${short(landedTree)})`
@@ -456,7 +475,7 @@ export async function runMergeRound({
     report.default_branch = await defaultBranch(askGit, repoPath);
     report.off_default = Boolean(report.default_branch) && report.merged_into !== report.default_branch;
     if (!batch) say(`merged #${verdict.pr.number} into ${report.merged_into} as ${short(report.merge_commit)}`);
-    if (report.off_default) {
+    if (report.off_default && !report.production) {
       say(`WARNING: ${report.merged_into} is not the default branch (${report.default_branch}) — this landed on a branch, not on ${report.default_branch}`);
     }
 
@@ -588,13 +607,14 @@ function writeMergeLine({ report, verdict, path, clock }) {
   const landed = report.batch
     ? report.batch.merges.filter((item) => item.merged).map((item) => ({
       number: item.number,
+      head: (verdict.prs || []).find((pr) => pr.number === item.number)?.head,
       title: (verdict.prs || []).find((pr) => pr.number === item.number)?.title || null,
       commit: item.merge_commit,
       note: `Batch of ${report.batch.prs.length} (${report.batch.prs.map((n) => `#${n}`).join(' ')}) measured as one candidate, own tests per PR.`,
     }))
-    : [{ number: report.pr.number, title: verdict.pr.title, commit: report.merge_commit, note: '' }];
+    : [{ number: report.pr.number, head: verdict.pr.head, title: verdict.pr.title, commit: report.merge_commit, note: '' }];
   const line = landed.map((item) => `| ${day} | ${basenameOf(report.repo)} #${item.number}${item.title ? ` ${item.title}` : ''} `
-    + `| ${checks} | D (delegerad) | Squash-merge into \`${report.merged_into}\` → \`${short(item.commit)}\`${report.off_default ? ` (NOT ${report.default_branch})` : ''} `
+    + `| ${checks} | D (delegerad) | ${isBackBranch(item.head) ? 'Merge commit' : 'Squash-merge'} into \`${report.merged_into}\` → \`${short(item.commit)}\`${report.off_default ? ` (NOT ${report.default_branch})` : ''} `
     + `| Run by \`mc merge\` as ${report.holder}. ${item.note ? `${item.note} ` : ''}${deployNote(report.deploy)} |`).join('\n');
 
   try {

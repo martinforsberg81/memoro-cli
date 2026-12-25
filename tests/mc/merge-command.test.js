@@ -195,8 +195,8 @@ describe('the door refuses what cannot land as asked (ruling 43)', () => {
       calls.push(args[1]);
       return { status: 0, stdout: JSON.stringify({ number: 671, state: 'OPEN', headRefOid: LOCAL, headRefName: 'hand-made', baseRefName: 'production' }) };
     };
-    assert.equal(await run(['memoro', '671', '--admin'], { ...d.io, gh, resolveRepoPath: async () => '/repos/memoro' }), 1);
-    assert.equal(d.out.err, 'mc: production takes no pull requests; it moves by itself to the newest green version — base this on main\n');
+    assert.equal(await run(['memoro', '671', '--admin'], { ...d.io, gh, resolveRepoPath: async () => '/repos/memoro' }), 2);
+    assert.equal(d.out.err, 'mc: production takes only the repairs mc asked for there — base this on main\n');
     assert.deepEqual([calls, queue()], [['view'], []]);
   });
 

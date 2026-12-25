@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { GOAL_FILE, LOG_FILE, entryHeadings, parseGoal, parseLog, renderGoalText, REVIEW_REPAIR_STOP, waitsOnPerson } from './goals.js';
 import { deployMendPath, deployMendReading } from './deploy-repair.js';
-import { mainMendReading } from './main-repair.js';
+import { mainMendReading, wayBackHeld } from './main-repair.js';
 import { deskEntries } from './take-back-run.js';
 import { programsHome } from './paths.js';
 
@@ -92,6 +92,7 @@ export function collectMartinQueue({ selector = { kind: 'all' }, home = programs
       for (const entry of reading.entries.filter((entry) => entry.state === 'Martin')) items.push({
         kind: 'main-red', reference: `main-red:${repo}/${entry.id}`, repo, file: entry.file, status: entry.state,
         reason: entry.reason, pr: entry.pr || null, session_log: entry.session_log, worktree: entry.worktree,
+        ...(entry.back ? { title: wayBackHeld(repo, entry) } : {}),
       });
     }
     // A deploy repair that reads Martin: its own file, never a desk item (the desk syncs goals and main-red only).
@@ -172,7 +173,7 @@ export function renderMartinQueue(result, { json = false } = {}) {
       continue;
     }
     if (item.kind === 'main-red') {
-      lines.push('', `${item.reference} · Martin`, `Repair main's red: ${item.file}${item.pr ? ` · #${item.pr}` : ''}`, item.reason || 'Recovery exhausted', `Session log: ${item.session_log || 'not recorded'}`, `Worktree: ${item.worktree || 'not recorded'}`);
+      lines.push('', `${item.reference} · Martin`, item.title || `Repair main's red: ${item.file}${item.pr ? ` · #${item.pr}` : ''}`, item.reason || 'Recovery exhausted', `Session log: ${item.session_log || 'not recorded'}`, `Worktree: ${item.worktree || 'not recorded'}`);
       continue;
     }
     lines.push('', `${item.reference} · ${item.stage} · ${item.status} · phase ${item.phase}`, `# ${item.title}`);

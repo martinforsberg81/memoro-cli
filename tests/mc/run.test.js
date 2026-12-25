@@ -23,6 +23,7 @@ import { attemptDeadline, deployCheckTick, killGroup, statePath as deployCheckSt
 import { DEPLOYED as DEPLOY_ROW, readDeploys, recordEnd, recordStart } from '../../src/mc/deploys.js';
 import { answerHeldDeployMend, publishDeployMend, readDeployMends, recordRepaired, requestDeployRepair } from '../../src/mc/deploy-repair.js';
 import { answerHeldMend, answerMainMend, publishMainMend, readMainMends, requestMainRepair, updateMainMends } from '../../src/mc/main-repair.js';
+import { endRepairRecord, openRepairRecord } from '../../src/mc/production-repair.js';
 import { MEMORY_MIN_FREE_PERCENT, RUNNER_LOG_MAX_BYTES, createRunner, dockerNote, realDeps, runLoop, UPDATE_POLL_MS } from '../../src/mc/run.js';
 import { newRecord, readRecord, writeRecord } from '../../src/mc/programme-record.js';
 import { interruptedRepairCut } from '../../src/mc/repair-cut.js';
@@ -7160,6 +7161,68 @@ test('a requeued main-red repair is offered again on its own branch with no fail
   assert.equal(f.calls.git.filter((call) => call[1] === 'worktree' && call[2] === 'add').length, 1, 'the branch and its worktree are the ones it had');
   assert.equal(new Set(f.calls.sessions.map((call) => call.cwd)).size, 1);
   assert.equal(f.calls.sessions.length, 3);
+});
+
+/** A fake record of a move, and the reds two of its runs saw on production. */
+function productionRedFixture(...runs) {
+  const f = mainRedFixture();
+  f.mainState.write(join('/w', 'runner', 'main-mend', 'memoro.json'), { version: 1, entries: [] });
+  openRepairRecord({ ...f.mainState, id: 'move-1', at: f.deps.now().toISOString() });
+  for (const [run, file] of runs) {
+    requestMainRepair({ ...f.mainState, base: `head-${run}`, files: [file], production: { record: 'move-1', run }, now: f.deps.now });
+  }
+  return f;
+}
+
+test('a repair for a move starts from production\'s head and publishes against production, one batch for each run', async () => {
+  const f = productionRedFixture(['run-1', 'tests/red.test.js'], ['run-2', 'tests/other-red.test.js']);
+  const runner = createRunner({ deps: f.deps });
+  const first = runner.nextWork();
+  assert.deepEqual(first.mainMend.map((entry) => [entry.production, entry.run, entry.file]), [['move-1', 'run-1', 'tests/red.test.js']]);
+  f.answer = (call) => {
+    assert.match(call.prompt, /You are a main-red mend session/u);
+    assert.match(call.prompt, /made from origin\/production's head\. Never merge main into it\./u);
+    assert.match(call.prompt, /publish with `--base production`/u);
+    publishMainMend({ ...f.mainState, branch: first.branch, pr: 17301 });
+    return okSession()(call);
+  };
+  assert.equal((await runner.pass()).ran, 1);
+  const added = f.calls.git.find((call) => call[1] === 'worktree' && call[2] === 'add');
+  assert.deepEqual(added, ['/home/memoro', 'worktree', 'add', '-q', '-b', first.branch, f.calls.sessions[0].cwd, 'origin/production']);
+  assert.match(first.branch, /^mend\/production-memoro-[a-f0-9]+$/u);
+  const second = runner.nextWork();
+  assert.deepEqual(second.mainMend.map((entry) => entry.run), ['run-2']);
+  assert.notEqual(second.branch, first.branch);
+});
+
+test('a repair still running when its move ends is stopped, and no further session starts on it', async () => {
+  const f = productionRedFixture(['run-1', 'tests/red.test.js']);
+  const killed = [];
+  f.deps.killSession = (pid, signal) => killed.push([pid, signal]);
+  f.answer = (call) => {
+    call.onSpawn(4242);
+    endRepairRecord({ ...f.mainState, id: 'move-1', now: f.deps.now });
+    // Another pass, as the runner makes while the session is still at work.
+    createRunner({ deps: f.deps }).nextWork();
+    assert.deepEqual(killed, [[4242, 'SIGTERM']]);
+    assert.deepEqual(f.mainEntries().map((entry) => [entry.state, entry.reason]), [['dropped', 'the move ended']]);
+    return okSession()(call);
+  };
+  const runner = createRunner({ deps: f.deps });
+  assert.equal((await runner.pass()).ran, 1);
+  assert.deepEqual(f.mainEntries().map((entry) => entry.state), ['dropped']);
+  assert.equal(runner.nextWork(), null);
+  assert.ok(f.log.some((line) => line.endsWith('mc: tests/red.test.js was still red when the move ended — the next move finds it')), f.log.join('\n'));
+});
+
+test('the mend of the way back starts from its own branch', async () => {
+  const f = mainRedFixture();
+  f.mainState.write(join('/w', 'runner', 'main-mend', 'memoro.json'), { version: 1, entries: [
+    { id: 'back-1', state: 'queued', file: 'the way back', back: 'abcdef012345', branch: 'mend/back-abcdef012345', pr: 17310, failures: 0, created: f.deps.now().toISOString() },
+  ] });
+  await createRunner({ deps: f.deps }).pass();
+  const added = f.calls.git.find((call) => call[1] === 'worktree' && call[2] === 'add');
+  assert.deepEqual(added.slice(-3), ['mend/back-abcdef012345', f.calls.sessions[0].cwd, 'origin/mend/back-abcdef012345']);
 });
 
 /** Two finished repairs\' trees and what shares them, with the runner's own sweep (`settleMainMends`) reading them. */

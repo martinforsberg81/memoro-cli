@@ -1,10 +1,19 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
+import { execFileSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { attributeMainRepair, answerMainMend, mainMendPrompt, readMainMends, requestMainRepair, shapeMainRedTest } from '../../src/mc/main-repair.js';
+import { answerHeldMend, answerMainMend, attributeMainRepair, mainMendBranch, mainMendPrompt, mainRepairWaits, publishMainMend, readMainMends,
+  requestMainRepair, shapeMainRedTest, updateMainMends, wayBackHeld } from '../../src/mc/main-repair.js';
+import { endRepairRecord, openRepairRecord, readProductionRepairs } from '../../src/mc/production-repair.js';
+import { settleProductionRepairs } from '../../src/mc/production-return.js';
+import { mergesPath, parseQueue } from '../../src/mc/merge-queue.js';
+import { queueMerge } from '../../src/mc/merger.js';
+import { readTextOrNull } from '../../src/mc/goals.js';
+import { writeJsonAtomic } from '../../src/mc/atomic-write.js';
+import { realLock } from '../../src/mc/runner-lock.js';
 import { repairFromRun, repairFromStop, runOfReport } from '../../src/mc/nightly-loop.js';
 import { mainRedPath } from '../../src/mc/selector-miss.js';
 import { redTests } from '../../src/mc/tap-red.js';
@@ -243,5 +252,223 @@ describe('the explanation comes from the measuring round', () => {
     const [entry] = readMainMends({ root, repo: repo.name });
     assert.equal(entry.file, member);
     assert.equal(entry.explanation.message, drift);
+  });
+});
+
+const MOVE = '2027-01-05T13:00:00Z';
+const RED = 'tests/lib/money.test.js';
+
+/** A runner root with one open move, and the request the move makes for its red. */
+function movingRoot(t) {
+  const root = mkdtempSync(join(tmpdir(), 'mc-production-repair-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  openRepairRecord({ root, id: 'move-1', at: MOVE });
+  const said = [];
+  const ask = (run = 'run-1', extra = {}) => requestMainRepair({ root, repo: 'memoro', base: 'production-head', files: [RED],
+    production: { record: 'move-1', run }, say: (line) => said.push(line), ...extra });
+  const entries = () => readMainMends({ root, repo: 'memoro' });
+  /** The runner started the entry's session and `mc publish` handed its pull request over. */
+  const publish = (id, pr, owner = 'mc-run-1') => {
+    let branch;
+    updateMainMends({ root, repo: 'memoro' }, (all) => {
+      const entry = all.find((one) => one.id === id);
+      branch = mainMendBranch('memoro', [entry]);
+      Object.assign(entry, { state: 'running', branch, owner, session_log: `/logs/${owner}.log` });
+    });
+    publishMainMend({ root, repo: 'memoro', branch, pr });
+    return branch;
+  };
+  return { root, said, ask, entries, publish };
+}
+
+describe('a repair on production', () => {
+  it('is asked once per member and run, apart from main, and refused once its move has ended', (t) => {
+    const { root, said, ask, entries } = movingRoot(t);
+    requestMainRepair({ root, repo: 'memoro', base: 'main-head', files: [RED] });
+    const [first] = ask().created;
+    assert.ok(first, 'main\'s own repair of the same file is not joined');
+    assert.deepEqual(ask().open, [first], 'one request per member and run');
+    assert.equal(ask('run-2').created.length, 1, 'red again in a later run is repaired again');
+    assert.deepEqual(entries().map((entry) => [entry.production || 'main', entry.run || null]),
+      [['main', null], ['move-1', 'run-1'], ['move-1', 'run-2']]);
+    assert.deepEqual(said, Array(2).fill(`mc: ${RED} red on production (the move of 14:00) — repair queued`));
+    endRepairRecord({ root, id: 'move-1' });
+    assert.equal(ask('run-3').skipped, 'the move of 14:00 has ended');
+    assert.equal(entries().length, 3);
+    assert.match(requestMainRepair({ root, repo: 'memoro-cli', base: 'x', files: [RED], production: { record: 'move-1', run: 'run-1' } }).skipped, /no production/u);
+  });
+
+  it('works and publishes against production, never holds main\'s builds, and is dropped after two failures with its log named', (t) => {
+    const { root, ask, entries, publish } = movingRoot(t);
+    const [id] = ask().created;
+    const [queued] = entries();
+    assert.deepEqual(mainRepairWaits({ repos: ['memoro'] }, { root }), [], 'a repair on production holds no build on main');
+    const branch = mainMendBranch('memoro', [queued]);
+    assert.match(branch, /^mend\/production-memoro-[0-9a-f]{12}$/u);
+    const prompt = mainMendPrompt({ repo: 'memoro', entries: [queued], branch, worktree: '/w', root });
+    assert.match(prompt, /origin\/production/u);
+    assert.match(prompt, /--base production/u);
+    publish(id, 17301);
+    answerMainMend({ root, repo: 'memoro', pr: 17301, landed: false, reason: 'the round was red' });
+    assert.equal(entries()[0].state, 'queued');
+    publish(id, 17301, 'mc-run-2');
+    answerMainMend({ root, repo: 'memoro', pr: 17301, landed: false, reason: 'red again' });
+    assert.equal(entries()[0].state, 'dropped');
+    assert.match(entries()[0].reason, /red again — dropped after two failures; last session log: \/logs\/mc-run-2\.log/u);
+  });
+
+  it('records the new head and pull request on its move when it lands', (t) => {
+    const { root, ask, publish } = movingRoot(t);
+    publish(ask().created[0], 17301);
+    answerMainMend({ root, repo: 'memoro', pr: 17301, landed: true, commit: 'new-head' });
+    const [record] = readProductionRepairs({ root }).records;
+    assert.equal(record.head, 'new-head');
+    assert.deepEqual(record.repairs.map((one) => [one.pr, one.commit, one.files]), [[17301, 'new-head', [RED]]]);
+  });
+
+  it('still unfinished when its move ends, is stopped and its pull request closed', (t) => {
+    const { root, ask, entries, publish } = movingRoot(t);
+    const [id] = ask().created;
+    const branch = publish(id, 17301);
+    updateMainMends({ root, repo: 'memoro' }, (all) => { all[0].state = 'running'; });
+    queueMerge({ root, repo: 'memoro', repoPath: '/repo', pr: 17301, branch, start: () => {} });
+    endRepairRecord({ root, id: 'move-1' });
+    let at = 'OPEN';
+    const killed = []; const closed = []; const said = [];
+    settleProductionRepairs({ root, repoPath: '/repo', read: readTextOrNull, write: writeJsonAtomic, lock: realLock, now: () => new Date(MOVE),
+      say: (line) => said.push(line), git: () => ({ ok: false, stdout: '', stderr: '' }),
+      gh: (_cwd, args) => {
+        if (args[1] === 'close') { closed.push(args[2]); at = 'CLOSED'; }
+        return { ok: true, stdout: JSON.stringify({ state: at }), stderr: '' };
+      },
+      sessions: () => [{ name: 'mc-run-1', session_pid: 4242 }, { name: 'another', session_pid: 7 }],
+      kill: (pid, signal) => killed.push([pid, signal]) });
+    assert.equal(entries()[0].state, 'dropped');
+    assert.deepEqual([killed, closed], [[[4242, 'SIGTERM']], ['17301']]);
+    assert.deepEqual(parseQueue(readTextOrNull(mergesPath(root))), []);
+    assert.deepEqual(said, [`mc: ${RED} was still red when the move ended — the next move finds it`]);
+  });
+});
+
+describe('the way back from production', () => {
+  /** An origin with main and a production one repair ahead, the move's record landed and ended, and a GitHub. */
+  function returned(t) {
+    const fix = movingRoot(t);
+    const origin = join(fix.root, 'origin.git');
+    const repo = join(fix.root, 'repo');
+    const sh = (cwd, ...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', ...args],
+      { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+    const commit = (file) => { writeFileSync(join(repo, file), `${file}\n`); sh(repo, 'add', file); sh(repo, 'commit', '-qm', file); };
+    sh(fix.root, 'init', '-q', '--bare', '-b', 'main', origin);
+    sh(fix.root, 'clone', '-q', origin, repo);
+    commit('start'); sh(repo, 'push', '-q', 'origin', 'main', 'main:production');
+    sh(repo, 'checkout', '-qb', 'production'); commit('repair'); sh(repo, 'push', '-q', 'origin', 'production');
+    const head = sh(repo, 'rev-parse', 'HEAD');
+    sh(repo, 'checkout', '-q', 'main'); commit('newer'); sh(repo, 'push', '-q', 'origin', 'main');
+
+    fix.publish(fix.ask().created[0], 17301);
+    answerMainMend({ root: fix.root, repo: 'memoro', pr: 17301, landed: true, commit: head });
+
+    const github = { away: false, prs: [], calls: 0 };
+    const gh = (_cwd, args) => {
+      github.calls += 1;
+      if (github.away) return { ok: false, stdout: '', stderr: 'GitHub is away' };
+      const flag = (name) => args[args.indexOf(name) + 1];
+      if (args[1] === 'create') {
+        github.prs.push({ number: 17310 + github.prs.length, head: flag('--head'), base: flag('--base'), state: 'OPEN' });
+        return { ok: true, stdout: `https://github.invalid/pull/${github.prs.at(-1).number}\n`, stderr: '' };
+      }
+      const value = args[1] === 'list'
+        ? github.prs.filter((pr) => pr.head === flag('--head') && pr.state === 'OPEN')
+        : github.prs.find((pr) => String(pr.number) === args[2]);
+      return { ok: true, stdout: JSON.stringify(value), stderr: '' };
+    };
+    const said = [];
+    // A new set of dependencies every pass, as after a restart: only what is written survives.
+    const settle = () => settleProductionRepairs({ root: fix.root, repoPath: repo, gh, read: readTextOrNull, write: writeJsonAtomic, lock: realLock,
+      say: (line) => said.push(line), now: () => new Date(MOVE), sessions: () => [], kill: () => {},
+      git: (cwd, args) => {
+        try { return { ok: true, stdout: sh(cwd, ...args), stderr: '' }; } catch (error) { return { ok: false, stdout: '', stderr: String(error.stderr) }; }
+      },
+      queueMerge: (job) => queueMerge({ ...job, start: () => {} }),
+      pendingMerges: () => parseQueue(readTextOrNull(mergesPath(fix.root))) });
+    const backs = () => readProductionRepairs({ root: fix.root }).backs;
+    const queue = () => parseQueue(readTextOrNull(mergesPath(fix.root)));
+    const mergeToMain = (how) => {
+      sh(repo, 'fetch', '-q', 'origin'); sh(repo, 'merge', '-q', '--ff-only', 'origin/main');
+      if (how === 'squash') { sh(repo, 'merge', '-q', '--squash', head); sh(repo, 'commit', '-qm', 'squashed'); }
+      else sh(repo, 'merge', '-q', '--no-ff', '-m', 'the repairs', head);
+      sh(repo, 'push', '-q', 'origin', 'main');
+      github.prs.at(-1).state = 'MERGED';
+      writeJsonAtomic(mergesPath(fix.root), []);
+    };
+    return { ...fix, head, sh, repo, origin, github, said, settle, backs, queue, mergeToMain };
+  }
+
+  it('is not opened without repairs, nor before the move has ended', (t) => {
+    const { root, settle, backs, github } = returned(t);
+    settle();
+    assert.deepEqual([backs(), github.calls], [[], 0], 'the move is still running');
+    updateMainMends({ root, repo: 'memoro' }, (all) => { all.length = 0; });
+    writeJsonAtomic(join(root, 'runner', 'production-repairs.json'), { version: 1, records: [], backs: [] });
+    openRepairRecord({ root, id: 'empty' });
+    endRepairRecord({ root, id: 'empty' });
+    settle();
+    assert.deepEqual([backs(), github.calls], [[], 0]);
+  });
+
+  it('is opened once per head, through a restart and GitHub away, and a squashed landing is not the way back', (t) => {
+    const { root, head, sh, origin, github, said, settle, backs, queue, mergeToMain } = returned(t);
+    endRepairRecord({ root, id: 'move-1' });
+    github.away = true;
+    settle();
+    assert.deepEqual(backs().map((back) => [back.head, back.pr, back.state]), [[head, null, 'open']]);
+    github.away = false;
+    settle();
+    settle();
+    const branch = `mend/back-${head.slice(0, 12)}`;
+    assert.equal(sh(origin, 'rev-parse', branch), head, 'the branch is cut at production\'s head');
+    assert.deepEqual(github.prs.map((pr) => [pr.number, pr.base, pr.head]), [[17310, 'main', branch]]);
+    assert.deepEqual(queue().map((job) => [job.pr, job.branch]), [[17310, branch]]);
+    assert.ok(said.includes('mc: the repairs go back to main through memoro#17310 (a merge commit)'));
+    mergeToMain('squash');
+    settle();
+    settle();
+    assert.equal(backs()[0].state, 'open', 'production\'s head is not in main');
+    assert.equal(github.prs.length, 2);
+    mergeToMain('merge');
+    settle();
+    assert.equal(backs()[0].state, 'landed');
+    const calls = github.calls;
+    settle();
+    assert.deepEqual([github.calls, backs().length], [calls, 1]);
+  });
+
+  it('is mended without rewriting production, three tries, then held at the desk until its head is in main', (t) => {
+    const { root, head, settle, entries, queue, publish, mergeToMain } = returned(t);
+    endRepairRecord({ root, id: 'move-1' });
+    settle();
+    const red = () => writeJsonAtomic(mergesPath(root), queue().map((job) => ({ ...job, state: 'red', reason: 'merge conflict' })));
+    red();
+    settle();
+    const mend = () => entries().find((entry) => entry.back === head);
+    assert.equal(mend().state, 'queued');
+    const prompt = mainMendPrompt({ repo: 'memoro', entries: [mend()], branch: mend().branch, worktree: '/w', root });
+    assert.match(prompt, /merge origin\/main/iu);
+    assert.match(prompt, /never rebase/iu);
+    for (const failures of [1, 2, 3]) {
+      publish(mend().id, 17310);
+      answerMainMend({ root, repo: 'memoro', pr: 17310, landed: false, reason: 'still a conflict' });
+      assert.deepEqual([mend().failures, mend().state], [failures, failures < 3 ? 'queued' : 'Martin']);
+    }
+    settle();
+    assert.equal(entries().filter((entry) => entry.back === head).length, 1, 'no fourth try');
+    assert.equal(wayBackHeld('memoro', mend()), 'the repairs of the move of 2027-01-05 14:00 are not back on main after 3 tries — memoro#17310');
+    const drop = answerHeldMend({ root, repo: 'memoro', id: mend().id, verb: 'drop', reason: 'enough', role: 'manager' });
+    assert.equal(drop.ok, false);
+    assert.equal(mend().state, 'Martin');
+    mergeToMain('merge');
+    settle();
+    assert.equal(mend().state, 'landed');
   });
 });

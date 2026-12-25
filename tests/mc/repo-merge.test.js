@@ -30,6 +30,10 @@ import { runDocsMerge } from '../../src/mc/docs-merge.js';
 import { runMergeRound } from '../../src/mc/repo-merge.js';
 import { landJob, serve } from '../../src/mc/merger.js';
 import { mergesPath, parseQueue } from '../../src/mc/merge-queue.js';
+import { publishMainMend, requestMainRepair, updateMainMends } from '../../src/mc/main-repair.js';
+import { NO_PULLS } from '../../src/mc/production-name.js';
+import { endRepairRecord, openRepairRecord, productionRepairsPath } from '../../src/mc/production-repair.js';
+import { writeJsonAtomic } from '../../src/mc/atomic-write.js';
 
 const AREA = { name: 'klient-guard', kind: 'work-area' };
 const OTHER = { name: 'pm', kind: 'work-area' };
@@ -83,6 +87,8 @@ function fixture({ verdict = green(), baseAfterGate = BASE, mergeFails = false, 
   const root = mkdtempSync(join(tmpdir(), 'mc-repo-merge-'));
   const repoPath = join(root, 'repo');
   const mcHome = join(root, 'home');
+  // The runner's state is under the work root, never under mc's home.
+  const work = join(root, 'work');
   const logPath = join(root, 'merge-log.md');
   mkdirSync(repoPath, { recursive: true });
   mkdirSync(mcHome, { recursive: true, mode: 0o700 });
@@ -160,6 +166,7 @@ function fixture({ verdict = green(), baseAfterGate = BASE, mergeFails = false, 
     root,
     repoPath,
     mcHome,
+    work,
     logPath,
     calls,
     forge,
@@ -173,7 +180,7 @@ function fixture({ verdict = green(), baseAfterGate = BASE, mergeFails = false, 
       pr: 400,
       holder: AREA,
       root: mcHome,
-      env: { PATH: '/nonexistent' },
+      env: { PATH: '/nonexistent', MC_WORK_ROOT: work },
       git,
       gh,
       gate: async () => verdict,
@@ -1307,5 +1314,86 @@ describe('a gate that regenerated derived artifacts', () => {
       assert.equal(report.ok, true, report.reason || '');
       assert.equal(asked, 0);
     } finally { fx.cleanup(); }
+  });
+});
+
+describe('production takes the repairs mc asked for, and gives them back with a merge commit', () => {
+  const BRANCH = 'mend/production-memoro-abc123';
+  /**
+   * The merger's own call of the real round, of `head` into `base`: the runner's state is under the work
+   * root the merger hands over, and mc's home is another directory. The gate asks what the real one asks
+   * before it measures.
+   */
+  function round({ head, base, ancestor = true, during = () => {} }) {
+    const verdict = green();
+    Object.assign(verdict.pr, { head, base });
+    const fx = fixture({ verdict, ancestor });
+    const gate = async ({ admitPr }) => {
+      const denied = admitPr(verdict.pr);
+      if (denied.stop) return { ...verdict, ok: false, stopped_at: denied.stop, reason: denied.reason };
+      during(fx);
+      return verdict;
+    };
+    const progress = [];
+    const merges = () => fx.ran('gh').filter((call) => call.args[1] === 'merge').map((call) => call.args[3]);
+    // memoro is the one repository with a production: the checkout takes its name.
+    const repoPath = join(fx.root, 'memoro');
+    mkdirSync(repoPath, { recursive: true });
+    const run = async () => {
+      const job = { repo: 'memoro', repo_path: repoPath, pr: 400, branch: head, holder: AREA };
+      const [answer] = await landJob([job], {
+        root: fx.work, say: (line) => progress.push(line), sleep: async () => {}, lock: (_root, fn) => fn(),
+        mergeRound: (options) => fx.run({ ...options, gate }),
+        gh: () => ({ status: 0, stdout: JSON.stringify({ headRefOid: HEAD }) }),
+        readRunningRound: () => null, readRunningDeploy: () => null, readLeaseFn: () => ({ held: false }),
+        recordStart: () => {}, record: () => {}, goalsOf: () => [], setGoal: () => {}, noteGoal: () => {},
+      });
+      return answer.report;
+    };
+    return { fx, merges, progress, run };
+  }
+  const published = (root) => {
+    openRepairRecord({ root, id: 'move-1' });
+    requestMainRepair({ root, repo: 'memoro', base: 'head', files: ['tests/a.test.js'], production: { record: 'move-1', run: 'run-1' } });
+    updateMainMends({ root, repo: 'memoro' }, (entries) => { Object.assign(entries[0], { state: 'running', branch: BRANCH }); });
+    publishMainMend({ root, repo: 'memoro', branch: BRANCH, pr: 400 });
+  };
+
+  it('a published repair is squashed onto production, and nothing else is merged there', async () => {
+    const repair = round({ head: BRANCH, base: 'production' });
+    const other = round({ head: 'feature', base: 'production' });
+    try {
+      published(repair.fx.work);
+      published(other.fx.work);
+      const report = await repair.run();
+      assert.deepEqual([report.merged, report.merged_into, report.production], [true, 'production', true], report.reason);
+      assert.deepEqual(repair.merges(), ['--squash']);
+      assert.ok(!repair.progress.some((line) => /WARNING/u.test(line)), repair.progress.join('\n'));
+      const refused = await other.run();
+      assert.deepEqual([refused.merged, refused.reason, other.merges()], [false, NO_PULLS, []]);
+    } finally { repair.fx.cleanup(); other.fx.cleanup(); }
+  });
+
+  it('a repair whose move ends while its round runs is not merged', async () => {
+    const late = round({ head: BRANCH, base: 'production', during: (fx) => endRepairRecord({ root: fx.work, id: 'move-1' }) });
+    try {
+      published(late.fx.work);
+      const report = await late.run();
+      assert.deepEqual([report.merged, late.merges()], [false, []], report.reason);
+    } finally { late.fx.cleanup(); }
+  });
+
+  it('the way back is merged with a merge commit, and not at all once it has lost production\'s head', async () => {
+    const branch = 'mend/back-0123456789ab';
+    for (const [ancestor, merges] of [[true, ['--merge']], [false, []]]) {
+      const back = round({ head: branch, base: 'main', ancestor });
+      try {
+        writeJsonAtomic(productionRepairsPath(back.fx.work), { version: 1, records: [],
+          backs: [{ head: '0123456789abcdef', branch, move: 'the move', repairs: [1], pr: 400, state: 'open' }] });
+        const report = await back.run();
+        assert.deepEqual([report.merged, back.merges()], [ancestor, merges], report.reason);
+        if (ancestor) assert.match(report.log_line, /Merge commit into `main`/u);
+      } finally { back.fx.cleanup(); }
+    }
   });
 });
