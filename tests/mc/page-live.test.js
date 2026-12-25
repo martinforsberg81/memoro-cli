@@ -752,32 +752,29 @@ describe('a page taller than the screen', () => {
   });
 
   it('refreshes inline facts independently above the screen without losing typed input', async () => {
-    const reason = 'A long hold reason explains why the work must wait until every dependency has been carefully checked';
-    const makeData = ({ log = 'old log', hold = reason, draft = false, question = 'old question', advisor = 'old' } = {}) => {
-      const goal = { programme: 'active', name: 'work', number: 1, title: 'The work', phase: 1,
-        stage: 'build', status: 'Martin', question, repos: ['memoro'], sessions: 1,
-        hold: { by: 'plan', at: 'today', reason: hold }, last: { next: log },
+    const makeData = ({ title = 'The work', by = 'plan', draft = false, part = 2, model = 'sol' } = {}) => {
+      const goal = { programme: 'active', name: 'work', number: 1, title, phase: 1,
+        stage: 'build', status: 'ready', repos: ['memoro'], sessions: 1,
+        hold: { by, at: 'today', reason: 'why' },
         prs: [{ repo: 'memoro', number: 7, title: 'Change', draft }] };
-      const active = { programme: 'active', goals: [goal], phases: [{ number: 1, goals: [goal] }] };
+      const second = { programme: 'active', name: 'next', number: 2, title: 'The next', phase: 2, stage: 'build', status: 'ready', repos: ['memoro'] };
+      const active = { programme: 'active', goals: [goal, second], current_phase: 1,
+        phases: [{ number: 1, goals: [goal] }, { number: part, state: 'waiting', after: [1], goals: [second] }] };
+      second.phase = part;
       const dormant = { programme: 'aaa-dormant', goals: [], phases: [] };
       const tail = Array.from({ length: 55 }, (_, i) => ({ programme: `tail-${i}`, goals: [], phases: [] }));
       return { programmes: { programmes: [active, dormant, ...tail] },
         horizons: { open: [], none: ['active', 'aaa-dormant', ...tail.map((g) => g.programme)], unreadable: [] },
-        runner: { sessions: [{ goal: 'active/work', kind: 'build', pid: 7, tool: 'codex', model: 'sol', advisor, repo: 'memoro', check_ins: 0 }] } };
+        runner: { sessions: [{ goal: 'active/work', kind: 'build', pid: 7, tool: 'codex', model, repo: 'memoro', check_ins: 0 }] } };
     };
-    const variants = [
-      [{ log: 'new log' }, 'old log', 'new log'],
-      [{ log: 'new log', hold: reason.replace('carefully', 'properly ') }, 'carefully', 'properly'],
-      [{ log: 'new log', hold: reason.replace('carefully', 'properly '), draft: true }, '· open', '· draft'],
-      [{ log: 'new log', hold: reason.replace('carefully', 'properly '), draft: true, question: 'new question' }, 'old question', 'new question'],
-      [{ log: 'new log', hold: reason.replace('carefully', 'properly '), draft: true, question: 'new question', advisor: 'new' }, 'old advisor', 'new advisor'],
-    ];
+    // Each change in turn: the title, who holds, the pull request's state, the next part's number and the session's model.
+    const changes = [{ title: 'The new work' }, { by: 'martin' }, { draft: true }, { part: 3 }, { model: 'terra' }];
+    const seen = [['The work', 'The new work'], ['held by plan', 'held by martin'], ['memoro#7 open', 'memoro#7 draft'], ['2  ○', '3  ○'], ['claude sol', 'claude terra']]
+      .map(([before, after]) => [before.replace('claude', 'codex'), after.replace('claude', 'codex')]);
+    const variants = seen.map(([before, after], i) => [Object.assign({}, ...changes.slice(0, i + 1)), before, after]);
     const frameFor = (data) => ({ data, key: pageKey(data), lines: programmeViews(data, { columns: 60, now: 0 }) });
     const first = frameFor(makeData());
     assert.ok(first.lines.every((line) => [...line].length <= 60));
-    const holdAt = first.lines.findIndex((line) => line.includes('held by plan'));
-    const holdRows = first.lines.slice(holdAt, first.lines.findIndex((line, i) => i > holdAt && line.includes('old question')));
-    assert.ok(holdRows.map((line) => line.trim()).join(' ').includes(reason));
     let refresh = 0;
     const it_ = tall({ columns: 60, first: first.lines, key: first.key, page: async () => {
       const frame = frameFor(makeData(variants[refresh++][0]));
@@ -831,18 +828,18 @@ describe('a page taller than the screen', () => {
     assert.equal(await answer, 'pending');
   });
 
-  it('live redraw: changes horizon label, reference state and warnings independently above the screen at fixed height', async () => {
+  it('live redraw: changes horizon label, a part title and warnings independently above the screen at fixed height', async () => {
     // The programmes' views below the rows under test push those rows into scrollback.
-    const active = (programme, number) => {
-      const goals = [{ programme, name: 'ui', number, stage: 'build', status: 'ready', phase: 1, title: 'UI Goal' }];
+    const active = (programme, number, title = 'UI Goal') => {
+      const goals = [{ programme, name: 'ui', number, stage: 'build', status: 'ready', phase: 1, title }];
       return { number: number + 20, programme, goals, phases: [{ number: 1, goals }] };
     };
     const tail = Array.from({ length: 12 }, (_, i) => active(`tail-${String(i).padStart(2, '0')}`, i + 3));
-    const makeData = ({ label = 'First Horizon', ref = 'reached', warning = 'unreadable-old' } = {}) => ({
+    const makeData = ({ label = 'First Horizon', title = 'The old part', warning = 'unreadable-old' } = {}) => ({
       programmes: {
         programmes: [
           { ...active('mc', 1), horizon: 'first', horizon_state: 'open' },
-          { ...active('p-other', 2), horizon: 'ghost', horizon_state: ref },
+          active('p-other', 2, title),
           ...tail,
         ],
       },
@@ -854,12 +851,12 @@ describe('a page taller than the screen', () => {
       },
     });
     const renamed = { label: 'Renamed First Horizon' };
-    const dropped = { ...renamed, ref: 'dropped' };
+    const retitled = { ...renamed, title: 'The new part' };
     const updates = [
       { data: makeData(renamed), before: '1    First Horizon', after: '1    Renamed First Horizon' },
-      { data: makeData(dropped), before: 'horizon ghost (reached)', after: 'horizon ghost (dropped)' },
+      { data: makeData(retitled), before: 'The old part', after: 'The new part' },
       {
-        data: makeData({ ...dropped, warning: 'unreadable-new' }),
+        data: makeData({ ...retitled, warning: 'unreadable-new' }),
         before: '1 horizon record cannot be read: unreadable-old',
         after: '1 horizon record cannot be read: unreadable-new',
       },

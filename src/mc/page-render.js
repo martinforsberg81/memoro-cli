@@ -46,8 +46,7 @@
  */
 import { activityLines, sessionGoal } from './page-activity.js';
 import { deployLines, devLines, detail, frameEnd, frameTop, mergesLines, panelHeading, panelEnd } from './page-operations.js';
-import { programmeTreeLines } from './page-programmes.js';
-import { programmeFacts, programmeHeading } from './page-horizons.js';
+import { programmeView } from './page-programmes.js';
 import { frontPage, horizonView } from './page-front.js';
 import { flightRows, headerRows, maintenanceView, outsidePrs, ownerWords, warningLines } from './page-overview.js';
 import { deskLines } from './page-desk.js';
@@ -408,15 +407,6 @@ export function statusRollup(statuses = {}) {
   return Object.entries(statuses).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]));
 }
 
-/** What a programme's block holds under its heading: its programme sessions, then its goals by phase. */
-function programmeBody(c, wide, group, runnerSessions) {
-  const sessionOptions = { indent: 2, expand: true };
-  return [
-    ...(group.sessions || []).flatMap((session) => activityLines(c, wide, session, sessionOptions)),
-    ...programmeTreeLines(c, wide, group, { sessions: runnerSessions }),
-  ];
-}
-
 /**
  * MC — mc itself, in one line: how long the runner has been up and on which
  * commit, and whether there is newer code than it is running.
@@ -766,22 +756,6 @@ function operationsBody(lines, c, wide, data, { expand, version, at }) {
   panelEnd(lines, c, wide);
 }
 
-/** One programme alone, as its tree stands: each part's number shows the goal. */
-function programmeView(c, wide, data, name) {
-  const group = (data.programmes?.programmes || []).find((item) => item.programme === name);
-  if (!group) return { lines: [`  ${name} is not among the programmes any more.`], targets: new Map() };
-  const sessions = data.runner?.sessions || [];
-  return {
-    lines: [
-      ...programmeHeading(c, wide, data, group, programmeFacts(group, sessions)),
-      ...programmeBody(c, wide, group, sessions),
-      // A draft has no tree yet: its parts are the headings its document gives them.
-      ...(group.draft_parts || []).map((part) => `  ${clip(`part ${part.number} — ${part.name}`, wide - 2)}`),
-    ],
-    targets: new Map((group.goals || []).map((goal) => [goal.number, { kind: 'goal', programme: group.programme, name: goal.name }])),
-  };
-}
-
 /**
  * The operations view: the model priority and the providers in full, the 24-hour figures and the pipeline, each desk
  * session's frame, the warnings, the desk's decisions and cost, and the panels.
@@ -826,7 +800,7 @@ export function renderPageLines(data, {
   } else {
     warningLines(lines, c, wide, data);
     const opened = view?.kind === 'horizon' ? horizonView(c, wide, data, view.slug, { now: new Date(at) })
-      : view?.kind === 'programme' ? programmeView(c, wide, data, view.name)
+      : view?.kind === 'programme' ? programmeView(c, wide, data, view.name, { now: new Date(at) })
         : frontPage(c, wide, data, { now: new Date(at) });
     lines.push(...opened.lines);
     targets = opened.targets;

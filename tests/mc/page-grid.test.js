@@ -17,7 +17,7 @@ const plain = (line) => line.replace(/\u001b\[[0-9;]*m/gu, '');
 /** A goal as `programsGoals` reads it: a log of two sessions. */
 function goal(name, { repos = ['memoro-cli'], stage = 'build', status = 'ready' } = {}) {
   const entry = (at, next) => ({ at, tool: 'claude-code', model: 'opus', stage, status, done: 'x', comment: null, next });
-  return { programme: 'mc', goal: name, repos, stage, status, problems: [],
+  return { programme: 'mc', goal: name, repos, stage, status, phase: 1, problems: [],
     log: [entry('2026-11-03T10:00Z', 'first'), entry('2026-11-03T11:00Z', 'the next thing to do in this goal')] };
 }
 
@@ -92,7 +92,7 @@ describe('page layouts', () => {
         assert.equal(found.length, 1, `one row with #${number}:\n${rows.join('\n')}`);
         return found[0];
       };
-      assert.match(one(programmes, 1102), /↳ memoro-cli#1102/u);
+      assert.match(one(programmes, 1102), /memoro-cli#1102 open/u);
       assert.match(one(maintenance, 1103), /memoro-cli#1103/u, 'unassigned activity retains its PR');
       assert.match(one(operations, 1104), /Queue: #1104/u);
       assert.ok(operations.some((line) => /SLOT +:8920 +leased/u.test(line)));
@@ -114,12 +114,16 @@ describe('page layouts', () => {
     }
   });
 
-  it('draws a numbered goal with its own layout and its PR as a child', () => {
-    const lines = programmeViews(threeRows(), { columns: 120, now: NOW }).map(plain);
-    const index = lines.findIndex((line) => /^ +1 grid-goal$/u.test(line));
-    assert.ok(index >= 0, lines.join('\n'));
-    assert.match(lines[index + 2], /↳ memoro-cli#1102/u);
-    assert.ok(!lines.some((line) => /(?:^| )g · /u.test(line)), 'no row says `g ·`');
+  it('draws a goal on its part\'s row with its pull request, and one with no part number with its pull request under it', () => {
+    const numbered = programmeViews(threeRows(), { columns: 120, now: NOW }).map(plain);
+    assert.ok(numbered.some((line) => /^ {3}1 {2}○ grid-goal +memoro-cli#1102 open$/u.test(line)), numbered.join('\n'));
+    const data = threeRows();
+    for (const goal of data.programmes.programmes[0].goals) goal.phase = null;
+    const lines = programmeViews(data, { columns: 120, now: NOW }).map(plain);
+    const at = lines.indexOf('      ○ grid-goal');
+    assert.ok(at >= 0, lines.join('\n'));
+    assert.equal(lines[at + 1], '        memoro-cli#1102 open');
+    assert.equal(lines.filter((line) => line.includes('#1102')).length, 1);
   });
 
   it('carries name, repo, state, progress and prs for goals, sessions and merges in mc --json', () => {

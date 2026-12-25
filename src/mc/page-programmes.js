@@ -1,179 +1,340 @@
-/** PROGRAMMES' own layout: programme → phase → goal → PR, without lane cells. */
-import { mergeFailureSummary } from './merge-red.js';
-import { prTone, stateTone } from './page-grid.js';
-import { activityLines, sessionGoal } from './page-activity.js';
-import { width } from './status-render.js';
-import { detail } from './page-operations.js';
-
-const finished = (goal) => ['done', 'dropped'].includes(goal.stage);
-const one = (value) => String(value ?? '').replace(/\s+/gu, ' ').trim();
-const GOAL_DETAIL = 7;
-
-/** Why a programme is not archived, without the name and the words the runner's notice puts first. */
-export const archiveWhy = (programme, reason) => String(reason ?? '')
-  .replace(`${programme}: `, '').replace(/^not archived — /u, '');
-
-// An archive that only waits for a desk act the order declared is not a fault: the act is under FOR YOU when it is due.
-export const waitsForAct = (programme, reason) => /^open desk act \d+:/u.test(archiveWhy(programme, reason));
 /**
- * Why a finished goal is still under `goals/` and needs a person's eye: the
- * runner's refusal to archive it (`archive_refused`), or an open pull request
- * the archive would refuse it for. Words the line under NEEDS ATTENTION.
+ * One programme opened (docs/technical/mc-ui.md, The overview): its name and how far it has come, its aim, one row per
+ * part in order, the sessions and pull requests on no part, and the desk acts under LATER. Finished parts share one row.
+ * A part's number opens its goal, which is where its criteria, log, name, repositories and holds are read.
+ *
+ * Drawn from `data` alone — what `mc --json` prints. Returns `{ lines, targets }`, as page-front.js's frames do.
  */
-export function notArchived(goal) {
-  if (goal.archive_refused) return `not archived — ${goal.archive_refused}`;
-  if (goal.prs?.length) return `not archived — ${goal.prs.map((pr) => `${pr.repo || 'unknown'}#${pr.number}`).join(', ')} ${goal.prs.length === 1 ? 'is' : 'are'} open — land or close ${goal.prs.length === 1 ? 'it' : 'them'} first`;
-  return null;
-}
+import { sessionGoal } from './page-activity.js';
+import { numberedWords, programmeStanding, stuckEntries, waitsForAct, archiveWhy } from './page-front.js';
+import { duration, kindTone, prTone, stateTone } from './page-grid.js';
+import { mergeFailureSummary } from './merge-red.js';
+import { clip, pad, width } from './status-render.js';
 
-function line(lines, c, wide, indent, text, styles = []) {
-  detail(lines, c, wide, indent, text, styles);
-}
+const FINISHED = ['done', 'dropped'];
+/** `   1  ● ` */
+const PREFIX = 8;
+const GAP = 3;
+/** What a title keeps before the words beside it move to a row of their own. */
+const TITLE_LEAST = 24;
+/** The rows a reason and an aim take at most. */
+const WRAP_ROWS = 2;
 
-function prLines(c, wide, pr) {
-  const ref = `${pr.repo || 'unknown'}#${pr.number}`;
-  const state = pr.merge_red ? 'red' : pr.merging === 'landing' ? 'landing' : pr.merging === 'queued' ? 'queued' : pr.draft ? 'draft' : 'open';
-  const label = state === 'landing' ? 'merging' : state === 'queued' ? 'in queue' : state;
-  const prefix = `${' '.repeat(GOAL_DETAIL)}↳ ${c(ref, ...prTone([pr]))} · ${c(label, ...stateTone(state))}  `;
-  const title = pr.title || pr.branch || '';
-  if (width(prefix) + width(title) <= wide) return [`${prefix}${title}`.trimEnd()];
-  const rows = [prefix.trimEnd()];
-  detail(rows, c, wide, GOAL_DETAIL + 2, title, []);
+const finished = (goal) => FINISHED.includes(goal.stage);
+const one = (text) => String(text ?? '').replace(/\s+/gu, ' ').trim();
+const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+
+/** `text` in rows of `room` columns, at most `most`; the last one says with `…` that there is more. */
+function wrap(text, room, most = Infinity) {
+  const rows = [];
+  let rest = one(text);
+  while (width(rest) > room && rows.length < most - 1) {
+    const space = rest.lastIndexOf(' ', room);
+    const end = space > 0 ? space : room;
+    rows.push(rest.slice(0, end));
+    rest = rest.slice(end).trimStart();
+  }
+  if (rest) rows.push(clip(rest, room));
   return rows;
 }
 
-/**
- * One goal's rows. `paused` is why an unfinished goal gets no session although nothing is wrong with it (its
- * programme is draft, or it is held): its `ready` reads `paused`, grey, and its hold is a grey row. Red is kept for
- * what waits on someone (Martin, blocked, a malformed goal, `note`). `saidHolds` carries the hold reasons a programme's
- * tree has already drawn, so a reason shared by several goals is written once and then `as above`.
- */
-function goalLines(lines, c, wide, goal, sessions, note, { paused, saidHolds }) {
-  const isFinished = finished(goal);
-  const stage = goal.stage || '—';
-  const waits = goal.status === 'Martin' || goal.status === 'blocked';
-  const decisionPending = goal.status === 'Martin' && goal.person === false;
-  const pausedNow = !isFinished && !waits && (paused || Boolean(goal.hold));
-  const status = decisionPending ? 'decision' : pausedNow && goal.status === 'ready' ? 'paused' : goal.status || '—';
-  const tone = waits && !decisionPending ? ['red'] : ['grey'];
-  const number = String(goal.number ?? '').padStart(3);
-  line(lines, c, wide, 4, `${number} ${goal.title || goal.name}`, goal.running ? ['bold'] : []);
-  const criteria = goal.criteria ? `${goal.criteria.met}/${goal.criteria.all}` : '—';
-  const prefix = `${' '.repeat(GOAL_DETAIL)}${c(`stage ${stage}`, 'grey')} · status ${c(status, ...tone)} · `;
-  const count = `criteria ${criteria}`;
-  // Keep status and criteria whole, even when counts no longer fit one row.
-  if (width(prefix) + count.length <= wide) lines.push(`${prefix}${c(count, 'grey')}`);
-  else {
-    lines.push(prefix.replace(/ · $/u, ''));
-    line(lines, c, wide, GOAL_DETAIL, count, ['grey']);
+/** A piece of the words beside a title: its plain text, to measure, and the same painted. */
+const words = (c, text, ...styles) => ({ text, painted: styles.length ? c(text, ...styles) : text });
+
+/** `memoro#17269 open` */
+function prWords(c, pr) {
+  const ref = `${pr.repo || 'unknown'}#${pr.number}`;
+  const state = pr.merge_red ? 'red' : pr.merging === 'landing' ? 'landing' : pr.merging === 'queued' ? 'queued' : pr.draft ? 'draft' : 'open';
+  const label = state === 'landing' ? 'merging' : state === 'queued' ? 'in queue' : state;
+  return { text: `${ref} ${label}`, painted: `${c(ref, ...prTone([pr]))} ${c(label, ...stateTone(state))}` };
+}
+
+const joined = (c, pieces) => ({ text: pieces.map((item) => item.text).join(' · '), painted: pieces.map((item) => item.painted).join(c(' · ', 'grey')) });
+
+/** The pieces on as few rows of `room` columns as hold them; a piece longer than a row wraps and is never cut. */
+function packed(c, pieces, room) {
+  const rows = [];
+  let held = [];
+  const close = () => { if (held.length) rows.push(joined(c, held).painted); held = []; };
+  for (const item of pieces) {
+    if (width(item.text) > room) {
+      close();
+      rows.push(...wrap(item.text, room).map((row) => c(row, 'grey')));
+    } else {
+      if (held.length && width(joined(c, [...held, item]).text) > room) close();
+      held.push(item);
+    }
   }
-  if (goal.hold) {
-    const reason = goal.hold.reason ?? '—';
-    const said = saidHolds?.has(reason);
-    saidHolds?.add(reason);
-    line(lines, c, wide, GOAL_DETAIL, `held by ${goal.hold.by ?? '—'} since ${goal.hold.at ?? '—'} — ${said ? 'as above' : reason}`, ['grey']);
+  close();
+  return rows;
+}
+
+/** `build · 93 min · claude sonnet`, the clock yellow past its first check-in, and `credits` when the lane is on them. */
+function sessionWords(c, session) {
+  const kind = one(session.kind || session.verb || 'session');
+  const late = session.check_ins > 0 || (session.check_in_seconds && session.elapsed_seconds >= session.check_in_seconds);
+  const running = [session.tool, session.model].filter(Boolean).join(' ');
+  return joined(c, [
+    words(c, kind, ...kindTone(kind)),
+    words(c, session.progress || duration(session.elapsed_seconds ?? session.age_seconds), ...(late ? ['yellow'] : [])),
+    ...(running ? [words(c, running, 'grey')] : []),
+    ...(session.billing === 'credits' ? [words(c, 'credits', 'grey')] : []),
+  ]);
+}
+
+/** What a waiting part waits for, as the record states it: `after 3, 4`, `after own-mail-address parts 6, 7`. */
+function waitsWords(c, group, phase) {
+  if (!phase || phase.state !== 'waiting') return [];
+  // A programme whose parts run in sequence states nothing: a part waits for the one that is open.
+  if (phase.after === undefined) return group.current_phase == null ? [] : [words(c, `after ${group.current_phase}`, 'grey')];
+  const open = new Set((group.phases || []).filter((item) => item.state !== 'finished').map((item) => item.number));
+  const own = phase.after.filter((number) => open.has(number));
+  const outside = new Map();
+  for (const ref of phase.outside || []) {
+    const [programme, part] = ref.split('#');
+    if (!outside.has(programme)) outside.set(programme, []);
+    if (part !== undefined) outside.get(programme).push(Number(part));
   }
-  if (goal.problems?.length) line(lines, c, wide, GOAL_DETAIL, `GOAL.json: ${goal.problems[0]}`, ['red']);
-  else if (note) line(lines, c, wide, GOAL_DETAIL, note, ['red']);
-  else if (['blocked', 'Martin'].includes(goal.status)) {
-    const reason = goal.question || goal.last?.comment || (decisionPending ? 'waits on automatic decision' : goal.status === 'Martin' ? 'waits on Martin' : 'a mend session resolves the obstacle');
-    line(lines, c, wide, GOAL_DETAIL, goal.stage === 'merge' && goal.status === 'blocked' ? mergeFailureSummary(reason) : reason, tone);
+  return [
+    ...(own.length ? [words(c, `after ${own.join(', ')}`, 'grey')] : []),
+    ...[...outside].map(([programme, parts]) => words(c, `after ${programme}${parts.length ? ` part${parts.length === 1 ? '' : 's'} ${parts.join(', ')}` : ''}`, 'grey')),
+  ];
+}
+
+/** Why a goal does not move without someone, or null: what STUCK says of it, or that it waits on Martin. */
+function stuckWhy(goal, entry) {
+  if (goal.hold) return null;
+  // Nothing takes a goal at `Martin`, whether his question is ready or the desk still prepares it.
+  const waitsOnMartin = !finished(goal) && goal.status === 'Martin';
+  if (!entry && !waitsOnMartin && !goal.problems?.length) return null;
+  if (goal.problems?.length) return `is malformed — ${goal.problems[0]}`;
+  if (entry?.why) return entry.why;
+  // Its first line: what follows names the files a review left.
+  const said = String(goal.question || goal.last?.comment || goal.last?.done || '').trim().split('\n', 1)[0];
+  if (goal.stage === 'merge' && goal.status === 'blocked') return mergeFailureSummary(said);
+  return said || (goal.status === 'Martin' ? 'waits on Martin' : goal.status === 'blocked' ? 'blocked' : 'waits for the desk');
+}
+
+/** `1–6`, `1–3, 5` */
+function ranges(numbers) {
+  const runs = [];
+  for (const number of numbers) {
+    const run = runs.at(-1);
+    if (run && number === run[1] + 1) run[1] = number;
+    else runs.push([number, number]);
   }
-  for (const session of sessions) lines.push(...activityLines(c, wide, session, { indent: GOAL_DETAIL, expand: true }));
-  for (const pr of goal.prs || []) {
-    lines.push(...prLines(c, wide, pr));
-    if (pr.merge_red) line(lines, c, wide, GOAL_DETAIL + 2, mergeFailureSummary(pr.merge_red), ['red']);
-  }
-  const metadata = [goal.name, ...(goal.repos || []), `${goal.sessions ?? 0} session${goal.sessions === 1 ? '' : 's'}`].filter(Boolean).join(' · ');
-  line(lines, c, wide, GOAL_DETAIL, metadata, ['grey']);
-  const said = isFinished ? goal.last?.done || goal.last?.comment : goal.last?.next || goal.last?.comment;
-  if (said && one(said) !== one(goal.question || (['blocked', 'Martin'].includes(goal.status) ? goal.last?.comment : ''))) {
-    line(lines, c, wide, GOAL_DETAIL, said, isFinished ? ['grey'] : []);
-  }
+  return runs.map(([from, to]) => (from === to ? `${from}` : `${from}–${to}`)).join(', ');
+}
+
+/** What an act waits for: `due`, `after part 5 is deployed`, `14 days after act 2`, `on 2026-12-30`, `after the build`. */
+function whenWords(act, due) {
+  if (due) return 'due';
+  if (act.again) return `on ${act.again}`;
+  const days = act.days ? `${plural(act.days, 'day')} ` : '';
+  const after = act.after || [];
+  if (!after.length) return `${days}after the build`;
+  const numbers = (prefix) => after.filter((value) => value.startsWith(prefix)).map((value) => Number(value.slice(prefix.length))).sort((a, b) => a - b);
+  const parts = numbers('deploy:part-');
+  const acts = numbers('act:');
+  const dates = after.filter((value) => /^\d{4}-\d{2}-\d{2}$/u.test(value)).sort();
+  if (dates.length === after.length && !days) return `on ${dates.at(-1)}`;
+  const things = [
+    after.includes('deploy') && 'the deploy',
+    parts.length && `${numberedWords('part', parts)}${days ? '' : parts.length === 1 ? ' is deployed' : ' are deployed'}`,
+    acts.length && numberedWords('act', acts),
+    ...dates,
+  ].filter(Boolean);
+  return `${days}after ${things.join(' and ')}`;
+}
+
+/** The heading: the name, the figure at the right edge, the aim under them and what is wrong with the programme. */
+function heading(c, wide, group, standing, numbers) {
+  const written = group.draft_parts?.length || numbers.length;
+  // An archive that is due says so here; one that needs someone is a row of its own, below.
+  const attention = group.archive?.status === 'attention';
+  const archive = attention ? waitsForAct(group.programme, group.archive.reason) && 'archive waits for a desk act'
+    : group.archive?.status === 'pending' && 'archive pending';
+  const figure = joined(c, [
+    ...(standing.draft
+      ? [words(c, 'draft'), words(c, written ? `${plural(written, 'part')} written` : 'no parts yet')]
+      : [
+        ...(standing.total ? [words(c, `${standing.done} of ${standing.total}`)] : []),
+        ...(group.priority ? [words(c, `priority ${group.priority}`)] : []),
+      ]),
+    ...(archive ? [words(c, archive, 'grey')] : []),
+  ]);
+  const name = clip(group.programme, wide);
+  const lines = width(name) + GAP + width(figure.text) <= wide
+    ? [`${c(name, 'bold')}${figure.text ? `${' '.repeat(wide - width(name) - width(figure.text))}${figure.painted}` : ''}`]
+    : [c(name, 'bold'), ...packed(c, [figure], wide - 2).map((row) => `  ${row}`)];
+  if (group.aim) lines.push(...wrap(group.aim, wide, WRAP_ROWS));
+  const wrong = [
+    group.record_invalid && 'its record cannot be read',
+    attention && !waitsForAct(group.programme, group.archive.reason) && `not archived — ${archiveWhy(group.programme, group.archive.reason) || 'see the desk'}`,
+  ].filter(Boolean);
+  for (const reason of wrong) wrap(reason, wide - 2, WRAP_ROWS).forEach((row, index) => lines.push(`${index ? ' ' : c('!', 'red')} ${c(row, 'red')}`));
+  return lines;
 }
 
 /**
- * What follows a phase's number in its heading: a waiting phase of a programme
- * whose phases run in sequence is `after phase <the current one>`; of one whose
- * record states them, `after phase <every phase it is stated to wait for>`
- * (the phase's `after`); an open or finished phase, and any phase of a
- * programme whose record is invalid, says nothing.
+ * The rows of the parts, in order: `{ number, mark, tone, title, beside, session, why }`. A part no goal of the tree is
+ * unfinished or stuck in is finished, and is named in the one row they share. A draft's part with no goal yet is its
+ * README's heading, without a number.
  */
-function phaseWaits(phase, group) {
-  if (phase.state !== 'waiting') return '';
-  if (phase.after === undefined) return ` · after phase ${group.current_phase}`;
-  return `${phase.after.length ? ` · after phase ${phase.after.join(', ')}` : ''}${phase.outside?.length ? ` · after ${outsideWords(phase.outside)}` : ''}`;
-}
-
-/** What a phase waits for in other programmes, as a line reads it: `photos-surface, curated-photos part 4`. */
-export function outsideWords(refs) {
-  return refs.map((ref) => ref.replace('#', ' part ')).join(', ');
-}
-
-/**
- * The goals under a programme's NEEDS ATTENTION, in the order the tree draws them: a malformed goal, a finished goal
- * the runner refused to archive and a finished goal with an open pull request (one still at work is not). `sessions`
- * are the runner's.
- */
-export function attentionGoals(group, sessions = []) {
-  const atWork = (goal) => goal.running || sessions.some((s) => sessionGoal(s) === `${group.programme}/${goal.name}`);
-  const needing = [];
-  for (const phase of group.phases || []) {
-    if (phase.number == null) needing.push(...phase.goals);
-    else needing.push(...phase.goals.filter((goal) => finished(goal) && !atWork(goal) && notArchived(goal) !== null));
+function partRows(c, group, standing, { numbers, sessionsOf, stuckOf }) {
+  const rows = [];
+  const done = [];
+  const shown = new Set();
+  const headings = new Map((group.draft_parts || []).map((part) => [part.number, part.name]));
+  const all = [...new Set([...numbers, ...headings.keys()])].sort((a, b) => a - b);
+  const phases = new Map((group.phases || []).map((phase) => [phase.number, phase]));
+  for (const number of all) {
+    const goals = (group.goals || []).filter((goal) => goal.phase === number);
+    const mine = goals.filter((goal) => !finished(goal) || stuckOf(goal));
+    if (!mine.length) {
+      // A draft's part is finished only when a goal of it is.
+      if (goals.length || (!standing.draft && !headings.has(number))) done.push(number);
+      else if (headings.has(number)) rows.push({ number: null, mark: '○', title: headings.get(number), beside: [] });
+      continue;
+    }
+    for (const [index, goal] of mine.entries()) {
+      shown.add(goal);
+      const sessions = sessionsOf(goal);
+      const why = stuckOf(goal);
+      const running = goal.running || sessions.length > 0;
+      rows.push({
+        number: index ? null : number,
+        goal,
+        mark: why ? '!' : running ? '●' : '○',
+        tone: why ? 'red' : running ? 'green' : null,
+        title: goal.title || goal.name,
+        beside: [
+          ...(goal.hold ? [words(c, `held by ${goal.hold.by ?? '—'}`, 'grey')] : []),
+          ...waitsWords(c, group, phases.get(number)),
+          ...(goal.prs || []).map((pr) => prWords(c, pr)),
+        ],
+        sessions,
+        why,
+      });
+    }
   }
-  return needing;
+  return { rows, done, shown };
 }
 
-/**
- * The goals of one programme, by phase. The tree draws every unfinished
- * goal and, of the finished ones, only a goal still at work (running, or owning
- * a live session), which stays in its phase until the session ends. A phase none of whose goals
- * is drawn is not drawn.
- * Under NEEDS ATTENTION: a malformed goal, a finished goal the
- * runner refused to archive (`archive_refused`) and a finished goal with an
- * open pull request, each with its line and its pull requests as child rows.
- */
-export function programmeTreeLines(c, wide, group, { sessions = [] } = {}) {
+/** The part rows drawn: what stands beside a title begins in one column, and moves under it when it does not fit. */
+function drawParts(c, wide, rows, targets) {
+  const room = wide - PREFIX;
+  const besideMost = room - GAP - TITLE_LEAST;
+  const besides = rows.map((row) => (row.beside.length ? width(joined(c, row.beside).text) : 0));
+  const longest = Math.max(0, ...rows.map((row) => width(row.title)));
+  const titleRoom = Math.min(longest, room - GAP - Math.max(0, ...besides.filter((size) => size <= besideMost)));
   const lines = [];
-  const owned = (goal) => sessions.filter((s) => sessionGoal(s) === `${group.programme}/${goal.name}`);
-  const atWork = (goal) => goal.running || owned(goal).length > 0;
-  const attention = (goal) => finished(goal) && !atWork(goal) && notArchived(goal) !== null;
-  const needing = attentionGoals(group, sessions);
-  const saidHolds = new Set();
-  const goalOptions = { paused: group.record_state === 'draft', saidHolds };
-  for (const phase of group.phases || []) {
-    if (phase.number == null) continue;
-    const visible = phase.goals.filter((goal) => !attention(goal) && (!finished(goal) || atWork(goal)));
-    if (!visible.length) continue;
-    if (lines.length) lines.push('');
-    line(lines, c, wide, 2, `Phase ${phase.number}${phaseWaits(phase, group)}`, ['grey']);
-    for (const [index, goal] of visible.entries()) {
-      if (index > 0) lines.push('');
-      goalLines(lines, c, wide, goal, owned(goal), null, goalOptions);
+  const under = (text) => `${' '.repeat(PREFIX)}${text}`;
+  for (const row of rows) {
+    if (row.number !== null) targets.set(row.number, { kind: 'goal', programme: row.goal.programme, name: row.goal.name });
+    const head = `${String(row.number ?? '').padStart(4)}  ${row.tone ? c(row.mark, row.tone) : row.mark} `;
+    let beside = row.beside;
+    let sessions = (row.sessions || []).map((session) => sessionWords(c, session));
+    // The session stands on the title's own row when that row has the room and nothing else beside it.
+    if (!beside.length && sessions.length && width(row.title) <= titleRoom && titleRoom + GAP + width(sessions[0].text) <= room) {
+      beside = [sessions[0]];
+      sessions = sessions.slice(1);
     }
-  }
-  const actWaits = group.archive?.status === 'attention' && waitsForAct(group.programme, group.archive.reason);
-  if (actWaits) {
-    if (lines.length) lines.push('');
-    line(lines, c, wide, 2, `not archived — ${archiveWhy(group.programme, group.archive.reason)}`, ['grey']);
-  }
-  const refused = group.archive?.status === 'attention' && !actWaits;
-  if (needing.length || refused) {
-    if (lines.length) lines.push('');
-    line(lines, c, wide, 2, 'NEEDS ATTENTION', ['red', 'bold']);
-    if (refused) line(lines, c, wide, 4, group.archive.reason, ['red']);
-    for (const [index, goal] of needing.entries()) {
-      if (index > 0) lines.push('');
-      goalLines(lines, c, wide, goal, owned(goal), finished(goal) ? notArchived(goal) : null, goalOptions);
+    const fits = beside.length && width(joined(c, beside).text) <= room - GAP - titleRoom;
+    if (fits) lines.push(`${head}${pad(clip(row.title, titleRoom), titleRoom)}${' '.repeat(GAP)}${joined(c, beside).painted}`);
+    else {
+      lines.push(`${head}${clip(row.title, room)}`);
+      lines.push(...packed(c, beside, room).map(under));
     }
-  }
-  if (group.prs?.length) {
-    line(lines, c, wide, 2, 'PRs without a goal', ['grey']);
-    for (const pr of group.prs) {
-      lines.push(...prLines(c, wide, pr));
-      if (pr.merge_red) line(lines, c, wide, GOAL_DETAIL + 2, mergeFailureSummary(pr.merge_red), ['red']);
-    }
+    for (const session of sessions) lines.push(...packed(c, [session], room).map(under));
+    if (row.why) lines.push(...wrap(row.why, room, WRAP_ROWS).map((text) => under(c(text, 'red'))));
   }
   return lines;
+}
+
+/** The sessions, pull requests and unreadable goals of the programme that no part row carries. */
+function loose(c, wide, group, { shown, runnerSessions, stuckOf }) {
+  const lines = [];
+  const goals = group.goals || [];
+  const carried = new Set([...shown].map((goal) => `${group.programme}/${goal.name}`));
+  const room = wide - PREFIX;
+  const push = (mark, text) => lines.push(`      ${mark} ${text}`);
+  const under = (text) => lines.push(`${' '.repeat(PREFIX)}${text}`);
+  // A goal with no part number has no row above: it is named, for `mc goal show` to be asked about.
+  const unnumbered = goals.filter((goal) => goal.phase == null && !shown.has(goal));
+  for (const goal of unnumbered) {
+    const why = stuckOf(goal);
+    push(why ? c('!', 'red') : '○', clip(goal.title || goal.name, room));
+    packed(c, (goal.prs || []).map((pr) => prWords(c, pr)), room).forEach(under);
+    if (why) wrap(why, room, WRAP_ROWS).forEach((row) => under(c(row, 'red')));
+  }
+  const others = [
+    ...(group.sessions || []).map((session) => ({ session })),
+    ...runnerSessions.filter((session) => sessionGoal(session).startsWith(`${group.programme}/`) && !carried.has(sessionGoal(session)))
+      .map((session) => ({ session, goal: goals.find((goal) => sessionGoal(session) === `${group.programme}/${goal.name}`) })),
+  ];
+  for (const { session, goal } of others) {
+    const of = goal?.phase != null ? `part ${goal.phase}` : sessionGoal(session).split('/')[1];
+    const said = sessionWords(c, session);
+    const whose = of && session.goal !== undefined || goal ? [words(c, of, 'grey')] : [];
+    packed(c, [said, ...whose], room).forEach((row, index) => (index ? under(row) : push(c('●', 'green'), row)));
+  }
+  const prs = [
+    ...(group.prs || []).map((pr) => ({ pr })),
+    ...goals.filter((goal) => !shown.has(goal) && !unnumbered.includes(goal)).flatMap((goal) => (goal.prs || []).map((pr) => ({ pr, goal }))),
+  ];
+  for (const { pr, goal } of prs) {
+    const ref = prWords(c, pr);
+    const title = [goal?.phase != null && `part ${goal.phase}`, pr.title || pr.branch].filter(Boolean).join(', ');
+    const left = room - width(ref.text) - 3;
+    push(' ', `${ref.painted}${title && left > 1 ? ` · ${clip(title, left)}` : ''}`);
+  }
+  return lines;
+}
+
+/** `LATER, the desk's`: one row per open act, with what it waits for. */
+function later(c, wide, group, followUps) {
+  const acts = group.open_acts || [];
+  if (!acts.length) return [];
+  const due = new Set(followUps.filter((item) => item.programme === group.programme).map((item) => item.act));
+  const rows = acts.map((act) => ({ label: `act ${act.n}`, when: whenWords(act, due.has(act.n)), text: one(act.text) }));
+  const label = Math.max(...rows.map((row) => width(row.label)));
+  const when = Math.min(Math.max(...rows.map((row) => width(row.when))), wide - 5 - label);
+  const room = wide - 3 - label - 2 - when - GAP;
+  return ['', c('LATER, the desk\'s', 'bold'), ...rows.flatMap((row) => {
+    const head = `   ${pad(row.label, label)}  `;
+    if (room >= TITLE_LEAST && width(row.when) <= when) return [`${head}${pad(row.when, when)}${' '.repeat(GAP)}${clip(row.text, room)}`.trimEnd()];
+    const indent = ' '.repeat(width(head));
+    return [...wrap(row.when, wide - width(head)).map((text, index) => `${index ? indent : head}${text}`), `${indent}${clip(row.text, wide - width(head))}`];
+  })];
+}
+
+/** One programme alone: each part's number shows its goal. */
+export function programmeView(c, wide, data, name, { now = new Date() } = {}) {
+  const targets = new Map();
+  const group = (data.programmes?.programmes || []).find((item) => item.programme === name);
+  if (!group) return { lines: [`  ${name} is not among the programmes any more.`], targets };
+  const entries = stuckEntries(data, now);
+  const standing = programmeStanding(data, group, entries);
+  const entryOf = new Map(standing.stuck.filter((entry) => entry.goal).map((entry) => [entry.goal, entry]));
+  const stuckOf = (goal) => stuckWhy(goal, entryOf.get(goal.name));
+  const runnerSessions = data.runner?.sessions || [];
+  const sessionsOf = (goal) => runnerSessions.filter((session) => sessionGoal(session) === `${group.programme}/${goal.name}`);
+  const numbers = group.part_numbers ?? (group.phases || []).map((phase) => phase.number).filter((number) => number != null);
+  const { rows, done, shown } = partRows(c, group, standing, { numbers, sessionsOf, stuckOf });
+  const parts = [
+    ...(done.length ? wrap(`part${done.length === 1 ? '' : 's'} ${ranges(done)} done`, wide - 5)
+      .map((text, index) => `   ${index ? ' ' : c('✓', 'green')} ${text}`) : []),
+    ...drawParts(c, wide, rows, targets),
+  ];
+  const others = loose(c, wide, group, { shown, runnerSessions, stuckOf });
+  return {
+    lines: [
+      ...heading(c, wide, group, standing, numbers),
+      ...(parts.length ? ['', ...parts] : []),
+      ...(others.length ? ['', ...others] : []),
+      ...later(c, wide, group, data.desk?.follow_ups || []),
+    ],
+    targets,
+  };
 }

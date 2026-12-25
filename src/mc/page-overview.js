@@ -2,7 +2,7 @@
  * What the page's views share and the maintenance view (`m`): the warnings, the header rows, every session at work as
  * rows, and MAINTENANCE with what belongs to no programme. All of it draws from `data` alone — what `mc --json` prints.
  *
- * Like page-horizons.js, this module imports nothing from page-render.js, which imports it.
+ * This module imports nothing from page-render.js, which imports it.
  */
 import { DESKS } from './session-owner.js';
 import { mergeFailureSummary } from './merge-red.js';

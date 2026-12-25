@@ -24,12 +24,21 @@ function fixture({ finishedPr = false, currents = [] } = {}) {
     merges: mergesSection({}), intake: intakeSection({ now: NOW }), language: {}, notes: [] };
 }
 const plain = (line) => line.replace(/\u001b\[[0-9;]*m/gu, '');
-/** The programmes' own views: where goals, their sessions and their pull requests are drawn. */
+/** The programmes' own views: where parts, their sessions and their pull requests are drawn. */
 const draw = (data, over = {}) => programmeViews(data, { columns: 120, now: NOW, ...over }).map(plain);
 /** The maintenance view (`m`) or the operations view (`o`). */
 const drawView = (data, over = {}) => renderPageLines(data, { columns: 120, now: NOW, ...over }).map(plain);
 
-describe('The programmes\' phase tree', () => {
+/** The lines of `name`'s view, from its heading to the next programme's. */
+function programmeOf(lines, name) {
+  const start = lines.findIndex((line) => new RegExp(`^${name}(?: |$)`, 'u').test(line));
+  assert.ok(start >= 0, `${name} has its heading`);
+  let end = start + 1;
+  while (lines[end]?.startsWith('  ') || lines[end] === '' || lines[end]?.startsWith('LATER')) end += 1;
+  return lines.slice(start, end);
+}
+
+describe('A programme\'s parts', () => {
   it('shows a Manager only under `a`, and what is left of a plan session under MAINTENANCE', () => {
     const runner = runnerSection({ now: NOW, alive: () => true, currents: [
       ...['inbox', 'empty'].map((programme, index) => ({ name: `plan:${programme}`, programme,
@@ -91,99 +100,57 @@ describe('The programmes\' phase tree', () => {
       ['pr-later', 'build', 'ready'], ['stuck-later', 'build', 'blocked'],
     ]);
     assert.deepEqual(data.programmes.statuses, { ready: 8, blocked: 1 });
-    const lines = draw(data);
-    const phase = lines.findIndex((line) => line.includes('Phase 1'));
-    const names = ['Title parallel-a', 'Title parallel-b'];
-    for (const name of names) assert.ok(lines.findIndex((line) => line.includes(name)) > phase);
-    assert.ok(!lines.some((line) => line.includes('LATEST') || line.includes('SESS')));
-    assert.ok(!lines.some((line) => line.includes('phase 3 — after phase')));
   });
 
-  it('shows unfinished phases and filters ordinary history in both modes', () => {
-    const data = fixture();
-    const folded = draw(data);
-    assert.ok(folded.some((line) => line.includes('Title later')));
-    assert.ok(!folded.some((line) => line.includes('Title finished')));
-    assert.ok(folded.some((line) => /Phase 3 · after phase 1/u.test(line)));
-    assert.ok(!folded.some((line) => /▸ Finished/u.test(line)), 'no fold of finished goals is drawn');
-    assert.ok(folded.some((line) => line.includes('Title stuck-later')));
-    assert.ok(folded.some((line) => line.includes('Phase 4 · after phase 1')));
-    assert.ok(folded.findIndex((line) => line.includes('Phase 3')) < folded.findIndex((line) => line.includes('Phase 4')), 'folded and expanded phases retain numeric order');
-    const owner = folded.findIndex((line) => line.includes('Title pr-later'));
-    assert.ok(owner > 0);
-    assert.match(folded[owner + 2], /memoro#14857/u, 'PR is a child row of its goal');
-    assert.equal(folded.filter((line) => line.includes('#14857')).length, 1);
-    assert.equal(folded.filter((line) => line.includes('#14858')).length, 1);
-    assert.ok(folded.some((line) => line.includes('PRs without a goal')));
-    const expanded = draw(data, { expand: true });
-    for (const name of ['later', 'far-future']) assert.ok(expanded.some((line) => line.includes(`Title ${name}`)));
-    assert.ok(!expanded.some((line) => line.includes('Title finished')));
-    assert.deepEqual(data.programmes.programmes.flatMap((p) => p.goals.map((g) => g.number)), [1, 2, 3, 4, 5, 6, 7, 8, 9]);
-    const withFinishedPr = draw(fixture({ finishedPr: true }));
-    const finishedAt = withFinishedPr.findIndex((line) => line.includes('Title finished'));
-    assert.ok(finishedAt > 0, 'an open PR keeps even its finished goal visible');
-    assert.ok(finishedAt > withFinishedPr.findIndex((line) => line.includes('NEEDS ATTENTION')) && withFinishedPr.findIndex((line) => line.includes('NEEDS ATTENTION')) >= 0, 'under NEEDS ATTENTION');
-    assert.match(withFinishedPr[finishedAt + 2], /not archived — memoro#14859 is open — land or close it first/u);
-    assert.match(withFinishedPr[finishedAt + 3], /memoro#14859/u, 'the PR is a child row');
+  it('keeps every unfinished goal and every open pull request on the view, with and without `a`', () => {
+    for (const finishedPr of [false, true]) {
+      const data = fixture({ finishedPr });
+      const lines = draw(data);
+      assert.deepEqual(draw(data, { expand: true }), lines, '`a` changes nothing here');
+      for (const name of ['later', 'parallel-a', 'parallel-b', 'stuck-later', 'pr-later', 'far-future', 'plan', 'empty-build']) {
+        assert.equal(lines.filter((line) => line.includes(`Title ${name}`)).length, 1, name);
+      }
+      assert.ok(!lines.some((line) => line.includes('Title finished')));
+      assert.match(lines.find((line) => line.includes('Title pr-later')), /^ {3}5 {2}○ Title pr-later .*memoro#14857 open/u);
+      for (const number of [14857, 14858, ...(finishedPr ? [14859] : [])]) {
+        assert.equal(lines.filter((line) => line.includes(`#${number}`)).length, 1, `#${number}`);
+      }
+      if (finishedPr) assert.ok(lines.includes('        memoro#14859 open · part 1, Open PR on finished goal'), lines.join('\n'));
+    }
   });
 
-  it('puts live sessions beneath their goals, exposes future activity and keeps a session on no goal as a MAINTENANCE row', () => {
+  it('puts a live session on its part\'s row, and one on no goal of the tree after the parts and under MAINTENANCE', () => {
     const current = (name, kind) => ({ name: `goal:inbox/${name}`, kind, repo: 'memoro', pid: 7,
       tool: 'codex', model: 'sol', started: '2026-11-05T08:48:00Z', check_in_minutes: 60, check_ins: 1 });
     const data = fixture({ currents: [current('parallel-a', 'build'), current('far-future', 'review'), current('missing-goal', 'plan')] });
     for (const columns of [60, 80, 120, 160]) {
       const lines = draw(data, { columns });
-      const painted = programmeViews(data, { columns, colour: true, now: NOW });
-      assert.deepEqual(painted.map(plain), lines);
-      // The plan session on no goal is a MAINTENANCE row, not a box: its colours are held by page.test.js.
-      for (const [kind, code] of [['BUILD', 32], ['REVIEW', 35]]) {
-        const at = lines.findIndex((line) => line.includes(`● · ${kind}`));
-        assert.ok(painted[at - 1].includes(`\u001b[${code}m╭`), `${kind} top border`);
-        const bottom = lines.findIndex((line, index) => index > at && line.trimStart().startsWith('╰'));
-        assert.ok(bottom > at, `${kind} bottom border`);
-        assert.ok(painted[bottom].includes(`\u001b[${code}m╰`), `${kind} bottom border colour`);
-        for (let row = at; row < bottom; row++) {
-          assert.ok(painted[row].includes(`\u001b[${code}m│`), `${kind} side border colour`);
-          assert.equal(width(lines[row]), width(lines[at - 1]), `${kind} wrapped frame width`);
-        }
-      }
-      assert.ok(!lines.some((line) => /^  SESSIONS/u.test(line)));
-      for (const title of ['Title parallel-a', 'Title far-future']) {
+      assert.deepEqual(programmeViews(data, { columns, colour: true, now: NOW }).map(plain), lines);
+      for (const [title, kind] of [['Title parallel-a', 'build'], ['Title far-future', 'review']]) {
         const at = lines.findIndex((line) => line.includes(title));
-        assert.ok(at >= 0, title);
-        const top = lines[at + 2].includes('criteria ') ? at + 3 : at + 2;
-        assert.match(lines[top], /^ {7}╭─+╮$/u);
-        const bottom = lines.findIndex((line, index) => index > top && line.trimStart().startsWith('╰'));
-        const content = lines.slice(top + 1, bottom).map((line) => line.trim().slice(1, -1).trim()).join(' ');
-        assert.match(content, /^● · (BUILD|REVIEW) · 12 min · codex · sol(?: ·)? 1 check-in(?: ·)? runner pid 7$/u);
-        assert.equal(width(lines[top]), width(lines[top + 1]), 'frame hugs the session');
-        assert.equal(width(lines[top + 1]), width(lines[bottom]));
-        assert.ok(!lines[bottom + 1]?.includes('check-in'), 'no separate check-in below the frame');
+        assert.match(lines[at], /● Title/u, title);
+        assert.match(`${lines[at]} ${lines[at + 1]}`, new RegExp(`${kind} · 12 min · codex sol`, 'u'), title);
       }
-      assert.ok(!lines.some((line) => line.includes('missing-goal')), 'no programme holds a session on no goal');
-      assert.ok(drawView(data, { columns, maintenance: true }).some((line) => /^ +inbox\/missing-goal {2}/u.test(line)), 'a session on no goal is a MAINTENANCE row');
-      assert.equal(lines.filter((line) => line.includes('● · REVIEW')).length, 1);
+      assert.equal(lines.filter((line) => line.includes('12 min')).length, 3, 'each session once');
+      assert.ok(lines.some((line) => /^ {6}● plan · 12 min · codex sol · missing-goal$/u.test(line)), lines.join('\n'));
+      assert.ok(drawView(data, { columns, maintenance: true }).some((line) => /^ +inbox\/missing-goal {2}/u.test(line)), 'and it is a MAINTENANCE row');
       assert.ok(lines.every((line) => width(line) <= columns));
     }
   });
 
-  it('keeps the whole tree within terminal width with and without colour and leaves malformed goals visible', () => {
+  it('keeps the view within terminal width with and without colour and leaves malformed goals visible', () => {
     const data = fixture();
     const broken = programmesSection({ goalRows: [{ programme: 'broken', name: 'invalid', phase: null,
       problems: ['repos names no repository'], repos: [] }] }).programmes[0];
     data.programmes.programmes.push(broken);
-    for (const columns of [60, 80, 100, 120, 160]) for (const expand of [false, true]) {
-      const plainLines = programmeViews(data, { columns, expand, now: NOW });
-      const colourLines = programmeViews(data, { columns, expand, colour: true, now: NOW });
+    for (const columns of [60, 80, 100, 120, 160]) {
+      const plainLines = programmeViews(data, { columns, now: NOW });
+      const colourLines = programmeViews(data, { columns, colour: true, now: NOW });
       assert.deepEqual(colourLines.map(plain), plainLines);
-      assert.ok(plainLines.some((line) => /^inbox /u.test(line)), 'programme has a boundary');
-      assert.ok(!plainLines.some((line) => /^ {0,2}[┌└]/u.test(line)), 'a programme has no frame');
-      assert.match(plainLines.join('\n'), /^ {7}stage build · status ready(?: · |\n {7})criteria 0\/1/mu);
-      // Structural rules may use grey, while explanatory text must remain legible.
-      const text = (line) => line.replace(/\u001b\[90m[┌┐└┘│─▶ ]+\u001b\[0m/gu, '');
-      assert.ok(!colourLines.some((line) => /\u001b\[(?:90|2)m/u.test(text(line))), 'secondary text is not dark grey or dim');
+      assert.ok(plainLines.some((line) => /^inbox(?: |$)/u.test(line)), 'programme has a boundary');
+      assert.ok(!colourLines.some((line) => /\u001b\[(?:90|2)m/u.test(line)), 'secondary text is not dark grey or dim');
       assert.ok(colourLines.every((line) => width(line) <= columns), `${columns}: ${colourLines.filter((line) => width(line) > columns)}`);
-      assert.ok(plainLines.some((line) => line.includes('invalid')));
+      assert.ok(plainLines.some((line) => line.includes('! invalid')));
       assert.ok(plainLines.some((line) => line.includes('repos names no repository')));
       assert.ok(plainLines.some((line) => line.includes('memoro#14857')), 'PR number stays whole');
     }
@@ -191,11 +158,9 @@ describe('The programmes\' phase tree', () => {
 });
 
 /**
- * Finished goals leave the page (finished-goals-leave-the-page): the default
- * view draws no done or dropped goal but one still at work, a phase with
- * nothing drawn is not drawn, a programme with nothing to draw is its heading
- * row, and what needs a person (a refused archive, an open PR) goes under
- * NEEDS ATTENTION of its own programme's frame in both views.
+ * Finished goals leave the view: a done or dropped goal has no row of its own
+ * unless it is still at work or the runner refused to archive it; its open
+ * pull request and its session are never lost with it.
  */
 describe('Programmes without finished goals', () => {
   const entry = (tool, stage, comment = null) => ({ at: '2026-11-05T07:00Z', tool, model: null, stage, status: 'ready', done: tool === 'runner' ? null : 'x', comment, next: null });
@@ -208,28 +173,13 @@ describe('Programmes without finished goals', () => {
     return { programmes: section, prs: pulls, runner: runnerSection({ now: NOW, currents, runner: { pid: 7 }, alive: () => true }), sessions: sessionsSection({ now: NOW }),
       merges: mergesSection({}), intake: intakeSection({ now: NOW }), language: {}, notes: [] };
   }
-  const programmeOf = (lines, name) => {
-    const start = lines.findIndex((line) => new RegExp(`^${name}(?: |$)`, 'u').test(line));
-    assert.ok(start >= 0, `${name} has its heading`);
-    let end = start + 1;
-    while (lines[end]?.startsWith('  ') || (lines[end] === '' && lines[end + 1]?.startsWith('  '))) end += 1;
-    return lines.slice(start, end);
-  };
-
-  it('counts the finished goals on the heading, draws none by default and not a phase of nothing else', () => {
-    const data = page(goalsFor(['a', 1, { stage: 'done' }], ['b', 1, { stage: 'dropped' }], ['c', 2], ['d', 2, { stage: 'done' }]));
-    const [group] = data.programmes.programmes;
-    assert.equal(group.finished, 3);
+  it('names the finished parts in one row, and counts a part finished only when every goal of it is', () => {
+    const data = page(goalsFor(['a', 1, { stage: 'done' }], ['b', 2, { stage: 'dropped' }], ['c', 3], ['d', 3, { stage: 'done' }], ['e', 4, { stage: 'done' }]));
+    assert.equal(data.programmes.programmes[0].finished, 4);
     const lines = draw(data);
-    assert.match(lines.find((line) => line.startsWith('inbox ')), /inbox {2}phase 2 of 2 · 4 goals · 3 finished in tree/u);
-    assert.ok(lines.some((line) => line.includes('Title c')));
-    for (const name of ['a', 'b', 'd']) assert.ok(!lines.some((line) => line.includes(`Title ${name}`)), `${name} is not drawn`);
-    assert.ok(!lines.some((line) => /Phase 1/u.test(line)), 'phase 1 holds nothing drawn');
-    assert.ok(lines.some((line) => /Phase 2/u.test(line)));
-    const expanded = draw(data, { expand: true });
-    assert.ok(expanded.some((line) => line.includes('Title c')));
-    for (const name of ['a', 'b', 'd']) assert.ok(!expanded.some((line) => line.includes(`Title ${name}`)));
-    assert.ok(!expanded.some((line) => /Phase 1/u.test(line)));
+    assert.ok(lines.includes('   ✓ parts 1–2, 4 done'), lines.join('\n'));
+    assert.ok(lines.some((line) => /^ {3}3 {2}○ Title c$/u.test(line)), lines.join('\n'));
+    for (const name of ['a', 'b', 'd', 'e']) assert.ok(!lines.some((line) => line.includes(`Title ${name}`)), `${name} is not drawn`);
   });
 
   it('draws dormant programmes but filters their ordinary finished goals in both modes', () => {
@@ -253,90 +203,55 @@ describe('Programmes without finished goals', () => {
     assert.match(lines[maintenance + 3], /^ {2}└─+┘$/u, 'the session is inside the MAINTENANCE frame');
   });
 
-  it('keeps a finished goal that is running, or owns a live session, in its phase until the session ends', () => {
+  it('keeps a finished goal\'s live session on the view, after the parts and naming its part, until it ends', () => {
     const currents = [{ name: 'goal:inbox/live', kind: 'build', repo: 'memoro', pid: 7, tool: 'codex', model: 'sol', started: '2026-11-05T08:48:00Z', check_in_minutes: 60, check_ins: 1 }];
-    const data = page(goalsFor(['live', 1, { stage: 'done' }], ['gone', 1, { stage: 'done' }], ['open', 2]), { currents });
+    const data = page(goalsFor(['live', 1, { stage: 'done' }], ['gone', 2, { stage: 'done' }], ['open', 3]), { currents });
     const lines = draw(data);
-    assert.ok(lines.some((line) => line.includes('Title live')), 'the running finished goal stays');
-    assert.ok(lines.some((line) => /Phase 1/u.test(line)));
-    assert.ok(!lines.some((line) => line.includes('Title gone')));
-    assert.ok(!lines.some((line) => /NEEDS ATTENTION/u.test(line)), 'a goal at work is not needing attention');
-    assert.ok(!drawView(data, { maintenance: true }).some((line) => line.includes('inbox/live')), 'its session is under it, not a row of MAINTENANCE');
-    const after = draw(page(goalsFor(['live', 1, { stage: 'done' }], ['open', 2])));
-    assert.ok(!after.some((line) => line.includes('Title live')), 'once the session has ended it leaves');
+    assert.ok(lines.includes('   ✓ parts 1–2 done'), lines.join('\n'));
+    assert.ok(lines.includes('      ● build · 12 min · codex sol · part 1'), lines.join('\n'));
+    assert.ok(!drawView(data, { maintenance: true }).some((line) => line.includes('inbox/live')), 'it is the programme\'s, not a row of MAINTENANCE');
+    const after = draw(page(goalsFor(['live', 1, { stage: 'done' }], ['open', 3])));
+    assert.ok(!after.some((line) => line.includes('12 min')), 'once the session has ended it leaves');
   });
 
-  it('keeps a running finished goal in its phase, not under NEEDS ATTENTION, also with a refusal in its log', () => {
-    const currents = [{ name: 'goal:inbox/live', kind: 'build', repo: 'memoro', pid: 7, tool: 'codex', model: 'sol', started: '2026-11-05T08:48:00Z', check_in_minutes: 60, check_ins: 1 }];
-    const goals = goalsFor(['live', 1, { stage: 'done', log: [entry('claude', 'done'), entry('runner', 'done', `not archived — ${REFUSAL}`)] }], ['open', 2]);
-    assert.equal(goalsOf({ goals, currents, alive: () => true }).find((row) => row.name === 'live').archive_refused, REFUSAL);
-    for (const expand of [false, true]) {
-      const lines = draw(page(goals, { currents }), { expand });
-      const phase = lines.findIndex((line) => /Phase 1/u.test(line));
-      const live = lines.findIndex((line) => line.includes('Title live'));
-      assert.ok(phase >= 0 && live > phase, `drawn in its phase, expand ${expand}`);
-      assert.ok(!lines.some((line) => /NEEDS ATTENTION/u.test(line)), 'at work beats a refusal');
-      // Expanded, a goal's last log comment is drawn as its detail; that is the log, not a refusal row.
-      assert.ok(lines.some((line) => line.includes(REFUSAL)), 'the latest log detail is inline while the session owns it');
-    }
-    const after = draw(page(goals));
-    assert.ok(after.some((line) => line.includes('NEEDS ATTENTION')), 'once the session has ended the refusal is drawn');
-  });
-
-  it('draws no finished goal for its status alone: a done goal that is Martin or blocked is not drawn by default', () => {
-    const goals = goalsFor(['asks', 1, { stage: 'done', status: 'Martin' }], ['halted', 1, { stage: 'dropped', status: 'blocked' }], ['open', 2]);
+  it('draws no finished goal for its status alone: a done goal that is Martin or blocked has no row', () => {
+    const goals = goalsFor(['asks', 1, { stage: 'done', status: 'Martin' }], ['halted', 2, { stage: 'dropped', status: 'blocked' }], ['open', 3]);
     const data = page(goals);
     assert.equal(data.programmes.programmes[0].finished, 2);
     const lines = draw(data);
     for (const name of ['asks', 'halted']) assert.ok(!lines.some((line) => line.includes(`Title ${name}`)), `${name} is not drawn`);
-    assert.ok(!lines.some((line) => /Phase 1|NEEDS ATTENTION|▸ Finished/u.test(line)));
-    assert.match(lines.find((line) => line.startsWith('inbox ')), / · 2 finished in tree/u);
-    const expanded = draw(data, { expand: true });
-    for (const name of ['asks', 'halted']) assert.ok(!expanded.some((line) => line.includes(`Title ${name}`)), `${name} remains filtered under a`);
+    assert.ok(lines.includes('   ✓ parts 1–2 done'), lines.join('\n'));
   });
 
-  it('puts a finished goal the runner refused to archive under NEEDS ATTENTION with the reason, in both views', () => {
+  it('marks a finished goal the runner refused to archive as stuck, with the reason in red', () => {
     const goals = goalsFor(['stuck', 1, { stage: 'done', log: [entry('claude', 'done'), entry('runner', 'done', `not archived — ${REFUSAL}`)] }],
-      ['older', 1, { stage: 'done', log: [entry('claude', 'done'), entry('runner', 'done', 'not archived — a stale reason'), entry('claude', 'build'), entry('claude', 'done')] }], ['open', 2]);
+      ['older', 2, { stage: 'done', log: [entry('claude', 'done'), entry('runner', 'done', 'not archived — a stale reason'), entry('claude', 'build'), entry('claude', 'done')] }], ['open', 3]);
     const rows = goalsOf({ goals, currents: [], alive: () => true });
     assert.deepEqual(rows.map((row) => [row.name, row.archive_refused]).sort(), [['older', null], ['open', null], ['stuck', REFUSAL]]);
-    for (const expand of [false, true]) {
-      const lines = draw(page(goals), { expand });
-      const attention = lines.findIndex((line) => line.includes('NEEDS ATTENTION'));
-      assert.ok(attention >= 0, `expand ${expand}`);
-      const stuck = lines.findIndex((line, index) => index > attention && line.includes('Title stuck'));
-      assert.ok(stuck > attention);
-      assert.ok(lines.slice(stuck, stuck + 5).some((line) => line.trim() === `not archived — ${REFUSAL}`), 'the reason is on the row');
-      assert.equal(lines.filter((line) => line.includes('Title stuck')).length, 1, 'drawn once');
-      assert.equal(lines.some((line) => line.includes('a stale reason')), false, 'a refusal older than the stage entry is no reason');
-    }
+    const lines = draw(page(goals));
+    const at = lines.findIndex((line) => line.includes('Title stuck'));
+    assert.match(lines[at], /^ {3}1 {2}! Title stuck$/u);
+    assert.ok(lines[at + 1].startsWith('        ') && lines[at + 1].includes(REFUSAL), lines.join('\n'));
+    assert.ok(lines.includes('   ✓ part 2 done'), 'a refusal older than the stage entry is no reason');
+    assert.ok(!lines.some((line) => line.includes('a stale reason')));
     const coloured = programmeViews(page(goals), { columns: 120, now: NOW, colour: true });
-    assert.ok(coloured.some((line) => line.includes(`\u001b[31mnot archived — ${REFUSAL}`)), 'in red');
+    assert.ok(coloured.some((line) => line.includes('\u001b[31m') && line.includes(REFUSAL)), 'in red');
   });
 
-  it('puts a finished goal with an open PR under NEEDS ATTENTION with the PR as its child row, in both views', () => {
+  it('keeps a finished goal\'s open pull request on the view, saying which part it is of', () => {
     const data = page(goalsFor(['landed', 1, { stage: 'done' }], ['open', 2]), { prs: [{ repo: 'memoro', number: 77, headRefName: 'goal/landed', title: 'Last change' }] });
-    for (const expand of [false, true]) {
-      const lines = draw(data, { expand });
-      const attention = lines.findIndex((line) => line.includes('NEEDS ATTENTION'));
-      const landed = lines.findIndex((line) => line.includes('Title landed'));
-      assert.ok(attention >= 0 && landed > attention, `expand ${expand}`);
-      assert.match(lines[landed + 2], /not archived — memoro#77 is open — land or close it first/u);
-      assert.match(lines[landed + 3], /↳ memoro#77/u, 'the PR is a child row');
-      // Twice: the reason and the PR row.
-      assert.equal(lines.filter((line) => line.includes('#77')).length, 2, 'the reason and the row, in the programme');
-      assert.equal(lines.filter((line) => line.includes('Title landed')).length, 1, 'the tree draws the goal once');
-    }
+    const lines = draw(data);
+    assert.ok(lines.includes('   ✓ part 1 done'), lines.join('\n'));
+    assert.ok(lines.includes('        memoro#77 open · part 1, Last change'), lines.join('\n'));
+    assert.equal(lines.filter((line) => line.includes('#77')).length, 1);
   });
 
-  it('keeps a malformed goal under NEEDS ATTENTION in both views', () => {
+  it('keeps a malformed goal on the view with what is wrong', () => {
     const data = page([goal('bad', null, { problems: ['repos names no repository'] }), goal('fine', 1)]);
-    for (const expand of [false, true]) {
-      const lines = draw(data, { expand });
-      const attention = lines.findIndex((line) => line.includes('NEEDS ATTENTION'));
-      assert.ok(attention >= 0);
-      assert.ok(lines.slice(attention).some((line) => line.includes('repos names no repository')));
-    }
+    const lines = draw(data);
+    const at = lines.findIndex((line) => line.includes('! Title bad'));
+    assert.ok(at >= 0, lines.join('\n'));
+    assert.match(lines[at + 1], /^ {8}is malformed — repos names no repository$/u);
   });
 
   it('keeps every key the collector had and adds finished and archive_refused to it', () => {

@@ -1569,10 +1569,15 @@ export function horizonsSection({ programmes, found = () => ({ status: 'none' })
         group.record_state = record.record.state;
       }
     } catch { named = null; }
-    group.part_count = partCount(group, held_record?.phases);
-    group.open_acts = held_record ? openActs(held_record).map((act) => ({ n: act.n, text: act.text, after: act.after ?? [] })) : [];
+    group.part_numbers = partNumbers(group, held_record?.phases);
+    group.part_count = group.part_numbers.length;
+    group.open_acts = held_record ? openActs(held_record).map((act) => ({ n: act.n, text: act.text, after: act.after ?? [],
+      ...(act.days === undefined ? {} : { days: act.days }), ...(act.unclear?.again ? { again: act.unclear.again } : {}) })) : [];
     const draft = group.record_state === 'draft' || (group.record_state === null && !group.goals?.length);
-    group.draft_parts = draft ? partSections(document(group.programme) ?? '').map(([part, section]) => ({ number: part, name: partName(section) })) : [];
+    const order = document(group.programme) ?? '';
+    group.draft_parts = draft ? partSections(order).map(([part, section]) => ({ number: part, name: partName(section) })) : [];
+    // `# <programme> — <aim>`, the line every README opens with.
+    group.aim = /^#\s[^\n]*?\s—\s+(.+)$/mu.exec(order.split('\n', 1)[0])?.[1].trim() ?? null;
     group.horizon = named;
     group.horizon_state = named === null ? null : held.get(named)?.state ?? 'not held';
   }
@@ -1590,12 +1595,12 @@ export function horizonsSection({ programmes, found = () => ({ status: 'none' })
   };
 }
 
-/** How many parts a programme has: every phase its record states and every phase a goal of its tree is in. */
-function partCount(group, phases) {
+/** The parts a programme has: every phase its record states and every phase a goal of its tree is in, in order. */
+function partNumbers(group, phases) {
   const numbers = new Set((group.phases || []).map((phase) => phase.number).filter((number) => number != null));
   for (const [part, after] of Object.entries(phases?.after ?? {})) for (const number of [Number(part), ...after]) numbers.add(number);
   for (const part of Object.keys(phases?.outside ?? {})) numbers.add(Number(part));
-  return numbers.size;
+  return [...numbers].sort((a, b) => a - b);
 }
 
 /** Read the runner's archive verdict without changing its state or retrying it. */
