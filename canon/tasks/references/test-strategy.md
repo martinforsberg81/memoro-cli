@@ -94,8 +94,8 @@ source for tests that directly import it. Bare `mc gate` and the merge round use
 the same scope without cost deferral or command gates.
 
 The whole test retains every test. For memoro it runs once on the branch
-`production`, each time main is moved there, on a schedule and when a deploy
-needs it. What it finds is repaired on `production` and merged back to main, and
+`production`, each time main is moved there, once a day at 02 and when a
+person asks (Martin, 2026-12-25). What it finds is repaired on `production` and merged back to main, and
 a deploy ships the tested version. Memoro's main is not tested whole and not
 repaired: it fills up until the next move (Martin, 2026-12-24). After a change
 only what changed is tested: a move after one that ended untested keeps the

@@ -14,7 +14,7 @@
  *     release is the last deployed row, read `yes`, D5 holds, no take-back row
  *     names it, no deploy runs, neither STOP nor UPDATE is asked — the decision
  *     itself is made inside the deploys lock, in the take-back function;
- *  3. asks the repair once: a move of main to \`production\` with a member for
+ *  3. asks the repair once: a move of what \`production\` holds with a member for
  *     each red part, started at once or after the move in progress;
  *  4. records the outcome in the ledger, and for a red the runner did not take
  *     back, the steps a person can act on (`desk: Martin`).
@@ -197,7 +197,7 @@ export async function react({ started, env = process.env, deps = {}, say = () =>
       }));
       // Loaded here: what reads the desk entries from this file does not carry the move with it.
       const ask = deps.moveNext || (await import('./move.js')).moveNext;
-      ask({ root: mcHome(env) }, { why: 'red check after a deploy', checks, now });
+      ask({ root: mcHome(env) }, { why: 'red check after a deploy', source: 'production', checks, now });
       repair = checks.map((check) => check.key);
     }
 

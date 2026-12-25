@@ -2,7 +2,8 @@
  * The move: main's newest commit goes to memoro's `production`, is tested whole
  * once, is repaired there, and what was not green is run again at the new head,
  * at most three runs. A move after one that ended untested goes on from that
- * whole test: its reds, what changed since and the rule check. The runner takes one step at a time from the record
+ * whole test: its reds, what changed since and the rule check. A move with the
+ * source `production` takes nothing from main and tests what the branch holds. The runner takes one step at a time from the record
  * (`move-record.js`), so a move continues after a restart. A deploy whose suites
  * or rehearsal are red reopens the same steps under its own record
  * (`deployRed`).
@@ -50,9 +51,9 @@ const updateMove = (store, id, change) => updateMoves(store, (record) => {
   return structuredClone(move);
 });
 
-const newMove = ({ why, checks = [], now }) => ({
+const newMove = ({ why, source = 'main', checks = [], now }) => ({
   id: randomUUID(), kind: 'move', at: now().toISOString(), why, state: 'waiting',
-  commit: null, head: null, red: [], unanswered: [], runs: [], lines: [], ...(checks.length ? { checks } : {}),
+  commit: null, head: null, red: [], unanswered: [], runs: [], lines: [], ...(source === 'production' ? { source } : {}), ...(checks.length ? { checks } : {}),
 });
 
 /** What a run after repairs measures again of the reds: files and commands of the plan, never test names. */
@@ -66,22 +67,29 @@ const wholeBefore = (moves, id) => {
 
 const onePerKey = (checks) => [...new Map(checks.map((check) => [check.key, check])).values()];
 
+/** Main is taken when any of what the move answers asked for main. */
+const sourceOf = (...asked) => (asked.every((one) => one === 'production') ? 'production' : 'main');
+
 /** A move added to the record, carrying what was asked to wait for it. */
-function addMove(record, { why, checks = [], now }) {
+function addMove(record, { why, source = 'main', checks = [], now }) {
   const { due } = record;
-  const move = newMove({ why, checks: onePerKey([...(due?.checks || []), ...checks]), now });
+  const move = newMove({ why, source: due ? sourceOf(source, due.source) : source, checks: onePerKey([...(due?.checks || []), ...checks]), now });
   if (due?.id) move.id = due.id;
   record.moves.push(move);
   record.due = null;
   return move;
 }
 
-/** The open move, or a new one. A start during a move is that move. */
-export function startMove({ root, lock } = {}, { why, checks = [], now = () => new Date() }) {
+/**
+ * The open move, or a new one. A start during a move is that move. `source` is
+ * `main`, which the move takes to `production` first, or `production`: what it
+ * holds already is tested and repaired, and nothing is taken from main.
+ */
+export function startMove({ root, lock } = {}, { why, source = 'main', checks = [], now = () => new Date() }) {
   return updateMoves({ root, lock }, (record) => {
     const open = openMove(record.moves);
     if (open) return { move: open, started: false };
-    return { move: addMove(record, { why, checks, now }), started: true };
+    return { move: addMove(record, { why, source, checks, now }), started: true };
   });
 }
 
@@ -90,17 +98,17 @@ export function startMove({ root, lock } = {}, { why, checks = [], now = () => n
  * none is. `id` is the move's, also before it has started. A check a move or
  * the waiting one already holds is not asked for again: `id` is then null.
  */
-export function moveNext({ root, lock } = {}, { why, checks = [], now = () => new Date() }) {
+export function moveNext({ root, lock } = {}, { why, source = 'main', checks = [], now = () => new Date() }) {
   return updateMoves({ root, lock }, (record) => {
     const held = new Set([...record.moves.flatMap((one) => one.checks || []), ...(record.due?.checks || [])].map((check) => check.key));
     const fresh = checks.filter((check) => !held.has(check.key));
     if (checks.length && !fresh.length) return { id: null, move: null, started: false };
     if (!openMove(record.moves)) {
-      const move = addMove(record, { why, checks: fresh, now });
+      const move = addMove(record, { why, source, checks: fresh, now });
       return { id: move.id, move, started: true };
     }
     record.due = {
-      id: record.due?.id || randomUUID(), why: record.due?.why || why, checks: [...(record.due?.checks || []), ...fresh],
+      id: record.due?.id || randomUUID(), why: record.due?.why || why, source: record.due ? sourceOf(source, record.due.source) : source, checks: [...(record.due?.checks || []), ...fresh],
     };
     return { id: record.due.id, move: null, started: false };
   });
@@ -215,7 +223,7 @@ export function advanceMove(repo, options = {}) {
   const store = { root, lock };
   let record = readMovesRecord({ root });
   let move = openMove(record.moves);
-  if (!move && record.due) move = startMove(store, { why: record.due.why, now }).move;
+  if (!move && record.due) move = startMove(store, { why: record.due.why, source: record.due.source, now }).move;
   if (!move) return { step: 'none' };
   if (running.has(repo.path) || shouldStop()) return { step: 'wait' };
 
@@ -251,7 +259,8 @@ export function advanceMove(repo, options = {}) {
     if (busy() || !fetchOrigin(repo.path, git)) return { step: 'wait' };
     const state = productionState(repo.path, { git });
     if (!state.main) return { step: 'wait' };
-    if (state.behind) {
+    const own = move.source === 'production' && Boolean(state.production);
+    if (state.behind && !own) {
       if (!move.waiting) {
         const back = readProductionRepairs({ root: mendRoot }).backs.findLast((one) => one.state !== 'landed');
         change((one) => { one.waiting = true; });
@@ -259,26 +268,29 @@ export function advanceMove(repo, options = {}) {
       }
       return { step: 'wait' };
     }
-    const changes = state.production
+    const target = own ? state.production : state.main;
+    const changes = !own && state.production
       ? sha1(git(repo.path, ['rev-list', '--first-parent', '--count', `${state.production}..${state.main}`])) : null;
-    const pushed = pushProduction({ path: repo.path, sha: state.main, git });
+    const pushed = own ? { ok: true } : pushProduction({ path: repo.path, sha: state.main, git });
     if (!pushed.ok) {
       say(`mc: main could not be moved to ${PRODUCTION_BRANCH} — ${pushed.why}`);
       return { step: 'wait' };
     }
     openRepairRecord({ id: move.id, kind: 'move', at: move.at, root: mendRoot });
     // A version already tested whole is not tested whole again for what came after it (Martin, 2026-12-25).
-    const before = wholeBefore(record.moves, move.id);
-    const from = before && git(repo.path, ['merge-base', '--is-ancestor', before.commit, state.main]).status === 0 ? before : null;
+    const before = own && isTested(target, { moves: record.moves, runs: runs() })
+      ? { commit: target, red: [], unanswered: [] } : wholeBefore(record.moves, move.id);
+    const from = before && git(repo.path, ['merge-base', '--is-ancestor', before.commit, target]).status === 0 ? before : null;
     change((one) => {
-      Object.assign(one, { state: 'testing', commit: state.main, head: state.main });
+      Object.assign(one, { state: 'testing', commit: target, head: target, ...(own ? {} : { main: state.main }) });
       if (from) Object.assign(one, { state: 'repairing', commit: from.commit, whole: true, red: [...from.red], members: [...(from.members || from.red)], unanswered: [...from.unanswered] });
       delete one.waiting;
     });
     // The reds of a check after a deploy are this move's from the start.
-    if (move.checks?.length) production({ repo: repo.name, base: state.main, checks: move.checks }, 'whole');
-    tell(`mc: main moved to ${PRODUCTION_BRANCH} at ${shortSha(state.main)}${changes ? ` (${changes} change${changes === '1' ? '' : 's'})` : ''} — ${from
-      ? `only what changed since the whole test of ${shortSha(from.commit)} is tested, with its reds and the rule check` : 'one whole test of it'}; main stays open`);
+    if (move.checks?.length) production({ repo: repo.name, base: target, checks: move.checks }, 'whole');
+    const tests = from ? `only what changed since the whole test of ${shortSha(from.commit)} is tested, with its reds and the rule check` : 'one whole test of it';
+    tell(own ? `mc: ${PRODUCTION_BRANCH} at ${shortSha(target)}, nothing taken from main — ${tests}`
+      : `mc: main moved to ${PRODUCTION_BRANCH} at ${shortSha(target)}${changes ? ` (${changes} change${changes === '1' ? '' : 's'})` : ''} — ${tests}; main stays open`);
   }
 
   if (move.state === 'repairing') {

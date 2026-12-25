@@ -18,10 +18,10 @@
  * `MC_HEADLESS=1` it refuses before it reads anything (an unattended session
  * has nobody who typed the deploy), the reading and `--follow` excepted.
  *
- * What ships is a tested version a move made (`move.js`): the one `production`
- * holds, else the newest one, when it is not live. With none, with a move in
- * progress, or with `--newest`, the deploy stands on a move and ships what it
- * makes (`deploy-standing.js`). A red suite or rehearsal is repaired on
+ * What ships is the version `production` holds, or with `--from-main` main's
+ * newest, moved there first (`move.js`). Tested and not live it ships at once;
+ * otherwise, or with a move in progress, the deploy stands on a move and ships
+ * what it makes (`deploy-standing.js`). `--move` moves main and ships nothing. A red suite or rehearsal is repaired on
  * `production` and run again. Production never moves backwards.
  *
  * Before it ships that commit is measured twice (`deploy-gate.js`): a full
@@ -139,7 +139,7 @@ import {
   followStanding, readStanding, redOf, standAgain, standingActive, standOnMove, withdrawStanding,
 } from '../deploy-standing.js';
 import { deployRed, moveNext, startMove } from '../move.js';
-import { isTested, MOVE_REPO, MOVE_RUNS, openMove, readMoves, testedMove } from '../move-record.js';
+import { isTested, MOVE_REPO, MOVE_RUNS, openMove, readMoves } from '../move-record.js';
 import { readProductionRepairs } from '../production-repair.js';
 import { pushProduction } from '../production-branch.js';
 import { PRODUCTION_BRANCH } from '../production-name.js';
@@ -163,7 +163,7 @@ const short = (sha) => (sha ? String(sha).slice(0, 7) : null);
 // `stampedCommit` (same-commit.js) is the one reading, shared with mc asc build.
 const liveCommitOf = (ref) => (ref ? stampedCommit(ref).sha : ref);
 
-const ACCEPT_RED_GONE = '--accept-red is gone: only a green version ships. mc deploy moves main to production when there is none';
+const ACCEPT_RED_GONE = '--accept-red is gone: only a green version ships. mc deploy tests and repairs what production holds first';
 const DROP_RELEASE_GONE = 'there is no release branch to drop — mc deploy --stop-preparation "<reason>" withdraws a standing deploy';
 
 export function parseDeployArgs(argv) {
@@ -178,7 +178,7 @@ export function parseDeployArgs(argv) {
   }
   if (argv.some((arg) => arg === '--drop-release' || arg.startsWith('--drop-release='))) return { dryRun: false, json: false, follow: false, error: DROP_RELEASE_GONE };
   const scanned = scanArgs(argv, {
-    booleans: ['--dry-run', '--json', '--follow', '--rehearse', '--newest'],
+    booleans: ['--dry-run', '--json', '--follow', '--rehearse', '--from-main', '--move'],
     strictValues: ['--stop-preparation', '--without-rehearsal', '--known-schedule-error', '--reason', '--rehearsal'],
   });
   const opts = { dryRun: false, json: false, follow: false };
@@ -219,14 +219,19 @@ export function parseDeployArgs(argv) {
     || scanned.flags.follow || scanned.flags['dry-run'] || scanned.flags.json)) {
     return { ...opts, error: '--stop-preparation needs a reason and takes no other flag' };
   }
-  if (scanned.flags.newest && (rehearseOnly || stopping !== null || scanned.flags.follow)) {
-    return { ...opts, error: '--newest cannot be combined with --rehearse, --follow or --stop-preparation' };
+  const fromMain = scanned.flags['from-main'];
+  if (fromMain && (rehearseOnly || stopping !== null || scanned.flags.follow)) {
+    return { ...opts, error: '--from-main cannot be combined with --rehearse, --follow or --stop-preparation' };
+  }
+  if (scanned.flags.move) {
+    return fromMain || rehearseOnly || stopping !== null || without !== null || scanned.flags.follow || scanned.flags['dry-run'] || scanned.flags.json
+      ? { ...opts, error: '--move moves main to production, ships nothing and takes no other flag' } : { ...opts, move: true, fromMain: true };
   }
   if (stopping !== null) return { ...opts, stopPreparation: stopping.trim() };
   return {
     dryRun: scanned.flags['dry-run'], json: scanned.flags.json, follow: scanned.flags.follow,
     ...(rehearseOnly ? { rehearseOnly: true } : {}),
-    ...(scanned.flags.newest ? { newest: true } : {}),
+    ...(fromMain ? { fromMain: true } : {}),
     ...(without === null ? {} : { withoutRehearsal: without.trim() }),
   };
 }
@@ -484,12 +489,12 @@ export function productionSource({ path, git = tryGit, env = process.env, create
 
 /**
  * The reading of what would ship. `production` holds what a move made
- * (`move.js`): what ships is a tested version that is not live — the one
- * `production` holds, else the newest one a move made — and never main itself.
+ * (`move.js`): what ships is that version, tested and not live, and never main
+ * itself. `fromMain` asks about main's newest, which a move takes there first.
  *
  * `version` asks about one version and no other: a standing deploy's, or the
  * same-version retry's. `needs` are commits it must hold. `plan.tip` is main's
- * newest commit, `plan.sha` what ships (main's newest where nothing does) and
+ * newest commit, `plan.sha` what ships (what would be tested where nothing does) and
  * `plan.pick` says which it is.
  *
  * Everything it cannot answer is null rather than a guess — a deploy is not
@@ -499,7 +504,7 @@ export async function deployPlan({
   path, env = process.env, git = tryGit, fetchVersion = fetchVersionDefault,
   lastDeploy = lastDeployRow, nightly = nightlyReading, offline = false,
   languageState = readLanguageState, history = null, takenBack = takenBackRead,
-  moves = () => readMoves({ root: mcHome(env) }), version = '', needs = [],
+  moves = () => readMoves({ root: mcHome(env) }), version = '', needs = [], fromMain = false,
 }) {
   const fetched = offline ? false : git(path, ['fetch', 'origin', 'main', '--quiet']) !== null;
   if (!offline) git(path, ['fetch', 'origin', PRODUCTION_BRANCH, '--quiet']);
@@ -555,7 +560,9 @@ export async function deployPlan({
   const descends = (sha) => (liveFull ? holds(liveFull, sha) : !last);
   const ships = (sha) => isTested(sha, { moves: record, runs }) && descends(sha) && !(liveFull && sameContent(liveFull, sha))
     && !floor.covers(sha) && !takenContent(sha) && needs.every((oid) => holds(oid, sha));
-  const offered = version ? [version] : [held, testedMove(record)?.head];
+  // What a move has to be made of when nothing ships: main, or what `production` holds already.
+  const takesMain = fromMain || !held || !needs.every((oid) => holds(oid, held));
+  const offered = version ? [version] : [held];
   const green = offered.find((sha) => sha && ships(sha)) || null;
 
   let backwards = null;
@@ -564,7 +571,14 @@ export async function deployPlan({
     backwards = `the live commit ${last.short} is not a commit this checkout has — nothing newer can be told from here, so nothing ships`;
   } else if (!green && !version && !openMove(record)) {
     // Nothing to deploy only when main's content is live or was taken back.
-    if (liveFull && sameContent(liveFull, tip)) backwards = `nothing to deploy: live is ${short(liveFull)} and main has nothing newer`;
+    // Whether main has something `production`, the version asked about, has not.
+    const more = !takesMain && !sameContent(held, tip);
+    const newer = count(held || tip, tip);
+    const take = `main has ${newer === null ? 'newer changes' : `${newer} newer change${newer === 1 ? '' : 's'}`}: mc deploy --from-main takes ${newer === 1 ? 'it' : 'them'}`;
+    if (liveFull && sameContent(liveFull, tip) && !more) backwards = `nothing to deploy: live is ${short(liveFull)} and main has nothing newer`;
+    else if (more && liveFull && sameContent(liveFull, held)) backwards = `nothing to deploy: ${PRODUCTION_BRANCH} holds what is live, ${short(liveFull)} — ${take}`;
+    else if (more && (floor.covers(held) || takenContent(held)) && !floor.covers(tip) && !takenContent(tip)) takenBackTip = `nothing to deploy: ${PRODUCTION_BRANCH} holds ${short(held)}, which was taken back — ${take}`;
+    else if (more && liveFull && !holds(liveFull, held)) backwards = `${PRODUCTION_BRANCH}'s ${short(held)} does not descend from the live commit ${short(liveFull)} — ${take}`;
     else if (floor.covers(tip) || takenContent(tip)) takenBackTip = `nothing to deploy: ${short(tip)} was taken back and main has nothing newer`;
     // A live repair is on `production` before main has it back: only a live commit neither line holds is refused.
     else if (liveFull && !holds(liveFull, tip) && !(held && holds(liveFull, held))) {
@@ -572,11 +586,11 @@ export async function deployPlan({
     }
   }
 
-  // Without a tested version the tip is what the plan reads.
-  const sha = green || tip;
+  // Without a tested version the plan reads what a move would be made of.
+  const sha = green || (takesMain ? tip : held);
   const made = green ? record.findLast((move) => move.head === green && move.state === 'tested') : null;
   const pick = {
-    tip, green, held: Boolean(green) && green === held,
+    tip, green, held: Boolean(green) && green === held, from: takesMain ? 'main' : 'production',
     green_at: green ? made?.ended_at || fullRunVerdict(runs, green).run?.at || null : null,
     behind: !green || sameContent(green, tip) ? 0 : count(green, tip),
   };
@@ -890,10 +904,14 @@ function backAtDesk({ root, deps }) {
 
 /**
  * What a deploy that stands waits for: the move in progress, one made as soon as
- * that has ended, or one made now — and the line that says which.
+ * that has ended, or one made now — of main with `fromMain`, else of what
+ * `production` holds — and the line that says which.
  */
-function moveToStandOn({ open, plan, newest, needs = [], path, git, now = Date.now() }) {
+function moveToStandOn({ open, plan, fromMain, needs = [], path, git, now = Date.now() }) {
   const whenTested = 'the deploy ships it when it is tested';
+  if (!open && plan.pick?.from === 'production') {
+    return { join: false, after: false, line: `${PRODUCTION_BRANCH} holds ${short(plan.sha)}, which is not tested — it is tested and repaired there now, with nothing taken from main; ${whenTested}`, would: 'test and repair what production holds' };
+  }
   if (!open) {
     const waiting = plan.pick?.green && plan.sha !== plan.live;
     const than = waiting ? `the tested version ${short(plan.sha)} is not main's newest`
@@ -901,14 +919,16 @@ function moveToStandOn({ open, plan, newest, needs = [], path, git, now = Date.n
     return { join: false, after: false, line: `${than} — moving main to production now; ${whenTested}`, would: 'move main to production' };
   }
   const at = short(open.head || open.commit);
-  const holds = !open.commit || needs.every((oid) => git(path, ['merge-base', '--is-ancestor', oid, open.commit]) !== null);
-  const newestIn = !newest || !open.commit || open.commit === plan.tip || git(path, ['diff', '--quiet', open.commit, plan.tip]) !== null;
+  const holds = !open.commit || needs.every((oid) => git(path, ['merge-base', '--is-ancestor', oid, open.head || open.commit]) !== null);
+  // The commit of main the move took: `commit` is what was tested whole, which can be an earlier move's.
+  const took = open.main || open.commit;
+  const newestIn = !fromMain || (open.source !== 'production' && (!took || took === plan.tip || git(path, ['diff', '--quiet', took, plan.tip]) !== null));
   if (!holds || !newestIn) {
-    const count = Number(git(path, ['rev-list', '--first-parent', '--count', `${open.commit}..${plan.tip}`]));
+    const count = Number(git(path, ['rev-list', '--first-parent', '--count', `${took || plan.live}..${plan.tip}`]));
     const newer = count ? `${count} newer change${count === 1 ? '' : 's'}` : 'newer changes';
     return { join: false, after: true, line: `a move is in progress at ${at} and main has ${newer} — the deploy ships the move made after it`, would: 'ship the move made after this one' };
   }
-  if (!open.commit) return { join: true, line: `a move is waiting for the repairs before to reach main — ${whenTested}`, would: 'stand on the move that waits' };
+  if (!open.commit) return { join: true, line: open.source === 'production' ? `a move is about to start — ${whenTested}` : `a move is waiting for the repairs before to reach main — ${whenTested}`, would: 'stand on the move that waits' };
   const since = Date.parse(open.test?.started_at || open.at);
   const phase = open.state === 'testing' ? `whole test${Number.isFinite(since) ? `, ${Math.max(0, Math.round((now - since) / 60_000))} min` : ''}`
     : open.state === 'running' ? `run ${open.runs.length} of ${MOVE_RUNS}` : 'repairing';
@@ -964,7 +984,7 @@ export async function run(argv, deps = {}) {
   }
   const admit = (fn) => withDeploysLock(env, fn, { lock, root, name: 'deploy' });
   // A standing deploy is reported or watched, never doubled.
-  const stood = deps.standing || deps.retry || opts.takeBack || opts.rehearseOnly
+  const stood = deps.standing || deps.retry || opts.takeBack || opts.rehearseOnly || opts.move
     ? null : readStanding({ root }).deploy;
   if (standingActive(stood) && !opts.dryRun) {
     const busy = runningDeploy(env, { alive: deps.alive || processAlive }) ||
@@ -1027,6 +1047,7 @@ export async function run(argv, deps = {}) {
     moves: moveRecord,
     version,
     needs: deps.needs || [],
+    fromMain: Boolean(opts.fromMain),
   });
   if (!base.sha) {
     stderr.write(`mc: ${path} has no origin/main — mc deploy needs ${REPO}'s main checkout\n`);
@@ -1067,13 +1088,13 @@ export async function run(argv, deps = {}) {
   // starts no full run: it says one is needed.
   const say = (line) => { if (!opts.json) stdout.write(`${line}\n`); };
   const gateDeps = { gate: deps.gate || {}, suites: deps.suites || {} };
-  // With nothing tested to ship, a move in progress, or `--newest`, this command stands on a move and ships
+  // With nothing tested to ship, a move in progress, or main wanted, this command stands on a move and ships
   // what it makes.
   const direct = !opts.rehearseOnly && !deps.standing && !version;
   const open = direct ? openMove(moveRecord()) : null;
-  const newerWanted = opts.newest && !(plan.pick.held && git(path, ['diff', '--quiet', plan.sha, plan.tip]) !== null);
+  const newerWanted = opts.fromMain && !(plan.pick.held && git(path, ['diff', '--quiet', plan.sha, plan.tip]) !== null);
   const stands = direct && (Boolean(open) || !plan.pick.green || newerWanted);
-  const waited = () => moveToStandOn({ open, plan, newest: opts.newest, needs: deps.needs || [], path, git });
+  const waited = () => moveToStandOn({ open, plan, fromMain: opts.fromMain, needs: deps.needs || [], path, git });
   const wake = () => (deps.wake || wakeRunner)(root);
   /** Say what the deploy now waits for, wake the runner and follow, unless the caller does not. */
   const stoodOn = (deploy) => {
@@ -1088,11 +1109,28 @@ export async function run(argv, deps = {}) {
   const stand = () => {
     const found = waited();
     const at = { root: historyRoot, lock };
-    const move = found.join ? open.id : found.after ? moveNext(at, { why: 'deploy' }).id : startMove(at, { why: 'deploy' }).move.id;
+    const asked = { why: 'deploy', source: opts.fromMain ? 'main' : plan.pick.from };
+    const move = found.join ? open.id : found.after ? moveNext(at, asked).id : startMove(at, asked).move.id;
     return stoodOn(standOnMove({
       root, move, line: found.line, holder: holder.name, retry: Boolean(deps.retry), withoutRehearsal: opts.withoutRehearsal, lock,
     }));
   };
+
+  // `--move`: main to `production`, tested and repaired there. Nothing ships by it.
+  if (opts.move) {
+    const desk = backAtDesk({ root, deps });
+    if (desk || plan.backwards || plan.taken_back) { stderr.write(`mc: ${desk || plan.backwards || plan.taken_back}\n`); return 1; }
+    if (!open && plan.pick.held && !newerWanted) {
+      stdout.write(`mc: nothing to move: ${PRODUCTION_BRANCH} holds main's newest, tested — mc deploy ships it\n`);
+      return 0;
+    }
+    const found = waited();
+    if (!found.join) moveNext({ root: historyRoot, lock }, { why: 'typed' });
+    stdout.write(`mc: ${found.join ? 'a move that holds main\'s newest is already in progress' : found.after ? 'a move is in progress; main is moved to production when it has ended'
+      : 'moving main to production now'} — nothing ships by it; mc deploy ships it\n`);
+    wake();
+    return 0;
+  }
 
   // `--dry-run` is the plan alone: it starts nothing and deploys nothing, so it
   // is the safe thing to type when you are not sure.
@@ -1216,7 +1254,7 @@ export async function run(argv, deps = {}) {
     return 1;
   }
   if (stands) {
-    const desk = (!open || open.state === 'waiting') && backAtDesk({ root, deps });
+    const desk = (open ? open.state === 'waiting' && open.source !== 'production' : opts.fromMain || plan.pick.from === 'main') && backAtDesk({ root, deps });
     if (desk) {
       refuse(desk, 'standing');
       stderr.write(`mc: ${desk}\n`);
@@ -1343,8 +1381,8 @@ export async function run(argv, deps = {}) {
       line = `${red}; repaired on production, run ${made.run} of ${MOVE_RUNS}`;
     } else {
       // An older tested version: `production` has moved on, so what is still red there is repaired by a move.
-      move = startMove({ root: historyRoot, lock }, { why: 'deploy' }).move.id;
-      line = `${red}; a move of main to production is made, and the deploy ships it when it is tested`;
+      move = startMove({ root: historyRoot, lock }, { why: 'deploy', source: 'production' }).move.id;
+      line = `${red}; production holds a newer version, and the deploy ships that when it is tested`;
     }
     if (deps.standing) {
       standAgain({ root, lock }, id, { move, line });

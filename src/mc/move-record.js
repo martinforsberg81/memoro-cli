@@ -17,8 +17,8 @@ import { recordName } from './production-repair.js';
 export const MOVE_REPO = PRODUCTION_REPO;
 /** How many runs follow the whole test, at most. */
 export const MOVE_RUNS = 3;
-/** The hours, Swedish time, at which a move starts on the schedule. */
-export const MOVE_HOURS = [2, 8, 14, 20];
+/** The hours, Swedish time, at which a move starts on the schedule: once a day (Martin, 2026-12-25). */
+export const MOVE_HOURS = [2];
 /** How long after its hour a move still starts; a later look has missed it. */
 export const MOVE_WINDOW_MINUTES = 10;
 const MEMBERS_SHOWN = 10;
@@ -71,9 +71,6 @@ export function withMoveVerdicts(runs, { root } = {}) {
     .filter((move) => move?.state === 'tested' && fullRunVerdict(runs, move.head).state !== 'green');
   return [...runs, ...tested.map((move) => ({ commit: move.head, red: [], measured: true, at: move.ended_at }))];
 }
-
-/** The newest tested version a move made, or null. */
-export const testedMove = (moves) => moves.findLast((move) => move.state === 'tested') || null;
 
 /** `14:00`, the next hour a move starts at after `now`. */
 export function nextSlot(now) {

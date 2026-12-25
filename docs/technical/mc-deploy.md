@@ -49,7 +49,8 @@ since removed ([`mc-helper.md`](mc-helper.md) § *the deploy section*).
 ## The sequence
 
 ```
-mc deploy [--dry-run] [--json] [--newest]
+mc deploy [--dry-run] [--json] [--from-main]
+mc deploy --move
 mc deploy --rehearse
 mc deploy --without-rehearsal "<reason>"
 mc deploy --known-schedule-error "<schedule>: <task>" --reason "<why>"
@@ -103,7 +104,8 @@ path through `defaultRepos(env)`, the same reading the page uses.
    commit is not the one about to ship, the line says so plainly — it is a
    reading a person weighs, and the gate (step 6) is what decides.
 
-   With no tested version to ship, with a move in progress, or with `--newest`,
+   When that version is not tested, with a move in progress, or when `--from-main`
+   has to move main first,
    the sequence ends here: the deploy
    [stands on a move](#a-deploy-that-stands-on-a-move), and the runner runs the
    sequence again for the version the move tests.
@@ -238,13 +240,19 @@ moved to `production`, tested whole once, and repaired there
 [`move-record.js`](../../src/mc/move-record.js), `~/.memoro/mc/moves.json`). The
 runner carries every move.
 
-**When.** At 02, 08, 14 and 20 Swedish time, when `main` holds something
-`production` lacks by content, or `production` is not tested; and when a deploy
-or the check after one asks. A scheduled time is taken once, within its first
-ten minutes, and is passed over while the runner is down, a move is in progress,
-a deploy ships or the repairs of the move before are not back on `main`. A move
-deploys nothing by itself. When `main`'s content equals a tested `production`,
-`production` is moved to `main`'s commit without a test and keeps the verdict.
+**When.** Once a day, at 02 Swedish time, when `main` holds something
+`production` lacks by content, or `production` is not tested; and when a person
+asks, with `mc deploy --move` or `mc deploy --from-main` (Martin, 2026-12-25).
+The scheduled time is taken once, within its first ten minutes, and is passed
+over while the runner is down, a move is in progress, a deploy ships or the
+repairs of the move before are not back on `main`. A move deploys nothing by
+itself. When `main`'s content equals a tested `production`, the scheduled move
+takes `main`'s commit without a test and keeps the verdict.
+
+**What `production` holds already** can be tested and repaired on its own: a move
+with the source `production` pushes nothing and does not wait for the repairs
+before to reach `main`. `mc deploy` makes one when that version is not tested,
+and the check after a deploy when it is red.
 
 **What it does.**
 
@@ -276,15 +284,26 @@ cannot start by mc's own fault also queues a deploy mend
 `mc test memoro --full` and `--sweep`, typed by a person, measure and report
 only ([mc-merge](mc-merge.md#memoros-whole-test)).
 
+## Which version a deploy ships
+
+- **`mc deploy`** ships what `production` holds and takes nothing from `main`.
+  Tested and not live, it ships at once. Not tested, it is tested and repaired
+  there first. When it is live already, it says how many changes `main` has.
+- **`mc deploy --from-main`** moves `main`'s newest to `production` first and
+  ships that. When `production` already holds it tested, it ships at once.
+- **`mc deploy --move`** makes that move and ships nothing; a later `mc deploy`
+  ships the version. It takes no other flag.
+
 ## A deploy that stands on a move
 
-When there is no tested version newer than what is live, when a move is in
-progress, or with `--newest`, `mc deploy` **stands**: it joins the move in
+When the version to ship is not tested, when a move is in progress, or when
+`--from-main` needs one, `mc deploy` **stands**: it joins the move in
 progress — or the one made after it, when the one in progress lacks what is
 needed — or asks for one, records the standing deploy, wakes the runner and
 follows it ([`deploy-standing.js`](../../src/mc/deploy-standing.js)):
 
 ```
+mc: production holds 5b2d000, which is not tested — it is tested and repaired there now, with nothing taken from main; the deploy ships it when it is tested
 mc: nothing tested is newer than live 9f8e7d6 — moving main to production now; the deploy ships it when it is tested
 ```
 
@@ -431,10 +450,10 @@ the deploy, so it is refused.
 | `--stop-preparation` with a missing or blank reason, or with any other flag | 2 | usage; nothing stopped |
 | `--stop-preparation` under `MC_HEADLESS=1`, with nothing to withdraw or stop, or if the stop could not be recorded or confirmed | 1 | says why; see [Stopping a preparation](#stopping-a-preparation) |
 | `take-back` under `MC_HEADLESS=1` without `--dry-run` | 2 | says so ([The take-back](#the-take-back)) |
-| **nothing tested is newer than live, a move is in progress, or `--newest`** | 0 / 1 | no refusal: the deploy [stands on a move](#a-deploy-that-stands-on-a-move); 0 when its version shipped |
+| **what `production` holds is not tested, a move is in progress, or `--from-main`** | 0 / 1 | no refusal: the deploy [stands on a move](#a-deploy-that-stands-on-a-move); 0 when its version shipped |
 | `main`'s content is live, or was taken back | 1 | `nothing to deploy: …` |
 | the repairs of the move before are not back on `main` and wait at the desk | 1 | `nothing moved: the repairs before are not back on main (memoro#<n>, at the desk)` |
-| `--newest` with `--rehearse`, `--follow` or `--stop-preparation` | 2 | usage; nothing read |
+| `--from-main` with `--rehearse`, `--follow` or `--stop-preparation`; `--move` with any other flag | 2 | usage; nothing read |
 | a deploy already stands | 0 | reports it; `--follow` watches it |
 | the standing deploy's version is no longer one it can ship | 1 | `<sha> is not a version this deploy can ship`; code `standing`, not technical |
 | **the pick is no longer green when the preparation reads it** (a newer run of the same commit was recorded since the pick) | 1 | names what the history says now; refused row, the gate's cells filled |
@@ -1228,7 +1247,7 @@ pass starts it detached (`deploy-check-run.js`, its own process group, output in
 `check_at` and `check_why`. **A red is acted on** (*The take-back*): a release
 whose reading said it can be taken back is taken back by the runner at once;
 any other red comes to the desk with the steps that can act in its case; and
-every red asks for a move, whose repairs are one member per red part. A red does not stop
+every red asks for a move of what `production` holds, with nothing taken from `main`, whose repairs are one member per red part. A red does not stop
 the runner, hold a merge or refuse the next deploy, except that the commit
 taken back is no pick until a later one is green; it is also a word on the
 page, in `mc deploy` and in the digest.
