@@ -284,7 +284,7 @@ export const COMMAND_USAGE = Object.freeze({
     "and cannot. --full is one tree, no pull request, no selection. The full run is a runner chore\n",
     "(Martin, 2026-11-15): it follows main — each repository's whole suite on main when its origin/main\n",
     "moved since its last measured full run, or after a run the runner cut short, one at a time per repository. memoro's is\n",
-    "not followed: its whole test is a move of main to production (mc deploy --help). It runs beside merges\n",
+    "not followed: its whole test is a move of main to production, which mc deploy makes. It runs beside merges\n",
     "and sessions: no merge lock, no lease, its own checkout (~/mc/gate/<repo>/full), 2 test lanes\n",
     "or MC_FULL_RUN_LANES. Its reds on main queue a main-red mend session, except memoro's; nothing it\n",
     "finds refuses a merge. mc run stop ends it.\n",
