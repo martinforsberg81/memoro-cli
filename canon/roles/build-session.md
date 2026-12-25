@@ -251,6 +251,15 @@ early costs too: a finished part that reads well as a first pass is not a
 reason to stop.
 
 Nothing in the background: no `run_in_background`, no `&`. Verify what the
-work's criteria name and stop: screenshots, dev servers and proof scripts only
-when the criteria ask for them.
+work's criteria name and stop: dev servers and proof scripts only when the
+criteria ask for them.
+
+One trial is always made. A change a user sees is tried once before it is
+handed over, with `mc shot dev`, as the user would use it: the part's steps,
+each exception the part names, a second action after the first, a phone's
+width, the dark theme, and the part's picture beside the result where it has
+one. Log what you saw, one line each, and repair what did not hold. The trial
+leaves no permanent test. (Of 34 visible changes whose first review failed, 23
+had a fault this trial shows: text cut at a phone's width, the dark theme, the
+state after a second action, a difference from the picture.)
 @end

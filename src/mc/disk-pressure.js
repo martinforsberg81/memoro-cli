@@ -54,6 +54,8 @@ export const PRESSURE_BYTES = 30 * GB;
 export const RECOVERY_BYTES = 40 * GB;
 /** A pass that ends below the pressure line is not tried again for this long. */
 export const COOLDOWN_MS = 5 * 60 * 1000;
+/** A lease whose release met a busy lock is released again after this long. */
+const DROP_RETRY_MS = 10_000;
 /** A deploy or a Docker start waits this long in all for the cleanup to make room, then is refused. */
 export const WAIT_LIMIT_MS = 45 * 60 * 1000;
 /** How often a waiting deploy or Docker start reads the disk again. */
@@ -134,12 +136,14 @@ function message(error) {
  *     in a process of its own (`cleanup.js`). With it a pass runs there, never
  *     in this process: a reading below the line starts one and goes on. Without
  *     it `relieve` runs the steps here, which is what that process does.
+ *   - `later(fn, ms)` — runs `fn` once after `ms`, without keeping the process.
  */
 export function createDiskPressure({
   path, stateDir, freeBytes = statfsAvailable, read, writeJson, now = () => Date.now(), pid = process.pid,
   alive = () => false, identity = () => null, lock = (fn) => fn(), steps = [], say = () => {}, cleanup = null,
+  later = (fn, ms) => setTimeout(fn, ms).unref(),
 } = {}) {
-  const token = randomUUID();
+  const taken = {};
   // All state/event read-modify-writes share the strict short filesystem lock.
   // Nested synchronous helpers reuse that critical section, not the lease.
   let inLock = false;
@@ -214,12 +218,26 @@ export function createDiskPressure({
       const held = state?.[field];
       if (leaseLive(held)) return { ok: false, holder: held };
       const own = identity(pid);
+      const token = randomUUID();
       writeState({ [field]: { pid, bootId: own?.bootId || null, starttime: own?.starttime || null, token, since: iso(), trigger } });
+      taken[field] = token;
       return { ok: true };
     });
   }
-  function dropLease(field = 'lease') {
-    critical(() => { if (readState()?.[field]?.token === token) writeState({ [field]: null }); });
+  /**
+   * Ends the lease this process took. It never throws: the caller has work
+   * under way, and a lease left behind by a live process stops every start. When
+   * the lock is busy the drop is tried again until it is written. Each take has
+   * its own token, so a late retry cannot end a newer lease.
+   */
+  function dropLease(field = 'lease', token = taken[field], tries = 0) {
+    try {
+      critical(() => { if (readState()?.[field]?.token === token) writeState({ [field]: null }); });
+      if (tries) say(`disk: ${field} released after ${tries} more ${tries === 1 ? 'try' : 'tries'}`);
+    } catch (error) {
+      if (!tries) say(`disk: ${field} not released — ${message(error)}; trying again until it is`);
+      later(() => dropLease(field, token, tries + 1), DROP_RETRY_MS);
+    }
   }
 
   let flight = null;
