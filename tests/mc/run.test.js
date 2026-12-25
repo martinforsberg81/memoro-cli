@@ -33,7 +33,9 @@ import { REPAIR_HANDOFF } from '../../src/mc/repair-delivery.js';
 import { freeMemoryPercent } from '../../src/mc/dev-servers.js';
 import { rotateIfLarge } from '../../src/mc/logger.js';
 import { COOLDOWN_MS, EVENTS_KEEP, POLL_MS } from '../../src/mc/disk-pressure.js';
-import { MOVE_POLL_MS } from '../../src/mc/move.js';
+import { MOVE_POLL_MS, startMove } from '../../src/mc/move.js';
+import { PREPARATION_SCHEMA, preparationPath } from '../../src/mc/deploy-prepare-record.js';
+import { STANDING_SCHEMA, standingPath } from '../../src/mc/deploy-standing.js';
 import { SESSION_CARE_MS } from '../../src/mc/session-priority.js';
 import { buildSessionCount, noProgressStreak, parseGoal, parseLog, redMergeText, STAGES } from '../../src/mc/goals.js';
 import { seenAreas, trippedAreas } from '../../src/mc/review-verdict.js';
@@ -3463,6 +3465,38 @@ test('the chores take the move\'s step, and it starts no full run of memoro', as
   assert.equal(runner.runMove(), null);
   assert.equal(runner.runStanding(), null);
   assert.deepEqual([steps.length, carried], [1, 1], 'a stopping runner takes no step');
+});
+
+test('the runner moves nothing to production while a deploy is prepared, ships or stands on a tested version', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'mc-run-move-busy-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, 'runner', 'log'), { recursive: true });
+  const env = { MC_WORK_ROOT: root, MC_HOME: root };
+  const now = () => new Date('2027-01-05T12:00:00.000Z');
+  const started = now().toISOString();
+  startMove({ root }, { why: 'schedule', now });
+  /** What the waiting move asked git for: nothing while a deploy is in progress. */
+  const asked = () => {
+    const calls = [];
+    realDeps(env).moveTick({ root, repo: { name: 'memoro', path: root }, now, git: (_path, args) => { calls.push(args[0]); return { status: 1 }; } });
+    return calls;
+  };
+  const free = () => assert.deepEqual(asked(), ['fetch'], 'nothing is in progress: the move goes on');
+  free();
+  const preparation = { schema: PREPARATION_SCHEMA, sha: SHA_A, started, pid: process.pid };
+  writeFileSync(preparationPath(root), JSON.stringify(preparation));
+  assert.deepEqual(asked(), [], 'a preparation runs');
+  writeFileSync(preparationPath(root), JSON.stringify({ ...preparation, ended: started }));
+  free();
+  const row = recordStart({ sha: SHA_A, started, pid: process.pid }, env);
+  assert.deepEqual(asked(), [], 'a deploy runs');
+  recordEnd(row, { ended: started, outcome: DEPLOY_ROW, live_commit: SHA_A.slice(0, 7) }, env);
+  free();
+  const standing = (state) => writeFileSync(standingPath(root), JSON.stringify({ schema: STANDING_SCHEMA, version: 1, refused: [], deploy: { id: 'one', move: 'm', lines: [], state } }));
+  standing('preparing');
+  assert.deepEqual(asked(), [], 'a standing deploy ships');
+  standing('shipped');
+  free();
 });
 
 test('memoro\'s main is not repaired: a queued repair is dropped, a running one is left, and no goal waits for either', async () => {
