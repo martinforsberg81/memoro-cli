@@ -179,7 +179,7 @@ export async function translateUnits({ name, units, env, deps = {} }) {
   const input = join(work, 'translate-in.json');
   const output = join(work, 'translate-out.json');
   rmSync(output, { force: true });
-  writeJsonAtomic(input, { name, units: units.map(({ id, en, context }) => ({ id, en, ...(context ? { context } : {}) })) });
+  writeJsonAtomic(input, { name, units: units.map(({ id, en, context, previous }) => ({ id, en, ...(context ? { context } : {}), ...(previous ? { previous } : {}) })) });
   const done = await (deps.run ?? runTool)(process.execPath, [join(dir, 'scripts/legal-translate.mjs'), '--text', input, '--out', output],
     { cwd: repo, env: { ...(deps.keys ?? translationKeys)(env), ...env }, timeoutMs: TRANSLATION_LIMIT_MS, group: true });
   const written = textOrNull(output);
