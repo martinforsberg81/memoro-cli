@@ -867,6 +867,12 @@ async function firstRedFor(repo, member, green, tip, { git, measureMember, signa
   }
 }
 
+/** What a whole test or a sweep of memoro's main says: it was measured, and no more. `why` is null when every member answered. */
+export function measuredLine(sha, red, why = null) {
+  const answer = red.length ? `RED (${red.length}): ${red.join(', ')}` : why ? `could not be measured (${why})` : 'GREEN';
+  return `measured main at ${String(sha || 'unknown').slice(0, 7)}: ${answer} — a measurement; nothing is repaired or moved`;
+}
+
 const durationWords = seconds => `${Math.floor(seconds / 60)} min ${seconds % 60} s`;
 
 function sweepSpeaker(repo, root, say, clock) {
@@ -887,6 +893,8 @@ export async function sweepRun(repo, {
   handover = null, onMeasuring = null, wait = true,
 } = {}) {
   const tell = sweepSpeaker(repo, root, say, clock);
+  // memoro's main is measured and no more (`measuredLine`).
+  const measureOnly = repo.name === PRODUCTION_REPO;
   if (!sha) {
     const head = sweepHead(repo, git);
     if (!head.sha) { tell(`not run — origin/main could not be read (${head.reason}); trying again at the next pass`); return null; }
@@ -934,8 +942,8 @@ export async function sweepRun(repo, {
       members: result.members, red: result.red, outcome: result.red.length ? 'red' : result.complete && report.ok ? 'green' : 'not run', delivered: false };
     const accepted = [];
     const errors = [];
-    const delivery = pendingRepair(report, result, pending?.pending_delivery, history);
-    const red = [...delivery.files, ...delivery.commands.map(command => `command:${command.packageScript}`)];
+    const delivery = measureOnly ? null : pendingRepair(report, result, pending?.pending_delivery, history);
+    const red = measureOnly ? [] : [...delivery.files, ...delivery.commands.map(command => `command:${command.packageScript}`)];
     if (red.length) {
       row.pending_delivery = delivery;
       // Journal the observed red before asking the receiver. If the starter
@@ -958,7 +966,7 @@ export async function sweepRun(repo, {
         else accepted.push({ member, id: answer.id });
       }
     }
-    row.delivered = !errors.length && (red.length > 0 || (result.complete && report.ok)
+    row.delivered = !errors.length && (red.length > 0 || (measureOnly && row.red.length > 0) || (result.complete && report.ok)
       || (report.stopped_at === 'selection' && report.reason === 'no sweep member is in the full plan'));
     if (row.delivered) delete row.pending_delivery;
     // A red that stopped the round still goes to mend. A mere preparation
@@ -973,6 +981,7 @@ export async function sweepRun(repo, {
     const replay = replayed.length ? `; earlier reds at this tip: ${replayed.join(', ')}` : '';
     const mend = queued ? `; main-red mend queued: ${queued}` : '';
     if (historyError || errors.length) tell(`not delivered  main ${shortSha(sha)} — ${historyError ? `sweep history could not be written (${historyError})` : `main-red queue could not be written (${errors.join('; ')})`}; sweeping again at the next pass; ${counts}${row.red.length ? `; red: ${row.red.join(', ')}` : ''}${replay}${mend}`);
+    else if (measureOnly) tell(`${measuredLine(sha, row.red, row.outcome === 'green' ? null : report.reason || 'not completely measured')}; ${counts}`);
     else if (row.outcome === 'red') tell(`red  main ${shortSha(sha)} — ${row.red.length} red: ${row.red.join(', ')} — main-red mend queued: ${queued || 'none'}; ${counts}${replay}`);
     else if (row.outcome === 'green') tell(`green  main ${shortSha(sha)} — ${counts}${replay}${mend}`);
     else tell(`not run  main ${shortSha(sha)} — ${report.reason || 'not completely measured'}; ${counts}${replay}${mend}`);

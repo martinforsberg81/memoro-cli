@@ -107,7 +107,7 @@ import { PR_LIST_ARGS } from './open-prs.js';
 import { mergePrs } from './page-cache.js';
 import { profileArgs } from './portrait.js';
 import { DEFAULT_LANES, readLaneCount } from './lane-count.js';
-import { answerMainMend, buildWaitsForMain, failMainMend, mainMendBranch, mainMendPrompt, mainRepairWaits, readMainMends, removeFinishedWorktrees, updateMainMends } from './main-repair.js';
+import { answerMainMend, buildWaitsForMain, dropQueuedOfMain, failMainMend, mainMendBranch, mainMendPrompt, mainRepairWaits, readMainMends, removeFinishedWorktrees, updateMainMends } from './main-repair.js';
 import { settleProductionRepairs } from './production-return.js';
 import { PRODUCTION_BRANCH, PRODUCTION_REPO } from './production-name.js';
 import { answerDeployMend, deployMendBranch, deployMendPrompt, deployMendRelease, failDeployMend, readDeployMends, REPOS as DEPLOY_REPOS, removeCopies, retryFailed, retryHolder, retryVerdict, updateDeployMends, FINISHED as DEPLOY_MEND_FINISHED } from './deploy-repair.js';
@@ -2503,7 +2503,13 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
     const held = new Set(stepsHeld().map((item) => item.name));
     return names.flatMap((repo) => {
       let entries;
-      try { entries = readMainMends(mendState(repo)); }
+      try {
+        // A runner that carries the move repairs memoro on production, not on main.
+        if (repo === PRODUCTION_REPO && deps.moveTick) {
+          for (const entry of dropQueuedOfMain(mendState(repo), { now: () => deps.now() })) say(`${repo}: main-red ${entry.id.slice(0, 8)} (${entry.file}) dropped — ${entry.answered.reason}`);
+        }
+        entries = readMainMends(mendState(repo));
+      }
       catch (error) { say(`${repo}: main-mend state unreadable — ${error.message}`); return []; }
       // A dead runner's launch is an unsuccessful attempt, never a permanent running row.
       if (entries.some((entry) => entry.state === 'running' && !claims.has(entry.owner) && !held.has(entry.owner))) {

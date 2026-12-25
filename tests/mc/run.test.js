@@ -4494,13 +4494,13 @@ test('three build sessions without a log entry leave the goal in build for Marti
  * `f.headsUnreadable` makes it fail. A build session is `builds(f, { commit, meet })`: it says its piece with a Next,
  * and commits (moves HEAD) or meets the criterion when told to.
  */
-function noProgressFixture() {
-  const f = goalFixture({ stuck: { log: goalLog('2026-08-20T10:00Z') } });
+function noProgressFixture(repo = 'memoro') {
+  const f = goalFixture({ stuck: { log: goalLog('2026-08-20T10:00Z'), repos: repo } });
   f.heads = { stuck: 0 };
   f.headsUnreadable = false;
   const git = f.deps.git;
   f.deps.git = (cwd, args) => {
-    if (cwd === `${GOALS}/stuck/memoro` && args.join(' ') === 'rev-parse HEAD') {
+    if (cwd === `${GOALS}/stuck/${repo}` && args.join(' ') === 'rev-parse HEAD') {
       return f.headsUnreadable ? { ok: false, stdout: '', stderr: 'fatal: not a git repository' } : { ok: true, stdout: `head-${f.heads.stuck}\n` };
     }
     return git(cwd, args);
@@ -4516,7 +4516,7 @@ const builds = (f, { commit = false, meet = false, inner = okSession() } = {}) =
 const silentSession = () => ({ status: 1, stdout: '', stderr: '', timedOut: false });
 const stuckEntries = (f) => parseLog(f.files[`${GOALS}/stuck/LOG.md`]);
 const stuckWhere = (f) => ['stage', 'status'].map((key) => goalField(f.files[`${GOALS}/stuck/GOAL.json`], key)).join(' · ');
-const stuckPass = async (f, answer) => { f.answer = answer; return createRunner({ deps: f.deps }).pass({ repo: 'memoro' }); };
+const stuckPass = async (f, answer, repo = 'memoro') => { f.answer = answer; return createRunner({ deps: f.deps }).pass({ repo }); };
 const noProgressEntries = (f) => stuckEntries(f).filter((entry) => entry.tool === 'runner' && /^no progress this session/u.test(entry.comment));
 
 test('three build sessions that meet nothing and commit nothing stop the goal with one entry the desk reads, and no fourth starts', async () => {
@@ -4722,37 +4722,39 @@ test('a quota or offline ending and a HEAD that cannot be read are not counted, 
 
 /* ------------------------------------------------ a session without progress during a main-red repair (the wait) */
 
-/** `~/mc/runner/main-mend/memoro.json` of the fixture: the rows `state` names, by `id`. */
-const mendRows = (f, rows) => { f.files['/w/runner/main-mend/memoro.json'] = JSON.stringify({ version: 1, entries: rows.map(([id, state]) => ({ id, state, repo: 'memoro', file: 'tests/red.test.js', branch: `main-red/${id}`, owner: `main-red:${id}`, base: 'main-head', worktree: null, pr: null })) }); };
+/** The repository these follow: its main is repaired, as memoro's is not. */
+const FOLLOWED = 'memoro-cli';
+/** `~/mc/runner/main-mend/memoro-cli.json` of the fixture: the rows `state` names, by `id`. */
+const mendRows = (f, rows) => { f.files[`/w/runner/main-mend/${FOLLOWED}.json`] = JSON.stringify({ version: 1, entries: rows.map(([id, state]) => ({ id, state, repo: FOLLOWED, file: 'tests/red.test.js', branch: `main-red/${id}`, owner: `main-red:${id}`, base: 'main-head', worktree: null, pr: null })) }); };
 /** The runner's wait entry a session without progress during a repair leaves (`afterBuild`), as LOG.md holds it. */
-const waitLog = (ids = 'm1') => `\n## 2026-08-29T10:00Z · runner · build · ready\n\nComment: session not counted for progress: main-red repair unfinished in memoro (${ids}) — no session starts on this goal until it has ended\n`;
+const waitLog = (ids = 'm1') => `\n## 2026-08-29T10:00Z · runner · build · ready\n\nComment: session not counted for progress: main-red repair unfinished in ${FOLLOWED} (${ids}) — no session starts on this goal until it has ended\n`;
 /** The runner's lines about the hold on `stuck`, the way `say` writes them to runner.log. */
 const holdSaid = (f) => (f.files['/w/runner/log/runner.log'] ?? '').split('\n').filter((line) => /stuck: waits for main's repair/u.test(line)).length;
 
 test('a build session without progress during a main-red repair is not counted, even at two, and the goal waits for the repair', async () => {
-  const f = noProgressFixture();
-  await stuckPass(f, builds(f));
-  await stuckPass(f, builds(f));
+  const f = noProgressFixture(FOLLOWED);
+  await stuckPass(f, builds(f), FOLLOWED);
+  await stuckPass(f, builds(f), FOLLOWED);
   assert.equal(noProgressEntries(f).length, 2);
   mendRows(f, [['m1', 'published']]);
-  await stuckPass(f, builds(f));
+  await stuckPass(f, builds(f), FOLLOWED);
   assert.equal(stuckWhere(f), 'build · ready', 'two no-progress sessions and one during the repair are not three');
   assert.equal(noProgressEntries(f).length, 2, 'the session during the repair writes no no-progress entry');
   const wait = stuckEntries(f).at(-1);
   assert.deepEqual([wait.tool, wait.stage, wait.status], ['runner', 'build', 'ready']);
-  assert.equal(wait.comment, 'session not counted for progress: main-red repair unfinished in memoro (m1) — no session starts on this goal until it has ended');
-  assert.equal((await stuckPass(f, builds(f))).ran, 0, 'the goal is held while the repair stays published');
+  assert.equal(wait.comment, 'session not counted for progress: main-red repair unfinished in memoro-cli (m1) — no session starts on this goal until it has ended');
+  assert.equal((await stuckPass(f, builds(f), FOLLOWED)).ran, 0, 'the goal is held while the repair stays published');
 });
 
 test('a goal that waits for a main-red repair is not offered while the repair is queued or published, says so once, and is offered again when it ends', async () => {
-  const f = noProgressFixture();
+  const f = noProgressFixture(FOLLOWED);
   f.files[`${GOALS}/stuck/LOG.md`] += waitLog();
   mendRows(f, [['m1', 'published']]);
   // One runner, as the daemon is: its hold is said once per goal while it lasts.
   const runner = createRunner({ deps: f.deps });
   assert.ok(!runner.nextWork(), 'no pick while the repair is published');
   f.answer = builds(f);
-  assert.equal((await runner.pass({ repo: 'memoro' })).ran, 0, 'no session starts on the goal');
+  assert.equal((await runner.pass({ repo: FOLLOWED })).ran, 0, 'no session starts on the goal');
   assert.equal(f.calls.sessions.length, 0);
   assert.equal(holdSaid(f), 1, 'the hold is said once while it lasts');
 
@@ -4772,7 +4774,7 @@ test('a goal that waits for a main-red repair is not offered while the repair is
 });
 
 test('a goal whose last entry is not the main-red repair wait is offered whatever the repair state', async () => {
-  const f = noProgressFixture();
+  const f = noProgressFixture(FOLLOWED);
   mendRows(f, [['m1', 'published']]);
   assert.match(createRunner({ deps: f.deps }).nextWork().name, /stuck$/u, 'published: offered');
   mendRows(f, [['m1', 'queued']]);
@@ -4784,34 +4786,42 @@ test('a goal whose last entry is not the main-red repair wait is offered whateve
 
 test('a main-red repair that has ended does not hold a session without progress: the count is as today', async () => {
   for (const state of ['landed', 'dropped', 'Martin']) {
-    const f = noProgressFixture();
-    await stuckPass(f, builds(f));
+    const f = noProgressFixture(FOLLOWED);
+    await stuckPass(f, builds(f), FOLLOWED);
     mendRows(f, [['m1', state]]);
-    await stuckPass(f, builds(f));
-    assert.match(stuckEntries(f).at(-1).comment, /^no progress this session \(2 of 3\): met 0 of 1 criteria, heads memoro head-0 unchanged$/u, state);
-    await stuckPass(f, builds(f));
+    await stuckPass(f, builds(f), FOLLOWED);
+    assert.match(stuckEntries(f).at(-1).comment, /^no progress this session \(2 of 3\): met 0 of 1 criteria, heads memoro-cli head-0 unchanged$/u, state);
+    await stuckPass(f, builds(f), FOLLOWED);
     assert.equal(stuckWhere(f), 'build · Martin', `${state}: the third session without progress stops the goal`);
     assert.match(stuckEntries(f).at(-1).comment, /^no progress: three build sessions in a row/u, state);
   }
 });
 
 test('an unreadable main-red repair state does not hold a session without progress: the count is as today', async () => {
-  const f = noProgressFixture();
-  await stuckPass(f, builds(f));
-  f.files['/w/runner/main-mend/memoro.json'] = '{ not json';
-  await stuckPass(f, builds(f));
+  const f = noProgressFixture(FOLLOWED);
+  await stuckPass(f, builds(f), FOLLOWED);
+  f.files[`/w/runner/main-mend/${FOLLOWED}.json`] = '{ not json';
+  await stuckPass(f, builds(f), FOLLOWED);
   assert.match(stuckEntries(f).at(-1).comment, /^no progress this session \(2 of 3\)/u);
-  await stuckPass(f, builds(f));
+  await stuckPass(f, builds(f), FOLLOWED);
   assert.equal(stuckWhere(f), 'build · Martin', 'the unreadable state is no wait: the third session stops the goal');
 });
 
 test('a session that makes progress during a main-red repair is not held and writes no wait entry', async () => {
-  const f = noProgressFixture();
+  const f = noProgressFixture(FOLLOWED);
   mendRows(f, [['m1', 'published']]);
-  await stuckPass(f, builds(f, { commit: true }));
+  await stuckPass(f, builds(f, { commit: true }), FOLLOWED);
   assert.equal(stuckEntries(f).some((entry) => /^session not counted/u.test(String(entry.comment))), false, 'progress writes no wait');
   assert.equal(stuckWhere(f), 'build · ready');
-  assert.equal((await stuckPass(f, builds(f))).ran, 1, 'the goal is offered again: its last entry is a session\'s own');
+  assert.equal((await stuckPass(f, builds(f), FOLLOWED)).ran, 1, 'the goal is offered again: its last entry is a session\'s own');
+});
+
+test('memoro\'s main is not repaired, so no goal waits for a repair of it', () => {
+  const f = noProgressFixture();
+  f.files[`${GOALS}/stuck/LOG.md`] += waitLog().replace(FOLLOWED, 'memoro');
+  f.files['/w/runner/main-mend/memoro.json'] = JSON.stringify({ version: 1, entries: [{ id: 'm1', state: 'published', repo: 'memoro', file: 'tests/red.test.js', owner: 'main-red:m1', base: 'main-head' }] });
+  assert.match(createRunner({ deps: f.deps }).nextWork().name, /stuck$/u);
+  assert.equal(holdSaid(f), 0);
 });
 
 /** The result of an API the runner cannot reach (2026-11-06): ten retries, then this, with no tokens. */

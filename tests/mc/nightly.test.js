@@ -1365,6 +1365,26 @@ describe('the partial sweep after each landing', () => {
     assert.deepEqual(measured, [A]);
   });
 
+  it('measures memoro\'s main by hand, from a sweep or a whole test, and asks for no repair', async t => {
+    const f = fx(t);
+    const memoro = REPOS[0];
+    const red = () => sweepReport(A, MEMBERS, [FILE]);
+    const said = /measured main at aaaaaaa: RED \(1\): tests\/architecture\/one\.test\.js — a measurement; nothing is repaired or moved/u;
+    const row = await sweepRun(memoro, { ...f.options, sha: A, round: red });
+    assert.deepEqual([row.red, row.delivered, row.pending_delivery], [[FILE], true, undefined]);
+    assert.match(f.events.map(([, line]) => line).join('\n'), said);
+    let printed = '';
+    const code = await gate({ repo: 'memoro', check: true, full: true }, {
+      stdout: { write: text => { printed += text; } }, stderr: { write: () => {} },
+      resolveRepo: async () => memoro.path, env: {}, historyRoot: f.root, root: f.root, runGate: async () => red(),
+      repair: request => { f.events.push(['repair', request.base]); },
+    });
+    assert.equal(code, 1);
+    assert.match(printed, said);
+    assert.equal(f.events.some(([kind]) => kind === 'repair'), false);
+    assert.deepEqual(readMainMends({ root: f.root, repo: memoro.name }), []);
+  });
+
   it('coalesces two moves during a sweep into one next sweep of the newest tip', async t => {
     const f = fx(t);
     let resolve;
