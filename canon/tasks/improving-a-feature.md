@@ -25,6 +25,7 @@ A feature is improved whole, against the best one there is, and measured rather 
 
 7. **Draw the sheets.** One sheet for each question, three to five phones side by side, with today's or the best one's beside the proposal.
    - Draw a sheet as a page with the measured numbers, the app's type and icons, and photograph it. A remark then changes a number, and the next round takes minutes.
+   - Read *Component Design Decisions* in memoro's `docs/technical/design-architecture.md` before the first sheet and draw by it. A sheet is drawn outside the app and inherits none of its rules: a picture beside text stands at the first line, not centred (Martin, 2026-12-25). When he corrects a look that holds beyond this feature, write the rule there the same day.
    - Real photos, names and Swedish text of the kind the user has. No grey boxes, no filler.
    - Every state that looks different: each mode, busy, in the dark, a failure, something chosen, controls hidden. Success that needs no word gets none.
    - One idea holds across the sheets: the same thing stands in the same place everywhere. Each phone has a short name and one or two lines on why.
