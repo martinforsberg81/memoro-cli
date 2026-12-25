@@ -202,13 +202,20 @@ archive desk items. With no live goal, an applicable open item takes precedence
 over the current runner notice. Otherwise, if no notice applies and the turn is
 still due with no live goal, the latest recorded failure since the last item
 stays visible through retries. Attention clears when its source no longer
-applies, and a due read or archive then shows as pending. Notices and failures
-are shown verbatim. An item uses its first brief line (or prepared text),
-falling back to `see the desk` for a missing line, heading or reading verdict.
-An earlier archive destination holding a successor's turn shows as a previous
-archive repair. A finished goal's refused archive is read from the runner's last
-such log entry after the entry that set the stage. Open archive items remain on
-the desk after the move.
+applies, and a due read or archive then shows as pending. An item uses its first
+brief line (or prepared text), falling back to `see the desk` for a missing
+line, heading or reading verdict. An earlier archive destination holding a
+successor's turn shows as a previous archive repair. A finished goal's refused
+archive is read from the runner's last such log entry after the entry that set
+the stage. Open archive items remain on the desk after the move.
+
+`archive.reason` in `mc --json` is the whole notice, failure or line. The page
+draws it as `not archived — <reason>`, less the `<programme>: ` and the `not
+archived — ` it may begin with (`archiveWhy`, `page-front.js`): STUCK clips it to
+its row, the programme view wraps it to at most two. A finished goal's reason is
+drawn the same way under its part, and STUCK says only `not archived` of it. A
+reason that is an open desk act is not drawn; the programme view's heading says
+`archive waits for a desk act` when every part is built.
 
 Each live runner session is matched to its goal by explicit programme/goal
 identity (`goal`, or the legacy `goal:` name). Explicit plan branches keep their
@@ -692,9 +699,9 @@ the page drawn again after a verb (`show`) clear the same way. The terminal
 scrolls at the bottom as the first print scrolled it, so the tab only ever
 holds the current page plus whatever scrolled off since the last whole print.
 Before 2026-11 a whole print erased from the page's first reachable row
-(`CSI 0J`) and printed under the old copy, and since the page is taller than
-most screens every one of them left another page in the scrollback — after a
-few hours an endless scroll of old pages. The price of the clear is stated:
+(`CSI 0J`) and printed under the old copy, and since the page was taller than
+most screens then, every one of them left another page in the scrollback — after
+a few hours an endless scroll of old pages. The price of the clear is stated:
 the first whole print also clears whatever was in the terminal before `mc`
 started. `CSI L` (insert line) was rejected for the opposite reason: it
 shifts the region down without scrolling anything into the scrollback, and
@@ -745,10 +752,11 @@ page's footprint plus the rows the block the menu prints under it occupies on
 screen. `rows` is the terminal's height, and it bounds how far up the writes reach —
 the cursor is on the last row of the screen, so `rows - 1` rows above it are
 addressable and **a changed row further up than that is not written at
-all**. That is what makes a page taller than the terminal safe: the page is
-96 rows at the current `~/mc`, taller than most terminals, and what has
-scrolled off the top is history. History is not rewritten and not scrolled
-back to.
+all**. That is what makes a view taller than the terminal safe: what has
+scrolled off the top is history, and history is not rewritten and not scrolled
+back to. The operations and maintenance views are taller than most terminals.
+The first page is not: with sixteen open horizons it is at most 36 rows at 100
+columns and 37 at 60, keys included.
 
 **The footprint is what the print left, and every print leaves the same.** The
 first print and every whole print end each line with a newline, so the cursor
