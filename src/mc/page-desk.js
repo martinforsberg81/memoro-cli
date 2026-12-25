@@ -13,7 +13,7 @@ import { join } from 'node:path';
 
 import { programsHome } from './paths.js';
 import { itemDirectory, listDeskItems, REPAIR_STOP_KIND } from './desk-items.js';
-import { listCases, waitsForMartin } from './legal-case.js';
+import { listCases, waitsForDesk } from './legal-case.js';
 import { readDeskText } from './desk-budget.js';
 import { dueFollowUps } from './follow-ups.js';
 import {
@@ -90,7 +90,7 @@ export function readPageDesk({ env = process.env, home = programsHome(env), now 
       untested: untested.map(({ id, title, reference, source_at }) => ({ id, title, reference, source_at })),
       stuck_items: stuckItems,
       // As the desk's opening counts them.
-      legal_waiting: listCases(env).filter(waitsForMartin).length,
+      legal_waiting: listCases(env).filter(waitsForDesk).length,
       follow_ups: followUps.map(({ id, programme, act, due_since, latest, late, line }) => ({ id, programme, act, due_since, latest, late, line })),
       decided,
       not_ready: { count: notReady.count, oldest_age_hours: notReady.oldest?.age_hours ?? null, failed: notReady.failed.length, stuck: stuck.length },
