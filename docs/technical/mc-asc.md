@@ -254,6 +254,19 @@ Connect has processed the build:
 
     next, by hand when it has processed: npm run asc:attach-build -- <version> <n> --wait (in memoro)
 
+**The Mac app.** When the declaration has a `mac` (`export_options` and
+`upload`), the same build makes the Mac app too, from the same worktree and
+under the same number. (f)–(i) run a second time with
+`-destination generic/platform=macOS,variant=Mac Catalyst`, into
+`archives/<n>/App-mac.xcarchive` and `export-mac`; the step labels and
+`stopped_at` end in ` (Mac)`. The export is a `.pkg`, opened with
+`pkgutil --expand-full`, and its app is read back like the iPhone's. Both are
+verified before either is uploaded, so a Mac app that fails to build leaves
+the iPhone app unsent. The iPhone app is uploaded first. If the Mac upload
+then fails the verb exits 1 and names the verified `.pkg`, while the row stays
+`uploaded` with the failure in its note: the iPhone's binary is with Apple. A
+declaration without `mac` builds the iPhone app alone.
+
 After a successful build or upload, the five newest directories under
 `archives/` are kept and the rest removed (`pruneArchives`). The one just
 made is always kept.
