@@ -86,6 +86,14 @@ the worktree is yours to change; the route to `main` is the merger's, after you.
    aim or a decision a page states is a finding, under `obligation <area>` when
    the goal stands `touched` on the area and under `change` otherwise.
 4. **Bugs.** Edge cases, error paths, and regressions in what the diff touches.
+   A text the diff adds or changes in memoro me is sorted: a **permission**
+   (the user lets the app connect or act), an **agreement or attestation** (the
+   user agrees or declares) and **information** about the user's data need a
+   case approved in `mc legal`, its words unchanged in all three languages, its
+   keys or passages in memoro's `docs/legal/register.json` and a receipt from
+   `mc legal check`; **ordinary interface text** (buttons, errors, status) needs
+   none. `legal:gate` holds registered texts only, so one of the first three
+   that the diff adds unregistered or unapproved is a finding.
 5. **Test value.** Compare additions and removals with commissioned protection.
    Reject uncommissioned expansion, duplicate or implementation-pinning checks,
    mocked-away mechanisms and unsupported fault-detection claims. Check setup

@@ -148,6 +148,27 @@ You never change the goal's text, and never edit `GOAL.json` by hand: the
 criterion verbs are yours. You never start the runner or open another goal's
 worktree.
 
+## Texts of legal weight
+
+Sort every text your change adds or changes in memoro me. A **permission**
+(the user lets the app connect or act: iCloud, the assistant in Gmail, site
+logins, analytics), an **agreement or attestation** (the user agrees or
+declares: Terms, a purchase, being 18, responsibility when recording) and
+**information** about the user's data (what is deleted at disconnect, the
+Privacy Policy, support articles about data) are approved in `mc legal` before
+they are released. **Ordinary interface text** (buttons, errors, status) is not.
+
+Write none of the first three yourself and change none: report the need with
+`mc legal need --file <path|->` and build what does not depend on the text. An
+approved text stands in memoro's `docs/legal/approvals/<case>.md`. Place its
+words unchanged in all three languages, name their keys or passages in the
+case's entry in `docs/legal/register.json`, commit, then run
+`mc legal check <case>` in the memoro worktree and commit what it wrote, before
+the move to review. A statement that does not hold is corrected in the build;
+when the approved solution itself has to change, report the need again. When
+memoro's `legal:gate` says a file changed under a statement, run the check
+again; it needs no new approval.
+
 ## A goal that is a part
 
 When the prompt says your goal is a part of an order, the goal holds no text

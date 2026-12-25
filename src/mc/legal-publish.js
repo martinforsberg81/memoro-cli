@@ -1,14 +1,16 @@
 /**
  * From a stored approval to memoro: one pull request with the approval record, the positions it rests on and,
- * where the text already stands in the app, the changed wording. Everything is made from what the case stored
- * when Martin approved it, so a run that fails is made again without him, and a second run finds the pull
- * request the first one opened.
+ * where the text already stands in the app and its statements hold, the changed wording. Everything is made from
+ * what the case stored when Martin approved it, so a run that fails is made again without him, and a second run
+ * finds the pull request the first one opened.
  */
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 import { caseDir, changeCase, readCase, restart } from './legal-case.js';
+import { REGISTER, approvalPath, fileHash, readStatements, runGate, writeReceipt } from './legal-check.js';
 import { PLACE_RULE, PLACE_SHAPE, placeProblem, putWording } from './legal-place.js';
 import { askModel, gitIn, memoroRepo, memoroSnapshot } from './legal-session.js';
 import { mergesPath, parseQueue, queuedFor } from './merge-queue.js';
@@ -20,7 +22,6 @@ const RETRY_MAX_MS = 6 * 60 * 60_000;
 const WATCH_MS = 15 * 60_000;
 const LOCALES = ['en-US', 'sv-SE', 'da-DK'];
 
-export const approvalPath = (name) => `docs/legal/approvals/${name}.md`;
 const positionPath = (slug) => `docs/legal/positions/${slug}.md`;
 
 /** Whether memoro's main holds the case's approval record. Fetches first; offline reads what is there. */
@@ -39,7 +40,19 @@ const quoted = (value) => String(value).split('\n').map((line) => `> ${line}`).j
 
 export function approvalRecord(name, approval) {
   const units = approval.units.map((unit) => `### ${unit.id}\n\n${LOCALES.map((locale) => `**${locale}**\n\n${quoted(unit[locale])}`).join('\n\n')}`).join('\n\n');
-  const data = { case: name, approval: approval.id, units: approval.units.map((unit) => Object.fromEntries(['id', ...LOCALES].map((key) => [key, unit[key]]))) };
+  const statements = (approval.statements ?? []).map((one) => ({ id: one.id, statement: one.statement, built: one.built, files: Object.keys(one.files) }));
+  const removes = approval.removes ?? [];
+  // memoro's gate reads this block: a text whose hash no longer matches it is not the approved one.
+  const data = {
+    case: name, approval: approval.id, approved: approval.at.slice(0, 10), by: 'Martin', kind: approval.kind, where: approval.where,
+    units: approval.units.map((unit) => ({
+      id: unit.id,
+      ...Object.fromEntries(LOCALES.map((locale) => [locale, unit[locale]])),
+      sha256: Object.fromEntries(LOCALES.map((locale) => [locale, createHash('sha256').update(unit[locale]).digest('hex')])),
+    })),
+    statements: statements.map(({ id, statement, files }) => ({ id, statement, files })),
+    ...(removes.length ? { removes: removes.map((one) => one.key) } : {}),
+  };
   return [
     `# ${approval.title}`,
     '',
@@ -53,6 +66,8 @@ export function approvalRecord(name, approval) {
     '## Where the text is shown', '', approval.where, '',
     '## What covers the rest', '', approval.covered, '',
     '## The text', '', units, '',
+    ...(statements.length ? ['## What the text states about the app', '', statements.map((one) => `- ${one.id}: ${one.statement} — ${one.built ? one.files.map((file) => `\`${file}\``).join(', ') : 'not built when approved'}`).join('\n'), ''] : []),
+    ...(removes.length ? ['## Texts the app no longer shows once built', '', removes.map((one) => `- \`${one.key}\``).join('\n'), ''] : []),
     '## Positions', '', approval.positions.length ? approval.positions.map((one) => `- [${one.slug}](../positions/${one.slug}.md)`).join('\n') : 'No new position: the case is covered by what was approved before.', '',
     '## The need', '', approval.need.map((one) => quoted(one.trim())).join('\n\n'), '',
     '## As data', '', '```json', JSON.stringify(data, null, 2), '```', '',
@@ -120,24 +135,49 @@ const must = (done, what) => {
   return done.stdout.trim();
 };
 
+/**
+ * Whether the new wording goes into the app now. It does while its statements hold: as the case's own reading
+ * saw the code, or by a check of them when that code has changed since. Otherwise the record stands alone and
+ * the words wait for the build, which runs `mc legal check`.
+ */
+async function releasable({ name, approval, tree, env, ask, snapshot }) {
+  if (!approval.units.some((unit) => unit.replaces)) return { release: false };
+  const statements = approval.statements ?? [];
+  if (!existsSync(join(tree, REGISTER)) || !statements.length) return { release: true };
+  if (statements.some((one) => !one.built)) return { release: false };
+  if (statements.every((one) => Object.entries(one.files).every(([file, hash]) => fileHash(tree, file) === hash))) {
+    return { release: true, checked: { by: approval.checked_by, statements } };
+  }
+  const checked = await readStatements({ name, statements, units: approval.units, dir: snapshot(env).dir, ask, author: approval.written_by });
+  return checked.statements.every((one) => one.holds) ? { release: true, checked } : { release: false };
+}
+
 /** A branch off main with the record, pushed; the pull request is opened unless one is already open. */
-function buildBranch({ name, approval, env, repo, branch, openPr, git, gh }) {
+async function buildBranch({ name, approval, env, repo, branch, openPr, git, gh, ask, snapshot, now }) {
   const tree = join(caseDir(env, name), 'work', 'publication');
   git(repo, ['worktree', 'remove', '--force', tree]);
   git(repo, ['worktree', 'prune']);
   mkdirSync(dirname(tree), { recursive: true });
   must(git(repo, ['worktree', 'add', '--force', '-q', '-B', branch, tree, 'origin/main']), 'the worktree could not be made');
   try {
-    const lost = replaceWording(tree, approval.units);
+    const { release, checked } = await releasable({ name, approval, tree, env, ask, snapshot });
+    const lost = release ? replaceWording(tree, approval.units) : [];
     if (lost.length) return { lost };
     mkdirSync(join(tree, 'docs/legal/approvals'), { recursive: true });
     writeFileSync(join(tree, approvalPath(name)), approvalRecord(name, approval));
     writePositions(tree, name, approval);
+    if (existsSync(join(tree, REGISTER))) {
+      runGate(tree, [release ? '--adopt' : '--hold', name]);
+      if (checked) writeReceipt(tree, name, { approval: approval.id, checked, now: now() });
+    }
     must(git(tree, ['add', '-A']), 'git add');
     must(git(tree, ['commit', '-q', '-m', `Record the approval of the legal text ${name}`]), 'git commit');
     must(git(tree, ['push', '-q', '--force', 'origin', branch]), 'git push');
     if (openPr) return { pr: openPr };
-    const body = `Martin approved the text \`${name}\` in \`mc legal\` on ${approval.at.slice(0, 10)} (approval ${approval.id}).\n\nThis pull request is made from the stored approval: the record in \`${approvalPath(name)}\`, the positions it rests on and, where the app already shows the text, the new wording.\n`;
+    const words = release || !approval.units.some((unit) => unit.replaces)
+      ? 'and, where the app already shows the text, the new wording.'
+      : `The new wording is not placed: the code does not yet do all the text states. The build places it and runs \`mc legal check ${name}\`.`;
+    const body = `Martin approved the text \`${name}\` in \`mc legal\` on ${approval.at.slice(0, 10)} (approval ${approval.id}).\n\nThis pull request is made from the stored approval: the record in \`${approvalPath(name)}\`, the positions it rests on ${words}\n`;
     const url = must(gh(['pr', 'create', '--head', branch, '--base', 'main', '--title', `Legal: approved text ${name}`, '--body', body], tree), 'gh pr create').split('\n').at(-1);
     const number = Number(/\/pull\/(\d+)/u.exec(url)?.[1]);
     if (!number) throw new Error(`gh pr create named no pull request: ${url}`);
@@ -205,8 +245,10 @@ export async function publishApproval(name, { env, now = () => new Date(), deps 
       });
       return { state: 'landed' };
     }
+    const ask = deps.ask ?? ((call) => askModel({ ...call, env }));
+    const snapshot = deps.snapshot ?? memoroSnapshot;
     if (found.publication?.relocate) {
-      const units = await relocate({ name, found, env, ask: deps.ask ?? ((call) => askModel({ ...call, env })), snapshot: deps.snapshot ?? memoroSnapshot });
+      const units = await relocate({ name, found, env, ask, snapshot });
       save({ ...found.publication, relocate: null }, (current) => { current.approval.units = units; });
       return { state: 'relocated' };
     }
@@ -218,7 +260,7 @@ export async function publishApproval(name, { env, now = () => new Date(), deps 
     const open = listed.find((one) => one.state === 'OPEN') ?? null;
     let pr = open;
     if (!open || open.mergeable === 'CONFLICTING') {
-      const built = buildBranch({ name, approval: found.approval, env, repo: memoro.checkout, branch, openPr: open, git, gh });
+      const built = await buildBranch({ name, approval: found.approval, env, repo: memoro.checkout, branch, openPr: open, git, gh, ask, snapshot, now });
       if (built.lost) {
         const where = built.lost.map((one) => `${one.id} (${one.locale}, ${one.file})`).join(', ');
         save({ state: 'pending', attempts: attempts + 1, relocate: built.lost, retry_after: later(Math.min(RETRY_MS * 2 ** attempts, RETRY_MAX_MS)), last_error: `the old wording is not where it was: ${where}` });
