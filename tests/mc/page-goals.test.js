@@ -117,7 +117,11 @@ describe('a programme opened', () => {
     group.phases.find((phase) => phase.number === 6).outside = ['own-mail-address#6', 'own-mail-address#7'];
     Object.assign(group.phases.find((phase) => phase.number === 6), { state: 'waiting', after: [5] });
     const runner = runnerSection({ rows: [], now: NOW, alive: () => false });
-    runner.sessions = [{ goal: 'mail/sends', kind: 'build', tool: 'claude', model: 'sonnet', elapsed_seconds: 93 * 60 }];
+    runner.sessions = [
+      { goal: 'mail/sends', kind: 'build', tool: 'claude', model: 'sonnet', elapsed_seconds: 93 * 60 },
+      // The programme's by its owner alone: it is on no goal.
+      { goal: null, name: '4563932187594e38', kind: 'decision', tool: 'claude', model: 'opus', elapsed_seconds: 18 * 60, owner: { kind: 'programme', name: 'mail' } },
+    ];
     return pageData({ programmes, runner });
   }
   const view = (data, over = {}, name = 'mail') => renderPageLines(data, { columns: 100, now: NOW, ...over, view: { kind: 'programme', name } });
@@ -140,6 +144,7 @@ describe('a programme opened', () => {
       '   6  ○ Mail that is already here moves over    after 5 · after own-mail-address parts 6, 7',
       '',
       '      ● project · 10 min · claude opus',
+      '      ● decision · 18 min · claude opus',
       '        memoro#40 open · A plan nobody carries',
       '',
       'LATER, the desk\'s',
@@ -159,7 +164,7 @@ describe('a programme opened', () => {
       const lines = view(data, { columns });
       assert.ok(lines.every((line) => width(line) <= columns), `${columns}: ${lines.filter((line) => width(line) > columns).join('\n')}`);
       const text = drawn(lines).join('\n');
-      for (const fact of [/parts 1–2 done/u, /93 min/u, /memoro#17269 open/u, /held by martin/u, /own-mail-address parts 6, 7/u, /project · 10 min/u, /memoro#40 open/u, /act 1 +after part 5 is deployed/u]) {
+      for (const fact of [/parts 1–2 done/u, /93 min/u, /memoro#17269 open/u, /held by martin/u, /own-mail-address parts 6, 7/u, /project · 10 min/u, /decision · 18 min/u, /memoro#40 open/u, /act 1 +after part 5 is deployed/u]) {
         assert.match(text, fact, `${columns}`);
       }
       assert.deepEqual([...lines.targets.keys()], [3, 4, 5, 6], `${columns}`);

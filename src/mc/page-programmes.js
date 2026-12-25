@@ -270,14 +270,13 @@ function loose(c, wide, group, { shown, runnerSessions, stuckOf }) {
   }
   const others = [
     ...(group.sessions || []).map((session) => ({ session })),
-    ...runnerSessions.filter((session) => sessionGoal(session).startsWith(`${group.programme}/`) && !carried.has(sessionGoal(session)))
+    // A session is the programme's by its owner: a desk item's decision session has no goal to stand on.
+    ...runnerSessions.filter((session) => (session.owner?.name ?? sessionGoal(session).split('/')[0]) === group.programme && !carried.has(sessionGoal(session)))
       .map((session) => ({ session, goal: goals.find((goal) => sessionGoal(session) === `${group.programme}/${goal.name}`) })),
   ];
   for (const { session, goal } of others) {
     const of = goal?.phase != null ? `part ${goal.phase}` : sessionGoal(session).split('/')[1];
-    const said = sessionWords(c, session);
-    const whose = of && session.goal !== undefined || goal ? [words(c, of, 'grey')] : [];
-    packed(c, [said, ...whose], room).forEach((row, index) => (index ? under(row) : push(c('●', 'green'), row)));
+    packed(c, [sessionWords(c, session), ...(of ? [words(c, of, 'grey')] : [])], room).forEach((row, index) => (index ? under(row) : push(c('●', 'green'), row)));
   }
   const prs = [
     ...(group.prs || []).map((pr) => ({ pr })),
