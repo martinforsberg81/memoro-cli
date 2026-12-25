@@ -1,52 +1,97 @@
 /**
- * `mc legal` — from a need to an approved text. A session reports a need and writes no text; the runner prepares
- * the case; Martin reads it in Swedish at a terminal and approves it, asks for a change or decides what is left
- * open. A case is approved here and nowhere else. `check` holds a finished build to what was approved.
+ * `mc legal` — the desk's tool for a legal text, from a need to an approved text. Any session reports a need and
+ * writes no text. The desk writes the text with its ground, has it read once by a separate session, answers the
+ * objections, has it translated and shows Martin the page in the conversation; his approval is recorded here, on
+ * his word, and nowhere else. `check` holds a finished build to what was approved. Nothing runs by itself.
  */
 import { readFileSync } from 'node:fs';
 
 import { commandUsage } from '../command-help.js';
-import { deskBudget } from '../desk-budget.js';
-import { PREPARING, listCases, openCase, parseNeed, readCase, statusOf, waitsForMartin } from '../legal-case.js';
+import { MAX_READINGS, listCases, needsOf, openCase, openObjections, parseNeed, readCase, standingObjections, statusOf } from '../legal-case.js';
 import { checkBuild } from '../legal-check.js';
-import { approve, decide, requestChange } from '../legal-prepare.js';
+import { TEXT_SHAPE, answerObjections, approve, dropCase, readText, translateText, writeText } from '../legal-desk.js';
 import { publishApproval } from '../legal-publish.js';
-import { ask, interactive, select } from '../prompt.js';
-import { personCommandRefusal } from '../session-role.js';
+import { sessionIdentity } from '../session-role.js';
 import { scanArgs } from './flags.js';
 
-const ONE_CASE = { check: ({ positional }) => (positional.length > 1 ? 'mc legal takes one case at most' : null) };
-const NEED = { strictValues: ['--file'] };
-const CHECK = { check: ({ positional }) => (positional.length === 1 ? null : 'mc legal check takes one case') };
-export const ROUTES = { '': {}, list: {}, need: NEED, check: CHECK, '*': ONE_CASE };
+const one = ({ positional }) => (positional.length === 1 ? null : 'this verb takes one case');
+const FILE = { strictValues: ['--file'] };
+export const ROUTES = {
+  '': {}, list: {}, need: FILE, check: { check: one },
+  write: { strictValues: ['--file', '--round'], check: one }, read: { check: one }, answer: { ...FILE, check: one },
+  translate: { check: one }, page: { check: one }, approve: { strictValues: ['--words'], check: one }, drop: { strictValues: ['--reason'], check: one },
+  '*': { check: ({ positional }) => (positional.length > 1 ? 'mc legal takes one case at most' : null) },
+};
 
 export function usage() { return commandUsage('legal'); }
 
 const OUTCOMES = {
-  opened: 'case opened',
+  opened: 'case opened; it waits for the desk',
   joined: 'joined the open case',
-  reopened: 'the approved case is opened again',
+  reopened: 'the case is opened again',
   'already approved': 'already approved, nothing to do',
-  'joined, reopens': 'joined; it is read again when the approval has reached memoro',
+  'joined, reopens': 'joined; the case opens again when the approval has reached memoro',
 };
 
-function need(argv, { env, stdout, stderr, readStdin, now }) {
-  const { flags, positional, error } = scanArgs(argv, NEED);
-  if (error || positional.length || !flags.file) { stderr.write(`mc: ${error ?? 'mc legal need takes --file <path|->'}\n`); return 2; }
-  let text;
-  try { text = flags.file === '-' ? readStdin() : readFileSync(flags.file, 'utf8'); }
-  catch (failed) { stderr.write(`mc: the need could not be read: ${failed.message}\n`); return 2; }
+/** One case and the flags of a verb: `{ name, flags }`, or the exit code after saying what is wrong. */
+function caseAnd(argv, { stderr }, verb) {
+  const { flags, positional, error } = scanArgs(argv, ROUTES[verb]);
+  const refusal = error ?? one({ positional });
+  if (refusal) { stderr.write(`mc: mc legal ${verb}: ${refusal}\n`); return 2; }
+  return { name: positional[0], flags };
+}
+
+function fileOf(flags, { stderr, readStdin }, what) {
+  if (!flags.file) { stderr.write(`mc: ${what} is given with --file <path|->\n`); return null; }
+  try { return flags.file === '-' ? readStdin() : readFileSync(flags.file, 'utf8'); }
+  catch (failed) { stderr.write(`mc: ${flags.file} could not be read: ${failed.message}\n`); return null; }
+}
+
+function jsonOf(flags, io, what) {
+  const text = fileOf(flags, io, what);
+  if (text === null) return undefined;
+  try { return JSON.parse(text); } catch (failed) { io.stderr.write(`mc: ${what} is not JSON: ${failed.message}\n`); return undefined; }
+}
+
+/**
+ * Why the desk's verbs are refused here, or null. A text is written, read and approved at the desk, with Martin
+ * in the conversation; an unattended session and every other role only report a need.
+ */
+function deskRefusal(verb, { env, cwd }) {
+  const role = sessionIdentity({ env, cwd }).role;
+  if (env.MC_HEADLESS !== '1' && !env.MC_MARTIN_PASS && (role === 'martin' || !role)) return null;
+  return `mc legal ${verb} is the desk's: a legal text is written and approved there with Martin (mc martin) — report a need with mc legal need --file <path|->`;
+}
+
+/** The tool this session runs in, so the reading is taken from another where one can run. */
+const deskTool = (env) => (env.MC_TOOL && env.MC_TOOL !== 'person' ? env.MC_TOOL : env.CLAUDECODE ? 'claude' : env.CODEX_THREAD_ID || env.CODEX_SESSION_ID ? 'codex' : null);
+
+function refused(done, name, { stderr }) {
+  if (done.refused) { stderr.write(`mc: ${done.refused}\n`); return 2; }
+  if (done.problems) {
+    for (const one of done.problems) stderr.write(`mc: ${name} — ${one}\n`);
+    stderr.write('mc: nothing is stored — mend these and run it again\n');
+    return 1;
+  }
+  return null;
+}
+
+function need(argv, io) {
+  const { flags, positional, error } = scanArgs(argv, FILE);
+  if (error || positional.length) { io.stderr.write(`mc: ${error ?? 'mc legal need takes --file <path|->'}\n`); return 2; }
+  const text = fileOf(flags, io, 'the need');
+  if (text === null) return 2;
   const parsed = parseNeed(text);
-  if (parsed.error) { stderr.write(`mc: ${parsed.error}\n`); return 2; }
-  const done = openCase(env, parsed, { now: now() });
-  stdout.write(`mc: ${done.name} — ${OUTCOMES[done.outcome]}\n`);
+  if (parsed.error) { io.stderr.write(`mc: ${parsed.error}\n`); return 2; }
+  const done = openCase(io.env, parsed, { now: io.now() });
+  io.stdout.write(`mc: ${done.name} — ${OUTCOMES[done.outcome]}\n`);
   return 0;
 }
 
 async function check(argv, { env, cwd, stdout, stderr, now, reading }) {
   const { positional, error } = scanArgs(argv, {});
-  const refusal = error ?? CHECK.check({ positional });
-  if (refusal) { stderr.write(`mc: ${refusal}\n`); return 2; }
+  const refusal = error ?? one({ positional });
+  if (refusal) { stderr.write(`mc: mc legal check: ${refusal}\n`); return 2; }
   const [name] = positional;
   let done;
   try { done = await checkBuild(name, { env, cwd, now, ...(reading ? { ask: reading } : {}) }); }
@@ -61,128 +106,149 @@ async function check(argv, { env, cwd, stdout, stderr, now, reading }) {
   return 0;
 }
 
-function list({ env, stdout, now }) {
-  const cases = listCases(env);
+function list({ env, stdout }) {
+  const cases = listCases(env).filter((one) => one.stage !== 'dropped');
   if (!cases.length) { stdout.write('mc: no legal cases\n'); return 0; }
-  const { held } = deskBudget({ env, now: now() });
   const width = Math.max(...cases.map((one) => one.name.length)) + 3;
-  for (const one of cases) stdout.write(`${one.name.padEnd(width)}${statusOf(one, { held: held && PREPARING.includes(one.stage) })}\n`);
+  for (const one of cases) stdout.write(`${one.name.padEnd(width)}${statusOf(one)}\n`);
   return 0;
 }
 
-// ------------------------------------------------------------------- the case page
+// ------------------------------------------------------------------- the desk's view
 
-function wrap(text, width) {
-  return String(text).split('\n').flatMap((paragraph) => {
-    const lines = [''];
-    for (const word of paragraph.split(' ')) {
-      const last = lines.at(-1);
-      if (last && last.length + word.length + 1 > width) lines.push(word);
-      else lines[lines.length - 1] = last ? `${last} ${word}` : word;
-    }
-    return lines;
-  });
+const objectionLine = (one) => [
+  `${one.id}  ${one.unit}: ${one.misled ? `misleads — ${one.misled}` : one.requirement ? `breaks — ${one.requirement}` : one.about}`,
+  ...(one.about && (one.misled || one.requirement) ? [`    about: ${one.about}`] : []),
+  ...(one.returns ? [`    back after it was dealt with as ${one.returns}`] : []),
+  one.edit ? `    edit: “${one.edit.find}” → “${one.edit.replace}”` : '    no exact edit: met by writing the text again',
+].join('\n');
+
+/** Where the case stands and what the desk does next, in English: this is the desk's working view, not Martin's. */
+function show(found, { env, stdout }) {
+  const out = [`${found.name} — ${statusOf(found)}`, `round ${found.cycle}, reading ${found.readings} of ${MAX_READINGS}`, '', needsOf(env, found), ''];
+  if (found.text) out.push('## The text', '', ...found.text.units.map((one) => `${one.id} (rests on ${one.rests_on.join(', ')}):\n${one.en}`), '');
+  if (found.reading) {
+    const { by } = found.reading;
+    out.push(`## The reading (${by.tool} ${by.model}${by.other === false ? ', the same tool as the desk: no other could run' : ''})`, '');
+    const open = openObjections(found);
+    out.push(open.length ? open.map(objectionLine).join('\n') : 'No open objection.', '');
+    const standing = standingObjections(found);
+    if (standing.length) out.push('Declined, shown to Martin:', ...standing.map((one) => `${one.id}  ${one.unit}: ${one.reason}`), '');
+    if (found.reading.beside.length) out.push('Beside this text, seen in the app (file a proposal if it is real; nothing is started from it):', ...found.reading.beside.map((one) => `- ${one}`), '');
+  }
+  const next = {
+    need: `Next: write the text and its ground — mc legal write ${found.name} --file <path>`,
+    written: `Next: mc legal read ${found.name}`,
+    read: openObjections(found).length ? `Next: mc legal answer ${found.name} --file <path>   [ { "objection": "O1", "taken": true } | { "objection": "O2", "taken": false, "reason": "…" } ], or write the text again` : `Next: mc legal translate ${found.name}`,
+    ready: `Next: show Martin mc legal page ${found.name}; on his word, mc legal approve ${found.name} --words "<what he said>"`,
+  }[found.stage];
+  if (next) out.push(next);
+  stdout.write(`${out.join('\n')}\n`);
+  return 0;
 }
 
-/** The English original and the Swedish translation side by side; one under the other in a narrow terminal. */
-function sideBySide(units, translations, columns) {
-  const width = Math.floor((Math.min(columns, 120) - 3) / 2);
-  const swedish = (unit) => translations?.['sv-SE']?.[unit.id] ?? '(inte översatt ännu)';
-  if (width < 36) return units.map((unit) => `Engelska:\n${unit.en}\n\nSvenska:\n${swedish(unit)}`).join('\n\n');
-  const row = (left, right) => {
-    const [a, b] = [wrap(left, width), wrap(right, width)];
-    return Array.from({ length: Math.max(a.length, b.length) }, (_, at) => `${(a[at] ?? '').padEnd(width)} │ ${b[at] ?? ''}`.trimEnd()).join('\n');
-  };
-  return [row('Engelska (original)', 'Svenska'), row('─'.repeat(width), '─'.repeat(width)), units.map((unit) => row(unit.en, swedish(unit))).join(`\n${row('', '')}\n`)].join('\n');
-}
+// --------------------------------------------------------------------- Martin's page
 
 const section = (title, body) => `## ${title}\n\n${body}\n`;
 
-function readyPage(found, columns) {
-  const { draft } = found;
+/** The page the desk shows Martin, in Swedish and without technical detail: English and Swedish under each other per unit. */
+export function page(found) {
+  const written = found.text;
+  const texts = written.units.map((one) => `**Engelska (original)**\n\n> ${one.en.split('\n').join('\n> ')}\n\n**Svenska**\n\n> ${(found.translations?.['sv-SE']?.[one.id] ?? '(inte översatt ännu)').split('\n').join('\n> ')}`).join('\n\n---\n\n');
+  const standing = standingObjections(found);
+  const round = (found.rounds ?? []).at(-1);
+  const reader = found.reading?.by;
   return [
-    `# ${found.coverage.title}`, '',
-    section('Det här får användaren', draft.benefit_sv),
-    section('Det här händer med uppgifterna', draft.data_sv),
-    section('Texten', sideBySide(draft.units, found.translations, columns)),
-    section('Var den står', draft.where_sv),
-    section('Vad ett tryck betyder', draft.press_sv || 'Inget att trycka på: texten bara visas.'),
-    ...(draft.removes?.length ? [section('Tas bort ur appen', draft.removes.map((one) => `- ${one.sv}`).join('\n'))] : []),
-    ...(draft.risks_sv.length ? [section('Risker', draft.risks_sv.map((one) => `- ${one}`).join('\n'))] : []),
+    `# ${written.title}`, '',
+    ...(round ? [`Varv ${found.cycle}: ${round.why}`, ''] : []),
+    section('Det här får användaren', written.benefit_sv),
+    section('Det här händer med uppgifterna', written.data_sv),
+    section('Texten', texts),
+    section('Var den står', written.where_sv),
+    section('Vad ett tryck betyder', written.press_sv || 'Inget att trycka på: texten bara visas.'),
+    ...(written.removes.length ? [section('Tas bort ur appen', written.removes.map((one) => `- ${one.sv}`).join('\n'))] : []),
+    ...(written.decided.length ? [section('Det här har du redan bestämt', written.decided.map((one) => `- ${one.question} — ${one.decision}`).join('\n'))] : []),
+    ...(standing.length ? [section('Invändningar som står kvar', standing.map((one) => `- ${one.summary_sv || one.misled || one.requirement}${one.means_sv ? ` ${one.means_sv}` : ''}\n  Skrivbordet tog inte in den: ${one.reason}`).join('\n'))] : []),
+    ...(written.risks_sv.length ? [section('Risker', written.risks_sv.map((one) => `- ${one}`).join('\n'))] : []),
+    reader ? `Läst av ${reader.tool} ${reader.model}${reader.other === false ? ' (samma verktyg som skrev den, i en egen session)' : ''}; översatt till svenska och danska.` : '',
   ].join('\n');
 }
 
-const WHY = {
-  returned: 'En invändning kom tillbaka efter att den rättats.',
-  rounds: 'Tre varv utan rent resultat.',
-  translation: 'Översättningen blev inte ren.',
-  choice: 'Ett verkligt val som är ditt.',
+// --------------------------------------------------------------------------- verbs
+
+const DESK = {
+  write(argv, io) {
+    const got = caseAnd(argv, io, 'write');
+    if (typeof got === 'number') return got;
+    const input = jsonOf(got.flags, io, 'the text');
+    if (input === undefined) { io.stderr.write(`mc: the text and its ground, as one JSON object:\n${TEXT_SHAPE}\n`); return 2; }
+    const done = writeText(io.env, got.name, input, { by: { tool: deskTool(io.env) ?? 'desk', model: io.env.MC_MODEL ?? null }, round: got.flags.round, now: io.now(), ...(io.tools ? { context: io.tools.context() } : {}) });
+    const code = refused(done, got.name, io);
+    if (code !== null) return code;
+    io.stdout.write(`mc: ${got.name} — the text is stored; its ground stands. Next: mc legal read ${got.name}\n`);
+    return 0;
+  },
+  async read(argv, io) {
+    const got = caseAnd(argv, io, 'read');
+    if (typeof got === 'number') return got;
+    const done = await readText(io.env, got.name, { now: io.now, avoid: deskTool(io.env), ...(io.tools ? { tools: io.tools } : {}) });
+    if (done.failed) { io.stderr.write(`mc: ${got.name} — the reading did not end (${done.failed}); nothing changed, run it again\n`); return 1; }
+    const code = refused(done, got.name, io);
+    if (code !== null) return code;
+    return show(done.read, io);
+  },
+  answer(argv, io) {
+    const got = caseAnd(argv, io, 'answer');
+    if (typeof got === 'number') return got;
+    const answers = jsonOf(got.flags, io, 'the answers');
+    if (answers === undefined) return 2;
+    const done = answerObjections(io.env, got.name, answers, { now: io.now() });
+    const code = refused(done, got.name, io);
+    if (code !== null) return code;
+    return show(done.answered, io);
+  },
+  async translate(argv, io) {
+    const got = caseAnd(argv, io, 'translate');
+    if (typeof got === 'number') return got;
+    const done = await translateText(io.env, got.name, { now: io.now, ...(io.tools ? { tools: io.tools } : {}) });
+    if (done.failed) { io.stderr.write(`mc: ${got.name} — the translation did not end (${done.failed}); nothing changed, run it again\n`); return 1; }
+    if (done.unclean) { io.stderr.write(`mc: ${got.name} — ${done.unclean}\n`); return 1; }
+    const code = refused(done, got.name, io);
+    if (code !== null) return code;
+    io.stdout.write(`mc: ${got.name} — translated; ready to show Martin: mc legal page ${got.name}\n`);
+    return 0;
+  },
+  page(argv, io) {
+    const got = caseAnd(argv, io, 'page');
+    if (typeof got === 'number') return got;
+    const found = readCase(io.env, got.name);
+    if (!found) { io.stderr.write(`mc: no legal case ${got.name}\n`); return 2; }
+    if (found.stage !== 'ready') { io.stderr.write(`mc: ${got.name} is ${statusOf(found)} — Martin is shown a text that is read and translated\n`); return 2; }
+    io.stdout.write(`${page(found)}\n`);
+    return 0;
+  },
+  async approve(argv, io) {
+    const got = caseAnd(argv, io, 'approve');
+    if (typeof got === 'number') return got;
+    const done = approve(io.env, got.name, { words: got.flags.words, now: io.now() });
+    const code = refused(done, got.name, io);
+    if (code !== null) return code;
+    io.stdout.write(`mc: ${got.name} — the approval is stored\n`);
+    const published = await io.publish(got.name, { env: io.env, now: io.now });
+    if (published?.state === 'queued') io.stdout.write(`mc: pull request ${published.pr} in memoro is queued for the merger\n`);
+    else if (published?.state === 'failed') io.stdout.write(`mc: the pull request could not be made yet (${published.problem}); the runner tries again from the stored approval\n`);
+    return 0;
+  },
+  drop(argv, io) {
+    const got = caseAnd(argv, io, 'drop');
+    if (typeof got === 'number') return got;
+    const done = dropCase(io.env, got.name, { reason: got.flags.reason, now: io.now() });
+    const code = refused(done, got.name, io);
+    if (code !== null) return code;
+    io.stdout.write(`mc: ${got.name} — dropped\n`);
+    return 0;
+  },
 };
-
-function decisionPage(found, columns) {
-  const { items, why } = found.decision;
-  const block = (pick) => items.map((one) => `- ${pick(one) || '—'}`).join('\n');
-  return [
-    `# ${found.coverage?.title ?? found.title}`, '',
-    WHY[why] ?? WHY.choice, '',
-    ...(found.draft ? [section('Texten som den står', sideBySide(found.draft.units, found.translations, columns))] : []),
-    section('Oenigheten', block((one) => one.summary_sv || one.summary)),
-    section('Vad det betyder', block((one) => one.means_sv)),
-    section('Rekommendation', block((one) => one.recommendation_sv || one.recommendation)),
-  ].join('\n');
-}
-
-const item = (key, label, value) => ({ key, label, value });
-
-/** One waiting case: show it, take one answer. False when he leaves it for later. */
-async function present(found, io) {
-  const { env, stdout, now } = io;
-  const changed = () => { stdout.write('Ärendet har ändrats sedan du läste det. Öppna det igen.\n'); return false; };
-  stdout.write(`\n${(found.stage === 'ready' ? readyPage : decisionPage)(found, stdout.columns || 100)}\n`);
-  if (found.stage === 'decision') {
-    const answer = io.select('', [item(1, 'Följ rekommendationen', 'follow'), item(2, 'Skriv ett eget beslut', 'own'), item(3, 'Senare', 'later')], { stdout });
-    if (answer !== 'follow' && answer !== 'own') return false;
-    const own = answer === 'own' ? io.ask('Ditt beslut:', { stdout }) : null;
-    if (answer === 'own' && !own) return false;
-    if (!decide(env, found.name, { seq: found.seq, own, now: now() })) return changed();
-    stdout.write('Beslutet är sparat. Texten tas om från det.\n');
-    return true;
-  }
-  const answer = io.select('', [item(1, 'Godkänn', 'approve'), item(2, 'Be om en ändring', 'change'), item(3, 'Senare', 'later')], { stdout });
-  if (answer === 'change') {
-    const change = io.ask('Vad ska ändras?', { stdout });
-    if (!change) return false;
-    if (!requestChange(env, found.name, { seq: found.seq, change, now: now() })) return changed();
-    stdout.write('Ändringen går in i originalet och igenom granskning och översättning igen.\n');
-    return true;
-  }
-  if (answer !== 'approve') return false;
-  if (!approve(env, found.name, { seq: found.seq, now: now() })) return changed();
-  stdout.write('Godkänt och sparat.\n');
-  const published = await io.publish(found.name, { env, now });
-  if (published?.state === 'queued') stdout.write(`Pull request ${published.pr} i memoro är lagd i kön.\n`);
-  else if (published?.state === 'failed') stdout.write(`Pull requesten kunde inte göras ännu (${published.problem}). mc försöker igen; du behöver inte göra något.\n`);
-  return true;
-}
-
-async function open(name, io) {
-  const { env, stdout, stderr } = io;
-  const named = name ? readCase(env, name) : null;
-  if (name && !named) { stderr.write(`mc: no legal case ${name} — report the need with mc legal need --file <path|->\n`); return 1; }
-  if (named && !waitsForMartin(named)) { stdout.write(`${name} — ${statusOf(named)}\n`); return 0; }
-  if (personCommandRefusal('mc legal', { env, cwd: io.cwd }) || env.MC_HEADLESS === '1' || !io.interactive(env)) {
-    stderr.write('mc: a legal text is read and approved by Martin at a terminal, not by a session — mc legal list shows the cases\n');
-    return 2;
-  }
-  // Ready cases first; one that did not finish needs more of him.
-  const waiting = named ? [named] : listCases(env).filter(waitsForMartin).sort((a, b) => (a.stage === b.stage ? 0 : a.stage === 'ready' ? -1 : 1));
-  if (!waiting.length) { stdout.write('Inget väntar på dig.\n'); return 0; }
-  for (const one of waiting) {
-    const found = readCase(env, one.name);
-    if (found && waitsForMartin(found) && !(await present(found, io))) break;
-  }
-  return 0;
-}
 
 export async function run(argv, deps = {}) {
   const io = {
@@ -192,16 +258,25 @@ export async function run(argv, deps = {}) {
     stderr: deps.stderr ?? process.stderr,
     now: deps.now ?? (() => new Date()),
     readStdin: deps.readStdin ?? (() => readFileSync(0, 'utf8')),
-    interactive: deps.interactive ?? interactive,
-    select: deps.select ?? select,
-    ask: deps.ask ?? ask,
     publish: deps.publish ?? publishApproval,
     reading: deps.reading,
+    tools: deps.tools,
   };
   const [first, ...rest] = argv;
   if (first === 'need') return need(rest, io);
   if (first === 'check') return check(rest, io);
-  if (first?.startsWith('-') || rest.length) { io.stderr.write(`mc: ${first?.startsWith('-') ? `unknown flag: ${first}` : 'mc legal takes one case at most'}\n`); return 2; }
-  if (first === 'list') return list(io);
-  return open(first ?? null, io);
+  if (first === undefined || first === 'list') {
+    if (rest.length) { io.stderr.write('mc: mc legal list takes nothing more\n'); return 2; }
+    return list(io);
+  }
+  if (first.startsWith('-')) { io.stderr.write(`mc: unknown flag: ${first}\n`); return 2; }
+  if (Object.hasOwn(DESK, first)) {
+    const refusal = deskRefusal(first, io);
+    if (refusal) { io.stderr.write(`mc: ${refusal}\n`); return 2; }
+    return DESK[first](rest, io);
+  }
+  if (rest.length) { io.stderr.write(`mc: mc legal ${first} is no verb — mc legal --help\n`); return 2; }
+  const found = readCase(io.env, first);
+  if (!found) { io.stderr.write(`mc: no legal case ${first} — report the need with mc legal need --file <path|->\n`); return 1; }
+  return show(found, io);
 }

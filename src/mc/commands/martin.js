@@ -636,7 +636,7 @@ function renderLaunchSnapshot(data) {
   ].join('\n');
 }
 
-const legalDeskLine = (waiting) => `Legal texts waiting: ${waiting} — mc legal`;
+const legalDeskLine = (waiting) => `Legal texts to write: ${waiting} — mc legal list`;
 
 function renderUntested(items) {
   return ['## No tested version', ...items.map((item) => `- ${item.title} (item ${item.id})`)];
