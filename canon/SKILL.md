@@ -26,7 +26,8 @@ Paths below are relative to this skill's directory. Do not preload the tree.
 - Every image a session makes (a design sketch, a painting, an illustration,
   a reference) is generated with `mc image`, never by calling Codex, an image
   API or another tool directly (Martin, 2026-11-28). `mc image --help` gives
-  its options.
+  its options. A design sheet of the app's own interface is drawn as a page and
+  photographed instead ([tasks/improving-a-feature.md](tasks/improving-a-feature.md)).
 - The total set by `mc run lanes <n>` belongs to Martin. Preserve it unless
   he explicitly asks to change that total. A blocked goal, disk pressure,
   quota shortage, slow tests or a runner restart does not authorize changing
@@ -38,6 +39,7 @@ Paths below are relative to this skill's directory. Do not preload the tree.
 | Test, publish or merge a change | [tasks/publish-and-merge.md](tasks/publish-and-merge.md) |
 | Design, change or retire tests | [tasks/writing-tests.md](tasks/writing-tests.md) |
 | Draft a horizon playback | [tasks/writing-a-horizon.md](tasks/writing-a-horizon.md) |
+| Go through, polish or redesign something that exists | [tasks/improving-a-feature.md](tasks/improving-a-feature.md) |
 | Design a programme, its README or its phases | [tasks/designing-a-programme.md](tasks/designing-a-programme.md) |
 | Write or change a programme document | [tasks/writing-a-programme-document.md](tasks/writing-a-programme-document.md) |
 | Write or change a goal's brief or criteria | [tasks/writing-a-goal.md](tasks/writing-a-goal.md) |
