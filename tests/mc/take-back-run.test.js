@@ -16,7 +16,8 @@ import { fileURLToPath } from 'node:url';
 import { ledgerPath, readLedger, updateLedger } from '../../src/mc/check-red-ledger.js';
 import { verdictPath } from '../../src/mc/deploy-check.js';
 import { deployWorktreePath } from '../../src/mc/deploy-worktree.js';
-import { checkMemberKey, mainMendPrompt, readMainMends, updateMainMends } from '../../src/mc/main-repair.js';
+import { checkMemberKey, mainMendPrompt, readMainMends } from '../../src/mc/main-repair.js';
+import { readMovesRecord } from '../../src/mc/move-record.js';
 import { deskEntries, endDesk, pendingReds, react, takeBackTick } from '../../src/mc/take-back-run.js';
 import { DEPLOYS_HEADER, deploysPath, readDeploys, tsvRow } from '../../src/mc/deploys.js';
 import { WRANGLER_BIN, parseVersions, takeBack, takeBackGate } from '../../src/mc/release-take-back.js';
@@ -399,13 +400,15 @@ test('parseVersions reads the cells as the deploy row keeps them', () => {
 
 // ----------------------------------------------------- the reaction (D8, D9, D10)
 
-const mends = (fixture) => readMainMends({ root: fixture.root, repo: 'memoro' });
+const movesOf = (fixture) => readMovesRecord({ root: fixture.env.MC_HOME });
+/** The checks asked of a move, in the one that exists and the one that waits for it. */
+const asked = (fixture) => [...movesOf(fixture).moves.flatMap((move) => move.checks || []), ...(movesOf(fixture).due?.checks || [])];
 const ledgerOf = (fixture) => readLedger(fixture.env).entries;
 const reaction = (fixture, options = {}) => react({
   started: R_STARTED, env: fixture.env, deps: { alive: () => false, repoPath: '/repo.git', takeBackDeps: fixture.deps, pid: 4000, ...options },
 });
 
-test('D8: a red release is taken back, the repair is asked with a member for its red part, and the ledger records both', async () => {
+test('D8: a red release is taken back, a move is asked for its red part and no repair of main, and the ledger records both', async () => {
   const fixture = setup();
   try {
     const result = await reaction(fixture);
@@ -415,14 +418,16 @@ test('D8: a red release is taken back, the repair is asked with a member for its
     const rows = readDeploys(fixture.env);
     assert.equal(rows.at(-1).takes_back, R_STARTED);
     assert.equal(rows.at(-1).holder, `runner, check red of ${R_STARTED}`);
-    const members = mends(fixture);
-    assert.equal(members.length, 1);
-    assert.equal(members[0].file, checkMemberKey('errors', R_STARTED));
-    assert.equal(members[0].base, R_SHA);
-    assert.deepEqual(members[0].check, { part: 'errors', why: '3 new fingerprints', sha: R_SHA, started: R_STARTED, verdict: verdictPath(fixture.env, R_STARTED), taken_back: true });
+    const { moves } = movesOf(fixture);
+    assert.deepEqual(moves.map((move) => [move.kind, move.state, move.why]), [['move', 'waiting', 'red check after a deploy']]);
+    assert.deepEqual(moves[0].checks, [{
+      key: checkMemberKey('errors', R_STARTED), part: 'errors', why: '3 new fingerprints', sha: R_SHA, started: R_STARTED,
+      verdict: verdictPath(fixture.env, R_STARTED), taken_back: true, finder: `the check of bbbbbbb deployed ${R_STARTED}`,
+    }]);
+    assert.equal(readMainMends({ root: fixture.root, repo: 'memoro' }).length, 0, 'nothing asks for a repair of main');
     const entry = ledgerOf(fixture)[R_STARTED];
     assert.deepEqual([entry.take_back, entry.desk, entry.done, entry.pid], ['taken-back', 'none', true, null]);
-    assert.deepEqual(entry.repair, [members[0].id]);
+    assert.deepEqual(entry.repair, [checkMemberKey('errors', R_STARTED)]);
   } finally { fixture.cleanup(); }
 });
 
@@ -433,13 +438,13 @@ test('D8: a second reaction for the row exits at once while the first is alive, 
     const held = await reaction(fixture, { alive: (pid) => pid === 4242 });
     assert.equal(held.status, 'held');
     assert.equal(fixture.calls.scripts.length, 0);
-    assert.equal(mends(fixture).length, 0);
+    assert.equal(asked(fixture).length, 0);
     const first = await reaction(fixture);
     assert.equal(first.status, 'taken-back', 'a dead holder is taken over');
     const again = await reaction(fixture);
     assert.equal(again.status, 'done');
     assert.equal(fixture.calls.scripts.length, 1, 'nothing is taken back twice');
-    assert.equal(mends(fixture).length, 1);
+    assert.equal(asked(fixture).length, 1);
   } finally { fixture.cleanup(); }
 });
 
@@ -459,7 +464,7 @@ test('D8: a row that is not eligible is never taken back by the runner — no, a
       assert.equal(readDeploys(fixture.env).length, rows.length, `${name}: no row`);
       assert.equal(ledgerOf(fixture)[R_STARTED].take_back, 'not-made', name);
       assert.equal(ledgerOf(fixture)[R_STARTED].done, true, name);
-      assert.equal(mends(fixture).length, 1, `${name}: the repair is still asked`);
+      assert.equal(asked(fixture).length, 1, `${name}: the repair is still asked`);
     } finally { fixture.cleanup(); }
   }
 });
@@ -498,7 +503,7 @@ test('D8: a busy holder, STOP or UPDATE leaves the reaction untried: the entry i
     assert.equal(result.status, 'untried');
     assert.equal(ledgerOf(busy)[R_STARTED].done, false);
     assert.equal(ledgerOf(busy)[R_STARTED].pid, null);
-    assert.equal(mends(busy).length, 0);
+    assert.equal(asked(busy).length, 0);
     busy.deps.takeHolder = async () => ({ ok: true, release: () => {} });
     assert.equal((await reaction(busy)).status, 'taken-back', 'a later pass tries again');
   } finally { busy.cleanup(); }
@@ -520,7 +525,7 @@ test('D10: an unreadable ledger is said, and no take-back is made and no repair 
     assert.equal(result.status, 'ledger-unreadable');
     assert.match(said.join('\n'), /red ledger .* is not JSON/u);
     assert.equal(fixture.calls.scripts.length, 0);
-    assert.equal(mends(fixture).length, 0);
+    assert.equal(asked(fixture).length, 0);
     assert.equal(readFileSync(ledgerPath(fixture.env), 'utf8'), '{ not json', 'an unreadable ledger is not written over');
     assert.match(pendingReds({ env: fixture.env }).error, /not JSON/u);
     assert.deepEqual(deskEntries({ env: fixture.env }).items, [], 'the desk reads it as no entries');
@@ -531,39 +536,38 @@ test('D10: an unreadable ledger is said, and no take-back is made and no repair 
   } finally { fixture.cleanup(); }
 });
 
-test('D9: the member is keyed by part and release, once-only in any state, and a second release makes its own', async () => {
+test('D9: a check is keyed by part and release, and a second release asks its own of the move made after the open one', async () => {
   const second = '2026-11-15T12:00:00.000Z';
   const rows = [earlierRow(), releaseRow({ check_why: 'errors: 3 new fingerprints; latency: p95 up', take_back: 'no', take_back_why: 'migration-after: 1' }),
     { ...releaseRow({ started: second, sha: 'd'.repeat(40), live_commit: 'd'.repeat(40), versions_before: 'memoro:b2,memoro-tail:t2', versions_made: 'memoro:b3,memoro-tail:t3', check_why: 'errors: boom' }) }];
   const fixture = setup(rows);
   try {
     await reaction(fixture);
-    const first = mends(fixture).map((entry) => entry.file).sort();
-    assert.deepEqual(first, [checkMemberKey('errors', R_STARTED), checkMemberKey('latency', R_STARTED)].sort(), 'one member per red part');
-    assert.equal(mends(fixture).every((entry) => entry.check.taken_back === false), true);
+    const first = [checkMemberKey('errors', R_STARTED), checkMemberKey('latency', R_STARTED)];
+    assert.deepEqual(movesOf(fixture).moves[0].checks.map((check) => check.key).sort(), [...first].sort(), 'one member per red part');
+    assert.equal(asked(fixture).every((check) => check.taken_back === false), true);
     await react({ started: second, env: fixture.env, deps: { alive: () => false, repoPath: '/repo.git', takeBackDeps: fixture.deps, pid: 4000 } });
-    const all = mends(fixture).map((entry) => entry.file);
-    assert.equal(all.length, 3);
-    assert.ok(all.includes(checkMemberKey('errors', second)), 'a second red release is its own member');
-    assert.notEqual(checkMemberKey('errors', second), checkMemberKey('errors', R_STARTED));
+    const record = movesOf(fixture);
+    assert.equal(record.moves.length, 1, 'the move in progress goes on as it is');
+    assert.equal(record.moves[0].checks.length, 2);
+    assert.deepEqual(record.due.checks.map((check) => check.key), [checkMemberKey('errors', second)], 'a second red release waits for the next move, with its red');
   } finally { fixture.cleanup(); }
 });
 
-test('D9: a repeat after the members landed — with the ledger populated, or lost — makes nothing new, and the ledger records the ids', async () => {
+test('D9: a repeat — with the ledger populated, or lost — asks nothing new of a move', async () => {
   const fixture = setup();
   try {
     await reaction(fixture);
-    const ids = mends(fixture).map((entry) => entry.id);
-    updateMainMends({ root: fixture.root, repo: 'memoro' }, (entries) => { for (const entry of entries) entry.state = 'landed'; });
     assert.equal((await reaction(fixture)).status, 'done');
-    assert.deepEqual(mends(fixture).map((entry) => entry.id), ids, 'a populated ledger asks nothing');
-    // The crash case: the members exist and are finished, and the ledger has no record of them.
+    assert.equal(asked(fixture).length, 1, 'a populated ledger asks nothing');
+    // The crash case: the move holds the check and the ledger has no record of it.
     updateLedger(fixture.env, (entries) => { delete entries[R_STARTED]; });
-    updateMainMends({ root: fixture.root, repo: 'memoro' }, (entries) => { entries[0].state = 'dropped'; });
     const result = await reaction(fixture);
     assert.notEqual(result.status, 'untried');
-    assert.deepEqual(mends(fixture).map((entry) => entry.id), ids, 'nothing new is created');
-    assert.deepEqual(ledgerOf(fixture)[R_STARTED].repair, ids, 'the ledger records the members that exist');
+    assert.equal(movesOf(fixture).moves.length, 1);
+    assert.equal(movesOf(fixture).due, null);
+    assert.equal(asked(fixture).length, 1, 'nothing new is asked');
+    assert.deepEqual(ledgerOf(fixture)[R_STARTED].repair, [checkMemberKey('errors', R_STARTED)]);
   } finally { fixture.cleanup(); }
 });
 
@@ -597,7 +601,7 @@ test('D10: a reading of no, with D5 holding, gives the desk --despite and the re
     assert.match(text, /Serving now: bbbbbbb/u);
     assert.match(text, /mc deploy take-back --despite "<reason>"/u);
     assert.match(text, /migration-after: 0042/u);
-    assert.match(text, /Repair: a main-red mend is open/u);
+    assert.match(text, /Repair: a move to production repairs it \(1 red part\)/u);
     assert.doesNotMatch(text, /wrangler/u);
   } finally { fixture.cleanup(); }
 });
@@ -622,7 +626,8 @@ test('D10: when D5 does not hold the desk is told to ship the repair, with the h
     assert.equal(entry.take_back, 'not-made');
     assert.equal(entry.desk, 'Martin');
     assert.match(text, /mc cannot take this release back/u);
-    assert.match(text, /Ship the repair: mc deploy once the main-red mend has landed and a later commit is green/u);
+    assert.match(text, /Ship the repair: mc deploy once the move that repairs it is tested/u);
+    assert.doesNotMatch(text, /main-red/u);
     assert.match(text, /npx wrangler rollback b1 --name memoro/u);
     assert.match(text, /deploys\.tsv naming the release as live; the next mc deploy reads each Worker's versions from the provider/u);
   } finally { fixture.cleanup(); }

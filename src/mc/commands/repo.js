@@ -34,10 +34,9 @@ import { installPushGuard, pushCheckLines, pushGuardState, pushVerdict } from '.
 import { currentHolder } from '../work-identity.js';
 import { fullRunLanes, runGate, verdictHeadline } from '../repo-gate.js';
 import { addClaimGroup, awaitClaim, claimFullRun, claimHolder, releaseClaim } from '../full-run-claim.js';
-import { earlyHandoffs, repairFromRun, runOfReport } from '../nightly-loop.js';
+import { earlyHandoffs, repairFromRun, runOfReport, measuredLine } from '../nightly-loop.js';
 import { readNightlyHistory, recordNightlyRun } from '../nightly-history.js';
-import { ROUND_REPO, roundByHand } from '../full-round.js';
-import { controlPaths, readRunner, realControlDeps, wakeRunner } from '../run-control.js';
+import { PRODUCTION_REPO } from '../production-name.js';
 import { slowTestLines } from '../test-times.js';
 import { runMergeRound } from '../repo-merge.js';
 import { countRounds, readRounds, recordRound, recordRoundStart } from '../repo-round-log.js';
@@ -411,17 +410,11 @@ export async function gate(opts, { stdout, stderr, ...deps }) {
   const historyRoot = deps.historyRoot || mcHome();
   const claims = deps.claims || {};
   const repoRef = { name: repoNameOf(repoPath), path: repoPath };
-  // memoro's whole test by hand is a round the runner carries (`full-round.js`):
-  // this shell starts it, or follows the one under way, and may be closed.
-  if (alone && repoRef.name === ROUND_REPO) {
-    const env = deps.env || process.env;
-    const control = realControlDeps(env);
-    return roundByHand(repoRef, {
-      env, root: historyRoot, json: Boolean(opts.json), stdout, stderr,
-      wake: () => wakeRunner(workRoot(env)),
-      runnerAlive: () => Boolean(readRunner({ paths: controlPaths(workRoot(env)), read: control.read, alive: control.alive, identity: control.identity })?.alive),
-      ...(deps.round || {}),
-    });
+  // memoro's main is measured and no more: nothing is repaired or moved from it.
+  const measureOnly = alone && repoRef.name === PRODUCTION_REPO;
+  if (measureOnly && (deps.env || process.env).MC_HEADLESS === '1') {
+    stderr.write(`mc: a whole test of ${repoRef.name} is started by a person, not by an unattended session\n`);
+    return 2;
   }
   let claim = null;
   const holderOf = (one) => claimHolder(one, { root: historyRoot, ...claims });
@@ -447,7 +440,8 @@ export async function gate(opts, { stdout, stderr, ...deps }) {
           ? `stopped at ${last.stopped_at || 'an unknown step'}${last.reason ? ` — ${last.reason}` : ''}`
           : `${last.red.length} red, ${last.tests ?? '?'} tests`;
         if (opts.json) stdout.write(`${JSON.stringify({ followed: true, run: last }, null, 2)}\n`);
-        else stdout.write(`mc: the full run followed has ended — ${repoRef.name} ${String(last.commit || 'unknown').slice(0, 7)}: ${answer}\n`);
+        else stdout.write(measureOnly ? `mc: ${measuredLine(last.commit, last.red || [], last.red ? null : answer)}\n`
+          : `mc: the full run followed has ended — ${repoRef.name} ${String(last.commit || 'unknown').slice(0, 7)}: ${answer}\n`);
         return last.red && last.red.length === 0 ? 0 : 1;
       }
       stderr.write('mc: the run being followed ended without a record — starting one\n');
@@ -463,9 +457,10 @@ export async function gate(opts, { stdout, stderr, ...deps }) {
   }
   const repair = deps.repair || requestMainRepair;
   const say = (message) => stderr.write(`mc: ${message}\n`);
-  const early = alone ? earlyHandoffs(repoRef, { root: historyRoot, repair, say }) : null;
+  const early = alone && !measureOnly ? earlyHandoffs(repoRef, { root: historyRoot, repair, say }) : null;
   if (early) round.onRed = early.onRed;
   let report;
+  let measured = null;
   try {
     recordRoundStart({
       repo: repoPath, mode, holder: holder?.name || null,
@@ -474,17 +469,21 @@ export async function gate(opts, { stdout, stderr, ...deps }) {
     report = opts.check ? await (deps.runGate || runGate)(round) : await (deps.mergeRound || runMergeRound)(round);
     recordRound(report, { mode });
     if (alone) {
-      // The same record the runner's run writes, and the same hand-over of its
-      // reds to main's repair: a full run typed by hand is not a quieter one.
+      // The same record the runner's run writes; for every repository but memoro,
+      // the same hand-over of its reds to main's repair.
       const run = runOfReport(repoRef, report, { root: historyRoot });
       recordNightlyRun(run, { root: historyRoot });
-      try {
-        repairFromRun(repoRef, report, run, {
-          repair, say,
-        });
-        early.finish(report);
-      } catch (error) {
-        stderr.write(`mc: main's repair could not be asked for — ${error?.message || error}\n`);
+      if (measureOnly) {
+        measured = measuredLine(run.commit, run.red || [], report.ok && !run.unanswered ? null : report.reason || 'not completely measured');
+      } else {
+        try {
+          repairFromRun(repoRef, report, run, {
+            repair, say,
+          });
+          early.finish(report);
+        } catch (error) {
+          stderr.write(`mc: main's repair could not be asked for — ${error?.message || error}\n`);
+        }
       }
     }
   } finally {
@@ -499,6 +498,7 @@ export async function gate(opts, { stdout, stderr, ...deps }) {
 
   const lines = opts.check ? gateLines(report) : mergeLines(report);
   for (const line of lines) stdout.write(`${line}\n`);
+  if (measured) stdout.write(`mc: ${measured}\n`);
   return code;
 }
 

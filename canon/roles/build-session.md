@@ -203,10 +203,13 @@ in your log entry; do not settle it in the code. A standard
 the goal contradicts is a goal defect: report it with `mc goal defect`. A
 `SETTLED` red is not yours: name it in the log and go on. A red you have
 shown is red at `origin/main` too, in a file, command gate or baseline your
-diff does not touch, is main's: the full run sends it to the main-red repair.
-Log it with both results and the `Next` that resumes when main has moved, and
-end the turn; do not ask about it, do not repair it in the goal's diff, and do
-not wait in the session.
+diff does not touch, is main's. Name it in the log with both results; do not ask
+about it and do not wait in the session. memoro's main is not repaired and a
+merge goes past its red, so go on. Only when such a fault stops your work, fix it
+as any change is, on your branch, and name it in the PR body as a separate cause.
+In memoro-cli the full run sends it to the main-red repair: do not repair it in
+the goal's diff; when your work cannot go on without it, log the `Next` that
+resumes when main has moved and end the turn.
 
 ## Every build
 

@@ -84,6 +84,21 @@ export function measuredSeconds(text, cwd) {
 }
 
 /**
+ * The files whose run reported a result: the file's own end (`ended`) or a
+ * top-level test that ended (`done`), repository-relative. A file a whole test
+ * planned and this does not name gave no verdict.
+ */
+export function answeredFiles(text, cwd) {
+  const files = new Set();
+  for (const line of String(text || '').split('\n')) {
+    let entry = null;
+    try { entry = JSON.parse(line); } catch { continue; }
+    if (typeof entry?.file === 'string' && (entry.ended === true || entry.done === true)) files.add(relative(cwd, entry.file));
+  }
+  return [...files];
+}
+
+/**
  * Every test the reporter named, at any nesting: `{ file, name, line, seconds,
  * failed, timeout }`, the file repository-relative, `seconds` null when node
  * gave no time, and `timeout` the limit in ms a test was cut at (null for a

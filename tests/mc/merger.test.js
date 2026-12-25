@@ -1729,15 +1729,19 @@ describe('requestMainRepair — the main-red request file', () => {
 
   it('writes one queued entry per red file, preserving errors and finder, and never a goal', async () => {
     const files = [...request.files, 'tests/b.test.js', ...request.files];
-    await landJob({ ...JOB, repo: request.repo, pr: request.pr }, machine([{ ...green, gate: { main_repair: { ...request, files } } }]).deps);
-    const entries = readMainMends({ root, repo: request.repo });
+    const landed = (repo) => landJob({ ...JOB, repo, pr: request.pr }, machine([{ ...green, gate: { main_repair: { ...request, repo, files } } }]).deps);
+    // memoro's main is not repaired: a merge that goes past its red asks for nothing.
+    await landed('memoro');
+    assert.deepEqual(readMainMends({ root, repo: 'memoro' }), []);
+    await landed('memoro-cli');
+    const entries = readMainMends({ root, repo: 'memoro-cli' });
     assert.deepEqual(entries.map((entry) => entry.file), ['tests/a.test.js', 'tests/b.test.js']);
     assert.equal(new Set(entries.map((entry) => entry.id)).size, 2);
     assert.deepEqual(entries.map((entry) => entry.state), ['queued', 'queued']);
     assert.deepEqual(entries[0].tests, request.tests);
     assert.deepEqual(entries[1].tests, []);
     assert.equal(entries[0].base, request.base);
-    assert.equal(entries[0].finder, 'round of memoro#15129');
+    assert.equal(entries[0].finder, 'round of memoro-cli#15129');
     assert.equal(existsSync(join(root, 'programs', 'main-health', 'goals')), false);
   });
 

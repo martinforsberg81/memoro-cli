@@ -227,7 +227,7 @@ export function isTakeBackRow(row) {
  * The commits that were taken back — each `takes_back_sha` in the record, of any
  * outcome. A take-back that failed half-way may have moved production off that
  * commit, and one that succeeded did: either way the commit is not picked again
- * until a later commit is green (`pickCommit`'s floor).
+ * until a later commit is green (the floor).
  */
 export function takenBackShas(rows) {
   return [...new Set((rows || []).filter(isTakeBackRow).map((row) => row.takes_back_sha).filter(Boolean))];

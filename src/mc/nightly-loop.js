@@ -1,8 +1,8 @@
 /**
  * The full run follows main: each repository's whole suite on its main when main
  * has moved, beside everything else on the machine. One repository is not
- * followed: the runner names it (`roundRepo`), and its whole test runs in rounds
- * (`full-round.js`).
+ * followed: the runner names it (`moveRepo`), and its whole test is made by a
+ * move of main to production (`move.js`).
  *
  * Kept apart from the runner that calls it (`runNightly` in `run.js`), for the
  * reason the watcher's round is: a tick is a plain async function, so a test
@@ -80,6 +80,7 @@ import { appendNightlyLog } from './nightly.js';
 import { commandCutsOf, detailsOfReport, failedCommandsOf, readRedReport } from './red-explanation.js';
 import { attributeMainRepair, requestMainRepair, shapeMainRedTest } from './main-repair.js';
 import { FULL_RUN_FAULTS, requestDeployRepair } from './deploy-repair.js';
+import { PRODUCTION_REPO } from './production-name.js';
 import { mainRecord } from './selector-miss.js';
 import { nightlyReading, readNightlyHistory, recordNightlyRun } from './nightly-history.js';
 import { recordRound, recordRoundStart } from './repo-round-log.js';
@@ -225,6 +226,8 @@ export function runOfReport(repo, report, { startedAt = Date.now(), clock = () =
     } catch { redReport = null; }
   }
   const incomplete = report.stopped_at === 'stalled' || report.cut_files?.length;
+  // The members of the plan that gave no verdict (`repo-gate.js`).
+  const unanswered = [...(report.unanswered?.files || []), ...(report.unanswered?.commands || []).map((name) => `command:${name}`)];
   return {
     repo: repo.name,
     path: repo.path,
@@ -249,6 +252,7 @@ export function runOfReport(repo, report, { startedAt = Date.now(), clock = () =
       : incomplete && !testReds?.length ? null : testReds ?? null,
     tests: report.candidate?.totals?.tests ?? null,
     ...(report.holders?.length ? { holders: report.holders } : {}),
+    ...(unanswered.length ? { unanswered } : {}),
   };
 }
 
@@ -351,6 +355,8 @@ export function repairFromRun(repo, report, run, {
     const created = [].concat(asked?.created || []);
     const open = [].concat(asked?.open || []);
     for (const stale of asked?.stale_members || []) say(`${stale.file}: reported at ${run.commit}, which does not contain its landed repair ${stale.landed_commit} (#${stale.pr}) — no repair opened`);
+    // A red of a move or a deploy is not main's: its starter says it.
+    if (asked?.production) return asks;
     if (created.length) say(`${repo.name}: main is red in ${where} at ${run.commit.slice(0, 7)} — main-red mend queued: ${created.join(', ')}${open.length ? `; already under way: ${open.join(', ')}` : ''}`);
     else if (open.length) say(`${repo.name}: main is red in ${where} — its main-red mend is under way: ${open.join(', ')}`);
     else if (!asked?.stale_members?.length) say(`${repo.name}: main is red in ${where} — no main-red mend requested: ${asked?.skipped || 'nothing new'}`);
@@ -464,7 +470,7 @@ export function earlyHandoffs(repo, { root = mcHome(), env = process.env, say = 
     const created = answers.flatMap(({ asked }) => asked?.created || []);
     const open = answers.flatMap(({ asked }) => asked?.open || []);
     if (early) {
-      const message = `${repo.name}: ${file} red at ${commit.slice(0, 7)} after ${durationWords(Math.floor((clock() - startedAt) / 1000))} — main-red mend ${created.length ? `queued: ${created.map(id => id.slice(0, 8)).join(', ')}` : open.length ? `already requested: ${open.map(id => id.slice(0, 8)).join(', ')}` : 'not queued; the end hands it over again'}`;
+      const message = `${repo.name}: ${file} red at ${commit.slice(0, 7)} after ${durationWords(Math.floor((clock() - startedAt) / 1000))} — ${answers.some(({ asked }) => asked?.production) ? 'repair on production' : 'main-red mend'} ${created.length ? `queued: ${created.map(id => id.slice(0, 8)).join(', ')}` : open.length ? `already requested: ${open.map(id => id.slice(0, 8)).join(', ')}` : 'not queued; the end hands it over again'}`;
       try { appendNightlyLog(`${new Date(clock()).toISOString()}  ${message}\n`, { root }); } catch { /* a log failure does not change delivery */ }
       earlySay(message);
     }
@@ -561,7 +567,7 @@ export async function fullRunTick({
   root = mcHome(), env = process.env, say = () => {}, narrate = say, earlySay = say,
   repos = null, round = scheduledRound, clock = () => Date.now(), head = remoteHead,
   shouldStop = () => false, running = new Map(), signal = null, handover = null, repair = requestMainRepair,
-  repairFullRun = requestDeployRepair, retryMs = FULL_RUN_RETRY_MS, claims = {}, roundRepo = null,
+  repairFullRun = requestDeployRepair, retryMs = FULL_RUN_RETRY_MS, claims = {}, moveRepo = null,
 } = {}) {
   const at = new Date(clock()).toISOString();
   const known = unique(repos || await knownRepos({ env }));
@@ -596,7 +602,7 @@ export async function fullRunTick({
   let stopped = false;
   for (const repo of known) {
     if (leaving()) { stopped = true; break; }
-    if (repo.name === roundRepo) { waiting.push({ repo: repo.name, why: 'its whole test runs in rounds: at night, by hand or for a typed deploy' }); continue; }
+    if (repo.name === moveRepo) { waiting.push({ repo: repo.name, why: 'its whole test is a move of main to production: at its times, or for a typed deploy' }); continue; }
     if (running.has(repo.path)) { busy.push(repo.name); continue; }
     const due = fullRunDue(repo, { root, head, clock, retryMs });
     if (!due.due) { waiting.push({ repo: repo.name, why: due.why }); continue; }
@@ -861,6 +867,12 @@ async function firstRedFor(repo, member, green, tip, { git, measureMember, signa
   }
 }
 
+/** What a whole test or a sweep of memoro's main says: it was measured, and no more. `why` is null when every member answered. */
+export function measuredLine(sha, red, why = null) {
+  const answer = red.length ? `RED (${red.length}): ${red.join(', ')}` : why ? `could not be measured (${why})` : 'GREEN';
+  return `measured main at ${String(sha || 'unknown').slice(0, 7)}: ${answer} — a measurement; nothing is repaired or moved`;
+}
+
 const durationWords = seconds => `${Math.floor(seconds / 60)} min ${seconds % 60} s`;
 
 function sweepSpeaker(repo, root, say, clock) {
@@ -881,6 +893,8 @@ export async function sweepRun(repo, {
   handover = null, onMeasuring = null, wait = true,
 } = {}) {
   const tell = sweepSpeaker(repo, root, say, clock);
+  // memoro's main is measured and no more (`measuredLine`).
+  const measureOnly = repo.name === PRODUCTION_REPO;
   if (!sha) {
     const head = sweepHead(repo, git);
     if (!head.sha) { tell(`not run — origin/main could not be read (${head.reason}); trying again at the next pass`); return null; }
@@ -928,8 +942,8 @@ export async function sweepRun(repo, {
       members: result.members, red: result.red, outcome: result.red.length ? 'red' : result.complete && report.ok ? 'green' : 'not run', delivered: false };
     const accepted = [];
     const errors = [];
-    const delivery = pendingRepair(report, result, pending?.pending_delivery, history);
-    const red = [...delivery.files, ...delivery.commands.map(command => `command:${command.packageScript}`)];
+    const delivery = measureOnly ? null : pendingRepair(report, result, pending?.pending_delivery, history);
+    const red = measureOnly ? [] : [...delivery.files, ...delivery.commands.map(command => `command:${command.packageScript}`)];
     if (red.length) {
       row.pending_delivery = delivery;
       // Journal the observed red before asking the receiver. If the starter
@@ -952,7 +966,7 @@ export async function sweepRun(repo, {
         else accepted.push({ member, id: answer.id });
       }
     }
-    row.delivered = !errors.length && (red.length > 0 || (result.complete && report.ok)
+    row.delivered = !errors.length && (red.length > 0 || (measureOnly && row.red.length > 0) || (result.complete && report.ok)
       || (report.stopped_at === 'selection' && report.reason === 'no sweep member is in the full plan'));
     if (row.delivered) delete row.pending_delivery;
     // A red that stopped the round still goes to mend. A mere preparation
@@ -967,6 +981,7 @@ export async function sweepRun(repo, {
     const replay = replayed.length ? `; earlier reds at this tip: ${replayed.join(', ')}` : '';
     const mend = queued ? `; main-red mend queued: ${queued}` : '';
     if (historyError || errors.length) tell(`not delivered  main ${shortSha(sha)} — ${historyError ? `sweep history could not be written (${historyError})` : `main-red queue could not be written (${errors.join('; ')})`}; sweeping again at the next pass; ${counts}${row.red.length ? `; red: ${row.red.join(', ')}` : ''}${replay}${mend}`);
+    else if (measureOnly) tell(`${measuredLine(sha, row.red, row.outcome === 'green' ? null : report.reason || 'not completely measured')}; ${counts}`);
     else if (row.outcome === 'red') tell(`red  main ${shortSha(sha)} — ${row.red.length} red: ${row.red.join(', ')} — main-red mend queued: ${queued || 'none'}; ${counts}${replay}`);
     else if (row.outcome === 'green') tell(`green  main ${shortSha(sha)} — ${counts}${replay}${mend}`);
     else tell(`not run  main ${shortSha(sha)} — ${report.reason || 'not completely measured'}; ${counts}${replay}${mend}`);
@@ -1005,6 +1020,8 @@ export async function sweepTick({
   const started = [];
   for (const repo of unique(repos || await knownRepos({ env }))) {
     if (shouldStop() || signal?.aborted || handover?.aborted) break;
+    // memoro's main is not swept after a landing: its declaration is the rule check of a move (`move.js`).
+    if (repo.name === PRODUCTION_REPO) continue;
     const history = sweepHistory(repo.name, { root });
     const pending = pendingSweeps(history)[0];
     if (!pending && !declared(repo, { root, git })) continue;

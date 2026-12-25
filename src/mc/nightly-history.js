@@ -85,7 +85,7 @@ export function storedRun(run) {
     at: run?.started_at || run?.at || new Date().toISOString(),
     duration_ms: run?.duration_ms ?? null,
     commit: run?.commit || null,
-    outcome: measured ? (run.red.length ? 'failed' : 'passed') : 'incomplete',
+    outcome: measured && run.red.length ? 'failed' : measured && !run.unanswered?.length ? 'passed' : 'incomplete',
     stopped_at: run?.stopped_at || null,
     reason: run?.reason ? String(run.reason).slice(0, 300) : null,
     tests: run?.tests ?? null,
@@ -94,6 +94,7 @@ export function storedRun(run) {
     ...(run?.ref ? { ref: run.ref } : {}),
     ...(run?.cut_files?.length ? { cut_files: [...run.cut_files] } : {}),
     ...(run?.stalled_files?.length ? { stalled_files: [...run.stalled_files] } : {}),
+    ...(run?.unanswered?.length ? { unanswered: [...run.unanswered] } : {}),
     // What held a checkout the run could not use (pid, command, cwd): the deploy mend names it.
     ...(Array.isArray(run?.holders) && run.holders.length
       ? { holders: run.holders.slice(0, 5).map(({ pid, command = null, cwd = null }) => ({ pid, command, cwd })) } : {}),

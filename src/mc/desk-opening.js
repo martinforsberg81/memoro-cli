@@ -11,7 +11,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { martinDir, mcHome, programsHome } from './paths.js';
-import { FOLLOW_UP_KIND, FULL_ROUND_KIND, itemDirectory, itemStore, listDeskItems, readGoalDeskItem, REPAIR_STOP_KIND } from './desk-items.js';
+import { FOLLOW_UP_KIND, FULL_ROUND_KIND, itemDirectory, itemStore, listDeskItems, readGoalDeskItem, REPAIR_STOP_KIND, UNTESTED_MOVE_KIND } from './desk-items.js';
 import { dueFollowUps, stoppedFollowUps } from './follow-ups.js';
 import { costSum, deskCeiling, deskRunsPath, readDeskText, deskRun } from './desk-budget.js';
 import { ledgerPath, rowAnswer } from './jev.js';
@@ -89,6 +89,7 @@ function programmeOf(item) {
   if (item.kind === 'archive') return item.reference.slice('archive:'.length);
   if (item.kind === 'manager') return `manager ${item.reference.slice('manager:'.length)}`;
   if (item.kind === FULL_ROUND_KIND) return item.reference.slice(`${FULL_ROUND_KIND}:`.length).split('/')[0];
+  if (item.kind === UNTESTED_MOVE_KIND) return item.reference.slice(`${UNTESTED_MOVE_KIND}:`.length);
   if (item.kind === 'text') return item.goal ? item.goal.split('/')[0] : 'texts';
   return 'jev ledger';
 }
@@ -150,15 +151,15 @@ export function openingActs({ items, env = process.env, home = programsHome(env)
   })).sort(byWaiting);
 }
 
-/** The rounds of whole tests that ended without green and have had no green test since, oldest first. */
+/** What has left a repository without a version to deploy: an untested move, or a round that ended without green, oldest first. */
 export function openingRounds(items) {
-  return forMartinItems(items).filter((item) => item.kind === FULL_ROUND_KIND)
+  return forMartinItems(items).filter((item) => [FULL_ROUND_KIND, UNTESTED_MOVE_KIND].includes(item.kind))
     .sort((a, b) => timeOf(a.source_at) - timeOf(b.source_at) || a.id.localeCompare(b.id));
 }
 
 /** A for-martin item of any other sort is the runner's own stop, which is not Martin's: it is stuck. A follow-up is not one: it is due. */
 export function openingStuck(items) {
-  return forMartinItems(items).filter((item) => !isTextSort(item.sort) && item.sort !== 'reserved' && ![REPAIR_STOP_KIND, FOLLOW_UP_KIND, FULL_ROUND_KIND].includes(item.kind)).map((item) => ({
+  return forMartinItems(items).filter((item) => !isTextSort(item.sort) && item.sort !== 'reserved' && ![REPAIR_STOP_KIND, FOLLOW_UP_KIND, FULL_ROUND_KIND, UNTESTED_MOVE_KIND].includes(item.kind)).map((item) => ({
     id: item.id, reference: item.reference, sort: item.sort ?? null, prepare_failures: item.prepare_failures?.length ?? 0, decision_failures: item.decision_failures?.length ?? 0,
   })).sort((a, b) => a.reference.localeCompare(b.reference) || a.id.localeCompare(b.id));
 }
@@ -278,8 +279,8 @@ export function buildOpening({ env = process.env, home = programsHome(env), now 
     not_ready: openingNotReady({ items, stuck, now }),
     cost: costReading({ env, now, read }),
     ...(horizonData ? { horizons: horizonData } : {}),
-    // A round without green is the runner's finding and a follow-up is work that came due; neither is something that reached Martin from a session: the weekly counts leave it out.
-    changes: buildChanges({ lessons: listLessons({ env }), items: items.filter((item) => ![FOLLOW_UP_KIND, FULL_ROUND_KIND].includes(item.kind)), goals: goalReferences({ home }), since, now }),
+    // An untested move or a round without green is the runner's finding and a follow-up is work that came due; neither is something that reached Martin from a session: the weekly counts leave it out.
+    changes: buildChanges({ lessons: listLessons({ env }), items: items.filter((item) => ![FOLLOW_UP_KIND, FULL_ROUND_KIND, UNTESTED_MOVE_KIND].includes(item.kind)), goals: goalReferences({ home }), since, now }),
     placing: buildPlacing({ env, home, now }),
     signals: signalsSince({ env, since, now, read }),
   };

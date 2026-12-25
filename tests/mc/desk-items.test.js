@@ -18,6 +18,7 @@ import { DEPLOYS_HEADER, deploysPath, tsvRow } from '../../src/mc/deploys.js';
 import { dueFollowUps, followUpRound } from '../../src/mc/follow-ups.js';
 import { archivedProgramsHome } from '../../src/mc/paths.js';
 import { ROUNDS_SCHEMA, roundsPath } from '../../src/mc/full-round-record.js';
+import { movesPath } from '../../src/mc/move-record.js';
 import { recordNightlyRun } from '../../src/mc/nightly-history.js';
 import { run as programs } from '../../src/mc/commands/programs.js';
 
@@ -200,6 +201,25 @@ test('a round that ended without green is one item at the desk, closed by the ne
   assert.deepEqual(rounds().map((one)=>[one.id,one.state]),[[item.id,'for-martin']],'neither another tree\'s green nor a red of main closes it');
   whole('2027-01-05T16:00:00Z','e'.repeat(40));
   assert.deepEqual(rounds().map((one)=>[one.state,one.outcome.summary]),[['closed','The whole test is green again at eeeeeee.']]);
+});
+
+test('moves that end untested are one item at the desk, closed by the next move that ends tested',()=>{
+  const f=fixture(); const mc=f.env.MC_HOME; const dep={env:f.env,home:f.home,now:()=>new Date(stamp),read:fixtureRead};
+  mkdirSync(mc,{recursive:true});
+  const moves=[];
+  const ended=(id,at,state,reason=null)=>{ moves.push({id,kind:'move',at,ended_at:at,state,reason,commit:'b'.repeat(40),head:'b'.repeat(40),runs:[],red:[],unanswered:[],lines:[]}); writeJsonAtomic(movesPath(mc),{slot:null,due:null,moves}); };
+  const items=()=>syncDeskItems(dep).filter((item)=>item.kind==='untested-move'||item.kind==='full-round');
+  writeJsonAtomic(roundsPath(mc),{schema:ROUNDS_SCHEMA,version:1,rounds:[{id:'r1',repo:'memoro',started_at:'2027-01-04T12:00:00Z',commit:'a'.repeat(40),tests:[],state:'not-green',replaced:true,end:{at:'2027-01-04T13:00:00Z',green:false,reason:'a move replaces the round'}}]});
+  assert.deepEqual(items(),[],'a round a move replaced is no failure');
+  ended('m1','2027-01-05T07:00:00Z','untested','tests/money.test.js is still red after 3 runs');
+  const [item,...more]=items();
+  assert.deepEqual([more.length,item.kind,item.state],[0,'untested-move','for-martin']);
+  assert.match(item.title,/^memoro has no tested version since 2027-01-05 08:00 — the move of 08:00 ended untested: tests\/money\.test\.js is still red after 3 runs$/u);
+  ended('m2','2027-01-05T13:00:00Z','untested','the whole test could not be measured twice in a row');
+  assert.deepEqual(items().map((one)=>[one.id,one.state]),[[item.id,'for-martin']],'the next untested move is the same item');
+  assert.match(items()[0].title,/since 2027-01-05 08:00 — the move of 14:00 ended untested/u);
+  ended('m3','2027-01-05T19:00:00Z','tested');
+  assert.deepEqual(items().map((one)=>[one.id,one.state]),[[item.id,'closed']]);
 });
 
 test('stable item identity includes source time so a later question is a distinct item',()=>{

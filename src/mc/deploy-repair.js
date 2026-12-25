@@ -275,7 +275,7 @@ export function retryVerdict({ entry, now = new Date(), shippedSince = () => fal
 /** The holder a retry is written under. */
 export const retryHolder = (entry) => `runner for ${requestHolder(entry)}, ${newest(entry)}`;
 
-/** The holder of a deploy the runner started (`retryHolder`, `standForRound`): for whom, and the moment it names. */
+/** The holder of a deploy the runner started (`retryHolder`): for whom, and the moment it names. */
 const RUNNER_HOLDER = /^runner for (.*), (\d{4}-\d{2}-\d{2}T[\d:.]+Z)$/su;
 
 /**

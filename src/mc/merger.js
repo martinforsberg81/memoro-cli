@@ -50,7 +50,7 @@ import {
 } from './merge-queue.js';
 import { answerDeployMend, deployMendPath } from './deploy-repair.js';
 import { answerMainMend, FINISHED, mainMendPath, productionAdmits, readMainMends, removeFinishedWorktrees, requestMainRepair } from './main-repair.js';
-import { PRODUCTION_BRANCH, takesNoPulls } from './production-name.js';
+import { PRODUCTION_BRANCH, PRODUCTION_REPO, takesNoPulls } from './production-name.js';
 import { repairPrBinding } from './repair-delivery.js';
 import { removeRedDetail, writeRedDetail } from './merge-red.js';
 import { shouldWait } from './merge-step.js';
@@ -870,8 +870,13 @@ async function tell(job, landed, report, { root, say, gh, now, read, write, lock
       commit: report?.merge_commit, read, write, lock }); }
     catch (error) { say(`${label}: deploy-mend answer not recorded: ${error.message}`); }
   }
-  // A red left on production is not main's to repair: the move that runs it asks.
-  for (const found of report?.pr?.base === PRODUCTION_BRANCH ? [] : mainRepairsOf(report)) {
+  // memoro's main is not repaired: the next move finds what is still red. A red
+  // left on production is that move's to repair, too.
+  const unrepaired = job.repo === PRODUCTION_REPO;
+  for (const found of unrepaired && report?.pr?.base !== PRODUCTION_BRANCH ? mainRepairsOf(report) : []) {
+    say(`${label}: main is red in ${found.files.join(', ')} at ${String(found.base).slice(0, 7)} — not this change's; ${job.repo}'s main is not repaired`);
+  }
+  for (const found of unrepaired || report?.pr?.base === PRODUCTION_BRANCH ? [] : mainRepairsOf(report)) {
     // requestMainRepair asks about ancestry synchronously; the answers are
     // fetched here first, so the merger holds no synchronous child.
     const ancestry = new Map();

@@ -33,7 +33,9 @@ import { REPAIR_HANDOFF } from '../../src/mc/repair-delivery.js';
 import { freeMemoryPercent } from '../../src/mc/dev-servers.js';
 import { rotateIfLarge } from '../../src/mc/logger.js';
 import { COOLDOWN_MS, EVENTS_KEEP, POLL_MS } from '../../src/mc/disk-pressure.js';
-import { ROUND_POLL_MS } from '../../src/mc/full-round.js';
+import { MOVE_POLL_MS, startMove } from '../../src/mc/move.js';
+import { PREPARATION_SCHEMA, preparationPath } from '../../src/mc/deploy-prepare-record.js';
+import { STANDING_SCHEMA, standingPath } from '../../src/mc/deploy-standing.js';
 import { SESSION_CARE_MS } from '../../src/mc/session-priority.js';
 import { buildSessionCount, noProgressStreak, parseGoal, parseLog, redMergeText, STAGES } from '../../src/mc/goals.js';
 import { seenAreas, trippedAreas } from '../../src/mc/review-verdict.js';
@@ -3462,36 +3464,78 @@ test('the runs in flight are ended through their signal before the runner leaves
   assert.equal(running.size, 1, 'the map is the pass\'s to empty, not the runner\'s');
 });
 
-test('the chores take the round\'s step, and main\'s move starts no full run of memoro', async () => {
+test('the chores take the move\'s step, and it starts no full run of memoro', async () => {
   const f = fixture({});
   const steps = [];
-  const moves = [];
-  f.deps.roundTick = (options) => { steps.push(options); return { step: 'none' }; };
-  f.deps.productionTick = ({ repo }) => { moves.push(repo.name); return { step: 'none' }; };
+  f.deps.moveTick = (options) => { steps.push(options); return { step: 'none' }; };
   let carried = 0;
   f.deps.standingTick = async () => { carried += 1; return { step: 'none' }; };
   const runner = createRunner({ deps: f.deps });
   await runner.chores();
   assert.equal(carried, 1, 'the standing deploy is carried: no terminal is needed');
   assert.equal(steps.length, 1);
-  assert.equal(steps[0].repo.name, 'memoro', 'the night tests memoro');
-  assert.equal(steps[0].running, f.calls.ticks[0].running, 'the round\'s test is held with the other full runs');
+  assert.equal(steps[0].repo.name, 'memoro', 'memoro is the repository that is moved');
+  assert.equal(steps[0].running, f.calls.ticks[0].running, 'the move\'s test is held with the other full runs');
   assert.deepEqual([steps[0].signal, steps[0].handover], [f.calls.ticks[0].signal, f.calls.ticks[0].handover]);
-  assert.equal(f.calls.ticks[0].roundRepo, 'memoro');
-  assert.deepEqual(moves, ['memoro']);
+  assert.equal(f.calls.ticks[0].moveRepo, 'memoro');
   f.files['/w/runner/STOP'] = '';
-  assert.equal(runner.runRound(), null);
+  assert.equal(runner.runMove(), null);
   assert.equal(runner.runStanding(), null);
   assert.deepEqual([steps.length, carried], [1, 1], 'a stopping runner takes no step');
 });
 
-test('the round and the care of the sessions run on timers of their own, stopped with the runner', async () => {
+test('the runner moves nothing to production while a deploy is prepared, ships or stands on a tested version', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'mc-run-move-busy-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  mkdirSync(join(root, 'runner', 'log'), { recursive: true });
+  const env = { MC_WORK_ROOT: root, MC_HOME: root };
+  const now = () => new Date('2027-01-05T12:00:00.000Z');
+  const started = now().toISOString();
+  startMove({ root }, { why: 'schedule', now });
+  /** What the waiting move asked git for: nothing while a deploy is in progress. */
+  const asked = () => {
+    const calls = [];
+    realDeps(env).moveTick({ root, repo: { name: 'memoro', path: root }, now, git: (_path, args) => { calls.push(args[0]); return { status: 1 }; } });
+    return calls;
+  };
+  const free = () => assert.deepEqual(asked(), ['fetch'], 'nothing is in progress: the move goes on');
+  free();
+  const preparation = { schema: PREPARATION_SCHEMA, sha: SHA_A, started, pid: process.pid };
+  writeFileSync(preparationPath(root), JSON.stringify(preparation));
+  assert.deepEqual(asked(), [], 'a preparation runs');
+  writeFileSync(preparationPath(root), JSON.stringify({ ...preparation, ended: started }));
+  free();
+  const row = recordStart({ sha: SHA_A, started, pid: process.pid }, env);
+  assert.deepEqual(asked(), [], 'a deploy runs');
+  recordEnd(row, { ended: started, outcome: DEPLOY_ROW, live_commit: SHA_A.slice(0, 7) }, env);
+  free();
+  const standing = (state) => writeFileSync(standingPath(root), JSON.stringify({ schema: STANDING_SCHEMA, version: 1, refused: [], deploy: { id: 'one', move: 'm', lines: [], state } }));
+  standing('preparing');
+  assert.deepEqual(asked(), [], 'a standing deploy ships');
+  standing('shipped');
+  free();
+});
+
+test('memoro\'s main is not repaired: a queued repair is dropped, a running one is left, and no goal waits for either', async () => {
+  const f = noProgressFixture('memoro');
+  f.deps.moveTick = () => ({ step: 'none' });
+  f.files[`${GOALS}/stuck/LOG.md`] += waitLog();
+  const rows = [['m1', 'queued'], ['m2', 'published']].map(([id, state]) => ({ id, state, repo: 'memoro', file: `tests/${id}.test.js`, branch: `main-red/${id}`, owner: `main-red:${id}`, base: 'main-head', worktree: null, pr: null }));
+  f.files['/w/runner/main-mend/memoro.json'] = JSON.stringify({ version: 1, entries: rows });
+  const pick = createRunner({ deps: f.deps }).nextWork();
+  assert.equal(pick.kind, 'build', 'the goal is not held');
+  const after = JSON.parse(f.files['/w/runner/main-mend/memoro.json']).entries;
+  assert.deepEqual(after.map((entry) => entry.state), ['dropped', 'published']);
+  assert.match(after[0].answered.reason, /main is no longer repaired/u);
+});
+
+test('the move and the care of the sessions run on timers of their own, stopped with the runner', async () => {
   const f = goalFixture({ alpha: {} });
   f.deps.laneCount = () => ({ lanes: 1 });
   const timers = [];
   f.deps.every = (ms, fn) => { const timer = { ms, fn, stopped: false }; timers.push(timer); return () => { timer.stopped = true; }; };
   let steps = 0;
-  f.deps.roundTick = () => { steps += 1; return { step: 'wait' }; };
+  f.deps.moveTick = () => { steps += 1; return { step: 'wait' }; };
   f.deps.lowerBrowsers = async () => ['app-chromium-7.scope'];
   let release;
   const held = new Promise((resolve) => { release = resolve; });
@@ -3501,7 +3545,7 @@ test('the round and the care of the sessions run on timers of their own, stopped
   const loop = runLoop({ deps: f.deps, awake: false });
   await inSession;
   try {
-    assert.deepEqual(timers.map((timer) => timer.ms), [POLL_MS, ROUND_POLL_MS, SESSION_CARE_MS]);
+    assert.deepEqual(timers.map((timer) => timer.ms), [POLL_MS, MOVE_POLL_MS, SESSION_CARE_MS]);
     const before = steps;
     timers[1].fn();
     assert.equal(steps, before + 1, 'a step is taken while a session runs');
@@ -4514,13 +4558,13 @@ test('three build sessions without a log entry leave the goal in build for Marti
  * `f.headsUnreadable` makes it fail. A build session is `builds(f, { commit, meet })`: it says its piece with a Next,
  * and commits (moves HEAD) or meets the criterion when told to.
  */
-function noProgressFixture() {
-  const f = goalFixture({ stuck: { log: goalLog('2026-08-20T10:00Z') } });
+function noProgressFixture(repo = 'memoro') {
+  const f = goalFixture({ stuck: { log: goalLog('2026-08-20T10:00Z'), repos: repo } });
   f.heads = { stuck: 0 };
   f.headsUnreadable = false;
   const git = f.deps.git;
   f.deps.git = (cwd, args) => {
-    if (cwd === `${GOALS}/stuck/memoro` && args.join(' ') === 'rev-parse HEAD') {
+    if (cwd === `${GOALS}/stuck/${repo}` && args.join(' ') === 'rev-parse HEAD') {
       return f.headsUnreadable ? { ok: false, stdout: '', stderr: 'fatal: not a git repository' } : { ok: true, stdout: `head-${f.heads.stuck}\n` };
     }
     return git(cwd, args);
@@ -4536,7 +4580,7 @@ const builds = (f, { commit = false, meet = false, inner = okSession() } = {}) =
 const silentSession = () => ({ status: 1, stdout: '', stderr: '', timedOut: false });
 const stuckEntries = (f) => parseLog(f.files[`${GOALS}/stuck/LOG.md`]);
 const stuckWhere = (f) => ['stage', 'status'].map((key) => goalField(f.files[`${GOALS}/stuck/GOAL.json`], key)).join(' · ');
-const stuckPass = async (f, answer) => { f.answer = answer; return createRunner({ deps: f.deps }).pass({ repo: 'memoro' }); };
+const stuckPass = async (f, answer, repo = 'memoro') => { f.answer = answer; return createRunner({ deps: f.deps }).pass({ repo }); };
 const noProgressEntries = (f) => stuckEntries(f).filter((entry) => entry.tool === 'runner' && /^no progress this session/u.test(entry.comment));
 
 test('three build sessions that meet nothing and commit nothing stop the goal with one entry the desk reads, and no fourth starts', async () => {
@@ -4742,37 +4786,39 @@ test('a quota or offline ending and a HEAD that cannot be read are not counted, 
 
 /* ------------------------------------------------ a session without progress during a main-red repair (the wait) */
 
-/** `~/mc/runner/main-mend/memoro.json` of the fixture: the rows `state` names, by `id`. */
-const mendRows = (f, rows) => { f.files['/w/runner/main-mend/memoro.json'] = JSON.stringify({ version: 1, entries: rows.map(([id, state]) => ({ id, state, repo: 'memoro', file: 'tests/red.test.js', branch: `main-red/${id}`, owner: `main-red:${id}`, base: 'main-head', worktree: null, pr: null })) }); };
+/** The repository these follow: its main is repaired, as memoro's is not. */
+const FOLLOWED = 'memoro-cli';
+/** `~/mc/runner/main-mend/memoro-cli.json` of the fixture: the rows `state` names, by `id`. */
+const mendRows = (f, rows) => { f.files[`/w/runner/main-mend/${FOLLOWED}.json`] = JSON.stringify({ version: 1, entries: rows.map(([id, state]) => ({ id, state, repo: FOLLOWED, file: 'tests/red.test.js', branch: `main-red/${id}`, owner: `main-red:${id}`, base: 'main-head', worktree: null, pr: null })) }); };
 /** The runner's wait entry a session without progress during a repair leaves (`afterBuild`), as LOG.md holds it. */
-const waitLog = (ids = 'm1') => `\n## 2026-08-29T10:00Z · runner · build · ready\n\nComment: session not counted for progress: main-red repair unfinished in memoro (${ids}) — no session starts on this goal until it has ended\n`;
+const waitLog = (ids = 'm1') => `\n## 2026-08-29T10:00Z · runner · build · ready\n\nComment: session not counted for progress: main-red repair unfinished in ${FOLLOWED} (${ids}) — no session starts on this goal until it has ended\n`;
 /** The runner's lines about the hold on `stuck`, the way `say` writes them to runner.log. */
 const holdSaid = (f) => (f.files['/w/runner/log/runner.log'] ?? '').split('\n').filter((line) => /stuck: waits for main's repair/u.test(line)).length;
 
 test('a build session without progress during a main-red repair is not counted, even at two, and the goal waits for the repair', async () => {
-  const f = noProgressFixture();
-  await stuckPass(f, builds(f));
-  await stuckPass(f, builds(f));
+  const f = noProgressFixture(FOLLOWED);
+  await stuckPass(f, builds(f), FOLLOWED);
+  await stuckPass(f, builds(f), FOLLOWED);
   assert.equal(noProgressEntries(f).length, 2);
   mendRows(f, [['m1', 'published']]);
-  await stuckPass(f, builds(f));
+  await stuckPass(f, builds(f), FOLLOWED);
   assert.equal(stuckWhere(f), 'build · ready', 'two no-progress sessions and one during the repair are not three');
   assert.equal(noProgressEntries(f).length, 2, 'the session during the repair writes no no-progress entry');
   const wait = stuckEntries(f).at(-1);
   assert.deepEqual([wait.tool, wait.stage, wait.status], ['runner', 'build', 'ready']);
-  assert.equal(wait.comment, 'session not counted for progress: main-red repair unfinished in memoro (m1) — no session starts on this goal until it has ended');
-  assert.equal((await stuckPass(f, builds(f))).ran, 0, 'the goal is held while the repair stays published');
+  assert.equal(wait.comment, 'session not counted for progress: main-red repair unfinished in memoro-cli (m1) — no session starts on this goal until it has ended');
+  assert.equal((await stuckPass(f, builds(f), FOLLOWED)).ran, 0, 'the goal is held while the repair stays published');
 });
 
 test('a goal that waits for a main-red repair is not offered while the repair is queued or published, says so once, and is offered again when it ends', async () => {
-  const f = noProgressFixture();
+  const f = noProgressFixture(FOLLOWED);
   f.files[`${GOALS}/stuck/LOG.md`] += waitLog();
   mendRows(f, [['m1', 'published']]);
   // One runner, as the daemon is: its hold is said once per goal while it lasts.
   const runner = createRunner({ deps: f.deps });
   assert.ok(!runner.nextWork(), 'no pick while the repair is published');
   f.answer = builds(f);
-  assert.equal((await runner.pass({ repo: 'memoro' })).ran, 0, 'no session starts on the goal');
+  assert.equal((await runner.pass({ repo: FOLLOWED })).ran, 0, 'no session starts on the goal');
   assert.equal(f.calls.sessions.length, 0);
   assert.equal(holdSaid(f), 1, 'the hold is said once while it lasts');
 
@@ -4792,7 +4838,7 @@ test('a goal that waits for a main-red repair is not offered while the repair is
 });
 
 test('a goal whose last entry is not the main-red repair wait is offered whatever the repair state', async () => {
-  const f = noProgressFixture();
+  const f = noProgressFixture(FOLLOWED);
   mendRows(f, [['m1', 'published']]);
   assert.match(createRunner({ deps: f.deps }).nextWork().name, /stuck$/u, 'published: offered');
   mendRows(f, [['m1', 'queued']]);
@@ -4804,34 +4850,42 @@ test('a goal whose last entry is not the main-red repair wait is offered whateve
 
 test('a main-red repair that has ended does not hold a session without progress: the count is as today', async () => {
   for (const state of ['landed', 'dropped', 'Martin']) {
-    const f = noProgressFixture();
-    await stuckPass(f, builds(f));
+    const f = noProgressFixture(FOLLOWED);
+    await stuckPass(f, builds(f), FOLLOWED);
     mendRows(f, [['m1', state]]);
-    await stuckPass(f, builds(f));
-    assert.match(stuckEntries(f).at(-1).comment, /^no progress this session \(2 of 3\): met 0 of 1 criteria, heads memoro head-0 unchanged$/u, state);
-    await stuckPass(f, builds(f));
+    await stuckPass(f, builds(f), FOLLOWED);
+    assert.match(stuckEntries(f).at(-1).comment, /^no progress this session \(2 of 3\): met 0 of 1 criteria, heads memoro-cli head-0 unchanged$/u, state);
+    await stuckPass(f, builds(f), FOLLOWED);
     assert.equal(stuckWhere(f), 'build · Martin', `${state}: the third session without progress stops the goal`);
     assert.match(stuckEntries(f).at(-1).comment, /^no progress: three build sessions in a row/u, state);
   }
 });
 
 test('an unreadable main-red repair state does not hold a session without progress: the count is as today', async () => {
-  const f = noProgressFixture();
-  await stuckPass(f, builds(f));
-  f.files['/w/runner/main-mend/memoro.json'] = '{ not json';
-  await stuckPass(f, builds(f));
+  const f = noProgressFixture(FOLLOWED);
+  await stuckPass(f, builds(f), FOLLOWED);
+  f.files[`/w/runner/main-mend/${FOLLOWED}.json`] = '{ not json';
+  await stuckPass(f, builds(f), FOLLOWED);
   assert.match(stuckEntries(f).at(-1).comment, /^no progress this session \(2 of 3\)/u);
-  await stuckPass(f, builds(f));
+  await stuckPass(f, builds(f), FOLLOWED);
   assert.equal(stuckWhere(f), 'build · Martin', 'the unreadable state is no wait: the third session stops the goal');
 });
 
 test('a session that makes progress during a main-red repair is not held and writes no wait entry', async () => {
-  const f = noProgressFixture();
+  const f = noProgressFixture(FOLLOWED);
   mendRows(f, [['m1', 'published']]);
-  await stuckPass(f, builds(f, { commit: true }));
+  await stuckPass(f, builds(f, { commit: true }), FOLLOWED);
   assert.equal(stuckEntries(f).some((entry) => /^session not counted/u.test(String(entry.comment))), false, 'progress writes no wait');
   assert.equal(stuckWhere(f), 'build · ready');
-  assert.equal((await stuckPass(f, builds(f))).ran, 1, 'the goal is offered again: its last entry is a session\'s own');
+  assert.equal((await stuckPass(f, builds(f), FOLLOWED)).ran, 1, 'the goal is offered again: its last entry is a session\'s own');
+});
+
+test('memoro\'s main is not repaired, so no goal waits for a repair of it', () => {
+  const f = noProgressFixture();
+  f.files[`${GOALS}/stuck/LOG.md`] += waitLog().replace(FOLLOWED, 'memoro');
+  f.files['/w/runner/main-mend/memoro.json'] = JSON.stringify({ version: 1, entries: [{ id: 'm1', state: 'published', repo: 'memoro', file: 'tests/red.test.js', owner: 'main-red:m1', base: 'main-head' }] });
+  assert.match(createRunner({ deps: f.deps }).nextWork().name, /stuck$/u);
+  assert.equal(holdSaid(f), 0);
 });
 
 /** The result of an API the runner cannot reach (2026-11-06): ten retries, then this, with no tokens. */
@@ -7302,7 +7356,7 @@ test('a build session on a version 2 goal is handed the goal as `mc goal show` r
  * A stopped deploy's repair on the runner's fakes: the request is the real file, the session, GitHub, git and the
  * deploy command are the fixture's. `retries` is every call of the deploy command the runner made, `rows` the
  * deploy record it reads, `contains` whether main holds the landed memoro merge, `standing` the standing deploy
- * and `round` the open round.
+ * and `move` the move in progress.
  */
 const DEPLOY_STARTED = '2026-08-29T09:00:00.000Z';
 function deployMendFixture({ started = DEPLOY_STARTED } = {}) {
@@ -7310,10 +7364,10 @@ function deployMendFixture({ started = DEPLOY_STARTED } = {}) {
   f.deployState = { root: '/w', read: f.deps.read, write: f.deps.writeJson, lock: f.deps.lock };
   requestDeployRepair({ ...f.deployState, row: { started, sha: 'a'.repeat(40), stopped_at: 'deployer', note: 'wrangler fell over' }, holder: 'martin@laptop', now: f.deps.now, mkdir: () => {}, copy: () => {} });
   f.entries = () => readDeployMends(f.deployState);
-  f.rows = []; f.retries = []; f.contains = true; f.prStates = {}; f.standing = null; f.round = null;
+  f.rows = []; f.retries = []; f.contains = true; f.prStates = {}; f.standing = null; f.move = null;
   f.deps.deploys = () => f.rows;
   f.deps.standingDeploy = () => f.standing;
-  f.deps.openRound = () => f.round;
+  f.deps.openMove = () => f.move;
   f.retryAnswer = (options) => { f.rows.push({ holder: options.holder.name, outcome: 'deployed', started: '2026-08-29T10:00:00.000Z', ended: '2026-08-29T10:05:00.000Z' }); return 0; };
   f.deps.deployRun = async (argv, options) => { f.retries.push({ argv, options }); return f.retryAnswer(options); };
   const git = f.deps.git; const gh = f.deps.gh; const branches = new Set();
@@ -7420,9 +7474,9 @@ test('a repair whose memoro pull request landed is retried once, as the runner, 
   assert.equal(f.retries.length, 1, 'once');
 });
 
-/** The retry command standing on a round: the standing deploy is recorded and the command returns. */
-const standsOnRound = (f) => (options) => {
-  f.standing = { id: 'standing-1', runner_holder: options.holder.name, state: 'waiting', lines: ['joining the round'] };
+/** The retry command standing on a move: the standing deploy is recorded and the command returns. */
+const standsOnMove = (f) => (options) => {
+  f.standing = { id: 'standing-1', runner_holder: options.holder.name, state: 'waiting', lines: ['standing on the move'] };
   options.onStand(f.standing);
   return 0;
 };
@@ -7430,13 +7484,13 @@ const standsOnRound = (f) => (options) => {
 /** How a standing retry ends: what the deploy record and the standing deploy then read, and the request's end. */
 for (const [name, row, ended, state] of [
   ['shipped', { outcome: 'deployed' }, { state: 'shipped' }, ['deployed', undefined]],
-  ['a round that ended without green', null, { state: 'nothing' }, ['stopped', 'nothing shipped: no green']],
+  ['a move that ended untested', null, { state: 'nothing' }, ['stopped', 'nothing shipped: no green']],
   ['a deployer that failed', { outcome: 'failed' }, { state: 'nothing' }, ['Martin', 'the retry stopped: nothing shipped: no green']],
   ['a technical stop before the deployer', null, { state: 'nothing', technical: true }, ['Martin', 'the retry stopped: nothing shipped: no green']],
 ]) {
-  test(`a retry that stands on a round is settled when the standing deploy ends: ${name}`, async () => {
+  test(`a retry that stands on a move is settled when the standing deploy ends: ${name}`, async () => {
     const f = deployMendFixture();
-    f.retryAnswer = standsOnRound(f);
+    f.retryAnswer = standsOnMove(f);
     f.answer = f.publishes(['memoro', 7]);
     await f.runner.pass();
     await f.runner.settleDeployMends();
@@ -7450,12 +7504,12 @@ for (const [name, row, ended, state] of [
   });
 }
 
-test('a runner that died after the retry stood on a round leaves it open, and takes up its end', async () => {
+test('a runner that died after the retry stood on a move leaves it open, and takes up its end', async () => {
   const f = deployMendFixture();
   f.answer = f.publishes(['memoro', 7]);
   await f.runner.pass();
   updateDeployMendsFor(f, (entry) => Object.assign(entry, { state: 'retrying', retried: true, retry_owner: 999999 }));
-  f.standing = { id: 'standing-1', runner_holder: `runner for martin@laptop, ${DEPLOY_STARTED}`, state: 'preparing', lines: ['joining the round'] };
+  f.standing = { id: 'standing-1', runner_holder: `runner for martin@laptop, ${DEPLOY_STARTED}`, state: 'preparing', lines: ['standing on the move'] };
   await f.runner.settleDeployMends();
   assert.equal(f.entries()[0].state, 'retrying');
   f.standing.state = 'shipped';
@@ -7465,7 +7519,7 @@ test('a runner that died after the retry stood on a round leaves it open, and ta
   assert.equal(f.retries.length, 0, 'not started again');
 });
 
-test('a memoro repair\'s retry waits while a typed deploy stands or the round in progress lacks the repair', async () => {
+test('a memoro repair\'s retry waits while a typed deploy stands or the move in progress lacks the repair', async () => {
   const f = deployMendFixture();
   f.answer = f.publishes(['memoro', 7]);
   await f.runner.pass();
@@ -7473,13 +7527,13 @@ test('a memoro repair\'s retry waits while a typed deploy stands or the round in
   await f.runner.settleDeployMends();
   assert.deepEqual([f.entries()[0].state, f.entries()[0].wait_reason], ['repaired', 'a typed deploy stands']);
   f.standing = null;
-  f.round = { commit: 'b'.repeat(40), tests: [{ n: 1, commit: 'b'.repeat(40) }] };
+  f.move = { head: 'b'.repeat(40) };
   const git = f.deps.git;
   f.deps.git = (cwd, args) => (args[1] === '--is-ancestor' && args[3] === 'b'.repeat(40) ? { ok: false, stdout: '' } : git(cwd, args));
   await f.runner.settleDeployMends();
-  assert.deepEqual([f.entries()[0].state, f.entries()[0].wait_reason], ['repaired', 'the round in progress does not hold the repair']);
+  assert.deepEqual([f.entries()[0].state, f.entries()[0].wait_reason], ['repaired', 'the move in progress does not hold the repair']);
   assert.equal(f.retries.length, 0);
-  f.round = null;
+  f.move = null;
   await f.runner.settleDeployMends();
   assert.equal(f.retries.length, 1);
 });

@@ -33,9 +33,19 @@ export function readMainMends({ root = workRoot(), repo, read = readTextOrNull }
 /** A repair of main's own red: not one of a release branch (history), of `production`, or of the way back. */
 export const ofMain = (entry) => !entry.release_branch && !entry.production && !entry.back;
 
-/** A build waits for active repairs only; Martin, final and unreadable states do not hold it. */
+/** memoro's main is not repaired: a repair of it still queued is dropped. One running or published finishes. */
+export function dropQueuedOfMain(state, { now = () => new Date() } = {}) {
+  const dropped = (entry) => ofMain(entry) && entry.state === 'queued';
+  if (!readMainMends(state).some(dropped)) return [];
+  return updateMainMends(state, (entries) => entries.filter(dropped).map((entry) => {
+    Object.assign(entry, { state: 'dropped', answered: { verb: 'drop', by: 'mc', at: now().toISOString(), reason: "memoro's main is no longer repaired — the next move finds what is still red" } });
+    return entry;
+  }));
+}
+
+/** A build waits for active repairs only; Martin, final and unreadable states do not hold it. memoro's main is not repaired, so no build waits for it. */
 export function mainRepairWaits(goal, state) {
-  return goal.repos.flatMap((repo) => {
+  return goal.repos.filter((repo) => repo !== PRODUCTION_REPO).flatMap((repo) => {
     try {
       const ids = readMainMends({ ...state, repo }).filter((entry) => ofMain(entry) && ['queued', 'running', 'published'].includes(entry.state)).map((entry) => entry.id);
       return ids.length ? [{ repo, ids }] : [];
@@ -152,6 +162,7 @@ export function requestMainRepair({ repo, base, files, tests = [], commands = []
       }
       // `finished`: check members already made and since landed or dropped (a check member is once-only, in any state).
       return { created, open, ...(checks.length ? { finished } : {}), stale, ...(stale.length ? { stale_members: staleMembers } : {}),
+        ...(production ? { production: record.id } : {}),
         ...(withMembers ? { member_results: memberResults } : {}) };
     });
     for (const line of lines) say(line);

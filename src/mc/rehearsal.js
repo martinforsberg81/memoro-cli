@@ -29,7 +29,6 @@ import { join } from 'node:path';
 import { writeJsonAtomic } from './atomic-write.js';
 import { readKeysDotenv } from './keys-dotenv.js';
 import { processAlive } from './lease-owner.js';
-import { readMainMends } from './main-repair.js';
 import { realLock } from './runner-lock.js';
 
 export const GREEN = 'green';
@@ -63,7 +62,7 @@ export function readRehearsal(root) {
     const path = rehearsalPath(root);
     if (existsSync(path)) record = JSON.parse(readFileSync(path, 'utf8'));
   } catch { record = { unreadable: true }; }
-  return { in_use: null, off: null, known_schedule_errors: [], bookmarks: null, last: null, blocked: null, running: null, ...record };
+  return { in_use: null, off: null, known_schedule_errors: [], bookmarks: null, last: null, running: null, ...record };
 }
 
 /** Read, change and write the record in one critical section. `change` returns the new record, or null to leave it. */
@@ -104,16 +103,6 @@ export function addKnownScheduleError(root, { name, reason }, { now = () => new 
     ...record,
     known_schedule_errors: [...record.known_schedule_errors.filter((known) => known.name !== name), { name, reason, at: now().toISOString() }],
   }), { lock });
-}
-
-/** The migration whose repair the next deploy waits for, or null once that repair has landed (or a person dropped it). */
-export function migrationBlock(root, { mends = readMainMends } = {}) {
-  const { blocked } = readRehearsal(root);
-  if (!blocked) return null;
-  const waiting = mends({ root, repo: 'memoro' })
-    .filter((entry) => blocked.repair?.includes(entry.id) && entry.state !== 'landed' && entry.state !== 'dropped');
-  // A repair that could not be queued holds the deploy too: nothing has repaired the migration.
-  return !blocked.repair?.length || waiting.length ? blocked : null;
 }
 
 const sameCommit = (a, b) => Boolean(a && b) && (String(a).startsWith(b) || String(b).startsWith(a));
@@ -273,8 +262,8 @@ export function outcomeLine(result, { ships = true } = {}) {
   if (result.state === COULD_NOT_RUN) {
     return `mc: rehearsal of ${sha} could not run: ${result.reason} — production unchanged; mc deploy tries again, mc deploy --without-rehearsal "<reason>" goes past it`;
   }
-  const what = result.migration
-    ? `migration ${result.migration} (${result.reason}) — production unchanged, a repair is queued on main`
-    : `${result.step === 'checks' ? result.reason : `${result.step} (${result.reason})`} — production unchanged, a repair is on its way`;
-  return `mc: rehearsal of ${sha} red: ${what}`;
+  const what = result.migration ? `migration ${result.migration} (${result.reason})`
+    : result.step === 'checks' ? result.reason : `${result.step} (${result.reason})`;
+  // Only a deploy repairs what it rehearsed; `--rehearse` alone reports it.
+  return `mc: rehearsal of ${sha} red: ${what} — production unchanged${ships ? '; repaired on production' : ''}`;
 }
