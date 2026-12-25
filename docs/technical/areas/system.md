@@ -234,6 +234,7 @@ On main now:
 - [mc-keys.md](../mc-keys.md)
 - [mc-language.md](../mc-language.md)
 - [mc-layout.md](../mc-layout.md)
+- [mc-legal.md](../mc-legal.md)
 - [mc-log.md](../mc-log.md)
 - [mc-manager.md](../mc-manager.md)
 - [mc-martin.md](../mc-martin.md)
