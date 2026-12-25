@@ -25,6 +25,11 @@ requirement is broken; anything else is struck, so do not raise it. Where the
 smallest change is a replacement of words, give it exactly: it is applied as
 you write it.
 
+**An edit of wording the app already shows** is judged by the sentences it takes
+out and puts in, which the prompt lists. The sentences it leaves alone are not
+this text's. A text that leaves the app is judged too: is it true that the app
+no longer needs it.
+
 **Positions** rest on primary sources: the law, the regulator, the platform's
 own terms. Open each source cited and hold the position against its words.
 Where law is unsettled, the more cautious option is right unless it noticeably

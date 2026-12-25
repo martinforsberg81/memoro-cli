@@ -50,7 +50,10 @@ prints the form). Beside the text it holds what the text rests on:
 - `positions`: for a new kind of data, purpose or recipient only, each with at
   least one source given by URL and the words relied on;
 - `decided`: what Martin has decided for this text, in his words;
-- `existing`: where the app already shows the text, one place per language;
+- `existing`: where the app already shows the text. A text in the language
+  files is named by its key (`{ "ref": "…", "key": "site.privacy.…" }`) and
+  the tool reads its place and current wording in each language from memoro's
+  main; any other place is given per language;
 - `units`: the English original, each unit naming the passages and facts it
   rests on (`rests_on`) and the existing text it replaces, if any.
 
@@ -59,6 +62,21 @@ in one answer: a quoted passage must stand in its document (read as plain
 words, without markup), every file must exist in memoro's main, every unit
 must rest on something named, an existing wording must stand at its place, and
 ids are unique. A text that fails is not stored.
+
+### An edit of wording the app already shows
+
+A unit that `replaces` an existing text holds the whole new wording of that
+place. Everything after that treats it as the sentences it changes (a text is
+cut at paragraph breaks and sentence ends):
+
+- `mc legal <case>` lists the sentences taken out (`-`) and put in (`+`);
+- the reading is given the same list, and the texts that leave the app, and
+  judges the change, not the sentences left alone;
+- the translation is handed the existing wording in each language, and is not
+  taken when it takes out or puts in more sentences than the English edit
+  did. `mc legal translate` then names them and changes nothing;
+- Martin's page shows, in English and Swedish, the sentences that go and the
+  ones that come, and says how many stand as they are.
 
 ## The reading
 
@@ -111,11 +129,13 @@ reading's own edits.
 
 ## Martin's page and the approval
 
-`mc legal translate` runs when every objection is answered. A unit that
-replaces a text the app already shows is handed over with that text's wording
-in each language, so the translation changes what the English changed and
-keeps the rest of an approved translation. A translation that
-is not clean after the runtime's attempts leaves the case as it was.
+`mc legal translate` runs when every objection is answered. A translation that
+is not clean after the runtime's attempts, or that rewrites more of an existing
+text than the English edit did, leaves the case as it was. The runtime calls
+its two models through the API keys of memoro's dev environment
+(`OPENAI_API_KEY` and `ANTHROPIC_API_KEY` in `~/mc/self/memoro/.dev.vars`),
+not through a plan session; when one of those accounts is out of quota the
+verb says so and nothing changes.
 
 `mc legal page` prints, in Swedish: what the user gets; what happens to their
 data; each unit in English and Swedish; where it stands; what a press means;
