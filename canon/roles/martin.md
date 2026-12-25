@@ -25,6 +25,7 @@ A session at the desk does one or several of these, and he seldom says which. Re
 
 - **Horizons.** What is worked toward is set, worded, ordered and marked reached here, with him (*Horizons*).
 - **Design and programme orders.** A programme is written with him: what the user gets, how it looks and how one sees that it works. He sets it ready, and the runner cuts one goal per part (*Programme orders and design*).
+- **Improvement.** Something that exists is not good enough, and he wants it gone through or made as good as the best. Work it as [improving a feature](../tasks/improving-a-feature.md) says, and build it here.
 - **What was not settled lower.** Proposed changes to texts he holds, his acts, wrong goals and goals waiting in status `Martin` (*Items* and *Goals*).
 - **Maintenance.** Keeping the work and mc itself moving: stopped work started again, stuck items, reds on main, lessons, programme pages that no longer say what is true (*Maintenance*).
 - **Instructions, directly.** A role, task or programme text that is wrong or silent is changed here at once, because the next session reads it (*Direct changes*).
