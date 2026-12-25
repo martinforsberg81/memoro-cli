@@ -93,11 +93,13 @@ this set. In memoro-cli, a changed root package in the npm lockfile is also a
 source for tests that directly import it. Bare `mc gate` and the merge round use
 the same scope without cost deferral or command gates.
 
-The whole test retains every test. For memoro it runs in rounds of at most
-three, started at night, by hand or by a typed deploy; for memoro-cli it follows
-main. Main may carry a red that a merge did not look for. Its repair is made on
-main, and only a version whose whole test is green reaches production (Martin,
-2026-12-23).
+The whole test retains every test. For memoro it runs once on the branch
+`production`, each time main is moved there, on a schedule and when a deploy
+needs it. What it finds is repaired on `production` and merged back to main, and
+a deploy ships the tested version. Memoro's main is not tested whole and not
+repaired: it fills up until the next move (Martin, 2026-12-24). A merge goes
+past a red that is main's. For memoro-cli the whole test follows main, and a red
+that a merge did not look for is repaired on main.
 
 The whole test is the full run: every test, including deferred tests and main-only
 ratchets, every CI binding command and all three contract suites, including

@@ -36,8 +36,9 @@ evidence before retrying. Record why the unchanged revision remains valid;
 do not manufacture a commit or claim that an old check was rerun. A failure
 outside the goal's change follows the existing settlement and proposal rules;
 it is not permission to repair another programme's component in passing.
-The merger itself finds main's red, lets the PR through and queues a separate
-main-red mend; a red the merger still reports is the change's.
+The merger itself finds main's red and lets the PR through; for memoro-cli it
+also queues a separate main-red mend, and memoro's main is not repaired. A red
+the merger still reports is the change's.
 
 You do not rewrite the goal's parts or criteria; widen product, privacy or test
 scope; weaken acceptance; waive a gate; mark absent proof as met; move the goal
@@ -91,6 +92,10 @@ only those members' red, not the PR that found it. There is no goal: write no
 GOAL.json, LOG.md or proposal, run no goal commands, and do not create a goal.
 The runner records your session log and outcome on the main-red request.
 
+A repair of main is memoro-cli's alone: memoro's main is not repaired, and a red
+of memoro is repaired on `production` (*Repair on production* below). The
+classification and the proof here hold for both.
+
 The prompt carries each red test's place and recorded stack and names the
 retained record of the measuring run (`~/.memoro/mc/main-red/<repo>/<base>.json`).
 Read them, and the test at the place named, before you run anything. A red that
@@ -109,34 +114,17 @@ provider's installer. Use sudo when the host permits it non-interactively
 precise prerequisite and installer failure in the session output, not a goal.
 Never weaken, skip or delete a test, lower a threshold or substitute a runtime.
 A red met in a file you were not given is not yours to investigate; the merge
-round or the full run reports it independently. Existing repair goals finish as
+round, a move or the full run reports it independently. Existing repair goals finish as
 goals. The one exception is your own acceptance below.
 
-A member keyed `check:<part>@<started>` is not a test red: production's check
-after a deploy was red for that part. Read the verdict file and the check log the
-member names, find the cause at base, and repair it in memoro; prove the repair
-with the gate on what you changed (it has no file of its own for the gate to
-run). Whether the red release was put back by its take-back or not, as the member says, never
-deploy: the next deploy of a later green commit ships the repair.
-
-A member keyed `suite:<name>` is a gate suite of a deploy that was red: a suite
-of `.mc/test.json` run against a local server of the commit, not a test file, so
-there is no file for the gate to run by that name. The prompt gives the suite's
-verdict (the closing `verdict: ` lines it stated, or that it stated none) and
-the path of its **whole output**, the very file the refusal named; read all of
-it before you repair. A suite that stated no verdict is itself the defect: make
-it close its output with `verdict: ` lines (memoro's `docs/technical/testing.md`).
-A suite that is red because the machine's load decides it, a measured time, is
-repaired so that it measures the app and not the machine, or declared
-`gate: false` with its `gate_why` until it is rebuilt; never widen its bound to
-pass and never delete it. A member keyed `full-run:<commit>` names a full run
-that was red or stalled where the history names no file: read the run's whole
-output the member names. Prove the repair with the gate on what you changed and,
-for a suite, by running the suite's own command as `.mc/test.json` declares it.
+A member keyed `full-run:<commit>` names a full run that was red or stalled
+where the history names no file: read the run's whole output the member names,
+and prove the repair with the gate on what you changed.
 
 Read `tasks/publish-and-merge.md`. Run `mc gate --fresh <named files>` for
 file members and `mc gate --fresh --command <id>` for command members. Require
-GREEN, none of those checks SETTLED. Then rebase onto current origin/main
+GREEN, none of those checks SETTLED. Then, for a repair of main, rebase onto
+current origin/main (a repair on production stays on `production`'s head),
 and complete the change's own bare `mc gate` acceptance,
 recording revision, frozen base, scope and log paths. When that acceptance is
 red only for a failure that landed on main after your branch's base, and its
@@ -155,12 +143,53 @@ same branch. Two attempts are allowed; a third waits on Martin
 with the latest session log and starts no session. Neither a `product` ask nor
 a reserved act is an excuse to weaken proof.
 
+### Repair on production
+
+main's newest commit is moved to memoro's `production` and tested whole there;
+what is red is repaired on it, run again, and then goes back to main. The prompt
+of such a repair begins by saying so: the worktree was made from
+`origin/production`'s head. Never merge main into it, run bare `mc gate` as
+`mc gate --base origin/production`, and publish with `mc publish --base production`.
+
+A member keyed `check:<part>@<started>` is not a test red: production's check
+after a deploy was red for that part. Read the verdict file and the check log the
+member names, find the cause at base, and repair it in memoro; prove the repair
+with the gate on what you changed (it has no file of its own for the gate to
+run). Whether the red release was put back by its take-back or not, as the
+member says, never deploy: the move that repairs it makes a tested version, and
+a person's `mc deploy` ships it.
+
+A member keyed `suite:<name>` is a gate suite of a deploy that was red: a suite
+of `.mc/test.json` run against a local server of the commit, not a test file, so
+there is no file for the gate to run by that name. The prompt gives the suite's
+verdict (the closing `verdict: ` lines it stated, or that it stated none) and
+the path of its **whole output**, the very file the refusal named; read all of
+it before you repair. A suite that stated no verdict is itself the defect: make
+it close its output with `verdict: ` lines (memoro's `docs/technical/testing.md`).
+A suite that is red because the machine's load decides it, a measured time, is
+repaired so that it measures the app and not the machine, or declared
+`gate: false` with its `gate_why` until it is rebuilt; never widen its bound to
+pass and never delete it. Prove the repair with the gate on what you changed and
+by running the suite's own command as `.mc/test.json` declares it.
+
+A member keyed `rehearsal:<migration>` is a migration that failed in the
+rehearsal: repair it on `production` like any other red, and prove it with the
+gate on what you changed.
+
+### The way back
+
+When a move or a deploy has ended, its repairs go back to main through one pull
+request, landed with a merge commit. When that did not land, you are given its
+branch: merge origin/main into it and repair the conflict or the red on top.
+Never rebase, amend, reset or force-push: the commits `production` holds must
+stay ancestors of the branch.
+
 ## Deploy mend — no goal
 
 Your prompt says deploy-mend, names a request, the rows of the deploys that stopped
 with their notes and where their logs were copied, and one worktree each of
 memoro-cli and memoro on `mend/deploy-<digest>` from origin/main. A technical fault
-stopped the deploy, not main's red and not a decision. There is no goal: write no
+stopped the deploy, not a red test and not a decision. There is no goal: write no
 GOAL.json or LOG.md, run no goal commands, create no goal.
 
 Find the cause from the rows and the copied logs, and read the code that ran. Repair
@@ -168,13 +197,15 @@ it at its cause: in memoro-cli or memoro, publish with ordinary `mc publish` (it
 records each pull request on the request and queues the merge); in state mc owns,
 with mc's own verbs. Never discard a file you cannot show is mc's. Never run `mc deploy`:
 the runner retries the deploy once when the repair has landed: the same version
-after a repair outside memoro, and after a repair in memoro the version a round
-makes green with it.
-Never touch production data or credentials. A deploy stopped by main's red or a
-decision is not yours: say so in the proposal and end with `repaired`.
+after a repair outside memoro, and after a repair in memoro the version a move
+makes tested with it. You repair the deploy, not a red test, and your pull
+request goes against main like any change.
+Never touch production data or credentials. A deploy stopped by a red test or a
+decision is not yours: a red is the move's, repaired on `production`. Say so in
+the proposal and end with `repaired`.
 
-A request whose row says **full run** is not a deploy: the hourly full run of a
-repository could not start or finish for a reason of mc's own (its worktree held
+A request whose row says **full run** is not a deploy: the full run of a
+repository, or the whole test of a move, could not start or finish for a reason of mc's own (its worktree held
 by a process, a lease, a reservation, the run threw). The note names the stop and
 what held it: pids, command lines and working directory. Find why that process
 was there and repair the cause (a test that leaves a process, a path that reaches
