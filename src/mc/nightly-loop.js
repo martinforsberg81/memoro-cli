@@ -250,6 +250,9 @@ export function runOfReport(repo, report, { startedAt = Date.now(), clock = () =
     red: failedCommands.length
       ? [...(testReds || []), ...failedCommands.map(command => `command:${command.packageScript}`)]
       : incomplete && !testReds?.length ? null : testReds ?? null,
+    // The same reds as members of the plan, files and commands, for a run that picks them out of it: a name picks nothing.
+    red_members: [...new Set([...(report.candidate?.red_files || []), ...(report.candidate?.red_tests || []).map((test) => test.file),
+      ...(report.cut_files || []), ...(report.stalled_files || []), ...failedCommands.map((command) => `command:${command.packageScript}`)].filter(Boolean))],
     tests: report.candidate?.totals?.tests ?? null,
     ...(report.holders?.length ? { holders: report.holders } : {}),
     ...(unanswered.length ? { unanswered } : {}),
