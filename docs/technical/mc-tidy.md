@@ -752,6 +752,8 @@ process by pid, boot and start time. Only a dead holder is replaced, without an
 age-based takeover, and each lease excludes other holders of its own kind,
 including ones with the same pid. An admission keeps its lease through
 allocation and the synchronous spawn boundary, not the lifetime of the work.
+A release that meets a busy lock does not fail its caller: it is said in the
+log and tried again every ten seconds until it is written.
 Competing admissions defer and remeasure on retry.
 
 A person's `mc tidy --docker --apply` is recovery and may start the runtime

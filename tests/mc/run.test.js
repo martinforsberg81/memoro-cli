@@ -1611,6 +1611,23 @@ test('shared admission excludes other policy instances through allocation/start,
   assert.match((await failed.admit()).reason, /lock unavailable/u);
 });
 
+test('a release that meets a busy lock does not throw, and is tried again until the lease is gone', async () => {
+  const files = new Map(); const retries = []; let busy = false;
+  const policy = createDiskPressure({ path: '/disk', stateDir: '/state', pid: 1, freeBytes: () => 50e9,
+    read: (p) => files.get(p), writeJson: (p, v) => files.set(p, JSON.stringify(v)), later: (fn) => retries.push(fn),
+    lock: (fn) => { if (busy) throw new Error('the runner lock is held'); return fn(); } });
+  const admitted = await policy.admit({ hold: true });
+  busy = true;
+  admitted.release();
+  retries.shift()();
+  busy = false;
+  assert.equal((await policy.admit()).busy, true, 'the lease stands until a retry is written');
+  retries.shift()();
+  assert.equal(policy.readState().admission_lease, null);
+  assert.equal((await policy.admit()).admitted, true);
+  assert.deepEqual(retries, [], 'a written release is not tried again');
+});
+
 test('runner holds admission during dependency allocation and rechecks before spawning', async () => {
   const f = goalFixture({ alpha: {} });
   const disk = onDisk(f, 20e9);
