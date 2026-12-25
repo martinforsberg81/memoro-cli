@@ -1,11 +1,12 @@
 /**
- * The deploy that stands: a typed `mc deploy` with nothing green to ship, or
- * whose version the suites or the rehearsal refused. It waits on a round and
- * ships the version that round makes green. The runner carries it
+ * The deploy that stands: a typed `mc deploy` with no tested version to ship, one
+ * typed during a move, or one whose suites or rehearsal were red. It waits on a
+ * move and ships the version that move tests. The runner carries it
  * (`standingStep`), so a closed terminal does not end it.
  *
  * The record (`<work root>/runner/deploy-standing.json`) holds the one standing
- * deploy and every refused version. A refused version is never picked again.
+ * deploy and every refused version. A refused version is never picked again as
+ * it stands; the deploy that refused it ships it after a green run.
  *
  * At most once: every standing deploy has a holder of its own, and a deploys row
  * with it that is no refusal means the deployer was started — no second one is.
@@ -18,9 +19,10 @@ import { join } from 'node:path';
 import { writeJsonAtomic } from './atomic-write.js';
 import { classifyStop, closeInterrupted, requestDeployRepair } from './deploy-repair.js';
 import { abandonedRow, cameBackNever, DEPLOYED, deployAlive, readDeploys, REFUSED } from './deploys.js';
-import { joinRound, readRounds, refuseRoundTest, releaseRound } from './full-round.js';
-import { ROUND_REPO, ROUND_TESTS, roundLines, shortSha, testCount } from './full-round-record.js';
+import { MOVE_REPO, readMoves, readMovesRecord, shortSha, swedishClock } from './move-record.js';
+import { closeDeployCycle, startMove } from './move.js';
 import { mcHome, workRoot } from './paths.js';
+import { readProductionRepairs, recordName } from './production-repair.js';
 import { realLock } from './runner-lock.js';
 
 export const STANDING_SCHEMA = 'mc-deploy-standing';
@@ -94,33 +96,25 @@ function tell({ root, lock }, id, line, patch = {}) {
   });
 }
 
-/**
- * Stand on the round in progress, or start one, for the deploy `holder` typed.
- * `after` is a refused version: the round waits for its repair before it
- * measures. Returns the standing deploy, its first line said.
- */
-export function standForRound({ root, historyRoot, repo, commit, after = null, holder, live = null, retry = false, withoutRehearsal = '', now = () => new Date(), lock }) {
-  const id = randomUUID();
-  const { round } = joinRound(repo, { root: historyRoot, commit, after, deploy: id, now, lock });
-  const test = round.tests.at(-1);
-  const n = !test ? 1 : test.result ? test.n + 1 : test.n;
-  const line = after
-    ? `${after.by === 'rehearsal' ? 'rehearsal' : 'suites'} of ${shortSha(after.sha)} red: ${after.why} — production unchanged; repaired on main and tested again, test ${n} of ${ROUND_TESTS}`
-    : `nothing green is newer than live ${shortSha(live) || '(unknown)'} — joining the round at ${shortSha(test?.commit || round.commit)}, test ${n} of ${ROUND_TESTS}; it ships by itself if it turns green`;
+/** Stand on `move` (its id) for the deploy `holder` typed. Returns the standing deploy, `line` said. */
+export function standOnMove({ root, id = randomUUID(), move, line, holder, retry = false, withoutRehearsal = '', now = () => new Date(), lock }) {
   const typed = now().toISOString();
   const deploy = {
-    id, holder, runner_holder: retry ? holder : `runner for ${holder}, ${typed}`, typed_at: typed, round: round.id,
+    id, holder, runner_holder: retry ? holder : `runner for ${holder}, ${typed}`, typed_at: typed, move,
     state: 'waiting', sha: null, lines: [line], ...(retry ? { retry: true } : {}), ...(withoutRehearsal ? { without_rehearsal: withoutRehearsal } : {}),
   };
   updateStanding({ root, lock }, (record) => { record.deploy = deploy; });
   return deploy;
 }
 
-/** The version a standing deploy is about: the one being shipped, else the round's latest. */
+/** A standing deploy whose own run was red waits again, on `move`. */
+export const standAgain = ({ root, lock }, id, { move, line }) => tell({ root, lock }, id, line, { state: 'waiting', sha: null, move });
+
+/** The version a standing deploy is about: the one being shipped, else its move's latest head. */
 export function standingSha(deploy, historyRoot) {
   if (deploy.sha) return deploy.sha;
-  const round = readRounds({ root: historyRoot }).find((one) => one.id === deploy.round);
-  return round?.tests.at(-1)?.commit || round?.commit || null;
+  const move = readMoves({ root: historyRoot }).find((one) => one.id === deploy.move);
+  return move?.head || move?.commit || null;
 }
 
 /** The caller holds the lock on `root`: it is one file whatever the writer is called, so taking it again would wait on itself. */
@@ -128,26 +122,27 @@ const held = (_root, fn) => fn();
 
 /**
  * Withdraw it under the lock the caller holds on `root`: nothing ships for this
- * command, and the round ends by itself. `release` takes it off the round and is
- * called once that lock is let go.
+ * command, and a move it stood on goes on. `release` ends the deploy's own
+ * repairs and is called once that lock is let go.
  */
-export function withdrawStanding({ root, historyRoot, reason, lock }) {
+export function withdrawStanding({ root, historyRoot, reason, lock, env = process.env }) {
   const { deploy } = readStanding({ root });
   if (!standingActive(deploy)) return null;
-  const line = `the deploy of ${shortSha(standingSha(deploy, historyRoot))} is withdrawn — ${reason}; the round goes on`;
+  const own = readMoves({ root: historyRoot }).find((one) => one.id === deploy.move)?.kind === 'deploy';
+  const line = `the deploy is withdrawn — ${reason}; ${own ? 'its repairs go back to main' : 'the move goes on'}`;
   if (!tell({ root, lock: held }, deploy.id, line, { state: 'withdrawn' })) return null;
-  return { line, release: () => releaseRound(deploy.round, { root: historyRoot, lock }) };
+  return { line, release: () => closeDeployCycle(deploy.id, { root: historyRoot, mendRoot: root, env, lock }) };
 }
 
-/** Print the standing deploy and its round as they go, until it ends. Exit 0 when it shipped. */
+/** Print the standing deploy and its move as they go, until it ends. Exit 0 when it shipped. */
 export async function followStanding(id, {
   root, historyRoot, stdout, stderr, sleep = (ms) => new Promise((resolve) => { setTimeout(resolve, ms); }), pollMs = STANDING_POLL_MS, said = [],
 }) {
-  const printed = new Set(said);
+  const printed = new Set(said.map((line) => `mc: ${line}`));
   const print = (line) => {
     if (printed.has(line)) return;
     printed.add(line);
-    stdout.write(`mc: ${line}\n`);
+    stdout.write(`${line}\n`);
   };
   for (;;) {
     const { deploy } = readStanding({ root });
@@ -155,33 +150,44 @@ export async function followStanding(id, {
       stderr.write('mc: the deploy followed is no longer recorded — mc deploy --follow reads what stands now\n');
       return 1;
     }
-    const round = readRounds({ root: historyRoot }).find((one) => one.id === deploy.round);
-    for (const line of round ? roundLines(round) : []) print(line);
-    for (const line of deploy.lines) print(line);
+    for (const line of readMoves({ root: historyRoot }).find((one) => one.id === deploy.move)?.lines || []) print(line);
+    for (const line of deploy.lines) print(`mc: ${line}`);
     if (!standingActive(deploy)) return deploy.state === 'shipped' ? 0 : 1;
     await sleep(pollMs);
   }
+}
+
+/** What the shipped head is made of: main as the move took it, and the repairs on top. */
+function madeOf(sha, { root, historyRoot }) {
+  const made = readMoves({ root: historyRoot }).filter((one) => one.head === sha && one.state === 'tested');
+  if (!made.length) return '';
+  const ids = made.map((one) => one.id);
+  const repairs = readProductionRepairs({ root }).records
+    .filter((one) => ids.includes(one.id)).reduce((sum, one) => sum + one.repairs.length, 0);
+  const { hour, minute } = swedishClock(new Date((made.find((one) => one.kind === 'move') || made[0]).at));
+  const clock = `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
+  return ` — main as of ${clock}${repairs ? ` and ${repairs} repair${repairs === 1 ? '' : 's'}` : ''}`;
 }
 
 const sink = { write: () => true };
 
 /**
  * The runner's step: end the standing deploy, wait, or ship the version its
- * round made green (`deployRun`, the `mc deploy` verb). Returns what it did.
+ * move tested (`deployRun`, the `mc deploy` verb). Returns what it did.
  * First it closes what an interrupted deploy left running, standing or not.
  */
 export async function standingStep({
   env = process.env, root = workRoot(env), historyRoot = mcHome(env), deployRun, repos, lock, say = () => {},
-  alive, repair,
+  alive, repair, now = () => new Date(),
 }) {
   closeInterrupted({ alive, root, found: 'the runner looked', repair, say }, env);
-  const record = readStanding({ root });
-  const { deploy } = record;
+  const { deploy } = readStanding({ root });
   if (!standingActive(deploy)) return { step: 'none' };
   const store = { root, lock };
-  const end = (state, line, { shipped = false, technical = false } = {}) => {
+  const end = (state, line, { technical = false } = {}) => {
     tell(store, deploy.id, line, { state, ...(technical ? { technical } : {}) });
-    releaseRound(deploy.round, { root: historyRoot, shipped, lock });
+    // Shipped or not, the repairs made for this deploy go back to main.
+    closeDeployCycle(deploy.id, { root: historyRoot, mendRoot: root, env, lock, now });
     say(line);
     return { step: 'ended', state, line };
   };
@@ -189,7 +195,9 @@ export async function standingStep({
   /** The deployer was started: what its row says is how this deploy ends. */
   const settle = (row) => {
     if (deployAlive(row, { alive })) return { step: 'wait' };
-    if (row.outcome === DEPLOYED) return end('shipped', `deployed ${shortSha(row.sha)} as build ${row.live_build || row.build || '?'}`, { shipped: true });
+    if (row.outcome === DEPLOYED) {
+      return end('shipped', `deployed ${shortSha(row.sha)} as build ${row.live_build || row.build || '?'}${madeOf(row.sha, { root, historyRoot })}`);
+    }
     // Its deployer went after this step closed what it found: the next step closes the row.
     if (abandonedRow(row, { alive })) return { step: 'wait' };
     if (cameBackNever(row)) {
@@ -201,23 +209,22 @@ export async function standingStep({
 
   const row = started();
   if (row) return settle(row);
-  const round = readRounds({ root: historyRoot }).find((one) => one.id === deploy.round);
-  if (!round) return end('nothing', 'nothing shipped: the round this deploy stood on is no longer recorded');
-  const test = round.tests.at(-1);
-  if (round.state === 'not-green') {
-    if (test?.result === 'refused') {
-      return end('nothing', `nothing shipped: ${shortSha(test.commit)} was green in test ${test.n} of ${ROUND_TESTS} and refused by the ${test.by} (${test.why})`);
-    }
-    return end('nothing', `nothing shipped: the round ended without green after ${testCount(round.tests.length)} — ${round.end.reason}`);
-  }
-  if (test?.result !== 'green') return { step: 'wait' };
-  const refused = refusedVersion(record, test.commit);
-  if (refused) {
-    refuseRoundTest(round.id, refused, { root: historyRoot, lock });
+  // A deploy that stood on a round, from before the move, stands on a move instead.
+  if (!deploy.move) {
+    const { move } = startMove({ root: historyRoot, lock }, { why: 'deploy', now });
+    tell(store, deploy.id, 'the deploy stands on a move of main to production instead of a round', { state: 'waiting', sha: null, move: move.id });
     return { step: 'wait' };
   }
+  const moves = readMovesRecord({ root: historyRoot });
+  const move = moves.moves.find((one) => one.id === deploy.move);
+  if (!move) {
+    if (moves.due?.id === deploy.move) return { step: 'wait' };
+    return end('nothing', 'nothing shipped: the move this deploy stood on is no longer recorded');
+  }
+  if (move.state === 'untested') return end('nothing', `nothing shipped: ${recordName(move)} ended untested — ${move.reason}`);
+  if (move.state !== 'tested') return { step: 'wait' };
 
-  const sha = test.commit;
+  const sha = move.head;
   tell(store, deploy.id, null, { state: 'preparing', sha });
   let stop = null;
   const runnerEnv = { ...env };
@@ -234,23 +241,17 @@ export async function standingStep({
   if (after.deploy?.id !== deploy.id || !standingActive(after.deploy)) return { step: 'withdrawn' };
   const deployed = started();
   if (deployed) return settle(deployed);
-  const refusal = refusedVersion(after, sha);
-  if (refusal) {
-    // A retry is the last attempt: it does not go on to another test.
-    if (deploy.retry) return end('nothing', `nothing shipped: ${shortSha(sha)} was refused by the ${refusal.by} (${refusal.why}) — that was the retry`);
-    refuseRoundTest(round.id, refusal, { root: historyRoot, lock });
-    const next = test.n + 1;
-    if (next <= ROUND_TESTS && refusal.mends?.length) {
-      const line = `${refusal.by === 'rehearsal' ? 'rehearsal' : 'suites'} of ${shortSha(sha)} red: ${refusal.why} — production unchanged; repaired on main and tested again, test ${next} of ${ROUND_TESTS}`;
-      tell(store, deploy.id, line, { state: 'waiting', sha: null });
-      say(line);
-    } else tell(store, deploy.id, null, { state: 'waiting', sha: null });
+  // Red, and being repaired on production: the deploy waits again (`standAgain`).
+  if (after.deploy.state === 'waiting') {
+    say(after.deploy.lines.at(-1));
     return { step: 'refused' };
   }
+  const refusal = refusedVersion(after, sha);
+  if (deploy.retry && refusal) return end('nothing', `nothing shipped: ${shortSha(sha)} was refused by the ${refusal.by} (${refusal.why}) — that was the retry`);
   // `technical` is what a retry's request reads: a fault of mc's machinery waits on Martin, a decision ends it.
   if (stop && !BUSY.includes(stop.code)) return end('nothing', `nothing shipped: ${stop.note}`, { technical: classifyStop({ outcome: 'refused', code: stop.code }) });
   tell(store, deploy.id, null, { state: 'waiting', sha: null });
   return { step: 'wait' };
 }
 
-export const standingRepo = (repos) => repos.find((repo) => repo.name === ROUND_REPO) || null;
+export const standingRepo = (repos) => repos.find((repo) => repo.name === MOVE_REPO) || null;

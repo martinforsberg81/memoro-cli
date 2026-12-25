@@ -45,6 +45,7 @@ import {
   answers, ensureAppServer, ensureDevServer, isGate, mainHold, NO_SHARED_WORKTREE, parseDeclaration,
   readDeclaration, runSuites, serversFor, serviceFor, servingWorktree, sharedWorktree, tierOf, tokenFor,
 } from './test-environment.js';
+import { withMoveVerdicts } from './move-record.js';
 
 const REPO = 'memoro';
 
@@ -111,39 +112,6 @@ function classify(run) {
 }
 
 /**
- * The commit `mc deploy` ships: the newest first-parent commit of origin/main
- * after the live one whose full run is green, walking back from the tip.
- *
- * `chain` is `git rev-list --first-parent <live>..origin/main`, newest first —
- * with the live commit unknown, the tip alone. A commit that is the live one is
- * no candidate, and neither is a green one that does not descend from it
- * (`descends(sha)`, asked only of a green commit): production never goes
- * backwards. A commit that was taken back, or comes before one (`takenBack(sha)`,
- * the floor), is no candidate either and is passed over with state `taken-back`:
- * a green full run does not bring a commit back that production's check found
- * red. Every commit walked past is returned in `passed` with the verdict
- * that passed it over, so the reading can say why the tip did not ship.
- *
- * Pure: the chain, the history and the ancestry are all handed in. `pick` is
- * null when no commit of the chain is green.
- */
-export function pickCommit({ chain = [], live = null, runs = [], descends = () => true, takenBack = () => false }) {
-  const tip = chain[0] || null;
-  const passed = [];
-  for (const sha of chain) {
-    if (sha === live) continue;
-    if (takenBack(sha)) {
-      passed.push({ sha, state: 'taken-back', run: null, descends: null });
-      continue;
-    }
-    const verdict = fullRunVerdict(runs, sha);
-    if (verdict.state === 'green' && descends(sha)) return { pick: sha, tip, passed };
-    passed.push({ sha, state: verdict.state, run: verdict.run, descends: verdict.state === 'green' ? false : null });
-  }
-  return { pick: null, tip, passed };
-}
-
-/**
  * The main-red mends that hold a commit's red: the entries the full run wrote
  * for that base, with the files and commands they name. `landed` is a mend
  * whose repair is already in main, which a newer run no longer sees, and
@@ -188,7 +156,8 @@ export async function measureFull({
 }) {
   signal?.throwIfAborted();
   const history = deps.history || readNightlyHistory;
-  const found = fullRunVerdict(history(path, { root }).runs, sha);
+  // A head a move made tested counts, though its runs after the repairs are no whole run of its own.
+  const found = fullRunVerdict(withMoveVerdicts(history(path, { root }).runs, { root }), sha);
   let { state, run } = found;
   let started = false;
 

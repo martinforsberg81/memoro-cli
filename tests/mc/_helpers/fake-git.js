@@ -815,8 +815,8 @@ export class FakeGit {
     const [range] = revs;
     const list = (ref) => { const sha = this.resolveRev(repo, state, ref); if (!sha) this.die(`fatal: bad revision '${ref}'`); return sha; };
     const withParents = (shas) => shas.map((sha) => `${[sha, ...(repo.commits.get(sha)?.parents ?? [])].join(' ')}\n`).join('');
-    if (flags.parents && !flags.count && !range?.includes('...') && !paths.length) {
-      // Several tips and `^rev` exclusions (mc backup): reachable from any tip, from no exclusion.
+    if ((flags.parents && !flags.count || revs.some((rev) => rev.startsWith('^'))) && !range?.includes('...') && !paths.length) {
+      // Several tips and `^rev` exclusions (mc backup, a deploy's checkout): reachable from any tip, from no exclusion.
       const exclude = new Set();
       const shas = [];
       for (const rev of revs) {
@@ -825,7 +825,9 @@ export class FakeGit {
         else shas.push(...this.ordered(repo, list(rev)));
       }
       if (!revs.length) shas.push(...this.ordered(repo, list('HEAD')));
-      return withParents([...new Set(shas)].filter((sha) => !exclude.has(sha)));
+      const reached = [...new Set(shas)].filter((sha) => !exclude.has(sha));
+      if (flags.count) return `${reached.length}\n`;
+      return flags.parents ? withParents(reached) : reached.map((sha) => `${sha}\n`).join('');
     }
     if (range?.includes('...')) {
       const [l, r] = range.split('...').map(list);

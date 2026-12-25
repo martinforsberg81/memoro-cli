@@ -427,7 +427,15 @@ export function deployRed({ deploy, head, suites = [], checks = [] }, {
   const id = `deploy-${deploy}`;
   const move = updateMoves({ root, lock }, (record) => {
     let entry = record.moves.find((one) => one.id === id);
-    if (entry && entry.runs.length >= MOVE_RUNS) return null;
+    // Still red and no run is left: the version is untested, and the desk has its one item.
+    if (entry && entry.runs.length >= MOVE_RUNS) {
+      const red = [...suites.map((suite) => `suite:${suite.name}`), ...checks.map((check) => check.key)];
+      Object.assign(entry, {
+        state: 'untested', ended_at: now().toISOString(),
+        reason: `${memberList(red)} ${red.length === 1 ? 'is' : 'are'} still red after ${MOVE_RUNS} runs`,
+      });
+      return null;
+    }
     if (!entry) {
       const made = record.moves.findLast((one) => one.head === head && moveEnded(one));
       entry = {

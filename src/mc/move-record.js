@@ -63,6 +63,15 @@ export function isTested(sha, { moves, runs = [] }) {
   return fullRunVerdict(runs, sha).state === 'green';
 }
 
+/** The history with a verdict of green for each head a move made tested: what it ran after the repairs was no whole run. */
+export function withMoveVerdicts(runs, { root } = {}) {
+  const moves = readMoves({ root });
+  const tested = [...new Set(moves.map((move) => move.head).filter(Boolean))]
+    .map((head) => moves.findLast((move) => move.head === head && moveEnded(move)))
+    .filter((move) => move?.state === 'tested' && fullRunVerdict(runs, move.head).state !== 'green');
+  return [...runs, ...tested.map((move) => ({ commit: move.head, red: [], measured: true, at: move.ended_at }))];
+}
+
 /** The newest tested version a move made, or null. */
 export const testedMove = (moves) => moves.findLast((move) => move.state === 'tested') || null;
 
