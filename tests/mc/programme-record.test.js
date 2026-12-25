@@ -15,6 +15,7 @@ import { listingText, programmesListing, recordWriter, run as programs } from '.
 import { readProgrammes } from '../../src/mc/page-collect.js';
 import { changePhases, newRecord, normalized, readRecord, recordedProgrammes, recordPage, recordPageTemplate, RECORD_FILE, setRecordState, validateRecord, writeRecord } from '../../src/mc/programme-record.js';
 import { lockPath, realLock } from '../../src/mc/runner-lock.js';
+import { git, makeTempRepo } from './_helpers/git-fixture.js';
 import { goalJson, withGoal } from './_helpers/goal-file.js';
 import { listDirsOf, readTextOrNull } from '../../src/mc/goals.js';
 import { cutParts, partsOrder } from '../../src/mc/programme-turn.js';
@@ -331,6 +332,30 @@ describe('mc programs create and state', () => {
       assert.equal(recordOf(a.home, 'alpha').ready_at, '2026-11-25T09:20:00Z');
       assert.deepEqual(cut(), [{ name: 'one-2', part: 1 }]);
     } finally { a.done(); }
+  });
+
+  // Order legal-texts-and-consents, Part 1: a part that shows a legal text waits for its approval on memoro's main.
+  it('holds an order whose part names a legal text in draft until the approval record is on memoro\'s main', async () => {
+    const a = area();
+    const memoro = makeTempRepo({ name: 'memoro' });
+    try {
+      await call(['create', 'alpha', '--end', 'e'], a.env);
+      writeFileSync(join(a.home, 'alpha', 'README.md'), '# alpha\n\nRepositories: memoro-cli.\n\n## Parts\n\n### Part 1 — One\n\nAn example:\n\n```\nLegal text: `only-an-example`.\n```\n\n### Part 2 — Two\n\nLegal text: `calendar-connect`.\n');
+      const martin = { ...a.env, MC_ROLE: 'martin', MC_LEGAL_MEMORO: memoro.dir };
+      const refused = await call(['state', 'alpha', 'ready', '--no-acts'], martin);
+      assert.equal(refused.code, 1);
+      assert.equal(refused.err, 'mc: alpha is not ready — Part 2 needs the approved text calendar-connect; open it with mc legal calendar-connect\n');
+      assert.equal(recordOf(a.home, 'alpha').state, 'draft');
+
+      mkdirSync(join(memoro.dir, 'docs/legal/approvals'), { recursive: true });
+      writeFileSync(join(memoro.dir, 'docs/legal/approvals/calendar-connect.md'), '# Calendar connect\n');
+      git(memoro.dir, 'add -A');
+      git(memoro.dir, 'commit -q -m approval');
+      assert.equal((await call(['state', 'alpha', 'ready', '--no-acts'], martin)).code, 1, 'a record that has not reached main holds it');
+      git(memoro.dir, 'push -q origin main');
+      assert.equal((await call(['state', 'alpha', 'ready', '--no-acts'], martin)).code, 0);
+      assert.equal(recordOf(a.home, 'alpha').state, 'ready');
+    } finally { memoro.cleanup(); a.done(); }
   });
 
   it('sets state and admits goal new the same with or without a PROGRAMME-REVIEW.md report on disk, and leaves the report as it was', async () => {

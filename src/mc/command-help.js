@@ -151,6 +151,12 @@ export const COMMAND_USAGE = Object.freeze({
     'usage — mc decisions [--since <date>] [--programme <programme>] [--json]   answers jev, a reader or a session gave, read-only\n',
     'Lists the last seven days by default, an answer that is not what the asker recommended and an unread one first, then newest first. --since is YYYY-MM-DD; --programme filters one programme; --json prints the same rows as data.\n',
   ].join(''),
+  legal: [
+    'usage — mc legal [<case>]   Martin reads each finished legal text in Swedish and approves it, asks for a change or decides; at a terminal only\n',
+    '        mc legal list   every case and where it stands\n',
+    '        mc legal need --file <path|->   report that a permission or data text is needed; write no text and ask nobody\n',
+    'The need is `# <name of the text>` and then `## Benefit`, `## What the app does with the data` and `## Where it is shown`. The runner prepares the case; mc legal shows it when it is finished.\n',
+  ].join(''),
   tidy: [
     "usage — mc tidy [--apply] [--json] [--days <n>] [--docker]\n",
     "\n",

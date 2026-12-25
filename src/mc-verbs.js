@@ -49,6 +49,7 @@ export const VERB_MODULES = {
   goal: './mc/commands/goal.js',
   ask: './mc/commands/ask.js',
   decisions: './mc/commands/decisions.js',
+  legal: './mc/commands/legal.js',
   programs: './mc/commands/programs.js',
   proposals: './mc/commands/proposals.js',
 };

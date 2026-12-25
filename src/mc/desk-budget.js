@@ -21,7 +21,7 @@ export function deskCeiling({ env = process.env, read = readDeskText } = {}) {
   if (ceiling !== null && (typeof ceiling !== 'number' || !Number.isFinite(ceiling) || ceiling < 0)) throw new Error('desk.json ceiling_usd_per_day must be null or a non-negative number');
   return ceiling;
 }
-export const deskRun = row => ['desk-prepare', 'decision', 'learning', 'ask-reader', 'signals'].includes(row.kind)
+export const deskRun = row => ['desk-prepare', 'decision', 'learning', 'ask-reader', 'signals', 'legal'].includes(row.kind)
   || (row.kind === 'repair' && row.name?.startsWith('signals-repair:'));
 
 export function deskBudget({ env = process.env, now = new Date(), read = readDeskText } = {}) {

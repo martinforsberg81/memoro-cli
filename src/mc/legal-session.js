@@ -1,0 +1,178 @@
+/**
+ * What preparing a legal case reaches outside mc's own files for: a headless reading by a model in the role
+ * `legal`, memoro's main as a read-only copy, and memoro's translation runtime. A test replaces all three.
+ */
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync } from 'node:fs';
+import { join } from 'node:path';
+
+import { requireCapability, resolveLaunch } from '../adapters/index.js';
+import { writeJsonAtomic } from './atomic-write.js';
+import { billingRouteNow, gatewayLaunch } from './billing-route.js';
+import { runTool } from './child-async.js';
+import { caseDir, legalHome } from './legal-case.js';
+import { chooseCandidate } from './model-choice.js';
+import { readCapacity } from './model-capacity.js';
+import { readModels } from './model-config.js';
+import { runnerDir } from './paths.js';
+import { profileArgs } from './portrait.js';
+import { appendRun, readerWalk, realSession, walkStop } from './programme-review.js';
+import { readKeysDotenv } from './keys-dotenv.js';
+import { defaultRepos } from './repos.js';
+import { instructionsFor, readCanonRole } from './roles.js';
+import { headlessArgs, readSessionOutput, sessionAnswer, sessionFinished } from './run-plan.js';
+import { scrubProviderApiKeysFromEnv } from './runtime-secrets.js';
+import { withoutSessionIdentity } from './session-role.js';
+
+export const LEGAL_ROLE = 'legal';
+const STEP_LIMIT_MS = 30 * 60_000;
+const TRANSLATION_LIMIT_MS = 20 * 60_000;
+const SNAPSHOT_PATHS = ['src', 'public/js', 'public/lang', 'scripts', 'docs/legal', 'docs/technical', 'package.json'];
+
+/**
+ * memoro here: `checkout` is mc's own worktree of it on main, which has the installed packages, and `path` what the
+ * merger lands in. `MC_LEGAL_MEMORO` names another checkout for both.
+ */
+export function memoroRepo(env) {
+  if (env.MC_LEGAL_MEMORO) return { checkout: env.MC_LEGAL_MEMORO, path: env.MC_LEGAL_MEMORO };
+  const found = defaultRepos(env).find((repo) => repo.name === 'memoro');
+  return found?.checkout && existsSync(found.checkout) ? { checkout: found.checkout, path: found.path } : null;
+}
+
+/** The provider keys the translation runtime calls with, from mc's shared dotenv source. */
+function translationKeys(env) {
+  try {
+    const { values } = readKeysDotenv({ env, home: env.HOME || process.env.HOME });
+    return Object.fromEntries(Object.entries(values).filter(([name]) => /^(?:OPENAI_API_KEY|ANTHROPIC_API_KEY|LEGAL_TRANSLATION_[A-Z_]+)$/u.test(name)));
+  } catch { return {}; }
+}
+
+/** The ref the cases are read from: main, or `MC_LEGAL_REF` when a change to the runtime is tried before it lands. */
+export const memoroRef = (env) => env.MC_LEGAL_REF || 'origin/main';
+
+export function gitIn(cwd, args) {
+  const done = spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8', maxBuffer: 1 << 28 });
+  return { ok: done.status === 0, stdout: done.stdout || '', stderr: done.stderr || done.error?.message || '' };
+}
+
+function removeTree(dir) {
+  spawnSync('chmod', ['-R', 'u+w', dir]);
+  rmSync(dir, { recursive: true, force: true });
+}
+
+/**
+ * A read-only copy of memoro at the ref, one per commit, so a reading never runs in a live checkout. The
+ * translation runtime runs from it with the checkout's installed packages.
+ */
+export function memoroSnapshot(env) {
+  const repo = memoroRepo(env)?.checkout;
+  if (!repo) throw new Error('memoro has no checkout here');
+  gitIn(repo, ['fetch', '-q', 'origin', 'main']);
+  const head = gitIn(repo, ['rev-parse', '--verify', `${memoroRef(env)}^{commit}`]);
+  if (!head.ok) throw new Error(`memoro has no ${memoroRef(env)}: ${head.stderr.trim()}`);
+  const sha = head.stdout.trim();
+  const root = join(legalHome(env), '.snapshot');
+  const dir = join(root, sha);
+  if (existsSync(dir)) return { dir, repo, sha };
+  const making = join(root, `.${sha}.${process.pid}`);
+  removeTree(making);
+  mkdirSync(making, { recursive: true });
+  const paths = SNAPSHOT_PATHS.filter((path) => gitIn(repo, ['cat-file', '-e', `${sha}:${path}`]).ok);
+  const archive = `${making}.tar`;
+  const packed = gitIn(repo, ['archive', '--format=tar', '-o', archive, sha, '--', ...paths]);
+  const unpacked = packed.ok && spawnSync('tar', ['-xf', archive, '-C', making]).status === 0;
+  rmSync(archive, { force: true });
+  if (!unpacked) { removeTree(making); throw new Error(`memoro at ${sha} could not be copied: ${packed.stderr.trim()}`); }
+  if (existsSync(join(repo, 'node_modules'))) symlinkSync(join(repo, 'node_modules'), join(making, 'node_modules'));
+  spawnSync('chmod', ['-R', 'a-w', making]);
+  try { renameSync(making, dir); } catch (error) { removeTree(making); if (!existsSync(dir)) throw error; }
+  for (const name of readdirSync(root)) if (/^[0-9a-f]{40}$/u.test(name) && name !== sha) removeTree(join(root, name));
+  return { dir, repo, sha };
+}
+
+const textOrNull = (path) => { try { return readFileSync(path, 'utf8'); } catch { return null; } };
+
+/** What a case starts from: the Privacy Policy, the Terms and the approved positions. */
+export function memoroContext(env) {
+  const { dir } = memoroSnapshot(env);
+  const english = textOrNull(join(dir, 'public/lang/en-US.json'));
+  if (english === null) throw new Error('memoro has no public/lang/en-US.json');
+  const site = JSON.parse(english).site ?? {};
+  let names = [];
+  try { names = readdirSync(join(dir, 'docs/legal/positions')).filter((name) => name.endsWith('.md')).sort(); } catch { /* none yet */ }
+  return {
+    dir,
+    privacy: site.privacy ?? null,
+    terms: site.terms ?? null,
+    positions: names.map((name) => ({ slug: name.slice(0, -3), text: readFileSync(join(dir, 'docs/legal/positions', name), 'utf8') })),
+  };
+}
+
+/** The last fenced JSON block of an answer, or the answer when it is JSON itself. */
+export function jsonAnswer(text) {
+  const blocks = [...String(text).matchAll(/```(?:json)?[ \t]*\n([\s\S]*?)\n[ \t]*```/gu)];
+  const body = blocks.length ? blocks.at(-1)[1] : String(text).trim();
+  try {
+    const value = JSON.parse(body);
+    if (value && typeof value === 'object' && !Array.isArray(value)) return value;
+  } catch { /* said below */ }
+  throw new Error('the answer is not one JSON object');
+}
+
+/**
+ * One headless reading in the role `legal`. `cls` is the model list it is chosen from; `independent` keeps the
+ * author's model out, so a text is never read back by the model that wrote it. Returns `{ answer, tool, model }`
+ * and throws when no model can run or the session did not finish with an answer.
+ */
+export async function askModel({ name, step, cls, prompt, author = null, independent = false, env, deps = {} }) {
+  const now = deps.now ?? (() => new Date());
+  const walked = readerWalk({
+    cls, catalog: deps.catalog ?? readModels(env), capacity: deps.capacity ?? readCapacity({ root: runnerDir(env) }), now: now(), author, env, independent,
+    choose: deps.choose ?? chooseCandidate, launch: deps.launch ?? resolveLaunch, billing: deps.billingRoute ?? billingRouteNow,
+  });
+  if (!walked.ok) throw new Error(`no model can run: ${walkStop(walked)}`);
+  const { candidate, launched, billing } = walked;
+  const role = (deps.role ?? readCanonRole)(LEGAL_ROLE);
+  if (!role?.overlay) throw new Error('the legal role is missing');
+  const cwd = join(caseDir(env, name), 'work');
+  mkdirSync(cwd, { recursive: true });
+  const args = headlessArgs({ toolId: launched.id, adapter: launched.adapter, model: candidate.model, effort: candidate.effort,
+    instructions: instructionsFor(launched.id, role.overlay), prompt: prompt.text, profileArgs, stream: false, cache: role.cache });
+  const allowed = requireCapability(launched.id, 'ALLOWED_DIR');
+  const at = allowed ? args.indexOf(allowed.before) : -1;
+  if (at > 0 && prompt.dir) args.splice(at, 0, allowed.flag, prompt.dir);
+  const spawned = gatewayLaunch({ provider: requireCapability(launched.id, 'BILLING_PROVIDER'), model: candidate.model, bin: launched.spec.bin, args, billing: billing.billing });
+  const childEnv = withoutSessionIdentity(env);
+  for (const key of ['MC_GOAL', 'MC_PROGRAMME', 'MC_REPO', 'MC_WORKAREA', 'MC_REVIEW_HEAD', 'MC_REVIEW_PR', 'MC_REVIEW_SEEN', 'MC_REVIEW_WRITE_BACK', 'MC_SESSION_STARTED', 'MC_SCRATCH', 'MC_PROGRAMME_REVIEW_TOKEN']) delete childEnv[key];
+  Object.assign(childEnv, { MC_ROLE: LEGAL_ROLE, MC_HEADLESS: '1', MC_TOOL: candidate.tool, MC_MODEL: candidate.model });
+  const started = now();
+  let result;
+  try { result = await (deps.session ?? realSession)({ ...spawned, cwd, env: scrubProviderApiKeysFromEnv(childEnv), timeoutMs: STEP_LIMIT_MS, group: true }); }
+  catch (error) { result = { status: 1, stdout: '', stderr: error.message || String(error) }; }
+  const summary = readSessionOutput({ toolId: launched.id, stdout: result.stdout || '', stderr: result.stderr || '', exitCode: result.status, timedOut: result.timedOut, now: now(), model: candidate.model });
+  let answer = null;
+  let problem = null;
+  if (!sessionFinished(result, summary)) problem = result.timedOut ? `the ${step} reading did not end within its limit` : `the ${step} reading did not finish (${summary.note}, exit ${result.status})`;
+  else { try { answer = jsonAnswer(sessionAnswer(launched.id, result.stdout)); } catch (error) { problem = `the ${step} reading: ${error.message}`; } }
+  const row = { ...summary, ts: now().toISOString(), name: `legal:${name}`, kind: 'legal', exit: result.status ?? 1, seconds: Math.round((now().getTime() - started.getTime()) / 1000),
+    pr: '-', note: problem ?? step, model: candidate.model, cls, tool: candidate.tool, effort: candidate.effort, billing: billing.billing };
+  try { (deps.logRun ?? ((one) => appendRun(one, env)))(row); } catch { /* the reading stands; the ledger row is lost */ }
+  if (problem) throw new Error(problem);
+  return { answer, tool: candidate.tool, model: candidate.model };
+}
+
+/** memoro's translation runtime on a case's text: the result it wrote, or an error when the run did not end. */
+export async function translateUnits({ name, units, env, deps = {} }) {
+  const { dir, repo } = memoroSnapshot(env);
+  const work = join(caseDir(env, name), 'work');
+  mkdirSync(work, { recursive: true });
+  const input = join(work, 'translate-in.json');
+  const output = join(work, 'translate-out.json');
+  rmSync(output, { force: true });
+  writeJsonAtomic(input, { name, units: units.map(({ id, en, context }) => ({ id, en, ...(context ? { context } : {}) })) });
+  const done = await (deps.run ?? runTool)(process.execPath, [join(dir, 'scripts/legal-translate.mjs'), '--text', input, '--out', output],
+    { cwd: repo, env: { ...(deps.keys ?? translationKeys)(env), ...env }, timeoutMs: TRANSLATION_LIMIT_MS, group: true });
+  const written = textOrNull(output);
+  if (written === null) throw new Error(`the translation runtime wrote no result (exit ${done.status}): ${String(done.stderr || done.stdout || '').trim().slice(-400)}`);
+  return JSON.parse(written);
+}

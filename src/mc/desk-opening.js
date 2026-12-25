@@ -25,9 +25,10 @@ import { areaKeysOnDisk, areaKeysToName, areasHome, FALLBACK_AREAS } from './are
 import { programmeRoutes } from './helper-turn.js';
 import { signalsSince } from './signals-state.js';
 import { backupLate, readBackupStatus } from './backup-status.js';
+import { listCases, waitsForMartin } from './legal-case.js';
 
 export const DAY_MS = 24 * 60 * 60 * 1000;
-const PASSES = ['desk-prepare', 'decision', 'learning', 'ask-reader', 'signals'];
+const PASSES = ['desk-prepare', 'decision', 'learning', 'ask-reader', 'signals', 'legal'];
 const BEGINNING = '1970-01-01T00:00:00.000Z';
 const LAST_OPEN = 'last-open.json';
 
@@ -261,8 +262,11 @@ export function buildOpening({ env = process.env, home = programsHome(env), now 
   const followUps = dueFollowUps(items, now);
   const rounds = openingRounds(items);
   const stopped = stoppedFollowUps(home, { env });
+  // Only how many legal texts wait: the desk is never given one (commands/legal.js shows them).
+  const legal = listCases(env).filter(waitsForMartin).length;
   return {
     generated_at: now.toISOString(), last_opened: last, since,
+    ...(legal ? { legal_waiting: legal } : {}),
     texts: openingTexts({ items, env, home, goals }), acts: openingActs({ items, env, home, goals }),
     ...(repairStops.length ? { repair_stops: repairStops } : {}),
     ...(reviewStops.length ? { review_stops: reviewStops } : {}),

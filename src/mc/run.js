@@ -118,6 +118,7 @@ import { deployCheckTick } from './deploy-check.js';
 import { takeBackTick } from './take-back-run.js';
 import { pickWork } from './lane-pick.js';
 import { deskBudget } from './desk-budget.js';
+import { legalStep, legalWork } from './legal-runner.js';
 import { itemDirectory, listDeskItems, readDeskItem, syncDeskItems } from './desk-items.js';
 import { followUpRound } from './follow-ups.js';
 import { decisionEligible, decisionFailure, decisionPrompt, decisionUnfinished } from './desk-decision.js';
@@ -2240,6 +2241,33 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
       return outcome === 'ran' ? { ran: 1, name, goal: false } : { ran: 0, reason: outcome };
     } finally { claims.delete(name); claimRepos.delete(name); }
   }
+  /* ------------------------------------------------------------- legal cases */
+
+  /** One step of one legal case (legal-runner.js) in a lane: a reading, the translation or the pull request. */
+  async function legalPass(item, { lane }) {
+    const { name, repo: repoName } = item;
+    const claimed = lock(root, () => {
+      if (claims.has(name) || stepsHeld().some(x => x.name === name)) return false;
+      claims.add(name); claimRepos.set(name, repoName);
+      return true;
+    }, { strict: true, name: 'legal-claim' });
+    if (!claimed) return { ran: 0 };
+    try {
+      const slot = await waitForSlot(name, { repo: repoName, lane });
+      if (slot !== 'ok') return slot === 'stop' ? { ran: 0, stop: true } : { ran: 0 };
+      const currentPath = paths.currentFor(repoName, lane);
+      try {
+        writeJson(currentPath, { name, kind: 'legal', variant: null, repo: repoName, lane, pid, started: stamp() });
+        const done = await legalStep(item.legalCase, { env: deps.env, now: deps.now });
+        say(`${name}: ${done.line}`);
+        return done.ran ? { ran: 1, name, goal: false } : { ran: 0, reason: done.line };
+      } finally {
+        remove(currentPath);
+        dropSlot();
+      }
+    } finally { claims.delete(name); claimRepos.delete(name); }
+  }
+
   /** The seams `archive-turn.js` takes: the runner's own file reads, writes and lock. */
   const archiveSeams = (programme) => ({ root, programme, read: deps.read, writeJson, lock });
   /** A failure of the turn, counted under the lock; one that cannot be written is said, never a missing outcome. */
@@ -3971,11 +3999,12 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
     const names = (repo ? [repo] : repos.map((item) => item.name)).filter((name) => !waited.has(name));
     // A ready order is cut before the goals are read, so a goal the cut makes is a candidate of this same pick.
     cutOrders();
-    const items = [...goalWork({ repos: names, passed }), ...mainMendWork(names, passed), ...deployMendWork(names, passed), ...decisionWork(names, passed), ...archiveWork(names, passed), ...managerWork(names, passed)];
+    const items = [...goalWork({ repos: names, passed }), ...mainMendWork(names, passed), ...deployMendWork(names, passed), ...decisionWork(names, passed), ...archiveWork(names, passed), ...managerWork(names, passed),
+      ...legalWork({ repos: names, taken: new Set([...passed, ...claims, ...stepsHeld().map((x) => x.name)]), env: deps.env, now: deps.now(), read: deps.read })];
     const held = [...claimRepos.values(), ...others.map((item) => item.repo)].filter(Boolean);
     const priorities = new Map();
     for (const item of items) {
-      if (item.mainMend || item.decision || item.deployMend || item.archiveTurn || item.managerTurn) continue;
+      if (item.mainMend || item.decision || item.deployMend || item.archiveTurn || item.managerTurn || item.legalCase) continue;
       const programme = item.goal.programme;
       if (!priorities.has(programme)) priorities.set(programme, readProgrammePriority(programme, { home: programsHome(deps.env), read: deps.read }));
       item.priority = priorities.get(programme);
@@ -4082,6 +4111,8 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
       say(`${label}: next — ${pick.name} (${pick.variant ? `${pick.kind} ${pick.variant}` : pick.kind})`);
       const ran = pick.decision
         ? await decisionPass(pick, { lane })
+        : pick.legalCase
+        ? await legalPass(pick, { lane })
         : pick.archiveTurn
         ? await archivePass(pick, { lane })
         : pick.managerTurn

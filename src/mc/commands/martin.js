@@ -619,6 +619,7 @@ function renderLaunchSnapshot(data) {
       ...(data.follow_ups?.length ? [plural(data.follow_ups.length, 'follow-up')] : []),
       ...(data.stopped_follow_ups?.length ? [plural(data.stopped_follow_ups.length, 'stopped follow-up')] : [])].join(', ')}.`,
     ...(data.backup ? [backupDeskLine(data.backup)] : []),
+    ...(data.legal_waiting ? [legalDeskLine(data.legal_waiting)] : []),
     ...(data.rounds?.length ? ['', ...renderRounds(data.rounds)] : []),
     ...(data.repair_stops?.length ? ['', ...renderRepairStops(data.repair_stops)] : []),
     ...(data.review_stops?.length ? ['', ...renderReviewStops(data.review_stops)] : []),
@@ -633,6 +634,8 @@ function renderLaunchSnapshot(data) {
     '',
   ].join('\n');
 }
+
+const legalDeskLine = (waiting) => `Legal texts waiting: ${waiting} — mc legal`;
 
 function renderRounds(items) {
   return ['## Whole tests without a green version', ...items.map((item) => `- ${item.title} (item ${item.id})`)];
@@ -666,6 +669,7 @@ export function renderOpening(data) {
   const out = [];
   out.push(`Martin's desk, opened ${data.generated_at}. Decided-without-you covers ${data.since} to ${data.generated_at}${data.last_opened ? '' : ' (first opening)'}.`);
   if (data.backup) out.push('', backupDeskLine(data.backup));
+  if (data.legal_waiting) out.push('', legalDeskLine(data.legal_waiting));
   if (data.rounds?.length) out.push('', ...renderRounds(data.rounds));
   if (data.horizons) out.push('', ...renderHorizons(data.horizons));
   out.push('', `## Proposed changes to your texts (${data.texts.length})`);

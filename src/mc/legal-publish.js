@@ -1,0 +1,237 @@
+/**
+ * From a stored approval to memoro: one pull request with the approval record, the positions it rests on and,
+ * where the text already stands in the app, the changed wording. Everything is made from what the case stored
+ * when Martin approved it, so a run that fails is made again without him, and a second run finds the pull
+ * request the first one opened.
+ */
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+
+import { caseDir, changeCase, readCase, restart } from './legal-case.js';
+import { PLACE_RULE, PLACE_SHAPE, placeProblem, putWording } from './legal-place.js';
+import { askModel, gitIn, memoroRepo, memoroSnapshot } from './legal-session.js';
+import { mergesPath, parseQueue, queuedFor } from './merge-queue.js';
+import { queueMerge } from './merger.js';
+import { workRoot } from './paths.js';
+
+const RETRY_MS = 5 * 60_000;
+const RETRY_MAX_MS = 6 * 60 * 60_000;
+const WATCH_MS = 15 * 60_000;
+const LOCALES = ['en-US', 'sv-SE', 'da-DK'];
+
+export const approvalPath = (name) => `docs/legal/approvals/${name}.md`;
+const positionPath = (slug) => `docs/legal/positions/${slug}.md`;
+
+/** Whether memoro's main holds the case's approval record. Fetches first; offline reads what is there. */
+export function approvalOnMain(env, name, { git = gitIn } = {}) {
+  const repo = memoroRepo(env)?.checkout;
+  if (!repo) return { read: false, reason: 'memoro has no checkout here' };
+  git(repo, ['fetch', '-q', 'origin', 'main']);
+  if (!git(repo, ['rev-parse', '--verify', 'origin/main^{commit}']).ok) return { read: false, reason: 'memoro has no origin/main' };
+  const shown = git(repo, ['show', `origin/main:${approvalPath(name)}`]);
+  return { read: true, record: shown.ok ? shown.stdout : null };
+}
+
+// ------------------------------------------------------------------------ the record
+
+const quoted = (value) => String(value).split('\n').map((line) => `> ${line}`).join('\n');
+
+export function approvalRecord(name, approval) {
+  const units = approval.units.map((unit) => `### ${unit.id}\n\n${LOCALES.map((locale) => `**${locale}**\n\n${quoted(unit[locale])}`).join('\n\n')}`).join('\n\n');
+  const data = { case: name, approval: approval.id, units: approval.units.map((unit) => Object.fromEntries(['id', ...LOCALES].map((key) => [key, unit[key]]))) };
+  return [
+    `# ${approval.title}`,
+    '',
+    `Approval: ${approval.id}`,
+    `Approved: ${approval.at.slice(0, 10)} by Martin, in \`mc legal\``,
+    `Kind: ${approval.kind}`,
+    `Written by: ${approval.written_by?.tool ?? '-'} ${approval.written_by?.model ?? '-'}`,
+    '',
+    '## What the user gets', '', approval.benefit, '',
+    '## What happens to their data', '', approval.data, '',
+    '## Where the text is shown', '', approval.where, '',
+    '## What covers the rest', '', approval.covered, '',
+    '## The text', '', units, '',
+    '## Positions', '', approval.positions.length ? approval.positions.map((one) => `- [${one.slug}](../positions/${one.slug}.md)`).join('\n') : 'No new position: the case is covered by what was approved before.', '',
+    '## The need', '', approval.need.map((one) => quoted(one.trim())).join('\n\n'), '',
+    '## As data', '', '```json', JSON.stringify(data, null, 2), '```', '',
+  ].join('\n');
+}
+
+export function positionPage(name, approval, position) {
+  return [
+    `# ${position.question}`,
+    '',
+    `Position: ${position.position}`,
+    ...(position.facts ? ['', `Facts it rests on: ${position.facts}`] : []),
+    ...(position.sources?.length ? ['', '## Sources', '', ...position.sources.map((source) => `- <${source.url}> — ${source.quote ?? ''}`)] : []),
+    '',
+    `${position.by === 'Martin' ? 'Decided by Martin' : 'Approved'}: ${approval.at.slice(0, 10)}, with the case \`${name}\`.`,
+    '',
+  ].join('\n');
+}
+
+/** The page of an earlier position that Martin's decision replaced: later cases start from what is on these pages. */
+const replacedPage = (slug, approval, by) => `# ${slug}\n\nNo longer applies. Replaced by [${by}](${by}.md), decided by Martin: ${approval.at.slice(0, 10)}.\n`;
+
+/** The positions' pages. A page that stood for a position he decided against says what replaced it. */
+function writePositions(tree, name, approval) {
+  mkdirSync(join(tree, 'docs/legal/positions'), { recursive: true });
+  const own = new Set(approval.positions.map((one) => one.slug));
+  for (const one of approval.positions) {
+    writeFileSync(join(tree, positionPath(one.slug)), positionPage(name, approval, one));
+    for (const slug of one.replaces ?? []) {
+      if (!own.has(slug) && existsSync(join(tree, positionPath(slug)))) writeFileSync(join(tree, positionPath(slug)), replacedPage(slug, approval, one.slug));
+    }
+  }
+}
+
+/**
+ * Put the approved wording at each place the app already shows the text. A place that already holds it is left as
+ * it is. Returns the places that hold neither the old words nor the new.
+ */
+export function replaceWording(tree, units) {
+  const lost = [];
+  for (const unit of units) {
+    for (const locale of LOCALES) {
+      const place = unit.replaces?.[locale];
+      if (place && !putWording(tree, place, unit[locale])) lost.push({ id: unit.id, locale, file: place.file });
+    }
+  }
+  return lost;
+}
+
+// ------------------------------------------------------------------- the pull request
+
+function realGh(args, cwd) {
+  const done = spawnSync('gh', args, { cwd, encoding: 'utf8' });
+  return { ok: done.status === 0, stdout: done.stdout || '', stderr: done.stderr || done.error?.message || '' };
+}
+
+function queued(env, repo, pr) {
+  let text = null;
+  try { text = readFileSync(mergesPath(workRoot(env)), 'utf8'); } catch { return false; }
+  return Boolean(queuedFor(parseQueue(text), repo, pr));
+}
+
+const must = (done, what) => {
+  if (!done.ok) throw new Error(`${what}: ${String(done.stderr || done.stdout).trim().slice(-300)}`);
+  return done.stdout.trim();
+};
+
+/** A branch off main with the record, pushed; the pull request is opened unless one is already open. */
+function buildBranch({ name, approval, env, repo, branch, openPr, git, gh }) {
+  const tree = join(caseDir(env, name), 'work', 'publication');
+  git(repo, ['worktree', 'remove', '--force', tree]);
+  git(repo, ['worktree', 'prune']);
+  mkdirSync(dirname(tree), { recursive: true });
+  must(git(repo, ['worktree', 'add', '--force', '-q', '-B', branch, tree, 'origin/main']), 'the worktree could not be made');
+  try {
+    const lost = replaceWording(tree, approval.units);
+    if (lost.length) return { lost };
+    mkdirSync(join(tree, 'docs/legal/approvals'), { recursive: true });
+    writeFileSync(join(tree, approvalPath(name)), approvalRecord(name, approval));
+    writePositions(tree, name, approval);
+    must(git(tree, ['add', '-A']), 'git add');
+    must(git(tree, ['commit', '-q', '-m', `Record the approval of the legal text ${name}`]), 'git commit');
+    must(git(tree, ['push', '-q', '--force', 'origin', branch]), 'git push');
+    if (openPr) return { pr: openPr };
+    const body = `Martin approved the text \`${name}\` in \`mc legal\` on ${approval.at.slice(0, 10)} (approval ${approval.id}).\n\nThis pull request is made from the stored approval: the record in \`${approvalPath(name)}\`, the positions it rests on and, where the app already shows the text, the new wording.\n`;
+    const url = must(gh(['pr', 'create', '--head', branch, '--base', 'main', '--title', `Legal: approved text ${name}`, '--body', body], tree), 'gh pr create').split('\n').at(-1);
+    const number = Number(/\/pull\/(\d+)/u.exec(url)?.[1]);
+    if (!number) throw new Error(`gh pr create named no pull request: ${url}`);
+    return { pr: { number, url } };
+  } finally {
+    git(repo, ['worktree', 'remove', '--force', tree]);
+  }
+}
+
+/**
+ * Where the lost places' wording stands now; the approved words are never touched. An answer that does not name one
+ * occurrence on memoro's main for each lost place is a broken reading: it is told to the next one.
+ */
+async function relocate({ name, found, env, ask, snapshot }) {
+  const { dir } = snapshot(env);
+  const lost = found.publication.relocate;
+  const { answer } = await ask({ name, step: 'relocate', cls: 'decision', prompt: { dir, text: [
+    'STEP: relocate',
+    `Martin has approved new wording for a text the app shows. The old wording is not where it was. memoro's main is copied, read-only, at ${dir}: find there, for each lost place, the file and the exact words that stand there now, which may already be the approved ones. ${PLACE_RULE} Change no wording of your own.`,
+    '', 'Answer with one JSON object in a ```json block: { "places": [ { "id": "<unit id>", "locale": "en-US" | "sv-SE" | "da-DK", "place": ' + PLACE_SHAPE + ' } ] }', '',
+    'The lost places:', JSON.stringify(lost, null, 1), '', `Why they are lost: ${found.publication.last_error}`, '', 'The approved units, with the places as they were:', JSON.stringify(found.approval.units, null, 1),
+  ].join('\n') } });
+  const units = structuredClone(found.approval.units);
+  for (const { id, locale } of lost) {
+    const place = (Array.isArray(answer.places) ? answer.places : []).find((one) => one?.id === id && one.locale === locale)?.place;
+    const problem = placeProblem(place, dir);
+    if (problem) throw new Error(`the reading did not find ${id} (${locale}): ${problem}`);
+    units.find((one) => one.id === id).replaces[locale] = place;
+  }
+  return units;
+}
+
+/** Whether an approved case has something to do now. */
+export function publicationDue(found, now) {
+  if (found.stage !== 'approved') return false;
+  const at = found.publication?.retry_after ?? found.publication?.next_check;
+  return !at || Date.parse(at) <= now.getTime();
+}
+
+/**
+ * Take an approved case one step towards memoro's main. Returns `{ state: 'landed'|'queued'|'failed'|'relocated' }`
+ * or null when the case is not an approved one.
+ */
+export async function publishApproval(name, { env, now = () => new Date(), deps = {} }) {
+  const found = readCase(env, name);
+  if (found?.stage !== 'approved') return null;
+  const git = deps.git ?? gitIn;
+  const gh = deps.gh ?? realGh;
+  const save = (publication, change = () => {}) => changeCase(env, name, (current) => {
+    if (current.approval?.id !== found.approval.id) return false;
+    current.publication = publication;
+    change(current);
+    return true;
+  }, { now: now() });
+  const later = (ms) => new Date(now().getTime() + ms).toISOString();
+  const attempts = found.publication?.attempts ?? 0;
+  try {
+    const memoro = memoroRepo(env);
+    const main = approvalOnMain(env, name, { git });
+    if (!main.read) throw new Error(main.reason);
+    if (main.record?.includes(`Approval: ${found.approval.id}`)) {
+      save({ ...found.publication, state: 'landed', next_check: null, retry_after: null, last_error: null }, (current) => {
+        current.stage = 'published';
+        if (current.reopen) { delete current.reopen; restart(current); }
+      });
+      return { state: 'landed' };
+    }
+    if (found.publication?.relocate) {
+      const units = await relocate({ name, found, env, ask: deps.ask ?? ((call) => askModel({ ...call, env })), snapshot: deps.snapshot ?? memoroSnapshot });
+      save({ ...found.publication, relocate: null }, (current) => { current.approval.units = units; });
+      return { state: 'relocated' };
+    }
+    const branch = `legal/${name}-${found.approval.id}`;
+    const listed = JSON.parse(must(gh(['pr', 'list', '--head', branch, '--state', 'all', '--json', 'number,url,state,mergeable'], memoro.checkout), 'gh pr list') || '[]');
+    // A merged pull request whose record is not read from main yet is waited for, never made again.
+    const merged = listed.find((one) => one.state === 'MERGED');
+    if (merged) { save({ state: 'queued', attempts, pr: merged.number, url: merged.url, branch, next_check: later(WATCH_MS) }); return { state: 'queued', pr: merged.number }; }
+    const open = listed.find((one) => one.state === 'OPEN') ?? null;
+    let pr = open;
+    if (!open || open.mergeable === 'CONFLICTING') {
+      const built = buildBranch({ name, approval: found.approval, env, repo: memoro.checkout, branch, openPr: open, git, gh });
+      if (built.lost) {
+        const where = built.lost.map((one) => `${one.id} (${one.locale}, ${one.file})`).join(', ');
+        save({ state: 'pending', attempts: attempts + 1, relocate: built.lost, retry_after: later(Math.min(RETRY_MS * 2 ** attempts, RETRY_MAX_MS)), last_error: `the old wording is not where it was: ${where}` });
+        return { state: 'failed', problem: `the old wording is not where it was: ${where}` };
+      }
+      pr = built.pr;
+    }
+    if (!queued(env, 'memoro', pr.number)) (deps.queue ?? queueMerge)({ root: workRoot(env), repo: 'memoro', repoPath: memoro.path, pr: pr.number, branch, now: now(), env });
+    save({ state: 'queued', attempts, pr: pr.number, url: pr.url, branch, next_check: later(WATCH_MS) });
+    return { state: 'queued', pr: pr.number };
+  } catch (error) {
+    const problem = error.message || String(error);
+    save({ ...found.publication, state: 'pending', attempts: attempts + 1, retry_after: later(Math.min(RETRY_MS * 2 ** attempts, RETRY_MAX_MS)), next_check: null, last_error: problem });
+    return { state: 'failed', problem };
+  }
+}

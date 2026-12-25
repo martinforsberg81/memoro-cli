@@ -5,6 +5,7 @@
  *
  * - `mend` for an unqueued merge failure or queued main-red request;
  * - `decision` for a prepared desk item or an eligible due brief;
+ * - `legal` for one step of a legal case, ranked with a decision;
  * - `repair` for a repair build (a goal a review rejected; `finish` in rows from before);
  * - `review` for a goal in review;
  * - `build` for a goal in build;
@@ -33,7 +34,7 @@
  */
 function rankOf(item) {
   if (item.kind === 'mend' || item.goal?.status === 'blocked') return 0;
-  if (item.kind === 'decision') return 1;
+  if (item.kind === 'decision' || item.kind === 'legal') return 1;
   if (item.kind === 'repair' || item.kind === 'finish') return 2;
   if (item.kind === 'review') return 3;
   if (item.kind === 'archive') return 6;
