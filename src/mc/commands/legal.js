@@ -1,13 +1,14 @@
 /**
  * `mc legal` — from a need to an approved text. A session reports a need and writes no text; the runner prepares
  * the case; Martin reads it in Swedish at a terminal and approves it, asks for a change or decides what is left
- * open. A case is approved here and nowhere else.
+ * open. A case is approved here and nowhere else. `check` holds a finished build to what was approved.
  */
 import { readFileSync } from 'node:fs';
 
 import { commandUsage } from '../command-help.js';
 import { deskBudget } from '../desk-budget.js';
 import { PREPARING, listCases, openCase, parseNeed, readCase, statusOf, waitsForMartin } from '../legal-case.js';
+import { checkBuild } from '../legal-check.js';
 import { approve, decide, requestChange } from '../legal-prepare.js';
 import { publishApproval } from '../legal-publish.js';
 import { ask, interactive, select } from '../prompt.js';
@@ -16,7 +17,8 @@ import { scanArgs } from './flags.js';
 
 const ONE_CASE = { check: ({ positional }) => (positional.length > 1 ? 'mc legal takes one case at most' : null) };
 const NEED = { strictValues: ['--file'] };
-export const ROUTES = { '': {}, list: {}, need: NEED, '*': ONE_CASE };
+const CHECK = { check: ({ positional }) => (positional.length === 1 ? null : 'mc legal check takes one case') };
+export const ROUTES = { '': {}, list: {}, need: NEED, check: CHECK, '*': ONE_CASE };
 
 export function usage() { return commandUsage('legal'); }
 
@@ -38,6 +40,24 @@ function need(argv, { env, stdout, stderr, readStdin, now }) {
   if (parsed.error) { stderr.write(`mc: ${parsed.error}\n`); return 2; }
   const done = openCase(env, parsed, { now: now() });
   stdout.write(`mc: ${done.name} — ${OUTCOMES[done.outcome]}\n`);
+  return 0;
+}
+
+async function check(argv, { env, cwd, stdout, stderr, now, reading }) {
+  const { positional, error } = scanArgs(argv, {});
+  const refusal = error ?? CHECK.check({ positional });
+  if (refusal) { stderr.write(`mc: ${refusal}\n`); return 2; }
+  const [name] = positional;
+  let done;
+  try { done = await checkBuild(name, { env, cwd, now, ...(reading ? { ask: reading } : {}) }); }
+  catch (failed) { stderr.write(`mc: ${name} — the check did not end (${failed.message}); nothing is stored, run it again\n`); return 1; }
+  if (done.refused) { stderr.write(`mc: ${name} — ${done.refused}\n`); return 2; }
+  if (done.failed) {
+    for (const one of done.failed) stderr.write(`mc: ${name} — ${one.id} does not hold: ${one.statement}${one.why ? ` (${one.why})` : ''}\n`);
+    stderr.write('mc: nothing is stored — correct the build and check again; if the approved solution itself has to change, report the need again with mc legal need\n');
+    return 1;
+  }
+  stdout.write(`mc: ${name} — every approved statement holds; commit ${done.written.join(' and ')}\n`);
   return 0;
 }
 
@@ -87,6 +107,7 @@ function readyPage(found, columns) {
     section('Texten', sideBySide(draft.units, found.translations, columns)),
     section('Var den står', draft.where_sv),
     section('Vad ett tryck betyder', draft.press_sv || 'Inget att trycka på: texten bara visas.'),
+    ...(draft.removes?.length ? [section('Tas bort ur appen', draft.removes.map((one) => `- ${one.sv}`).join('\n'))] : []),
     ...(draft.risks_sv.length ? [section('Risker', draft.risks_sv.map((one) => `- ${one}`).join('\n'))] : []),
   ].join('\n');
 }
@@ -175,9 +196,11 @@ export async function run(argv, deps = {}) {
     select: deps.select ?? select,
     ask: deps.ask ?? ask,
     publish: deps.publish ?? publishApproval,
+    reading: deps.reading,
   };
   const [first, ...rest] = argv;
   if (first === 'need') return need(rest, io);
+  if (first === 'check') return check(rest, io);
   if (first?.startsWith('-') || rest.length) { io.stderr.write(`mc: ${first?.startsWith('-') ? `unknown flag: ${first}` : 'mc legal takes one case at most'}\n`); return 2; }
   if (first === 'list') return list(io);
   return open(first ?? null, io);

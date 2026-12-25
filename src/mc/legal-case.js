@@ -101,7 +101,7 @@ export const reliedOn = (positions) => positions.filter((one) => one.by === 'Mar
 /** A fresh reading of the case from its need: after a new need, the case starts over and keeps what was decided. */
 export function restart(found) {
   Object.assign(found, { stage: 'coverage', cycle: found.cycle + 1, round: 1, research_round: 1, seq: found.seq + 1, failures: 0, retry_after: null });
-  for (const key of ['coverage', 'draft', 'translations', 'decision', 'change']) delete found[key];
+  for (const key of ['coverage', 'draft', 'statements', 'statements_by', 'translations', 'decision', 'change']) delete found[key];
   found.positions = reliedOn(found.positions);
   for (const one of found.objections) if (one.status === 'open' || one.status === 'standing') one.status = 'corrected';
 }

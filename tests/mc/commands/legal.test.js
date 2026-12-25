@@ -4,7 +4,8 @@
  * fixed answers; every case runs under a temporary mc home.
  */
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
@@ -13,7 +14,7 @@ import { run } from '../../../src/mc/commands/legal.js';
 import { setDeskCeiling } from '../../../src/mc/desk-budget.js';
 import { openCase, parseNeed, readCase } from '../../../src/mc/legal-case.js';
 import { prepareStep } from '../../../src/mc/legal-prepare.js';
-import { publishApproval, replaceWording } from '../../../src/mc/legal-publish.js';
+import { approvalRecord, publishApproval, replaceWording } from '../../../src/mc/legal-publish.js';
 import { legalStep, legalWork } from '../../../src/mc/legal-runner.js';
 import { git, makeTempRepo } from '../_helpers/git-fixture.js';
 
@@ -35,6 +36,10 @@ async function mc(argv, env, deps = {}) {
 }
 
 const CLEAN = { true: { ok: true }, covered: { ok: true }, needed: { ok: true }, benefit: { ok: true } };
+const REVIEWED = Object.fromEntries(['terminology', 'writing', 'commitments', 'providers', 'outside', 'reader'].map((key) => [key, { ok: true }]));
+const STATEMENT = { statement: 'Only event titles are read.', built: true, files: ['src/calendar.js'] };
+// What every answer of a reading carries, under what a test says for it.
+const ALWAYS = { counter: { checks: REVIEWED }, whole: { checks: CLEAN, statements: [STATEMENT] } };
 const objection = (extra = {}) => ({ unit: 'body', about: 'the second sentence', misled: 'that nothing is stored', change: 'say it is stored', returns: null,
   summary_sv: 'Meningen om lagring vilseleder.', means_sv: 'Användaren tror att inget sparas.', recommendation_sv: 'Säg att det sparas.', ...extra });
 
@@ -47,7 +52,7 @@ function models(say = {}) {
     refute: () => ({ results: [{ slug: 'events', holds: true }] }),
     draft: () => ({ units: [{ id: 'body', en: 'Memoro reads your event titles.' }], benefit: 'b', data: 'd', where: 'w', benefit_sv: 'Möten syns.', data_sv: 'Rubriker läses.', where_sv: '[Anslut]' }),
     counter: () => ({ objections: [] }),
-    whole: () => ({ checks: CLEAN, objections: [] }),
+    whole: () => ({ objections: [] }),
   };
   return {
     asked,
@@ -55,7 +60,7 @@ function models(say = {}) {
     ask: async ({ step }) => {
       const before = asked[step] ?? 0;
       asked[step] = before + 1;
-      return { answer: (say[step] ?? usual[step])(before), tool: 'fixed', model: 'fixed' };
+      return { answer: { ...ALWAYS[step], ...(say[step] ?? usual[step])(before) }, tool: 'fixed', model: 'fixed' };
     },
     translate: async ({ units }) => ({ status: 'model-clean', translationModel: 'fixed',
       translations: { 'sv-SE': Object.fromEntries(units.map((one) => [one.id, 'Memoro läser dina rubriker.'])), 'da-DK': Object.fromEntries(units.map((one) => [one.id, 'Memoro læser dine titler.'])) } }),
@@ -131,6 +136,16 @@ describe('a case goes to Martin finished, or not at all', () => {
       openCase(a.env, parseNeed(NEED.replace('Meetings show up.', 'Meetings show up in the day.')), { now: NOW });
       const found = await prepare(a.env, tools);
       assert.deepEqual([found.stage, found.positions], ['ready', []]);
+    } finally { a.done(); }
+  });
+
+  it('sends the English back when the fixed review fails a check nobody wrote an objection for', async () => {
+    const a = home();
+    try {
+      await mc(['need', '--file', '-'], a.env);
+      const tools = models({ counter: (before) => ({ checks: before ? REVIEWED : { ...REVIEWED, commitments: { ok: false, why: 'promises more than we hold' } }, objections: [] }) });
+      const found = await prepare(a.env, tools);
+      assert.deepEqual([found.stage, tools.asked.draft, found.objections.map((one) => one.unit)], ['ready', 2, ['check:commitments']]);
     } finally { a.done(); }
   });
 
@@ -239,6 +254,89 @@ describe('approval', () => {
       assert.deepEqual(readCase(env, 'calendar-connect').approval, approval);
       assert.equal(created, 1);
     } finally { memoro.cleanup(); a.done(); }
+  });
+
+  it('stores no receipt for a build that contradicts an approved statement, and one for a build that holds', async () => {
+    const a = home();
+    const memoro = makeTempRepo({ name: 'memoro' });
+    const receipt = join(memoro.dir, 'docs/legal/receipts/calendar-connect.json');
+    const register = join(memoro.dir, 'docs/legal/register.json');
+    const build = (source) => {
+      writeFileSync(join(memoro.dir, 'src/calendar.js'), source);
+      git(memoro.dir, 'add -A');
+      git(memoro.dir, 'commit -q -m build');
+    };
+    // The reading answers from the copy of the build it was given, not from the checkout.
+    const reading = async ({ prompt }) => {
+      const holds = !readFileSync(join(prompt.dir, 'src/calendar.js'), 'utf8').includes('attendees');
+      return { answer: { statements: [{ id: 'S1', holds, files: ['src/calendar.js'], why: holds ? 'reads titles' : 'it reads attendees too' }, { id: 'S2', holds: true, files: ['src/calendar.js'] }] }, tool: 'fixed', model: 'fixed' };
+    };
+    const check = () => mc(['check', 'calendar-connect'], { ...a.env, MC_HEADLESS: '1' }, { cwd: memoro.dir, reading });
+    try {
+      await mc(['need', '--file', '-'], a.env);
+      await prepare(a.env, models({ whole: () => ({ objections: [], statements: [{ ...STATEMENT, built: false, files: [] }, { statement: 'Nothing is written back.', built: false }] }) }));
+      await mc([], a.env, { select: () => 'approve', publish: async () => null });
+      mkdirSync(join(memoro.dir, 'docs/legal/approvals'), { recursive: true });
+      mkdirSync(join(memoro.dir, 'scripts'));
+      mkdirSync(join(memoro.dir, 'src'));
+      // memoro's gate is memoro's; here it only marks the register it was asked to move.
+      writeFileSync(join(memoro.dir, 'scripts/legal-publication-gate.mjs'), "import { appendFileSync } from 'node:fs';\nappendFileSync('docs/legal/register.json', `${process.argv.slice(2).join(' ')}\\n`);\n");
+      writeFileSync(register, '');
+      writeFileSync(join(memoro.dir, 'docs/legal/approvals/calendar-connect.md'), approvalRecord('calendar-connect', readCase(a.env, 'calendar-connect').approval));
+      build('export const read = (event) => [event.title, event.attendees];\n');
+
+      const refused = await check();
+      assert.equal(refused.code, 1);
+      assert.match(refused.err, /S1 does not hold: Only event titles are read\. \(it reads attendees too\)/u);
+      assert.deepEqual([existsSync(receipt), readFileSync(register, 'utf8')], [false, '']);
+
+      build('export const read = (event) => event.title;\n');
+      const passed = await check();
+      assert.equal(passed.code, 0, passed.err);
+      const stored = JSON.parse(readFileSync(receipt, 'utf8'));
+      const hash = createHash('sha256').update(readFileSync(join(memoro.dir, 'src/calendar.js'))).digest('hex');
+      assert.deepEqual([stored.approval, stored.statements.map((one) => [one.id, one.files['src/calendar.js']])],
+        [readCase(a.env, 'calendar-connect').approval.id, [['S1', hash], ['S2', hash]]]);
+      assert.equal(readFileSync(register, 'utf8'), '--adopt calendar-connect\n');
+    } finally { memoro.cleanup(); a.done(); }
+  });
+
+  it('places approved words in the app only while the code does what they state', async () => {
+    for (const [built, adopted, words] of [[true, '--adopt', 'Memoro reads your event titles.'], [false, '--hold', 'Old words.']]) {
+      const a = home();
+      const memoro = makeTempRepo({ name: 'memoro' });
+      try {
+        for (const [file, content] of Object.entries({
+          'public/lang/en-US.json': '{ "connect": "Old words." }\n',
+          'docs/legal/register.json': '',
+          'scripts/legal-publication-gate.mjs': "import { appendFileSync } from 'node:fs';\nappendFileSync('docs/legal/register.json', `${process.argv.slice(2).join(' ')}\\n`);\n",
+        })) {
+          mkdirSync(join(memoro.dir, file, '..'), { recursive: true });
+          writeFileSync(join(memoro.dir, file), content);
+        }
+        git(memoro.dir, 'add -A');
+        git(memoro.dir, 'commit -q -m seed');
+        git(memoro.dir, 'push -q origin main');
+        const env = { ...a.env, MC_LEGAL_MEMORO: memoro.dir };
+        await mc(['need', '--file', '-'], env);
+        await prepare(env, models({
+          coverage: () => ({ title: 'Calendar connect', kind: 'permission', new: [], covered: 'the Privacy Policy',
+            existing: [{ ref: 'connect', files: { 'en-US': { file: 'public/lang/en-US.json', key: ['connect'], text: 'Old words.' }, 'sv-SE': null, 'da-DK': null } }] }),
+          draft: () => ({ units: [{ id: 'body', en: 'Memoro reads your event titles.', replaces: 'connect' }], benefit: 'b', data: 'd', where: 'w', benefit_sv: 'b', data_sv: 'd', where_sv: 'w' }),
+          whole: () => ({ objections: [], statements: [{ statement: 'Only event titles are read.', built, files: built ? ['scripts/legal-publication-gate.mjs'] : [] }] }),
+        }));
+        // The case's reading saw no copy of memoro, so the publication asks for the code's answer itself.
+        const deps = { queue: () => {}, snapshot: () => ({ dir: memoro.dir }),
+          ask: async () => ({ answer: { statements: [{ id: 'S1', holds: true, files: ['scripts/legal-publication-gate.mjs'] }] }, tool: 'fixed', model: 'fixed' }),
+          gh: (args) => ({ ok: true, stdout: args[1] === 'list' ? '[]' : 'https://example.invalid/memoro/pull/7\n', stderr: '' }) };
+        await mc([], env, { select: () => 'approve', publish: (name, options) => publishApproval(name, { ...options, deps }) });
+        const { approval } = readCase(env, 'calendar-connect');
+        const at = (file) => git(memoro.dir, `show legal/calendar-connect-${approval.id}:${file}`);
+        assert.equal(JSON.parse(at('public/lang/en-US.json')).connect, words, adopted);
+        assert.equal(at('docs/legal/register.json'), `${adopted} calendar-connect`);
+        assert.equal(git(memoro.dir, `ls-tree --name-only legal/calendar-connect-${approval.id} docs/legal/receipts/`) !== '', built, adopted);
+      } finally { memoro.cleanup(); a.done(); }
+    }
   });
 
   it('changes the words at the place named and nowhere else, and finds a place that has moved', async () => {

@@ -27,7 +27,7 @@ import { withoutSessionIdentity } from './session-role.js';
 export const LEGAL_ROLE = 'legal';
 const STEP_LIMIT_MS = 30 * 60_000;
 const TRANSLATION_LIMIT_MS = 20 * 60_000;
-const SNAPSHOT_PATHS = ['src', 'public/js', 'public/lang', 'scripts', 'docs/legal', 'docs/technical', 'package.json'];
+const SNAPSHOT_PATHS = ['src', 'public/js', 'public/lang', 'scripts', 'config', 'migrations', 'tail-worker', 'docs/legal', 'docs/technical', 'package.json', 'wrangler.toml'];
 
 /**
  * memoro here: `checkout` is mc's own worktree of it on main, which has the installed packages, and `path` what the
@@ -55,9 +55,21 @@ export function gitIn(cwd, args) {
   return { ok: done.status === 0, stdout: done.stdout || '', stderr: done.stderr || done.error?.message || '' };
 }
 
-function removeTree(dir) {
+export function removeTree(dir) {
   spawnSync('chmod', ['-R', 'u+w', dir]);
   rmSync(dir, { recursive: true, force: true });
+}
+
+/** The repository's source at `sha` as a read-only copy in `dir`, replacing what stood there. */
+export function readOnlyCopy(repo, sha, dir) {
+  removeTree(dir);
+  mkdirSync(dir, { recursive: true });
+  const paths = SNAPSHOT_PATHS.filter((path) => gitIn(repo, ['cat-file', '-e', `${sha}:${path}`]).ok);
+  const packed = spawnSync('git', ['-C', repo, 'archive', '--format=tar', sha, '--', ...paths], { maxBuffer: 1 << 29 });
+  const unpacked = packed.status === 0 && spawnSync('tar', ['-xf', '-', '-C', dir], { input: packed.stdout }).status === 0;
+  if (!unpacked) { removeTree(dir); throw new Error(`memoro at ${sha} could not be copied: ${String(packed.stderr || packed.error?.message || '').trim()}`); }
+  if (existsSync(join(repo, 'node_modules'))) symlinkSync(join(repo, 'node_modules'), join(dir, 'node_modules'));
+  spawnSync('chmod', ['-R', 'a-w', dir]);
 }
 
 /**
@@ -75,16 +87,7 @@ export function memoroSnapshot(env) {
   const dir = join(root, sha);
   if (existsSync(dir)) return { dir, repo, sha };
   const making = join(root, `.${sha}.${process.pid}`);
-  removeTree(making);
-  mkdirSync(making, { recursive: true });
-  const paths = SNAPSHOT_PATHS.filter((path) => gitIn(repo, ['cat-file', '-e', `${sha}:${path}`]).ok);
-  const archive = `${making}.tar`;
-  const packed = gitIn(repo, ['archive', '--format=tar', '-o', archive, sha, '--', ...paths]);
-  const unpacked = packed.ok && spawnSync('tar', ['-xf', archive, '-C', making]).status === 0;
-  rmSync(archive, { force: true });
-  if (!unpacked) { removeTree(making); throw new Error(`memoro at ${sha} could not be copied: ${packed.stderr.trim()}`); }
-  if (existsSync(join(repo, 'node_modules'))) symlinkSync(join(repo, 'node_modules'), join(making, 'node_modules'));
-  spawnSync('chmod', ['-R', 'a-w', making]);
+  readOnlyCopy(repo, sha, making);
   try { renameSync(making, dir); } catch (error) { removeTree(making); if (!existsSync(dir)) throw error; }
   for (const name of readdirSync(root)) if (/^[0-9a-f]{40}$/u.test(name) && name !== sha) removeTree(join(root, name));
   return { dir, repo, sha };

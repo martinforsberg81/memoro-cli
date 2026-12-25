@@ -3,6 +3,9 @@
  *
  *   coverage → (research → refute) → draft → counter → whole → translate → ready
  *
+ * `counter` is the fixed review of the English original, the same for every text; `whole` also lists what the
+ * text states about the app, which `mc legal check` holds the build to.
+ *
  * Each step is one reading or one translation run. What it answered is stored in `steps/` and the case moves on;
  * a run that breaks changes nothing but when the step is tried again. A case goes to Martin unfinished only
  * after three rounds without a clean result, when an objection returns after it was corrected, or for a real
@@ -10,11 +13,12 @@
  * requirement is broken.
  */
 import { randomBytes } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { writeJsonAtomic } from './atomic-write.js';
 import { MAX_ROUNDS, PREPARING, caseDir, changeCase, needsOf, openCase, readCase, reliedOn, slug } from './legal-case.js';
+import { fileHash, fileProblem } from './legal-check.js';
 import { PLACE_RULE, PLACE_SHAPE, placeProblem } from './legal-place.js';
 import { askModel, memoroContext, translateUnits } from './legal-session.js';
 
@@ -79,7 +83,33 @@ function existingTexts(value, dir) {
   return list(value);
 }
 
+/** What the text states about the app, with the hash of each file the reading saw it in. */
+function statementsOf(value, dir) {
+  if (!list(value).length) throw new Error('the whole-check lists no statement');
+  return value.map((one, at) => {
+    required(one, ['statement'], 'a statement');
+    if (typeof one.built !== 'boolean') throw new Error('the whole-check does not say whether a statement is built');
+    const files = list(one.files);
+    if (one.built && !files.length) throw new Error(`the statement "${one.statement}" is built and names no file`);
+    for (const file of files) {
+      const problem = fileProblem(file) ?? (!dir || existsSync(join(dir, file)) ? null : `${file} is not in memoro`);
+      if (problem) throw new Error(`a statement: ${problem}`);
+    }
+    return { id: `S${at + 1}`, statement: text(one.statement), built: one.built, files: Object.fromEntries(files.map((file) => [file, dir ? fileHash(dir, file) : null])) };
+  });
+}
+
 // --------------------------------------------------------------------------- judge
+
+/** A failed check the reading also objected to is that objection; on its own it becomes one. */
+function failedChecks(answer, checks, reading) {
+  return checks.flatMap(([key, requirement]) => {
+    const check = answer.checks?.[key];
+    if (typeof check?.ok !== 'boolean') throw new Error(`the ${reading} does not answer ${key}`);
+    if (check.ok || list(answer.objections).some((one) => text(one?.misled) || text(one?.requirement))) return [];
+    return [{ unit: `check:${key}`, about: text(check.why), requirement, summary_sv: text(check.why_sv) || text(check.why) }];
+  });
+}
 
 /**
  * File what a reading objected to. An objection that names neither what misleads nor what is broken is struck,
@@ -151,6 +181,16 @@ const earlierObjections = (found, filter) => {
 const CHOICE_SHAPE = '"choice": null | { "question": "…", "question_sv": "…", "means_sv": "…", "recommendation": "…", "recommendation_sv": "…" }';
 const FINDINGS_SHAPE = '"service_findings": [ { "title": "…", "finding": "…", "data": "what is done with the data", "where": "where it shows" } ]';
 const OBJECTION_SHAPE = '{ "unit": "<unit id>", "about": "…", "misled": "what an ordinary user would be misled about, or empty", "requirement": "the requirement that is broken, or empty", "change": "the smallest change", "returns": null | "O3", "summary_sv": "…", "means_sv": "…", "recommendation_sv": "…" }';
+
+/** The fixed review of the English original: the check, what it is judged against, and the requirement it is. */
+const REVIEW = [
+  ['terminology', 'memoro me is the service and Memoro the company, whoever acts is named rightly, and one thing has one name, as in docs/legal/legal-system-contract.md § Writing Standard and the Privacy Policy', 'the names and terms of the legal texts are used'],
+  ['writing', 'the Writing Standard in docs/legal/legal-system-contract.md', 'the text follows the writing standard'],
+  ['commitments', 'nothing goes against or promises more than docs/legal/public-commitments-register.md', 'the public commitments hold'],
+  ['providers', 'every fact about a provider or the data agrees with docs/legal/provider-register.md and docs/legal/data-ground-truth.md', 'the provider and data facts are right'],
+  ['outside', 'GDPR Art. 13 and 14, the Google API Services User Data Policy and the app stores\' rules, where they apply', 'the outside requirements are met'],
+  ['reader', 'what an ordinary user understands it to say, not word for word; what the user does or sets themself is covered', 'an ordinary user is not misled'],
+];
 
 // --------------------------------------------------------------------------- steps
 
@@ -225,8 +265,8 @@ const STEPS = {
   async draft({ env, found, tools, context }) {
     const open = found.objections.filter((one) => one.status === 'open');
     const { answer, ...model } = await tools.ask({ name: found.name, step: 'draft', cls: 'decision', prompt: prompt(context, 'draft',
-      'Write the English original (en-US): only what the policy and the Terms do not already say, in the words of an ordinary user. Benefit, technical solution and text are one whole, and any of them may change. Where the text already stands in the app, give the exact current wording each unit replaces. Where objections or a change are listed, meet each. The fields ending in _sv are Swedish, for Martin, without technical detail; "where_sv" is a small picture in plain text of where the text stands.',
-      `{ "units": [ { "id": "letters-digits", "en": "…", "context": "where and what it is, for the translator", "replaces": "the existing ref this unit alone replaces, or null" } ], "benefit": "…", "data": "…", "where": "…", "benefit_sv": "…", "data_sv": "…", "where_sv": "…", "press_sv": "what a press means, or empty for a text nobody presses", "risks_sv": [ "…" ], ${CHOICE_SHAPE} }`,
+      'Write the English original (en-US): only what the policy and the Terms do not already say, in the words of an ordinary user. Benefit, technical solution and text are one whole, and any of them may change. Where the text already stands in the app, give the exact current wording each unit replaces. Where objections or a change are listed, meet each. Under "removes", name each text registered in docs/legal/register.json that the app no longer shows once this is built. The fields ending in _sv are Swedish, for Martin, without technical detail; "where_sv" is a small picture in plain text of where the text stands.',
+      `{ "units": [ { "id": "letters-digits", "en": "…", "context": "where and what it is, for the translator", "replaces": "the existing ref this unit alone replaces, or null" } ], "benefit": "…", "data": "…", "where": "…", "benefit_sv": "…", "data_sv": "…", "where_sv": "…", "press_sv": "what a press means, or empty for a text nobody presses", "risks_sv": [ "…" ], "removes": [ { "key": "the registered language key", "sv": "the words that go, in Swedish" } ], ${CHOICE_SHAPE} }`,
       [block('The need', needsOf(env, found)), block('What covers it', found.coverage.covered), found.coverage.existing.length ? block('Where the app already shows it', found.coverage.existing) : null,
         found.positions.length ? block('Positions for this case', found.positions) : null, found.draft ? block('The text as it stands', found.draft.units) : null,
         open.length ? block('Objections to meet', open) : null, found.change ? block('The change Martin asks for', found.change) : null,
@@ -242,10 +282,11 @@ const STEPS = {
       // Taken for a new text, or beside another unit in the same place, its wording would never reach the app.
       if (one.replaces && !free.delete(one.replaces)) throw new Error(`the draft's unit ${one.id} replaces ${one.replaces}, which is no existing text or already replaced`);
     }
+    for (const one of list(answer.removes)) required(one, ['key', 'sv'], 'a removed text of the draft');
     const choice = realChoice(answer.choice, 'the draft');
     return { model, answer, apply(current, now) {
-      const { units, benefit, data, where, benefit_sv, data_sv, where_sv, press_sv = '', risks_sv = [] } = answer;
-      current.draft = { units, benefit, data, where, benefit_sv, data_sv, where_sv, press_sv, risks_sv: list(risks_sv), by: model };
+      const { units, benefit, data, where, benefit_sv, data_sv, where_sv, press_sv = '', risks_sv = [], removes = [] } = answer;
+      current.draft = { units, benefit, data, where, benefit_sv, data_sv, where_sv, press_sv, risks_sv: list(risks_sv), removes: list(removes), by: model };
       delete current.translations;
       for (const one of current.objections) if (one.status === 'open') one.status = 'corrected';
       if (choice) toMartin(current, 'choice', [choice], now);
@@ -255,32 +296,29 @@ const STEPS = {
 
   async counter({ found, tools, context }) {
     const { answer, ...model } = await tools.ask({ name: found.name, step: 'counter', cls: 'review', independent: true, author: found.draft.by, prompt: prompt(context, 'counter',
-      'Another model wrote this text. Read it as an ordinary user understands it, not word for word. What the user does or sets themself is covered. Object only where you can name what an ordinary user would be misled about or which requirement is broken. A finding about the whole service goes under "service_findings", not here. Set "returns" when an objection is one already dealt with that is back.',
-      `{ "objections": [ ${OBJECTION_SHAPE} ], ${FINDINGS_SHAPE} }`,
+      `Another model wrote this text. This is the fixed review of the English original: answer each check by what it is judged against. ${REVIEW.map(([key, against]) => `"${key}" — ${against}.`).join(' ')} Object only where you can name what an ordinary user would be misled about or which requirement is broken. A finding about the whole service goes under "service_findings", not here. Set "returns" when an objection is one already dealt with that is back.`,
+      `{ "checks": { ${REVIEW.map(([key]) => `"${key}": { "ok": true | false, "why": "…", "why_sv": "…" }`).join(', ')} }, "objections": [ ${OBJECTION_SHAPE} ], ${FINDINGS_SHAPE} }`,
       [block('Where the text is shown', found.draft.where), block('The text', found.draft.units), block('What covers the rest', found.coverage.covered),
-        earlierObjections(found, (one) => one.by !== 'refute'), decided(found)]) });
+        ...publicTexts(context), earlierObjections(found, (one) => one.by !== 'refute'), decided(found)]) });
     if (!Array.isArray(answer.objections)) throw new Error('the counter-reading does not list its objections');
+    const failed = failedChecks(answer, REVIEW.map(([key, , requirement]) => [key, requirement]), 'fixed review');
     return { model, answer, apply(current, now) {
-      afterReading(current, judge(current, answer.objections, 'counter'), 'whole', now);
+      afterReading(current, judge(current, [...answer.objections, ...failed], 'counter'), 'whole', now);
       return answer.service_findings;
     } };
   },
 
   async whole({ env, found, tools, context }) {
     const { answer, ...model } = await tools.ask({ name: found.name, step: 'whole', cls: 'review', independent: true, author: found.draft.by, prompt: prompt(context, 'whole',
-      'Check benefit, technical solution and text as one whole, four ways: "true" — every sentence is true of what the app does; "covered" — everything done with the data is covered by the text or the Privacy Policy; "needed" — all data fetched is needed for the benefit; "benefit" — the benefit survives. Object as an ordinary user would be misled or a requirement is broken.',
-      `{ "checks": { "true": { "ok": true | false, "why": "…", "why_sv": "…" }, "covered": { … }, "needed": { … }, "benefit": { … } }, "objections": [ ${OBJECTION_SHAPE} ], ${FINDINGS_SHAPE} }`,
+      'Check benefit, technical solution and text as one whole, four ways: "true" — every sentence is true of what the app does; "covered" — everything done with the data is covered by the text or the Privacy Policy; "needed" — all data fetched is needed for the benefit; "benefit" — the benefit survives. Object as an ordinary user would be misled or a requirement is broken. Under "statements", list every fact the text states about what the app does: "built" says whether the code does it today, and "files" name the source files whose behaviour makes it true, the smallest set and never a language file or a document; for one not built yet, only files that exist.',
+      `{ "checks": { "true": { "ok": true | false, "why": "…", "why_sv": "…" }, "covered": { … }, "needed": { … }, "benefit": { … } }, "statements": [ { "statement": "…", "built": true | false, "files": [ "src/…" ] } ], "objections": [ ${OBJECTION_SHAPE} ], ${FINDINGS_SHAPE} }`,
       [block('The need', needsOf(env, found)), block('Benefit', found.draft.benefit), block('What the app does with the data', found.draft.data),
         block('Where the text is shown', found.draft.where), block('The text', found.draft.units), ...publicTexts(context), earlierObjections(found, (one) => one.by !== 'refute'), decided(found)]) });
-    const failed = [['true', 'every sentence is true of what the app does'], ['covered', 'everything done with the data is covered by the text or the policy'],
-      ['needed', 'all data fetched is needed for the benefit'], ['benefit', 'the benefit survives']].flatMap(([key, requirement]) => {
-      const check = answer.checks?.[key];
-      if (typeof check?.ok !== 'boolean') throw new Error(`the whole-check does not answer ${key}`);
-      // A failed check the reading also objected to is that objection; on its own it becomes one.
-      if (check.ok || list(answer.objections).some((one) => text(one?.misled) || text(one?.requirement))) return [];
-      return [{ unit: `check:${key}`, about: text(check.why), requirement, summary_sv: text(check.why_sv) || text(check.why) }];
-    });
+    const failed = failedChecks(answer, [['true', 'every sentence is true of what the app does'], ['covered', 'everything done with the data is covered by the text or the policy'],
+      ['needed', 'all data fetched is needed for the benefit'], ['benefit', 'the benefit survives']], 'whole-check');
+    const statements = statementsOf(answer.statements, context.dir);
     return { model, answer, apply(current, now) {
+      Object.assign(current, { statements, statements_by: model });
       afterReading(current, judge(current, [...list(answer.objections), ...failed], 'whole'), 'translate', now);
       return answer.service_findings;
     } };
@@ -427,6 +465,9 @@ export function approve(env, name, { seq, now = new Date() }) {
         replaces: one.replaces && existing.has(one.replaces) ? existing.get(one.replaces) : null,
       })),
       positions: current.positions,
+      statements: current.statements,
+      checked_by: current.statements_by,
+      removes: current.draft.removes,
       written_by: current.draft.by,
       need: current.needs.map((one) => readFileSync(join(caseDir(env, name), one.file), 'utf8')),
     };
