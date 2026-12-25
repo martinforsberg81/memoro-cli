@@ -1,13 +1,19 @@
 /** A programme opened is one row per part: what each row says, which goal its number shows, and that nothing under way is missing. */
 import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
 import { describe, it } from 'node:test';
 
 import {
-  attachPrs, goalsOf, intakeSection, mergesSection, programmesSection, prsSection, runnerSection, sessionsSection,
+  attachPrs, goalsOf, horizonsSection, intakeSection, mergesSection, programmesSection, prsSection, runnerSection, sessionsSection,
 } from '../../src/mc/page-collect.js';
 import { renderPageLines } from '../../src/mc/page-render.js';
 import { width } from '../../src/mc/status-render.js';
-import { SEQUENTIAL, phaseOpen } from '../../src/mc/goals.js';
+import { SEQUENTIAL, listDirsOf, phaseOpen, programmeOrder, programsGoals, readTextOrNull } from '../../src/mc/goals.js';
+import { programsHome } from '../../src/mc/paths.js';
+import { readRecord } from '../../src/mc/programme-record.js';
+import { cutParts, partsOrder } from '../../src/mc/programme-turn.js';
 import { programmeViews } from './_helpers/programme-views.js';
 
 const NOW = new Date('2026-11-01T12:00:00Z');
@@ -223,6 +229,97 @@ describe('a programme opened', () => {
     assert.match(drawn(written)[0], / draft · 1 part written$/u);
     assert.equal(drawn(written).at(-1), '   1  ○ Keep the mail');
     assert.equal(written.targets.get(1).name, 'kept');
+  });
+
+  /**
+   * An order on disk, collected as the page collects it. `order(names)` writes README.md, `ready(names)` states its
+   * order in the record too, `cut()` is the runner's cut, `archive(name)` finishes a goal and moves it to the archive.
+   */
+  function orderOnDisk(t) {
+    const root = mkdtempSync(join(tmpdir(), 'mc-page-uncut-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const env = { MC_WORK_ROOT: root, MC_HOME: root };
+    const home = programsHome(env);
+    const dir = join(home, 'mail');
+    const write = (path, text) => { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, text); };
+    const page = (names) => `# mail — mail is kept\n\n## Parts\n\n${names.map((name, i) => `### Part ${i + 1} — ${name}\n\nText.\n`).join('\n')}`;
+    const order = (names) => write(join(dir, 'README.md'), page(names));
+    return {
+      order,
+      ready: (names, state = 'ready') => {
+        order(names);
+        write(join(dir, 'PROGRAMME.json'), JSON.stringify({ schema: 'mc-programme', version: 2, horizon: null, end: 'Mail is kept.', state,
+          created: '2026-11-01T10:00:00Z', created_by: 'martin', phases: { order: 'stated', ...partsOrder(page(names)) } }));
+      },
+      cut: () => cutParts({ programme: 'mail', home, list: listDirsOf, read: readTextOrNull, write, now: NOW, repositories: () => ({ repos: [{ repo: 'memoro' }] }) }),
+      archive: (name) => {
+        const from = join(dir, 'goals', name);
+        write(join(from, 'GOAL.json'), JSON.stringify({ ...JSON.parse(readTextOrNull(join(from, 'GOAL.json'))), stage: 'done' }));
+        mkdirSync(join(dir, 'goals', '.archive'), { recursive: true });
+        renameSync(from, join(dir, 'goals', '.archive', name));
+      },
+      collect: () => {
+        const found = (name) => readRecord(join(home, name), { read: readTextOrNull });
+        const stated = (name) => programmeOrder(name, { home });
+        const programmes = programmesSection({ programmes: ['mail'], order: stated, goalRows: goalsOf({ goals: programsGoals({ home }), order: stated }).map(goalRow) });
+        return pageData({ programmes, horizons: horizonsSection({ programmes, found, env }) });
+      },
+    };
+  }
+  const opens = (lines) => [...lines.targets].map(([number, target]) => [number, target.name ?? target.kind]);
+
+  it('draws the parts of a ready order that have no goal yet as unfinished, and an archived part as finished', (t) => {
+    const disk = orderOnDisk(t);
+    disk.ready(['Keep the mail', 'Find it']);
+    const fresh = disk.collect();
+    const before = view(fresh);
+    assert.deepEqual(drawn(before), [
+      `mail${' '.repeat(88)}0 of 3`,
+      'mail is kept',
+      '',
+      '   1  ○ Keep the mail',
+      '   2  ○ Find it         after 1',
+      '   3  ○ Documentation   after 2',
+    ]);
+    assert.deepEqual(opens(before), [[1, 'uncut'], [2, 'uncut'], [3, 'uncut']], 'a number with no goal behind it opens none');
+    const horizon = renderPageLines(fresh, { columns: 100, now: NOW, view: { kind: 'horizon', slug: null } }).map(plain).join('\n');
+    assert.match(horizon, /mail +0 of 3 /u);
+    assert.doesNotMatch(horizon, /built/u);
+
+    disk.cut();
+    disk.archive('keep-the-mail');
+    const running = view(disk.collect());
+    assert.deepEqual(drawn(running).slice(3), ['   ✓ part 1 done', '   2  ○ Find it', '   3  ○ Documentation   after 2']);
+    assert.match(drawn(running)[0], / 1 of 3$/u);
+    disk.archive('find-it');
+    disk.archive('mail-documentation');
+    const built = drawn(view(disk.collect()));
+    assert.deepEqual([built[0].slice(-6), ...built.slice(3)], ['3 of 3', '   ✓ parts 1–3 done']);
+  });
+
+  it('draws a part added to an order that is running, beside the last goal that still stands in its number', (t) => {
+    const disk = orderOnDisk(t);
+    disk.ready(['Keep the mail']);
+    disk.cut();
+    disk.archive('keep-the-mail');
+    // In README.md only, then in the record, then cut: the part is there from the first, and no number changes.
+    const stages = [
+      [() => disk.order(['Keep the mail', 'Find it']), ['   2  ○ Find it', '   3  ○ Documentation'], 'uncut'],
+      [() => disk.ready(['Keep the mail', 'Find it']), ['   2  ○ Find it', '   3  ○ Documentation   after 2'], 'uncut'],
+      [() => disk.cut(), ['   2  ○ Find it', '   3  ○ Documentation   after 2'], 'find-it'],
+    ];
+    for (const [change, rows, second] of stages) {
+      change();
+      const lines = view(disk.collect());
+      assert.match(drawn(lines)[0], / 1 of 3$/u);
+      assert.deepEqual(drawn(lines).slice(3), ['   ✓ part 1 done', ...rows]);
+      assert.deepEqual(opens(lines), [[2, second], [3, 'mail-documentation']]);
+    }
+    // A draft with goals misses no part either; its part with no goal has no number.
+    disk.ready(['Keep the mail', 'Find it', 'Send it'], 'draft');
+    const draft = view(disk.collect());
+    assert.deepEqual(drawn(draft).slice(-3), ['   2  ○ Find it', '      ○ Send it', '   4  ○ Documentation   after 3']);
+    assert.deepEqual(opens(draft), [[2, 'find-it'], [4, 'mail-documentation']]);
   });
 });
 

@@ -154,10 +154,16 @@ export function stuckEntries(data, now = new Date()) {
 
 /* -------------------------------------------------------------- programmes */
 
+/** The numbers of a programme's unfinished parts: a phase with a goal to finish, and a part that has no goal yet. */
+export const unfinishedParts = (group) => new Set([
+  ...(group.phases || []).filter((phase) => phase.number != null && phase.state !== 'finished').map((phase) => phase.number),
+  ...(group.uncut_parts || []).map((part) => part.number),
+]);
+
 /** Which of a programme's waiting words hold: `connected-tools part 1`, `own-mail-address parts 6 and 7`, `part 2`. */
 function waitsFor(group) {
   const phases = group.phases || [];
-  const unfinished = new Set(phases.filter((phase) => phase.number != null && phase.state !== 'finished').map((phase) => phase.number));
+  const unfinished = unfinishedParts(group);
   const first = phases.find((phase) => phase.state === 'waiting');
   if (!first) return null;
   const outside = new Map();
@@ -175,8 +181,10 @@ function waitsFor(group) {
 /** Where one programme stands, from its group, the runner's sessions and what is stuck. */
 export function programmeStanding(data, group, stuck) {
   const goals = group.goals || [];
-  const open = (group.phases || []).filter((phase) => phase.number != null && phase.state !== 'finished').length;
-  const total = group.part_count ?? (group.phases || []).filter((phase) => phase.number != null).length;
+  const open = unfinishedParts(group).size;
+  const numbers = group.part_numbers ?? (group.phases || []).map((phase) => phase.number).filter((number) => number != null);
+  // An order whose record does not state a part added to it has that part all the same.
+  const total = new Set([...numbers, ...(group.uncut_parts || []).map((part) => part.number)]).size;
   const atWork = (data.runner?.sessions || []).filter((session) => sessionGoal(session).startsWith(`${group.programme}/`));
   const draft = group.record_state === 'draft' || (group.record_state == null && !goals.length);
   return {

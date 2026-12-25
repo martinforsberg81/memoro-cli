@@ -6,7 +6,7 @@
  * Drawn from `data` alone — what `mc --json` prints. Returns `{ lines, targets }`, as page-front.js's frames do.
  */
 import { sessionGoal } from './page-activity.js';
-import { numberedWords, programmeStanding, stuckEntries, waitsForAct, archiveWhy } from './page-front.js';
+import { numberedWords, programmeStanding, stuckEntries, unfinishedParts, waitsForAct, archiveWhy } from './page-front.js';
 import { duration, kindTone, prTone, stateTone } from './page-grid.js';
 import { mergeFailureSummary } from './merge-red.js';
 import { clip, pad, width } from './status-render.js';
@@ -84,10 +84,12 @@ function sessionWords(c, session) {
 
 /** What a waiting part waits for, as the record states it: `after 3, 4`, `after own-mail-address parts 6, 7`. */
 function waitsWords(c, group, phase) {
-  if (!phase || phase.state !== 'waiting') return [];
+  const uncut = (group.uncut_parts || []).map((part) => part.number);
+  // A phase's state is read from the goals there are: a part with no goal yet is waited for all the same.
+  if (!phase || (phase.state !== 'waiting' && !phase.after?.some((number) => uncut.includes(number)))) return [];
   // A programme whose parts run in sequence states nothing: a part waits for the one that is open.
   if (phase.after === undefined) return group.current_phase == null ? [] : [words(c, `after ${group.current_phase}`, 'grey')];
-  const open = new Set((group.phases || []).filter((item) => item.state !== 'finished').map((item) => item.number));
+  const open = unfinishedParts(group);
   const own = phase.after.filter((number) => open.has(number));
   const outside = new Map();
   for (const ref of phase.outside || []) {
@@ -178,24 +180,32 @@ function heading(c, wide, group, standing, numbers) {
 }
 
 /**
- * The rows of the parts, in order: `{ number, mark, tone, title, beside, session, why }`. A part no goal of the tree is
- * unfinished or stuck in is finished, and is named in the one row they share. A draft's part with no goal yet is its
- * README's heading, without a number.
+ * The rows of the parts, in order: `{ number, goal, mark, tone, title, beside, sessions, why }`. A part with no goal yet
+ * is unfinished and is its README's heading: with its number in an order that is ready, since other parts say they
+ * wait for it, and without one in a draft. Any other part no goal of the tree is unfinished or stuck in is finished,
+ * and is named in the one row they share.
  */
 function partRows(c, group, standing, { numbers, sessionsOf, stuckOf }) {
   const rows = [];
   const done = [];
   const shown = new Set();
-  const headings = new Map((group.draft_parts || []).map((part) => [part.number, part.name]));
-  const all = [...new Set([...numbers, ...headings.keys()])].sort((a, b) => a - b);
+  // The last goal stands in a part added since until the cut moves it: it is drawn where it goes.
+  const moved = new Map((group.uncut_parts || []).filter((part) => part.goal).map((part) => [part.goal, part]));
+  const goalsIn = (number) => (group.goals || []).filter((goal) => (moved.get(goal.name)?.number ?? goal.phase) === number);
+  const uncut = new Map([
+    ...(group.draft_parts || []).filter((part) => !goalsIn(part.number).length),
+    ...(group.uncut_parts || []).filter((part) => !part.goal),
+  ].map((part) => [part.number, part]));
+  const all = [...new Set([...numbers, ...uncut.keys(), ...[...moved.values()].map((part) => part.number)])].sort((a, b) => a - b);
   const phases = new Map((group.phases || []).map((phase) => [phase.number, phase]));
+  const waitsOf = (part) => waitsWords(c, group, { state: 'waiting', after: part.after, outside: part.outside });
   for (const number of all) {
-    const goals = (group.goals || []).filter((goal) => goal.phase === number);
+    const part = uncut.get(number);
+    const goals = goalsIn(number);
     const mine = goals.filter((goal) => !finished(goal) || stuckOf(goal));
+    if (part) rows.push({ number: standing.draft || mine.length ? null : number, mark: '○', title: part.name, beside: standing.draft ? [] : waitsOf(part) });
     if (!mine.length) {
-      // A draft's part is finished only when a goal of it is.
-      if (goals.length || (!standing.draft && !headings.has(number))) done.push(number);
-      else if (headings.has(number)) rows.push({ number: null, mark: '○', title: headings.get(number), beside: [] });
+      if (!part && (goals.length || !standing.draft)) done.push(number);
       continue;
     }
     for (const [index, goal] of mine.entries()) {
@@ -211,7 +221,7 @@ function partRows(c, group, standing, { numbers, sessionsOf, stuckOf }) {
         title: goal.title || goal.name,
         beside: [
           ...(goal.hold ? [words(c, `held by ${goal.hold.by ?? '—'}`, 'grey')] : []),
-          ...waitsWords(c, group, phases.get(number)),
+          ...(moved.get(goal.name)?.after ? waitsOf(moved.get(goal.name)) : waitsWords(c, group, phases.get(goal.phase))),
           ...(goal.prs || []).map((pr) => prWords(c, pr)),
         ],
         sessions,
@@ -232,7 +242,7 @@ function drawParts(c, wide, rows, targets) {
   const lines = [];
   const under = (text) => `${' '.repeat(PREFIX)}${text}`;
   for (const row of rows) {
-    if (row.number !== null) targets.set(row.number, { kind: 'goal', programme: row.goal.programme, name: row.goal.name });
+    if (row.number !== null) targets.set(row.number, row.goal ? { kind: 'goal', programme: row.goal.programme, name: row.goal.name } : { kind: 'uncut' });
     const head = `${String(row.number ?? '').padStart(4)}  ${row.tone ? c(row.mark, row.tone) : row.mark} `;
     let beside = row.beside;
     let sessions = (row.sessions || []).map((session) => sessionWords(c, session));

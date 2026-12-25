@@ -59,13 +59,13 @@ import { deployAlive, lastAttempt, lastDeploy, runningDeploy } from './deploys.j
 import { readDeployProgress } from './deploy-progress.js';
 import { criteriaCount } from './criteria.js';
 import { openActs, readRecord } from './programme-record.js';
-import { partName, partSections } from './programme-turn.js';
+import { partName, partSections, partsUncut } from './programme-turn.js';
 import { archiveDue, archiveReference, failuresSinceItem, liveGoals, readArchiveState } from './archive-turn.js';
 import { itemDirectory, listDeskItems } from './desk-items.js';
 import { briefLineOf } from './page-desk.js';
 import { horizonsDir, readHorizons } from './desk-horizons.js';
 import { readProgrammePriority } from './programme-priority.js';
-import { FINISHED, SEQUENTIAL, goalName, outsideFinished, goalSession, mergeAnswered, phaseOpen, phaseOrder, phaseStanding, programsGoals, readHold, readTextOrNull, sessions as goalSessions, stageEntryIndex, waitsOnPerson } from './goals.js';
+import { FINISHED, SEQUENTIAL, goalName, listDirsOf, outsideFinished, goalSession, mergeAnswered, phaseOpen, phaseOrder, phaseStanding, programsGoals, readHold, readTextOrNull, sessions as goalSessions, stageEntryIndex, waitsOnPerson } from './goals.js';
 import { statePath } from './docker.js';
 import { devSection, readPool } from './dev-pool.js';
 import { GITHUB_STATE, githubFailures, mayAsk } from './github-backoff.js';
@@ -1576,6 +1576,7 @@ export function horizonsSection({ programmes, found = () => ({ status: 'none' })
     const draft = group.record_state === 'draft' || (group.record_state === null && !group.goals?.length);
     const order = document(group.programme) ?? '';
     group.draft_parts = draft ? partSections(order).map(([part, section]) => ({ number: part, name: partName(section) })) : [];
+    group.uncut_parts = group.record_state === 'done' || (draft && !group.goals?.length) ? [] : uncutParts(group.programme, { draft, found, env });
     // `# <programme> — <aim>`, the line every README opens with.
     group.aim = /^#\s[^\n]*?\s—\s+(.+)$/mu.exec(order.split('\n', 1)[0])?.[1].trim() ?? null;
     group.horizon = named;
@@ -1593,6 +1594,21 @@ export function horizonsSection({ programmes, found = () => ({ status: 'none' })
     unreadable: read.unreadable,
     error,
   };
+}
+
+/**
+ * The parts of a programme with no goal yet (`partsUncut`), each with what its record states it waits for (`after`,
+ * and `outside` still to finish). A draft's last goal is not written before its parts are, so it is not missing one.
+ */
+function uncutParts(programme, { draft, found, env }) {
+  const home = programsHome(env);
+  const parts = partsUncut({ home, programme, list: listDirsOf, read: readTextOrNull }).filter((part) => !draft || !part.documentation || part.goal);
+  if (!parts.length) return parts;
+  const order = phaseOrder(found(programme), { finished: (ref) => outsideFinished(ref, { home }) });
+  if (order.kind === 'sequential') return parts;
+  // A last goal whose new number the record does not state yet waits as the phase it still stands in does.
+  return parts.map((part) => (part.goal && !order.after?.[part.number] ? part : { ...part, after: order.after?.[part.number] ?? [],
+    ...(order.outside?.[part.number] ? { outside: order.outside[part.number] } : {}) }));
 }
 
 /** The parts a programme has: every phase its record states and every phase a goal of its tree is in, in order. */

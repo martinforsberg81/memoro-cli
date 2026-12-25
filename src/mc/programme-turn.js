@@ -15,7 +15,7 @@
 import { join, resolve } from 'node:path';
 import { deskItemId } from './desk-items.js';
 import { cutFromOrder } from './goal-parts.js';
-import { appendLog, ARCHIVE_DIR, GOAL_FILE, GOALS_DIR, LOG_FILE, logStamp, parseGoal, parseLog, renderGoal, usedGoalNames } from './goals.js';
+import { appendLog, ARCHIVE_DIR, FINISHED, GOAL_FILE, GOALS_DIR, LOG_FILE, logStamp, parseGoal, parseLog, renderGoal, usedGoalNames } from './goals.js';
 import { NAME_RE } from './plan-schema.js';
 import { currentHome, livePath, originHomes } from './origin-home.js';
 import { readRecord } from './programme-record.js';
@@ -337,6 +337,31 @@ export function countedGoals({ home, programme, list, read, readyAt = readyAtOf(
 /** The parts of the programme's `README.md` its goals name, live and archived, that count (`countedGoals`). */
 export function partsCut({ home, programme, list, read }) {
   return new Set(countedGoals({ home, programme, list, read }).flatMap(({ named }) => [...named]));
+}
+
+/**
+ * The parts of the programme's order that have no goal, live or archived, and so are still to be cut (`cutParts`), in
+ * order: `[{ number, name }]`. A part has a goal when one that counts (`countedGoals`) names it, or, for a goal written
+ * by hand that names no part, stands in its phase. The last goal, Documentation, is one of them (`documentation: true`,
+ * the number after the highest part) where the cut would make it: never beside a goal written by hand, nor in a
+ * programme of the old form. A live, unfinished Documentation goal that stands in a part added since is given with the
+ * number the cut moves it to, and its name as `goal`.
+ */
+export function partsUncut({ home, programme, list, read, text = orderText({ home, programme, read }) }) {
+  const parts = partSections(text);
+  if (!parts.length) return [];
+  const goals = countedGoals({ home, programme, list, read });
+  const isLast = ({ goal }) => goal.documentation === true;
+  const byHand = goals.filter((one) => !one.named.size && !isLast(one));
+  const has = new Set([...goals.flatMap(({ named }) => [...named]), ...byHand.map(({ goal }) => goal.phase ?? 1)]);
+  const uncut = parts.filter(([number]) => !has.has(number)).map(([number, section]) => ({ number, name: partName(section) }));
+  const numbers = parts.map(([number]) => number);
+  const last = { number: Math.max(...numbers) + 1, name: DOCUMENTATION_TITLE, documentation: true };
+  const lasts = goals.filter(isLast);
+  const live = lasts.find(({ archived, goal }) => !archived && !FINISHED.includes(goal.stage) && numbers.includes(goal.phase));
+  if (live) uncut.push({ ...last, goal: live.name });
+  else if (!lasts.length && !byHand.length && (uncut.length || goals.some(({ goal }) => cutFromOrder(goal)))) uncut.push(last);
+  return uncut.sort((a, b) => a.number - b.number);
 }
 
 /**
