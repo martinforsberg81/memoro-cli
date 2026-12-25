@@ -10,10 +10,11 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { fullRunVerdict } from './deploy-gate.js';
+import { PRODUCTION_REPO } from './production-name.js';
 import { mcHome } from './paths.js';
 import { recordName } from './production-repair.js';
 
-export const MOVE_REPO = 'memoro';
+export const MOVE_REPO = PRODUCTION_REPO;
 /** How many runs follow the whole test, at most. */
 export const MOVE_RUNS = 3;
 /** The hours, Swedish time, at which a move starts on the schedule. */

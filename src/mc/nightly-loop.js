@@ -80,6 +80,7 @@ import { appendNightlyLog } from './nightly.js';
 import { commandCutsOf, detailsOfReport, failedCommandsOf, readRedReport } from './red-explanation.js';
 import { attributeMainRepair, requestMainRepair, shapeMainRedTest } from './main-repair.js';
 import { FULL_RUN_FAULTS, requestDeployRepair } from './deploy-repair.js';
+import { PRODUCTION_REPO } from './production-name.js';
 import { mainRecord } from './selector-miss.js';
 import { nightlyReading, readNightlyHistory, recordNightlyRun } from './nightly-history.js';
 import { recordRound, recordRoundStart } from './repo-round-log.js';
@@ -1010,6 +1011,8 @@ export async function sweepTick({
   const started = [];
   for (const repo of unique(repos || await knownRepos({ env }))) {
     if (shouldStop() || signal?.aborted || handover?.aborted) break;
+    // memoro's main is not swept after a landing: its declaration is the rule check of a move (`move.js`).
+    if (repo.name === PRODUCTION_REPO) continue;
     const history = sweepHistory(repo.name, { root });
     const pending = pendingSweeps(history)[0];
     if (!pending && !declared(repo, { root, git })) continue;

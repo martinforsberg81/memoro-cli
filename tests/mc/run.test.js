@@ -33,7 +33,7 @@ import { REPAIR_HANDOFF } from '../../src/mc/repair-delivery.js';
 import { freeMemoryPercent } from '../../src/mc/dev-servers.js';
 import { rotateIfLarge } from '../../src/mc/logger.js';
 import { COOLDOWN_MS, EVENTS_KEEP, POLL_MS } from '../../src/mc/disk-pressure.js';
-import { ROUND_POLL_MS } from '../../src/mc/full-round.js';
+import { MOVE_POLL_MS } from '../../src/mc/move.js';
 import { SESSION_CARE_MS } from '../../src/mc/session-priority.js';
 import { buildSessionCount, noProgressStreak, parseGoal, parseLog, redMergeText, STAGES } from '../../src/mc/goals.js';
 import { seenAreas, trippedAreas } from '../../src/mc/review-verdict.js';
@@ -3445,36 +3445,33 @@ test('the runs in flight are ended through their signal before the runner leaves
   assert.equal(running.size, 1, 'the map is the pass\'s to empty, not the runner\'s');
 });
 
-test('the chores take the round\'s step, and main\'s move starts no full run of memoro', async () => {
+test('the chores take the move\'s step, and it starts no full run of memoro', async () => {
   const f = fixture({});
   const steps = [];
-  const moves = [];
-  f.deps.roundTick = (options) => { steps.push(options); return { step: 'none' }; };
-  f.deps.productionTick = ({ repo }) => { moves.push(repo.name); return { step: 'none' }; };
+  f.deps.moveTick = (options) => { steps.push(options); return { step: 'none' }; };
   let carried = 0;
   f.deps.standingTick = async () => { carried += 1; return { step: 'none' }; };
   const runner = createRunner({ deps: f.deps });
   await runner.chores();
   assert.equal(carried, 1, 'the standing deploy is carried: no terminal is needed');
   assert.equal(steps.length, 1);
-  assert.equal(steps[0].repo.name, 'memoro', 'the night tests memoro');
-  assert.equal(steps[0].running, f.calls.ticks[0].running, 'the round\'s test is held with the other full runs');
+  assert.equal(steps[0].repo.name, 'memoro', 'memoro is the repository that is moved');
+  assert.equal(steps[0].running, f.calls.ticks[0].running, 'the move\'s test is held with the other full runs');
   assert.deepEqual([steps[0].signal, steps[0].handover], [f.calls.ticks[0].signal, f.calls.ticks[0].handover]);
   assert.equal(f.calls.ticks[0].roundRepo, 'memoro');
-  assert.deepEqual(moves, ['memoro']);
   f.files['/w/runner/STOP'] = '';
-  assert.equal(runner.runRound(), null);
+  assert.equal(runner.runMove(), null);
   assert.equal(runner.runStanding(), null);
   assert.deepEqual([steps.length, carried], [1, 1], 'a stopping runner takes no step');
 });
 
-test('the round and the care of the sessions run on timers of their own, stopped with the runner', async () => {
+test('the move and the care of the sessions run on timers of their own, stopped with the runner', async () => {
   const f = goalFixture({ alpha: {} });
   f.deps.laneCount = () => ({ lanes: 1 });
   const timers = [];
   f.deps.every = (ms, fn) => { const timer = { ms, fn, stopped: false }; timers.push(timer); return () => { timer.stopped = true; }; };
   let steps = 0;
-  f.deps.roundTick = () => { steps += 1; return { step: 'wait' }; };
+  f.deps.moveTick = () => { steps += 1; return { step: 'wait' }; };
   f.deps.lowerBrowsers = async () => ['app-chromium-7.scope'];
   let release;
   const held = new Promise((resolve) => { release = resolve; });
@@ -3484,7 +3481,7 @@ test('the round and the care of the sessions run on timers of their own, stopped
   const loop = runLoop({ deps: f.deps, awake: false });
   await inSession;
   try {
-    assert.deepEqual(timers.map((timer) => timer.ms), [POLL_MS, ROUND_POLL_MS, SESSION_CARE_MS]);
+    assert.deepEqual(timers.map((timer) => timer.ms), [POLL_MS, MOVE_POLL_MS, SESSION_CARE_MS]);
     const before = steps;
     timers[1].fn();
     assert.equal(steps, before + 1, 'a step is taken while a session runs');
@@ -7285,7 +7282,7 @@ test('a build session on a version 2 goal is handed the goal as `mc goal show` r
  * A stopped deploy's repair on the runner's fakes: the request is the real file, the session, GitHub, git and the
  * deploy command are the fixture's. `retries` is every call of the deploy command the runner made, `rows` the
  * deploy record it reads, `contains` whether main holds the landed memoro merge, `standing` the standing deploy
- * and `round` the open round.
+ * and `move` the move in progress.
  */
 const DEPLOY_STARTED = '2026-08-29T09:00:00.000Z';
 function deployMendFixture({ started = DEPLOY_STARTED } = {}) {
@@ -7293,10 +7290,10 @@ function deployMendFixture({ started = DEPLOY_STARTED } = {}) {
   f.deployState = { root: '/w', read: f.deps.read, write: f.deps.writeJson, lock: f.deps.lock };
   requestDeployRepair({ ...f.deployState, row: { started, sha: 'a'.repeat(40), stopped_at: 'deployer', note: 'wrangler fell over' }, holder: 'martin@laptop', now: f.deps.now, mkdir: () => {}, copy: () => {} });
   f.entries = () => readDeployMends(f.deployState);
-  f.rows = []; f.retries = []; f.contains = true; f.prStates = {}; f.standing = null; f.round = null;
+  f.rows = []; f.retries = []; f.contains = true; f.prStates = {}; f.standing = null; f.move = null;
   f.deps.deploys = () => f.rows;
   f.deps.standingDeploy = () => f.standing;
-  f.deps.openRound = () => f.round;
+  f.deps.openMove = () => f.move;
   f.retryAnswer = (options) => { f.rows.push({ holder: options.holder.name, outcome: 'deployed', started: '2026-08-29T10:00:00.000Z', ended: '2026-08-29T10:05:00.000Z' }); return 0; };
   f.deps.deployRun = async (argv, options) => { f.retries.push({ argv, options }); return f.retryAnswer(options); };
   const git = f.deps.git; const gh = f.deps.gh; const branches = new Set();
@@ -7448,7 +7445,7 @@ test('a runner that died after the retry stood on a round leaves it open, and ta
   assert.equal(f.retries.length, 0, 'not started again');
 });
 
-test('a memoro repair\'s retry waits while a typed deploy stands or the round in progress lacks the repair', async () => {
+test('a memoro repair\'s retry waits while a typed deploy stands or the move in progress lacks the repair', async () => {
   const f = deployMendFixture();
   f.answer = f.publishes(['memoro', 7]);
   await f.runner.pass();
@@ -7456,13 +7453,13 @@ test('a memoro repair\'s retry waits while a typed deploy stands or the round in
   await f.runner.settleDeployMends();
   assert.deepEqual([f.entries()[0].state, f.entries()[0].wait_reason], ['repaired', 'a typed deploy stands']);
   f.standing = null;
-  f.round = { commit: 'b'.repeat(40), tests: [{ n: 1, commit: 'b'.repeat(40) }] };
+  f.move = { head: 'b'.repeat(40) };
   const git = f.deps.git;
   f.deps.git = (cwd, args) => (args[1] === '--is-ancestor' && args[3] === 'b'.repeat(40) ? { ok: false, stdout: '' } : git(cwd, args));
   await f.runner.settleDeployMends();
-  assert.deepEqual([f.entries()[0].state, f.entries()[0].wait_reason], ['repaired', 'the round in progress does not hold the repair']);
+  assert.deepEqual([f.entries()[0].state, f.entries()[0].wait_reason], ['repaired', 'the move in progress does not hold the repair']);
   assert.equal(f.retries.length, 0);
-  f.round = null;
+  f.move = null;
   await f.runner.settleDeployMends();
   assert.equal(f.retries.length, 1);
 });

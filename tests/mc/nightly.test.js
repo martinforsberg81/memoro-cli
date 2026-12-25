@@ -38,7 +38,7 @@ import { readMovesRecord, untestedItem } from '../../src/mc/move-record.js';
 import { readProductionRepairs } from '../../src/mc/production-repair.js';
 import { advanceRound, followRound, loggedRound, newestOnMain, readRounds, roundByHand, roundLines, startNightRound, startRound } from '../../src/mc/full-round.js';
 import { gate } from '../../src/mc/commands/repo.js';
-import { moveProduction, pushProduction, readProductionRecord } from '../../src/mc/production-branch.js';
+import { pushProduction } from '../../src/mc/production-branch.js';
 import { addClaimGroup, awaitClaim, claimFullRun, liveClaims, releaseClaim } from '../../src/mc/full-run-claim.js';
 import { processAlive } from '../../src/mc/lease-owner.js';
 import { realLock } from '../../src/mc/runner-lock.js';
@@ -1306,7 +1306,7 @@ describe('a full run, and a runner handover', () => {
 });
 
 describe('the partial sweep after each landing', () => {
-  const REPO = REPOS[0];
+  const REPO = REPOS[1];
   const COMMITS = ['a', 'b', 'c', 'd', 'e'].map(c => c.repeat(40));
   const [A, B, C, D, E] = COMMITS;
   const FILE = 'tests/architecture/one.test.js';
@@ -1340,6 +1340,7 @@ describe('the partial sweep after each landing', () => {
           return { status: 0, stdout: COMMITS.slice(COMMITS.indexOf(from) + 1, COMMITS.indexOf(to) + 1).join('\n') };
         }
         if (args[0] === 'rev-parse') return { status: 0, stdout: COMMITS[COMMITS.indexOf(args[1].slice(0, -2)) - 1] };
+        if (args[0] === 'show' && args[1].endsWith(':.mc/test.json')) return { status: 0, stdout: '{"sweep":{"files":["tests/**"]}}' };
         if (args[0] === 'show') return { status: 0, stdout: args.at(-1) === B ? 'Fix one (#42)' : 'Commit without a PR' };
         return { status: 0 };
       },
@@ -1352,6 +1353,17 @@ describe('the partial sweep after each landing', () => {
       run: (sha, extra = {}) => sweepRun(REPO, { ...options, sha, ...extra }),
       tick: async extra => sweepTick({ ...options, ...extra }) };
   }
+
+  it('sweeps memoro-cli after a landing and never memoro, whose sweep is its move\'s rule check', async t => {
+    const f = fx(t);
+    const measured = [];
+    const round = ({ sha }) => { measured.push(sha); return sweepReport(sha); };
+    const got = await f.tick({ round, repos: [REPOS[0]] });
+    await got.done;
+    assert.deepEqual([measured, sweepHistory(REPOS[0].name, { root: f.root })], [[], []]);
+    await (await f.tick({ round, repos: REPOS })).done;
+    assert.deepEqual(measured, [A]);
+  });
 
   it('coalesces two moves during a sweep into one next sweep of the newest tip', async t => {
     const f = fx(t);
@@ -1367,14 +1379,14 @@ describe('the partial sweep after each landing', () => {
     f.setTip(C);
     await (await f.tick({ round })).done;
     assert.deepEqual(measured, [A]);
-    assert.match(sweepStatus(REPO, { root: f.root, git: f.options.git }), /memoro sweep: no green yet; running on aaaaaaa/u);
+    assert.match(sweepStatus(REPO, { root: f.root, git: f.options.git }), /memoro-cli sweep: no green yet; running on aaaaaaa/u);
     resolve();
     await first.done;
     await (await f.tick({ round })).done;
     await (await f.tick({ round })).done;
     assert.deepEqual(measured, [A, C]);
     assert.deepEqual(f.rows().map(row => row.commit), [A, C]);
-    assert.equal(sweepStatus(REPO, { root: f.root, git: f.options.git }), 'memoro sweep: last green ccccccc at 19:12');
+    assert.equal(sweepStatus(REPO, { root: f.root, git: f.options.git }), 'memoro-cli sweep: last green ccccccc at 19:12');
   });
 
   it('delivers both reds at the tip before measuring either history, with independent attribution', async t => {
@@ -1847,45 +1859,10 @@ function productionFixture(t) {
   const second = git(repo.dir, 'rev-parse HEAD');
   const bare = join(repo.root, 'origin.git');
   const holds = () => { try { return git(bare, 'rev-parse --verify --quiet refs/heads/production') || null; } catch { return null; } };
-  const runs = [];
-  const measured = (commit, extra = {}) => runs.push({ commit, at: `2027-01-05T0${runs.length}:00:00.000Z`, red: [], ...extra });
-  const move = (extra = {}) => moveProduction({ path: repo.dir, root: repo.root, runs, ...extra });
-  return { ...repo, first, second, bare, holds, runs, measured, move };
+  return { ...repo, first, second, bare, holds };
 }
 
-describe('production holds the newest green version', () => {
-  it('moves to a green commit of main, never back, and never for a red or a commit off main', (t) => {
-    const f = productionFixture(t);
-    f.measured(f.second, { red: ['tests/one.test.js'] });
-    f.measured('f'.repeat(40), { ref: 'origin/release/x' });
-    assert.deepEqual([f.move().step, f.holds()], ['none', null]);
-    f.measured(f.second);
-    assert.deepEqual([f.move().step, f.holds()], ['moved', f.second]);
-    f.measured(f.first);
-    assert.deepEqual([f.move().step, f.holds()], ['none', f.second], 'an older green moves nothing');
-  });
-
-  it('stays while a version is prepared or deployed, and moves afterwards', (t) => {
-    const f = productionFixture(t);
-    f.measured(f.first);
-    assert.deepEqual([f.move({ held: () => true }).step, f.holds()], ['held', null]);
-    assert.deepEqual([f.move().step, f.holds()], ['moved', f.first]);
-  });
-
-  it('pushes a failed push again at the next pass, from the same recorded green', (t) => {
-    const f = productionFixture(t);
-    f.measured(f.first);
-    const hook = join(f.dir, '.git', 'hooks', 'pre-push'); // the model runs the client's hook only
-    mkdirSync(join(f.dir, '.git', 'hooks'), { recursive: true });
-    writeFileSync(hook, '#!/bin/sh\necho "fatal: the remote is closed" >&2\nexit 1\n');
-    chmodSync(hook, 0o755);
-    const failed = f.move();
-    assert.deepEqual([failed.step, f.holds(), readProductionRecord(f.root)], ['failed', null, null]);
-    assert.match(failed.why, /remote is closed|rejected/u);
-    rmSync(hook);
-    assert.deepEqual([f.move().step, f.holds()], ['moved', f.first]);
-  });
-
+describe('the push to production', () => {
   it('git refuses a push of a commit that is not a descendant of what production holds', (t) => {
     const f = productionFixture(t);
     assert.equal(pushProduction({ path: f.dir, sha: f.second }).ok, true);

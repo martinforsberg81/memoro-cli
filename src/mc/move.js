@@ -12,12 +12,14 @@ import { availableParallelism, uptime } from 'node:os';
 import { writeJsonAtomic } from './atomic-write.js';
 import { requestDeployRepair } from './deploy-repair.js';
 import { addClaimGroup, claimFullRun, liveClaims, releaseClaim } from './full-run-claim.js';
+import { openRound, readRoundsRecord, roundsPath } from './full-round-record.js';
 import { run as runGit } from './git.js';
 import { FINISHED, readMainMends, requestMainRepair } from './main-repair.js';
 import {
   MOVE_REPO, MOVE_RUNS, isTested, memberList, moveEnded, movesPath, nextSlot, openMove, readMovesRecord, shortSha, slotAt, testCount,
 } from './move-record.js';
 import { fullRun, repairFromRun, runOfReport } from './nightly-loop.js';
+import { appendNightlyLog } from './nightly.js';
 import { readNightlyHistory } from './nightly-history.js';
 import { mcHome, workRoot } from './paths.js';
 import { pushProduction } from './production-branch.js';
@@ -154,6 +156,44 @@ export async function runAfterRepairs({ repo, head, since, members, root, env, s
     repoPath: repo.path, full: true, sweep: { members, since, onPlan }, isolated: true, mode: 'sweep', holdLease: false, signals: false,
     lanes, signal, expectedSha: head, onSpawn, root, env: { ...env, MC_TEST_LANES: String(lanes) }, onProgress: say,
   });
+}
+
+/** A round of whole tests still open from before the move is ended, and a deploy standing on it gets a move. */
+export function endOpenRound({ root = mcHome(), lock = realLock, now = () => new Date() } = {}) {
+  if (!openRound(readRoundsRecord({ root }).rounds, MOVE_REPO)) return null;
+  const ended = lock(root, () => {
+    const record = readRoundsRecord({ root });
+    const round = openRound(record.rounds, MOVE_REPO);
+    if (!round) return null;
+    const reason = 'rounds are replaced by the move to production';
+    round.state = 'not-green';
+    round.end = { at: now().toISOString(), green: false, reason, line: `round ended without green: ${reason}` };
+    delete round.waiting;
+    writeJsonAtomic(roundsPath(root), record, { mode: 0o600 });
+    return round;
+  }, { name: 'full-round', strict: true });
+  if (ended?.deploy) startMove({ root }, { why: 'deploy', now });
+  return ended;
+}
+
+/**
+ * The runner's pass — the scheduled move where one is due, then the open move's
+ * next step — with the move's test narrated in the nightly log like any full run's.
+ */
+export function loggedMove({ root = mcHome(), say = () => {}, repo = null, ...rest } = {}) {
+  if (!repo) return { step: 'none' };
+  const write = (message) => {
+    try { appendNightlyLog(`${new Date().toISOString()}  ${message}\n`, { root }); } catch { /* a log that cannot be written is not a test that failed */ }
+  };
+  const told = (message) => { write(message); say(message); };
+  if (!rest.shouldStop?.()) {
+    try {
+      const ended = endOpenRound({ root, now: rest.now });
+      if (ended) told(`mc: ${ended.end.line}`);
+      startScheduledMove(repo, { root, now: rest.now, lock: rest.lock, busy: rest.busy, say: told });
+    } catch (error) { told(`mc: no move started — ${error?.message || error}`); }
+  }
+  return advanceMove(repo, { root, ...rest, narrate: write, say: told });
 }
 
 /**

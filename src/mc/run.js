@@ -38,8 +38,9 @@
  * `runDepsDaily` is `mc deps`. Once a day each. The last a chore pass does is `runNightly`: every
  * pass starts, without waiting for it, a full run of each repository whose
  * origin/main moved since its last measured full run and that has none in
- * flight — the full run follows main (Martin, 2026-11-15), except memoro's,
- * whose rounds start at night, by hand or for a typed deploy (`runRound`). `mc run stop` starts no further run and ends the
+ * flight — the full run follows main (Martin, 2026-11-15), except memoro's:
+ * its main is moved to `production` and tested there, four times a day and for
+ * a deploy (`runMove`, move.js). `mc run stop` starts no further run and ends the
  * runs in flight before the runner leaves; `--once` runs no chores and so no
  * full run.
  *
@@ -82,13 +83,11 @@ import { drainingOwners, drainState, drainWaiting, fullRunWords, handOver, mcChe
 import { collectHelper, describeDigest, HELPER_REPOS, unreadableSections } from './helper-collect.js';
 import { describeTurn, drainIntake, PROMPT_LIMIT_BYTES, runHelperTurn } from './helper-turn.js';
 import { loggedTick, sweepTick } from './nightly-loop.js';
-import { ROUND_POLL_MS, loggedRound, readRounds } from './full-round.js';
-import { ROUND_REPO } from './full-round-record.js';
-import { moveProduction } from './production-branch.js';
+import { MOVE_POLL_MS, loggedMove } from './move.js';
+import { MOVE_REPO, openMove, readMoves } from './move-record.js';
 import { readStanding, standingActive, standingStep } from './deploy-standing.js';
 import { SESSION_CARE_MS, lowerBrowserScopes, lowerPriority, sessionShims } from './session-priority.js';
 import { realSession as headlessTurn } from './desk-learning.js';
-import { readNightlyHistory } from './nightly-history.js';
 import { rotateIfLarge } from './logger.js';
 import { readDeps } from './deps.js';
 import { readRecord } from './programme-record.js';
@@ -665,9 +664,14 @@ export function realDeps(env = process.env) {
     // A dependency so a test can drive the chore without a suite behind it.
     nightlyTick: (options) => loggedTick({ env, ...options }),
     sweepTick: (options) => sweepTick({ env, ...options }),
-    // A step of the round of whole tests (`full-round.js`), and whether one is
-    // open. Dependencies for the same reason.
-    roundTick: (options) => loggedRound({ env, ...options }),
+    // A step of the move of main to `production` (`move.js`): the scheduled
+    // start, then its test, its repairs and its runs. No move starts or goes on
+    // while a deploy ships, so the version tested is the one shipped.
+    moveTick: (options) => loggedMove({
+      env, ...options,
+      busy: () => preparationState(readPreparation(workRoot(env))) === 'running' || Boolean(runningDeploy(env))
+        || readStanding({ root: workRoot(env) }).deploy?.state === 'preparing',
+    }),
     // The check after a deploy (`deploy-check.js`): started detached for a
     // deployed row without a verdict. A dependency so a test drives the chore
     // without a process behind it and without writing under the real home.
@@ -687,17 +691,10 @@ export function realDeps(env = process.env) {
     // A deploy-mend's retry (deploy-repair.js): the deploy itself, what stands on a round and what was deployed —
     // dependencies so a test drives the retry with no production, no gate and no checkout behind it.
     standingDeploy: () => readStanding({ root: workRoot(env) }).deploy,
-    openRound: () => readRounds({ root: mcHome(env) }).find((one) => one.repo === ROUND_REPO && one.state === 'open') || null,
+    openMove: () => openMove(readMoves({ root: mcHome(env) })),
     deployRun: async (argv, options) => (await import('./commands/deploy.js')).run(argv, options),
     // The typed deploy that stands on a round (`deploy-standing.js`): it ends, waits or ships what the round made green.
     standingTick: ({ repos, deployRun, say }) => standingStep({ env, root: workRoot(env), deployRun, repos, say }),
-    // `production` stays where it is while a version is prepared or deployed, so
-    // the deploy script, which runs on that branch, ships the version tested.
-    productionTick: ({ repo }) => moveProduction({
-      path: repo.path, root: workRoot(env), runs: readNightlyHistory(repo.path, { root: mcHome(env) }).runs,
-      held: () => preparationState(readPreparation(workRoot(env))) === 'running' || Boolean(runningDeploy(env))
-        || readStanding({ root: workRoot(env) }).deploy?.state === 'preparing',
-    }),
     deploys: () => readDeploys(env),
     startMerger: (options) => startMerger({ env, ...options }),
     pendingMerges: (root) => { try { return parseQueue(readFileSync(mergesPath(root), 'utf8')); } catch { return []; } },
@@ -1398,7 +1395,7 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
   /**
    * The full runs follow main: every chore pass, each repository's whole suite on
    * its main when main moved since its last measured full run — memoro's aside,
-   * which runs in rounds (`runRound`) — beside the
+   * whose whole test is the move's (`runMove`) — beside the
    * sessions and the merge rounds (Martin, 2026-11-15). Returns 'ran' when a run was started,
    * 'stopped', 'failed', or null when none was due.
    *
@@ -1436,33 +1433,21 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
     } catch (error) { say(`sweep: pass failed — ${error.message}; trying again at the next pass`); }
   }
 
-  // The round of whole tests of memoro: the runner starts the night's and takes
-  // the open one's next step, so it goes on with no terminal (`full-round.js`).
-  // Its test is held with the other full runs, so STOP ends it and UPDATE
-  // finishes it.
-  function runRound() {
-    if (!deps.roundTick || stopRequested() || updateRequested()) return null;
+  // The move of memoro's main to `production`: the runner starts the scheduled
+  // one and takes the open one's next step, so it goes on with no terminal
+  // (`move.js`). Its test is held with the other full runs, so STOP ends it and
+  // UPDATE finishes it.
+  function runMove() {
+    if (!deps.moveTick || stopRequested() || updateRequested()) return null;
     try {
-      return deps.roundTick({
-        repo: repoOf(ROUND_REPO), running: fullRuns, signal: fullRunsAbort.signal, handover: handoverAbort.signal,
-        shouldStop: () => stopRequested() || updateRequested(), say: (message) => say(`round: ${message}`),
+      return deps.moveTick({
+        repo: repoOf(MOVE_REPO), running: fullRuns, signal: fullRunsAbort.signal, handover: handoverAbort.signal,
+        shouldStop: () => stopRequested() || updateRequested(), say,
       });
     } catch (error) {
-      say(`round: the pass failed — ${error?.message || error}; asked again at the next pass`);
+      say(`move: the pass failed — ${error?.message || error}; asked again at the next pass`);
       return null;
     }
-  }
-
-  // `production` follows the newest recorded green (`production-branch.js`). A
-  // push that failed is made again here, from the same record.
-  function runProduction() {
-    const repo = repoOf(ROUND_REPO);
-    if (!repo || !deps.productionTick || stopRequested() || updateRequested()) return;
-    try {
-      const moved = deps.productionTick({ repo });
-      if (moved?.step === 'moved') say(`production: moved to ${moved.sha.slice(0, 7)}`);
-      if (moved?.step === 'failed') say(`production: not moved to ${moved.sha.slice(0, 7)} — ${moved.why}; tried again at the next pass`);
-    } catch (error) { say(`production: not moved — ${error?.message || error}; tried again at the next pass`); }
   }
 
   // The deploy a person typed goes on here when nothing was green to ship, so a
@@ -1505,7 +1490,7 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
         running: fullRuns,
         signal: fullRunsAbort.signal,
         handover: handoverAbort.signal,
-        roundRepo: ROUND_REPO,
+        roundRepo: MOVE_REPO,
       });
       const started = tick?.started || [];
       if (started.length) {
@@ -3010,10 +2995,11 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
       const lacks = (commit) => picked.find((oid) => !deps.git(repo.path, ['merge-base', '--is-ancestor', oid, commit]).ok);
       const missing = lacks('origin/main');
       if (missing) return { ok: false, kind: 'green', why: `main does not hold ${missing.slice(0, 8)} yet` };
-      // The retry may start a round with the repair as test 1: not over a typed deploy, not on a round without it.
+      // The retry may start a move that ships the repair: not over a typed deploy, not beside a move without it.
       if (standingActive(deps.standingDeploy?.())) return { ok: false, kind: 'green', why: 'a typed deploy stands' };
-      const round = deps.openRound?.();
-      if (round && lacks(round.tests.at(-1)?.commit || round.commit)) return { ok: false, kind: 'green', why: 'the round in progress does not hold the repair' };
+      // A move under way that lacks the repair cannot be the retry's: it is waited out.
+      const move = deps.openMove?.();
+      if (move?.head && lacks(move.head)) return { ok: false, kind: 'green', why: 'the move in progress does not hold the repair' };
     }
     return { ok: true };
   }
@@ -4191,8 +4177,7 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
     // Last: the full runs it starts are the long work, and are not waited
     // for. The deps reading goes first: a minute a repository.
     await runDepsDaily();
-    runRound();
-    runProduction();
+    runMove();
     runStanding();
     await runNightly();
     await runSweep();
@@ -4348,7 +4333,7 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
   };
 
   return {
-    paths, repos, say, pass, nextWork, decisionOne, mainMendTicket, deployMendTicket, settleDeployMends, claims, chores, diskTick, disk, runHelperDay, runIntakeDrain, runDepsDaily, runTidyDaily, runNightly, runRound, runProduction, runStanding, sessionCare, runDeployCheck, runTakeBackFallback, settleFullRuns, fireHandover, fullRunsMeasuring, askGithub, stopRequested, startCapacityTicker,
+    paths, repos, say, pass, nextWork, decisionOne, mainMendTicket, deployMendTicket, settleDeployMends, claims, chores, diskTick, disk, runHelperDay, runIntakeDrain, runDepsDaily, runTidyDaily, runNightly, runMove, runStanding, sessionCare, runDeployCheck, runTakeBackFallback, settleFullRuns, fireHandover, fullRunsMeasuring, askGithub, stopRequested, startCapacityTicker,
     updateRequested, holdUpdate, replaced, stillHeld, stepsHeld, laneHolder, pid, generation: () => marked?.generation, markRunner, dropPredecessor, clearRunner, retireOwner,
   };
 }
@@ -4603,7 +4588,7 @@ export async function runLoop({
   const stopMonitor = !once && deps.every ? deps.every(DISK_POLL_MS, () => runner.diskTick()) : null;
   // The round's next step is taken on its own timer: a repair that lands starts
   // the next test without waiting out the chores' sleep.
-  const stopRounds = !once && deps.every && deps.roundTick ? deps.every(ROUND_POLL_MS, () => { runner.runRound(); runner.runProduction(); runner.runStanding(); }) : null;
+  const stopMoves = !once && deps.every && deps.moveTick ? deps.every(MOVE_POLL_MS, () => { runner.runMove(); runner.runStanding(); }) : null;
   const stopCare = !once && deps.every && deps.lowerBrowsers ? deps.every(SESSION_CARE_MS, () => runner.sessionCare()) : null;
   try {
     if (!once) {
@@ -4806,7 +4791,7 @@ export async function runLoop({
   } finally {
     stopCapacityTicker();
     stopMonitor?.();
-    stopRounds?.();
+    stopMoves?.();
     stopCare?.();
     if (!handedOver) await runner.clearRunner();
   }
