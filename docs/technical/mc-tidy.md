@@ -29,7 +29,7 @@ has no stage timestamp. Done goals are archived the same way at the runner's nex
 whether or not the log says when they were done; a goal a live session owns is
 left for the next pass without a log entry. The disk-pressure pass runs the
 same archive (§ Disk pressure). A refusal is recorded once in LOG.md, not every
-chore pass, and the page shows it under NEEDS ATTENTION.
+chore pass, and the page shows it under STUCK and on the programme's view.
 
 Archive moves the records; it does not sweep the residue. Rule E does that
 later, once the pushed mc-state snapshot confirms the archive records at

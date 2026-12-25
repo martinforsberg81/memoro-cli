@@ -17,8 +17,9 @@ starts an operation or asks for authentication. A script's own flags after
 
 ## Current work model
 
-The page is `mc`: a number shows a goal. The overview draws programme work
-trees inline under their horizons or in Other. `mc goal` writes the
+The page is `mc`: it opens on what waits for the person, what has stopped and
+the open horizons, and a number opens a row, down to a goal
+([mc-ui.md](mc-ui.md#the-sections)). `mc goal` writes the
 brief, criteria, phase, stage and log; `mc martin` is the person's interactive entrance
 (`mc martin signals --weekly` or `--critical <date>` is the bounded
 [signals pass](mc-martin.md#signals-pass), also started by chores; `mc helper`

@@ -59,7 +59,7 @@ is refused, the order is not cut, no session starts on its goals).
 only interactive Martin can prepare its goals while it is draft; a declined
 repair with landed work reads ready for write-back only.
 
-Both the overview and `mc programs list` read live programme membership solely
+Both the page and `mc programs list` read live programme membership solely
 from `~/mc/programs/` (current local programme directories, including recordless
 directories, and live goals). A done record leaves both views when no live goal
 remains. Legacy `docs/project/<programme>/` directories in repositories are
@@ -325,8 +325,8 @@ MC_PROGRAMME_REVIEW_TOKEN.
 The reader writes PROGRAMME-REVIEW.md with line one `findings: <n>`, then findings naming
 part/entry/narrowest fix. Paid sessions retain the existing run-row accounting.
 
-`mc programs list` and the page's PROGRAMMES read the directory names that
-hold a `PROGRAMME.json`, valid or not, so a recorded programme is listed (and
+`mc programs list` and the page read the directory names that
+hold a `PROGRAMME.json`, valid or not, so a recorded programme is there (and
 counted as dormant) before its first goal. `--json` adds a `record` key to
 each programme: `null`, `{ horizon, end, state, created, created_by }` or
 `{ problems }`, and `phases` inside `record` as the record holds it. The text line gains a last cell, `record ready · horizon <slug>`

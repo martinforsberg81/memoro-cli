@@ -1,10 +1,12 @@
 # mc — the page
 
-`mc`, typed alone, is the one page. It lists programmes and goals, sessions,
-merges and the desks. At a terminal it refreshes changed rows in place every
-30 seconds without disturbing the prompt. Without a TTY it prints once,
-exits 0 and writes no escape byte. `mc --json` prints the same data the
-renderer takes, not a second reading.
+`mc`, typed alone, opens the page. Its first screen says what waits for Martin,
+what is stuck and how far each horizon has come. A horizon, a programme and a
+part are one step in; runner, merge, deploy, dev server and cost detail is in
+the operations view. At a terminal the page refreshes changed rows in place
+every 30 seconds without disturbing the prompt. Without a TTY it prints once,
+exits 0 and writes no escape byte. `mc --json` prints the same data the renderer
+takes, not a second reading.
 
 ## The surfaces
 
@@ -24,97 +26,273 @@ draw, never from a repository checkout. Projects went on 2026-11-03; see
 
 ## The sections
 
-The page has two views of the whole: the overview, which is what `mc` opens on, and
-the operations view behind `o`. Programme work trees are inline in the overview.
+The page shows one view at a time, drawn by `renderPageLines`
+(`page-render.js`) from `data` alone:
 
-**The overview** (`page-overview.js`, `overviewLines`) is as long as the work
-(No budget, below). In order: the compact header (up to two rows), MODEL PRIORITY and PROVIDERS, DESK, the warnings, the HORIZONS roll-up, its horizon groups and OTHER PROGRAMMES
-when nonempty. Each group contains every listed programme in name order, including dormant ones. Then MAINTENANCE and one MERGE row per repository with a landing or a queue
-and a DEPLOY row while a deploy or its preparation runs. It draws from `data` alone,
-which is what `mc --json` prints. A stopped language run inside an open gap
-puts its warning above everything else, and the runner's pause and not-running
-warnings follow it.
+| view | opened by | what it draws |
+|---|---|---|
+| first page | `mc`, `h` | the header, FOR YOU, STUCK and HORIZONS |
+| horizon | a horizon's number | one row per programme of the horizon |
+| programme | a programme's number or name | one row per part, and what stands on no part |
+| operations | `o`, `a` | figures, pipeline, desk sessions, DESK, MERGE & DEPLOY, DEV, SYSTEM |
+| maintenance | `m` | every source of maintenance with its detail |
 
-The header always shows MODEL PRIORITY (the preference set by `mc model priority`)
-and PROVIDERS (each provider's cached percentage used and plan/API route, including
-API-off and stale/read-failed markers). These rows wrap at the terminal width and
-remain visible without `a` or `o`. A change to priority or provider status redraws
-the live page; displaying them starts no provider request.
+**Warnings.** A stopped language run inside an open gap draws its warning in
+red, and `New sessions paused — low disk space | low memory | runner stopping`
+or `Runner not running — mc run starts it` follows it. They stand above the
+first page, the horizon view and the programme view; the operations view draws
+them after the desk sessions and the maintenance view after its header rows.
 
-**The operations view** (`o`, below) draws FIGURES 24 h, PIPELINE, MERGE & DEPLOY, DEV
-and SYSTEM, which the overview no longer carries, each in its own frame and with no
-header above them: the header rows are the overview's. MARTIN QUEUE and MAINTENANCE are
-not drawn here: DESK and MAINTENANCE are the overview's. Every
-operational section is a frame here (below). SYSTEM is the frame at the
-bottom, containing MC, runner diagnostics, Docker when present and BILLING. There
-is no separate SESSIONS section.
+**Numbers.** Each view numbers its own rows from 1. A number opens what its row
+is: a horizon, a programme, or a part (which shows the part's goal). A number
+means what the frame on the screen drew.
 
-**Frames.** The desk, maintenance and operational panels use the DESK frame: a top rule
+**No row budget.** Every view draws every row it has at every width the page
+draws (60–160), and the reading scrolls when it is taller than the terminal.
+FOR YOU and STUCK are the exception: at most five rows each, the last of them
+`+n more — d opens the desk` when there are more.
+
+**Frames.** The DESK, maintenance and operational panels use one frame: a top rule
 `┌─ TITLE  facts ───── key ┐` with the title in bold, the facts after two spaces
 (joined with ` · `) and the key that opens the section at the right, then the rows
-at indent 4, then the bottom rule `└────┘`. A
-frame with nothing beyond its title and facts — MERGE and DEPLOY with no detail, DEV with none running — is its top
-rule alone, with no bottom rule. In the overview a wrapped heading
-inside a frame uses continuation rows and a bottom rule. The frame rules are orange
-(256-colour SGR 38;5;208); red stays for what is broken. The rounded session
-frames (`╭╮`) and the pipeline's stage boxes use their own drawing.
-The frame primitives are `frameTop`, `panelHeading` and `panelEnd`
-(`page-operations.js`).
+at indent 4, then the bottom rule `└────┘`. A frame with nothing beyond its title
+and facts — DEV with none running — is its top rule alone. The frame rules are
+orange (256-colour SGR 38;5;208); red stays for what is broken. The rounded
+session frames (`╭╮`) and the pipeline's stage boxes use their own drawing. The
+frame primitives are `frameTop`, `panelHeading` and `panelEnd`
+(`page-operations.js`). The first page, the horizon view and the programme view
+draw no frame.
 
-One `a` / `all` toggles operations and Manager details; the next press
-returns to the normal view. It does not change programme cards. Current sessions,
-blockers, malformed goals, open PRs, merge failures and process/resource warnings
-remain visible in both modes. There are no repeated table headers.
+### The first page
 
-### The overview
+`frontPage` (`page-front.js`).
 
-**No budget.** The overview has no row budget: every section draws every row it has
-at every width the page draws (60–160); the reading scrolls when taller than the terminal.
+**The header** is one line: `MC`, then `runner on|off`, `<n> running` sessions,
+`deployed HH:MM` (with `MM-DD` when not today, or `no deploy recorded`) and each
+provider's cached percentage used (`?` when unknown), joined with ` · `. When
+the line is too wide the providers give way first, then the deploy.
 
-**The header** is at most two rows with no frame, then one blank row. The first
-reads `MC <version> · runner on|off · <n>/<m> lanes · runner ≈$<x> today · deploy
-<when>`, with `d  mc martin` at the right edge. FIGURES 24 h and PIPELINE are in the operations view and under `a`,
-which have no header of their own.
+**FOR YOU** is what waits for Martin. Its heading carries the count and
+`d opens the desk`, or `nothing`. The rows, in order: `legal  <n> text(s) to
+approve · mc legal` (every legal case the desk's opening counts), then the
+desk's waiting texts, waiting acts and due follow-ups. An unreadable desk says
+`desk unreadable — …` in red.
 
-**The programmes.** Within each horizon and within OTHER PROGRAMMES, every listed
-programme is drawn in name order, with its phases, goals, sessions and pull requests.
-Programme headings are inset four columns from their group heading. A programme
-with details has a blank row between it and adjacent programmes. Programmes
-without details are consecutive heading rows. Each heading has the programme
-name in bold, and in Other its fallback horizon reference, then draft or phase
-when applicable, or `ready` for a ready record without a phase, goal count,
-nonzero priority and finished-in-tree count, and `record invalid` when applicable.
-After the goal count, `archive pending` is grey for a due read or archive turn;
-`archive needs attention` is red and adds its reason to NEEDS ATTENTION. The
-collector reads the runner's archive state, physical live goals and open archive
-desk items. With no live goal, an applicable open item takes precedence over
-the current runner notice. Otherwise, if no notice applies and the turn is
+**STUCK** is what has stopped and waits for someone, the longest stopped first,
+with how long at the right. A row is one of:
+
+- an item the desk's read gives up as stuck (not an archive item);
+- a goal that is malformed; or blocked, outside a draft, with nothing that will
+  take it up: not runnable, not running, no PR merging, not already in FOR YOU;
+- a finished goal the runner refused to archive, or a programme whose archive
+  needs attention, unless it only waits for a declared desk act;
+- a programme whose record cannot be read;
+- a red merge whose recovery waits on Martin or has nobody, and is not retried;
+- a repair of main or of a deploy that waits on Martin or cannot be read, a
+  failed deploy preparation or attempt, and a move of memoro's main to
+  `production` that ended untested.
+
+A held goal is not stuck, nor is a waiting part, the goal the runner takes next
+or a desk act that is not due. A finished goal counts only when its archive was
+refused.
+
+### HORIZONS
+
+The first page's last section. Each open horizon is one row, numbered in desk
+order (`position`, then set time, then slug): `!` in red when one of its
+programmes is stuck, its title, `<done> of <total>` under `parts done`, and what
+holds it now under `now`. The parts are those of its programmes that are not
+drafts. A part is done when its phase of the record has no unfinished goal; a
+part that has no goal yet is not done. `now` is the first of:
+
+| `now` | when |
+|---|---|
+| `● <programme> +n` | sessions work: the highest priority programme, and how many more |
+| `○ <programme>` | the runner takes a goal of it next |
+| `○ waits for …` | something it has waits |
+| `✓ built · n desk act(s) left` | every live programme is built |
+| `–`, or `– n draft(s)` | none of those |
+
+`No horizon` is a row of its own when some programme that is not a draft serves
+no open horizon. Horizons whose programmes are all drafts keep their numbers and
+are listed under `No programme ready`, in two columns. An unreadable store says
+`horizons unreadable — …` in red, and unreadable records are named in red. A
+programme serves the horizon its `PROGRAMME.json` names
+([mc-plan.md](mc-plan.md#a-programme-with-a-record)).
+
+### The horizon view
+
+`horizonView` (`page-front.js`). The horizon's number and title in bold, with
+`<done> of <total>` at the right. One row per programme, numbered, the number
+opening it, in this order, and within a rank by priority then name:
+
+| row | the programme |
+|---|---|
+| `! <why>` (red) | stuck: the first thing STUCK would say of it |
+| `● part N · <kind>, <m> min` (green) | a session works |
+| `○ part N · next` | the runner takes it next |
+| `○ waits for …`, `held`, `nothing to take` | it waits |
+| `✓ built · …` | every part is done |
+
+Drafts with nothing stuck share one row, `– drafts: a · b`; a draft with
+something stuck has its own `!` row. A horizon with nothing says `No programme
+yet.`, and one that closed while open on the screen says `This horizon is not
+open any more.`
+
+### The programme view
+
+`programmeView` (`page-programmes.js`).
+
+**Heading.** The programme's name in bold, and at the right `<done> of <total>`,
+`priority n` when nonzero, and `archive pending` when a read or archive turn is
+due, or `archive waits for a desk act` when every part is built and that is what
+holds it. A draft reads `draft · n part(s) written`, or `draft · no parts yet`.
+The README title's aim follows in at most two rows. Red `!` lines say an invalid
+record and an archive that needs attention.
+
+**Parts.** The finished parts are one row, `✓ parts 1–6 done`. Every unfinished
+goal of a part is a row, `<n>  ● | ○ | !  <title>`, and the number shows the
+goal. At the right stands what holds it — `held by <by>`, `after 3, 4`, `after
+<programme> parts …` — and its pull requests, `<repo>#<n>` with `open`, `draft`,
+`in queue`, `merging` or `red`. A live session's words, `<kind> · <progress or
+time> <tool> <model> · <credits>`, stand on the title row when they fit and
+nothing else is there, else on the next row; the clock turns yellow past the
+first check-in. A stuck part has its reason in red under it, at most two rows:
+the malformation, what STUCK says of it, or the first line of its last comment
+or question. Every unfinished goal at status `Martin` is stuck, also while the
+desk prepares the question.
+
+A part with several goals is a row for each; a part with no goal yet is a row of
+its heading with what it waits for. It keeps its number in a ready programme,
+where typing it says `mc: part N has no goal yet`, and has none in a draft. The
+Documentation goal of a programme that gained parts is drawn at the number the
+next cut moves it to.
+
+**On no part.** Below the parts stand goals with no part number (their pull
+requests under them), live sessions on no part, and pull requests of the
+programme or of a finished goal, `<repo>#<n> <state> · part N, <title>`.
+
+**LATER, the desk's** lists the programme's open desk acts, `act N  <when>
+<text>`, `<when>` being `due`, `on <date>`, `after the build`, `n days after …`,
+`after parts N are deployed`, `after act N` or `after the deploy`.
+
+A programme that is gone while open says `<name> is not among the programmes any
+more.`
+
+**What the view does not carry.** A goal's stage, status, criteria, log,
+worktrees and repository are `mc goal show`'s. Type `priority mc inbox --set 10`
+at the page prompt to set one programme's priority or several (zero resets
+them); it calls the same verb as `mc programs priority`, then redraws.
+Scheduling prefers blocked recovery, finish/merge, review, build, then next-step
+planning; programme priorities decide within a rank after repository shares.
+See [mc-run.md](mc-run.md#the-pick-in-order).
+
+### Programmes and their archive
+
+`programmesSection` and `goalsOf` (`page-collect.js`) build programme → phase →
+goal → PR, and the views above read it. Live programme membership comes solely
+from `~/mc/programs/` (local programme directories and live goals); legacy
+`docs/project/<programme>/` directories in repositories never revive an archived
+programme on the page or in `mc programs list` (Martin, 2026-12-10). A done
+record with no live goal leaves the page. A programme with a record
+(`PROGRAMME.json`) is there before it has a goal.
+
+The collector reads the runner's archive state, physical live goals and open
+archive desk items. With no live goal, an applicable open item takes precedence
+over the current runner notice. Otherwise, if no notice applies and the turn is
 still due with no live goal, the latest recorded failure since the last item
 stays visible through retries. Attention clears when its source no longer
-applies, and a due read or archive then shows as pending. Notices and failures
-are shown verbatim. An item uses its first brief line (or prepared text),
-falling back to `see the desk` for a missing line, heading or reading verdict.
-An earlier archive destination holding a successor's turn shows as a previous
-archive repair.
+applies, and a due read or archive then shows as pending. An item uses its first
+brief line (or prepared text), falling back to `see the desk` for a missing
+line, heading or reading verdict. An earlier archive destination holding a
+successor's turn shows as a previous archive repair. A finished goal's refused
+archive is read from the runner's last such log entry after the entry that set
+the stage. Open archive items remain on the desk after the move.
 
-A done record with no live goal leaves the page. Live programme membership comes
-solely from `~/mc/programs/` (local programme directories and live goals);
-legacy `docs/project/<programme>/` directories in repositories never revive an
-archived programme on the page or `mc programs list` (Martin, 2026-12-10).
-Residual sessions and PRs are reported in Strays. Open archive items
-remain on the desk after the move.
-Held, blocked and malformed goals and sessions are drawn in their programme.
-Programme headings and tree text, including goal titles, metadata, holds and
-blockers, wrap within the inset at narrow widths. A goal's stage, criteria,
-session, PR references, metadata and reasons start three columns to the
-right of its title row.
+`archive.reason` in `mc --json` is the whole notice, failure or line. The page
+draws it as `not archived — <reason>`, less the `<programme>: ` and the `not
+archived — ` it may begin with (`archiveWhy`, `page-front.js`): STUCK clips it to
+its row, the programme view wraps it to at most two. A finished goal's reason is
+drawn the same way under its part, and STUCK says only `not archived` of it. A
+reason that is an open desk act is not drawn; the programme view's heading says
+`archive waits for a desk act` when every part is built.
 
-**MAINTENANCE** is the last frame of the overview, headed `MAINTENANCE  <n> sources`. It has one row
-per source, in this order: user feedback, proposals, lessons, errors, tests, dependencies, intake,
-areas, strays. The sources are a list (`SOURCES`, `page-maintenance.js`) that the frame walks, so a
-new source is one more entry and one more row. A row is its label, what waits, and the verb that
-handles it at the right; the age of the oldest is in what waits. Each source is read by its own
-reader, which `collectPage` wires and `maintenanceSection` calls:
+Each live runner session is matched to its goal by explicit programme/goal
+identity (`goal`, or the legacy `goal:` name). Explicit plan branches keep their
+pull requests in scratch worktrees too, and an attached PR is not listed among
+the loose ones. A goal handed to the merger keeps `stage merge` without a
+session, and its PR reads `in queue` or `merging`, also when the queue record
+arrived before the GitHub cache refreshed. What belongs to no programme is a
+stray, in the maintenance view.
+
+### DESK
+
+What waits for Martin, read and not synced. `readPageDesk` (`page-desk.js`) is
+`desk` in `mc --json`. The first page's FOR YOU and STUCK read it, and the
+operations view draws its DESK panel (`deskLines`) from it, with `d  mc martin`
+at the right and three rows, wrapped rather than clipped:
+
+- what was decided without Martin since the last opening: asks settled in the
+  jev ledger and how many went against the asking session's recommendation,
+  desk items closed for him, and ledger lines that could not be read;
+- what is not ready: in preparation, failed, the oldest's age, and the runner's
+  stuck items, which are not Martin's;
+- what the desk costs today of the ceiling.
+
+An unreadable part says so in red in its own row and the rest still draws: an
+invalid `last-open.json` and an unreadable ledger on the decided row, `desk.json`
+or `runs.tsv` on the cost row, a failure of the whole read as `desk unreadable —`
+with nothing else. The read never throws, so the page always comes.
+
+`desk` in `--json`: `since`, `last_opened`, `waiting`, `texts` and `acts` (each
+`id`, `kind`, `reference`, `sort`, `source_at`, `waited_minutes`, `blocks`,
+`brief_line`, and for a text also `text` and `goal`), `follow_ups` (each `id`,
+`programme` for a programme's, `act`, `due_since`, `latest`, `late`, `line`),
+`untested` (each `id` and `title`), `stuck_items`, `legal_waiting`, `decided`
+(`since`, `asks`, `against`, `closed_for_you`, `unreadable_lines`, `error`),
+`not_ready` (`count`, `oldest_age_hours`, `failed`, `stuck`), `cost` (`day`,
+`today`, `ceiling`, `error`) and `error`. `waiting` counts the texts, acts, due
+follow-ups and untested item. What a follow-up and an untested move are is in
+[mc-martin.md](mc-martin.md#follow-ups) and
+[mc-martin.md](mc-martin.md#durable-desk-items).
+
+The read writes nothing and takes no lock: the item store, `.store.json`, every
+`brief.md` and `last-open.json` are as the last sync left them, whatever the
+runner holds. Its figures come from the functions the desk's own opening is
+built from (`desk-opening.js`, [mc-martin.md](mc-martin.md#opening)), so the
+page and the desk agree on what waits, in what order and what was decided.
+
+### The operations view
+
+`o` draws, in order:
+
+- `MODEL PRIORITY` (the preference set by `mc model priority`) and `PROVIDERS`
+  (each provider's cached percentage used and plan/API route, with API-off and
+  stale or read-failed markers); displaying them starts no provider request;
+- FIGURES 24 h and the pipeline (below);
+- a rounded activity frame for each open desk session, with its trigger when
+  recorded and its pid;
+- the warnings and DESK;
+- a main-red repair's read error, the latest move of main to `production` and
+  the deploy repair's line, when there are any;
+- MERGE & DEPLOY, DEV and SYSTEM.
+
+`a` adds their details: the first press opens the view with them from anywhere,
+the next hides them. Blockers, open PRs, merge failures and resource warnings
+are there without it.
+
+### The maintenance view
+
+`m` (or `manager`) draws the maintenance header (`headerRows`), the warnings and
+the MAINTENANCE frame (`maintenanceView`, `page-overview.js`). The header is
+`MC <version> · runner on|off · <n>/<m> lanes · runner ≈$<x> today · deploy
+<when>` with `d  mc martin` at the right, then MODEL PRIORITY and PROVIDERS.
+
+The frame is headed `MAINTENANCE  <n> sources` and has one row per source, in
+this order. The sources are a list (`SOURCES`, `page-maintenance.js`) the frame
+walks, so a new source is one more entry and one more row. A row is its label,
+what waits, and the verb that handles it at the right. Each source is read by its
+own reader, which `collectPage` wires and `maintenanceSection` calls:
 
 | source | what waits | oldest | verb |
 |---|---|---|---|
@@ -128,281 +306,54 @@ reader, which `collectPage` wires and `maintenanceSection` calls:
 | Areas | each area page of each repository that declares areas, read at `origin/main`, one page once however many areas name it | the page changed longest ago | — |
 | Strays | what belongs to no programme (`maintenanceItems`, below) | — | — |
 
-A source whose read fails is not dropped: its row is red and says `unreadable — <why>`, whatever
-the reason (the reader throws, returns nothing, or no reader is wired). A reading that has problems
-of its own — a repository whose nightly history cannot be read, an area page git cannot show — is
-red too and keeps what could be read. Every row carries `id`, `state` (`ok`, `error` or `none`),
-`count`, `oldest_seconds`, `summary`, `tone` and `error`, and the reading's detail (`groups`,
-`areas`, `items`) in `mc --json` under `maintenance.sources`.
+A source whose read fails is not dropped: its row is red and says `unreadable —
+<why>`, whatever the reason. A reading with problems of its own — a repository
+whose nightly history cannot be read, an area page git cannot show — is red too
+and keeps what could be read. Every row carries `id`, `state` (`ok`, `error` or
+`none`), `count`, `oldest_seconds`, `summary`, `tone` and `error`, and the
+reading's detail (`groups`, `areas`, `items`) in `mc --json` under
+`maintenance.sources`.
 
-The strays row is read from the page's own data (`maintenanceItems`, `page-overview.js`), so what
-was always drawn outside the programmes is still drawn: each item is a row beneath the Strays row,
-in this order:
+Below each row stands its detail: proposals by area, each with its count and
+oldest; lessons by state (open and in a goal by name); errors, tests and
+dependencies by repository, each with its age; intake by file; areas as a table
+of name, repository, when its page last changed on `origin/main` (`today`,
+`1 day ago`) and its aims (`3 aims`, `1 aim`, `no aim`; the aims are the
+top-level bullets under the page's `## Aim`, and `No aim stated yet.` is none);
+and the strays. The view draws nothing the sources do not hold and acts on
+nothing: the verb at the right of a row is where the source is handled.
+
+A stray row is one of:
 
 - a failed merge that no goal's pull request carries (`merge failed — repo#N · <why>`);
-  a goal's failed merge is drawn under the goal;
 - a main-red repair that waits on Martin, or a main-red record mc cannot read;
 - a deploy repair that waits on Martin, or a deploy repair record mc cannot read;
-- a failed deploy preparation, and a failed deploy attempt with the step it stopped at
-  (a preparation that runs is DEPLOY's row, not maintenance);
-- a stray directory, with its checkout and uncommitted count, or a tmux or register
-  session of no area mc knows, with how long it has been open and its pid;
-- a runner session with no goal of a programme (a runner session's pull
-  requests are its child rows, `↳ repo#N`);
+- a failed deploy preparation, and a failed deploy attempt with the step it
+  stopped at;
+- a stray directory, with its checkout and uncommitted count, or a tmux or
+  register session of no area mc knows, with how long it has been open and its
+  pid;
+- a runner session with no goal of a programme (its pull requests are child
+  rows, `↳ repo#N`);
 - a pull request outside the goals, with whose it is.
 
-A held, blocked, malformed or stopped goal, a finished goal not archived and a goal's
-failed merge are its programme's, drawn in its frame, never here. The live page's key
-reads each source by its state and count, and each stray item without its age (`fact`), as it
-reads a session by its identity: an item growing older does not reprint the page. Without a
-collected `maintenance` (a page from a mc that did not have it) and with nothing outside the
-programmes the frame is not drawn.
+### `--json`
 
-**The maintenance view** (`m` or `manager`, `maintenanceView`, `page-overview.js`) draws the
-overview's header rows (`headerRows`), the warnings and the same frame, nothing else (FIGURES 24 h
-and PIPELINE are the operations view's), with each source's detail below its row: proposals by area, each with its count and oldest; lessons by state (open and in a goal by name); errors, tests and dependencies by
-repository, each with its age; intake by file; areas as a table of name, repository, when its page
-last changed on `origin/main` (`today`, `1 day ago`) and its aims (`3 aims`, `1 aim`, `no aim`); the
-strays' items. The aims are the top-level bullets under the page's `## Aim`; `No aim stated yet.`
-is none. The view draws nothing the sources do not hold and acts on nothing: the verb at the right
-of a row is where the source is handled. `h` returns to the overview; the frame's key
-reads `h  home`, and `m` again keeps it open. The operations view draws no MAINTENANCE.
-
-**The desk's sessions** are counted in DESK's title (`<n> desk sessions open`), not
-listed: the martin, manager and helper sessions.
-
-**MERGE and DEPLOY** rows are not drawn when both are idle; the detail is in the
-operations view and under `a`.
-
-### DESK
-
-What waits for Martin, read and not synced. `readPageDesk` (`page-desk.js`) is
-`desk` in `mc --json`; `deskLines` draws the panel from that data alone and
-draws none when the data has no `desk`. The heading reads `DESK`, then
-`<n> waiting for you` (`Nothing waits for you.` with nothing), with `d  mc martin`
-at its right. `<n>` counts the waiting texts, acts, due follow-ups and the
-untested item.
-
-The rows are the waiting texts, then the waiting acts, at most 5, then
-`+n more — d opens the desk`. A text row starts `text`, then the text it changes
-and its goal (`no goal` when it has none); an act row starts `act` and its
-reference. Each row then carries the first line of the item's `brief.md` (`#`
-marks removed; `brief.md is missing` or `brief.md is empty`), how long it has
-waited — minutes under an hour, hours under two days, then days — and
-`blocks n` when n is above zero. A row is held to the frame by the page's own
-`clip` and `width`: the brief gives way first, then the name. Wide (CJK) and
-combining characters are measured as every other row measures them, which is the
-recorded residual risk.
-
-Then, while memoro's move to `production` has ended untested, the item that says
-so: its whole title in red, wrapped, outside the five
-([mc-martin.md](mc-martin.md#durable-desk-items)).
-
-Then every due follow-up, one line each, outside the five: the line and the order
-of the desk's opening ([mc-martin.md](mc-martin.md#follow-ups)), clipped to the
-frame with the last day ahead of the text. A stopped follow-up is not drawn.
-
-Three rows always follow, wrapped rather than clipped: what was decided without
-Martin since the last opening (asks settled in the jev ledger and how many went
-against the asking session's recommendation, desk items closed for him, ledger
-lines that could not be read), what is not ready (in preparation, failed, the
-oldest's age, and the runner's stuck items, which are not Martin's and never
-among the waiting rows), and what the desk costs today of the ceiling.
-
-An unreadable part says so in red in its own row and the rest still draws: an
-invalid `last-open.json` and an unreadable ledger on the decided row, `desk.json`
-or `runs.tsv` on the cost row, a failure of the whole read as `desk unreadable —`
-with nothing else. The read never throws, so the page always comes.
-
-A programme goal held for automatic preparation or decision shows `status
-decision`. Its row shows `status Martin` once the current desk item is
-`for-martin`. A mechanical item that reaches that state is listed among the
-stuck items in Not ready.
-
-`desk` in `--json`: `since`, `last_opened`, `waiting`, `texts` and `acts` (each
-`id`, `kind`, `reference`, `sort`, `source_at`, `waited_minutes`, `blocks`,
-`brief_line`, and for a text also `text` and `goal`), `follow_ups` (each `id`,
-`programme` for a programme's, `act`, `due_since`, `latest`, `late`, `line`;
-`waiting` includes them), `untested` (each `id` and `title`;
-`waiting` includes them), `decided` (`since`,
-`asks`, `against`, `closed_for_you`, `unreadable_lines`, `error`), `not_ready`
-(`count`, `oldest_age_hours`, `failed`, `stuck`), `cost` (`day`, `today`,
-`ceiling`, `error`) and `error`.
-
-The read writes nothing and takes no lock: the item store, `.store.json`, every
-`brief.md` and `last-open.json` are as the last sync left them, whatever the
-runner holds. It reads the programmes' goals only when something waits, and
-never the changes, the horizons or the archive; with nothing waiting it adds a
-few tens of milliseconds at most. Its figures come from the functions the
-desk's own opening is built from (`desk-opening.js`, [mc-martin.md](mc-martin.md#opening)),
-so the page and the desk agree on what waits, in what order and what was decided.
-
-### HORIZONS
-
-The default page draws HORIZONS below DESK and the warnings (`page-horizons.js`,
-`horizonsLines`). The roll-up counts open horizons, programmes under way, open goals
-and running sessions. A programme is under way when it is a draft or has an
-unfinished goal, a session, an open PR, or a goal under NEEDS ATTENTION. The
-programme and session totals include Other. The open-goal total includes
-only open horizons. A zero running total is omitted.
-
-Each open horizon has a heading in desk order (`position`, then set time, then slug),
-with its number and title in bold at the left and its facts aligned to the right
-edge. A thin neutral grey rule runs between title and facts. When both cannot fit,
-the rule continues to the right edge after the title and the facts move to
-right-aligned continuation rows. The facts count programmes, drafts,
-open goals, explicit goal holds, associated PRs and programme and goal
-sessions in that group, including dormant programmes. Done and dropped goals still
-in the live tree read `<n> finished in tree`. Programme and open-goal counts remain
-visible at zero, with `No programmes` for an empty horizon. Drafts, finished-in-tree
-goals, holds, PRs and running sessions are omitted at zero. Archive labels do not
-change the under-way totals.
-
-Programmes not assigned to an open horizon are in OTHER PROGRAMMES, omitted when
-empty. A readable empty or missing store shows `0 open`; if the section data is
-absent, the groups start with Other. Horizon store and record read failures are red
-immediately below the roll-up and before the horizon headings.
-Programme headings in Other say `no horizon`,
-`horizon unknown · record invalid` (with the invalid record in red), or give
-the slug and its displayed state: `reached`, `dropped`, `not held` or `unreadable`.
-The unreadable display uses the store and record warnings, not a new JSON state.
-
-**Numbers.** Goals keep numbers 1..N, including finished goals hidden from the
-tree; typing a goal number shows its detail. Programme numbers N+1..N+M remain
-in `--json` for compatibility but are neither rendered nor selectors. A former
-programme number or name alone follows the unknown-input path unless it is a
-retained command or goal number. Use `mc goal list` to discover finished live
-goals and `mc goal show <programme>/<goal>` to inspect them by path.
-
-**`--json`.** `horizons` is `{ open: [{ slug, title, position, programmes }],
-none: [<programme names serving no open horizon>], unreadable: [<directory
-names>], error }`, `error` being the reason the store could not be listed, else
-null. Each programme in `programmes.programmes` gains `number`, `horizon` (the
-slug its valid record names, else null) and `horizon_state` (`open`, `reached`,
-`dropped`, `not held` for a slug without a readable horizon record, or null),
-and `record_state` (a valid record's state, otherwise null). The `archive` field
-is `null` for ordinary work, `{ status: "pending" }` for a due read or archive
-turn without attention, or `{ status: "attention", reason }` with the reason
-shown on the card.
-Red in a programme means that someone must act: status `Martin` or `blocked`, a
-malformed goal, a refused archive, a failed merge. A goal that gets no session although
-nothing is wrong with it is paused, and a pause is grey: in a draft programme, and on a held
-goal, an unfinished goal whose status is `ready` reads `status paused`, and its hold is a grey
-row `held by <by> since <at> — <reason>`. The programme's heading alone says `draft`; no goal
-repeats it. A hold reason already drawn for an earlier goal in the same programme reads `as above`.
-`Martin` and `blocked` stay red in a draft programme. All of it is derived at render time from
-the group's record state and the goal's hold, without changing the goal-row JSON contract.
-A pause does not cancel a running session or stop queued merges.
-
-### PROGRAMMES
-
-A programme's details are drawn inline in the overview.
-
-Nonzero programme priorities appear on the programme heading. Type
-`priority mc inbox --set 10` at the page prompt to set one or several; zero
-resets them. This calls the same verb as `mc programs priority`, then redraws.
-The live refresh key also changes when a priority changes in another terminal.
-Scheduling first prefers blocked recovery, finish/merge, review, build, then
-next-step planning; programme priorities decide within a rank after repository
-shares. See [mc-run.md](mc-run.md#the-pick-in-order).
-
-A programme with a record (`PROGRAMME.json`, [mc-plan.md](mc-plan.md#a-programme-with-a-record)) is on the page before it has
-a goal; a draft counts as under way, other empty records as having nothing under way. A programme without a record appears as before.
-
-`programmesSection` and `goalsOf` (`page-collect.js`) build programme → phase
-→ goal → PR. Each programme has a bold name. Each phase has an indented heading
-in the secondary text tone. All unfinished
-phases and goals are visible, including a phase that waits, headed `after phase
-N` (the phase the programme is in, for a sequential programme) or, in a
-programme whose record states its phases, `after phase <m>[, <m>…]` with every
-phase it is stated to wait for; an open phase is headed as any other, and a
-programme whose record is invalid shows every unfinished goal held and says
-`record invalid` on its name. Each phase in `--json` carries `state` and
-`after`, a goal's `held` is true when it is unfinished and its phase is not
-open, and `current_phase` is the lowest phase with an unfinished goal; the rule
-is `phaseStanding` ([mc-goals.md](mc-goals.md#phases)).
-Finished goals leave the page: the default view draws no done or dropped goal
-except one still at work (running, or owning a live session), which stays in
-its phase until the session ends. The runner archives a finished goal at its next pass
-([mc-run.md](mc-run.md)), so what remains is usually a goal waiting on a
-refusal. A programme heading carries ` · n finished in tree` for its finished goals (`n`
-is `finished` in `--json`); a phase with nothing drawn is not drawn, and a
-programme with nothing to draw is its heading alone. Under a `NEEDS ATTENTION`
-sub-heading in the programme: a malformed goal, without an inferred phase; a finished goal the
-runner refused to archive, with the red line `not archived — <why>` (`archive_refused`
-on the goal row in `--json`, from the runner's last such log entry after the
-entry that set the stage, else null); and a finished goal with an open pull
-request, with that pull request as its child row. There is no fold line for finished
-goals, and a session on a finished goal is shown under that goal, never as
-unassigned activity.
-
-Each numbered goal title is followed immediately by `stage build · status ready
-· criteria 1/3`, rather than distant right-aligned columns. Status is exactly
-`ready`, `blocked` or `Martin`; stage is the stored stage. There is no derived
-availability classification. Running activity, phase holds and invalid-record
-warnings are separate information, not replacement goal statuses. Criteria
-met/total remain visible in both modes; narrow terminals put criteria on their
-own line when needed. Missing counts are shown as `—`, not invented zeroes.
-Repository, technical name, session count and latest relevant log detail always appear inline.
-Menu numbers remain stable in programme/name order across phase moves and the
-visibility of finished goals; a number shows that goal's detail.
-
-Each live runner session is matched by its explicit programme/goal identity
-(`goal`, or the legacy `goal:` name) and shown beneath that goal, before its
-PRs. The activity row carries kind, elapsed time, tool/model and credits when
-used. A tight rounded frame encloses just this live session data, with green
-borders for build, magenta for review, blue for repair (and for `finish` and `plan` in
-lane files from before) and yellow for
-mend. Long activity wraps
-inside the frame within the terminal width. Positive check-in counts appear
-at the end of the activity inside the frame, in yellow, and its yellow clock
-remains visible without expansion; a known PID also appears in the frame.
-Repository, advisor and zero check-ins when present appear below the frame
-and wrap at the same inset. A session
-with no matching goal is a MAINTENANCE row, with its PR references as child rows, so
-removing SESSIONS cannot hide it. Rendering joins the
-existing `runner.sessions` and programme records; their JSON shapes remain.
-
-No plan session is drawn under a programme since `mc plan` went (2026-11-21).
-One left open, and a `plan` lane file of an older runner, is a row under
-MAINTENANCE.
-A finish or mend session appears under its goal, or as a MAINTENANCE row
-when the goal is missing. Under `a` each open Manager session has a rounded
-activity frame below the hero frame, with its trigger when recorded; it is counted
-in DESK's title. The hero offers no manager entry point, since the manager runs
-headless (mc-manager.md). The collector's active/dormant classification and full
-JSON listing remain unchanged.
-
-Every open PR remains a child of its goal, or in PRs without a goal under its
-programme. Explicit plan branches retain ownership even in scratch worktrees.
-Attached PRs carry `programme` in JSON and are excluded from the loose PR list.
-Goals handed to the merger retain `stage merge`, without a session frame.
-Their PR children say `in queue` or `merging`, including PRs whose queue
-records arrived before the GitHub cache refreshed.
-Unowned sessions and directories remain visible as strays.
-
-### MAINTENANCE
-
-Three bold orange subheadings summarize maintenance without listing programmes,
-proposals or individual errors. Proposals counts the direct `.md` files in every
-area's `~/mc/areas/<repo>/<area>/proposals/` (`intake.proposals`, with
-`by_system` and the newest names), archives excluded. Other intake counts direct inbox files other than collector
-digests; directories and archived files do not count.
-
-Errors has New, Critical and High columns per repository, with each digest's age.
-New is the existing digest delta; an absent baseline remains unknown. Critical
-and High count items in the digest's recorded Analysis items table. These are
-analysis priorities, not dependency vulnerabilities or the hit threshold used by
-`!`. Missing or failed analysis remains `?`; a successful empty analysis is zero.
-The local memoro-cli digest currently has no priority analysis and stays unknown.
-A failed latest collection remains red. Expanded view retains aggregate full-test
-and dependency readings; individual error details remain available in JSON.
-
-Each live helper uses the shared rounded session activity component, including
-automated intake turns registered for the duration of their model session. The
-activity dot is green, kind/frame uses the shared palette, and time/tool/model/pid
-follow the same formatting as programme sessions. Cleanup runs on success and
-exceptions; dead process records are filtered by the existing reader.
+`horizons` is `{ open: [{ slug, title, position, programmes }], none: [<programme
+names serving no open horizon>], unreadable: [<directory names>], error }`,
+`error` being the reason the store could not be listed, else null. Each programme
+in `programmes.programmes` carries `number`, `horizon` (the slug its valid record
+names, else null), `horizon_state` (`open`, `reached`, `dropped`, `not held` for
+a slug without a readable horizon record, or null), `record_state`, `aim`,
+`part_numbers`, `part_count`, `open_acts` (`n`, `text`, `after`, `days`,
+`again`), `draft_parts` (`number`, `name`), `uncut_parts` (`number`, `name`,
+`documentation`, `goal`, `after`, `outside`) and `archive`: `null` for ordinary
+work, `{ status: "pending" }` for a due read or archive turn, or `{ status:
+"attention", reason }`. Each phase carries `state` and `after`, a goal's `held`
+is true when it is unfinished and its phase is not open, and `current_phase` is
+the lowest phase with an unfinished goal; the rule is `phaseStanding`
+([mc-goals.md](mc-goals.md#phases)). The sources only the operations view or the
+maintenance view draws are read when that view is open; `mc --json` reads both.
 
 ### DEV
 
@@ -481,7 +432,7 @@ DEV follows as a separate panel.
 MERGE & DEPLOY includes a conditional **PRs outside goals** group for open PRs not
 represented by a programme, running session or merger. Its counts describe
 that group only; `mc prs` still lists every PR. Empty groups disappear.
-The stopped-language-gap warning remains above the work.
+The warnings stand above DESK, before these panels.
 
 The SYSTEM frame places installed-code/update/draining information,
 runner liveness and occupied/configured lanes, resource holds, Docker,
@@ -490,7 +441,7 @@ GitHub failures and quota warnings remain visible; reasons and billing wrap.
 Disk and memory values still come from the runner's hold records, not a new
 resource sampler. A dead runner's old resource holds do not describe now.
 While a live runner stops new sessions for disk, memory or STOP, a short
-consequence also appears in the warnings above HORIZONS; full readings remain in SYSTEM.
+consequence also appears in the warnings above the first page, the horizon view and the programme view; full readings remain in SYSTEM.
 A stopped runner has the same nearby warning with its restart command.
 `a` shows the full daily outcome/cost breakdown.
 
@@ -499,7 +450,8 @@ A stopped runner has the same nearby warning with its restart command.
 | fact | file or reader | writer |
 |---|---|---|
 | goal brief, stage, status, phase and criteria | `programs/<p>/goals/<g>/GOAL.json` | `mc goal` |
-| session count, question and last action | the goal's LOG.md | sessions and runner |
+| question and last entry, the reason of a stuck part | the goal's LOG.md | sessions and runner |
+| a programme's aim, parts and desk acts | its `README.md` and `PROGRAMME.json` | the desk, `mc programs` |
 | runner liveness and code | `runner/runner.json` | runner |
 | live session | `runner/current-<repo>[-<lane>].json` | runner, for its lifetime |
 | session outcomes and usage | `runner/log/runs.tsv` | runner and merger |
@@ -531,19 +483,18 @@ visible without pretending they are tmux sessions.
 
 ## Layout and width
 
-Each surface uses a layout suited to its information: the programme tree,
-environment addresses, repository queues and version evidence. The retired
-lane/PR grid has no remaining renderer. `page-grid.js` retains the shared
-palette, duration and numeric-safe clipping helpers.
+Each view uses a layout suited to its information: one line per horizon,
+programme or part, then environment addresses, repository queues and version
+evidence in the operations view. `page-grid.js` holds the shared palette,
+duration and numeric-safe clipping helpers.
 
-Widths stay clamped to 60–160 columns. The page reserves two columns at the
-right edge to match its two-column left inset. Goal titles have stage, status
-and criteria directly below; goal and session metadata are always inline in
-programme cards and continue at the same inset when wrapped. Whole PR
-references get child rows. Operational reasons wrap; title cells outside the
-programme tree may clip with an ellipsis without splitting numeric tokens. Colour is applied
-after measurement, so painted and plain frames have identical text/width.
-Below 60 columns the existing non-live terminal path remains.
+Widths stay clamped to 60–160 columns, and the page reserves two columns at the
+right edge to match its two-column left inset. A row's title or words that do
+not fit are clipped with an ellipsis, without splitting numeric tokens; a
+programme's aim and a stuck part's reason wrap to at most two rows, and
+operational reasons wrap whole. Colour is applied after measurement, so painted
+and plain frames have identical text and width. Below 60 columns the page is not
+live.
 
 ## The palette
 
@@ -597,15 +548,13 @@ that every word has a row on today's page.
 | any other state, or none | grey |
 
 Green means in hand, yellow waiting, red a fault or a person needed, grey
-bookkeeping. A goal's stage/status rules above refine its state cell. A PR
+bookkeeping. A PR
 is green while landing, red bold after a red, yellow bold when quiet for a
 day, grey once landed, and cyan bold otherwise. Primary text uses the
 terminal's own foreground. The page maps the shared palette's `grey`
 bookkeeping tone to standard ANSI white (SGR 37), not dark grey (SGR 90),
 so secondary text stays legible on dark backgrounds. There is no dim text.
-Frame rules use orange (256-colour SGR 38;5;208). The horizon heading rule uses
-ANSI bright black (SGR 90). In the programme tree `ready` uses the secondary
-text tone. Other colours still
+Frame rules use orange (256-colour SGR 38;5;208). Other colours
 depend on the terminal palette; NO_COLOR and non-TTY output carry no escapes. Painting
 happens after clipping plain text so no escape sequence is cut. Plain and
 painted rows occupy the same columns.
@@ -614,20 +563,25 @@ painted rows occupy the same columns.
 
 | answer | action |
 |---|---|
-| a goal's number | `mc goal show` for that numbered goal, then redraw |
-| `o` / `operations` | the operations view: FIGURES 24 h, PIPELINE, MERGE & DEPLOY, DEV and SYSTEM, without the header rows; the key line reads `o  operations` |
-| `h` / `home` | the overview again, from the operations or maintenance view; the key line reads `h  home` |
-| `a` / `all` | toggle operations and Manager details; programme cards remain unchanged |
-| `d` / `desk` | open the desk (`mc martin`), through the injected `deskOrder`, and return its exit code; the key line reads `d  desk` |
-| `m` / `manager` | the maintenance view; the key line reads `m  maintenance`. `b` / `brief` print the refusal: the interactive manager is gone |
-| `p [<programme>]` | open plan, asking which programme if unnamed |
-| `f` | ask GitHub now and redraw |
-| `r` / `refresh` | collect the current page and redraw immediately |
-| `c` / `clear` | archive every safe finished goal (`mc goal archive --all`), print its lines, then redraw; the key line reads `c  clear finished goals` |
+| a number | open its row: a horizon, a programme, or a part's goal (`mc goal show`, then the page again) |
+| `<programme>` | open that programme, from any view; a number the frame holds wins over a programme called by it |
+| `b` / `back` | one step back |
+| `h` / `home` | the first page |
+| `o` / `operations` | the operations view |
+| `a` / `all` | in the operations view, show or hide its details; from elsewhere, open it with them |
+| `m` / `manager` | the maintenance view |
+| `d` / `desk` | open the desk (`mc martin`), through the injected `deskOrder`, and return its exit code |
+| `?` | the keys and verbs, under the page |
+| `f` / `fresh` | ask GitHub now and redraw |
+| `r` / `refresh` | collect the page again and redraw |
+| `c` / `clear` | archive every safe finished goal (`mc goal archive --all`), print its lines, then redraw |
 | `deploy [<args>]` / `mc deploy [<args>]` | run the deploy preflight and start the deploy, with no confirmation, then return to the live page as soon as the deploy starts; explicit `--follow` watches the log |
+| `priority <auto\|codex\|claude\|agy>` | set the model priority (`mc model priority`) |
+| `priority <programme>... --set <n>` | set programme priorities (`mc programs priority`) |
 | `start`, `stop [--force]`, `update [--force]`, `lanes [<n>]` | the runner order, then redraw |
+| `brief` | print the refusal: the interactive manager is gone |
 | `q`, empty | quit |
-| anything else | explain the unrecognised or retired verb, then redraw |
+| anything else | say what was unknown or retired, then redraw |
 
 Merge and deploy frames put identity, status and pid on the first row. Progress
 starts on the second row and wraps across the frame's full width. Deploy age
@@ -653,36 +607,35 @@ retain the last observed step; an unfamiliar step is shown without guessing
 its phase. Like the rest of the page, progress refreshes every 30 seconds or
 immediately with `r`.
 
-The first key line reads `<n>  show a goal   ·   a  all / collapse   ·   o  operations   ·   h  home   ·   d  desk`; `m  maintenance` is on the line of `r  refresh`.
+The key row reads `<n> open   b back   h home   d desk   o operations   m
+maintenance   ? keys   q quit`, on two rows where the terminal is narrower.
 
-The operations and maintenance views are held by `run()`, not `page-live.js`,
-so they survive live refresh. `h` returns from either to the overview.
+The open view and the way back are held by `run()`, not `page-live.js`, so they
+survive live refresh. Opening a horizon or a programme draws what is already
+read; the operations and maintenance views collect their own sources when they
+open.
 
-The prompt answers against the page on the screen: `run()` numbers each draw as it starts, keeps its data for the menu only if no later-started draw was kept, and the menu reads it through `current`, so a slow older collect never puts older numbers under a newer page, and a number typed after a frame that added a goal means the number that frame drew.
+The prompt answers against the page on the screen: `run()` numbers each draw as it starts, keeps its data for the menu only if no later-started draw was kept, and the menu reads it through `current`, so a slow older collect never puts older numbers under a newer page, and a number typed after a frame that added a row means the number that frame drew.
 
 The reader uses `/dev/tty`, not the stdin the next tool inherits. A number
-only shows a goal, even if its row is hidden; it starts no coding session.
+opens a view or shows a goal; it starts no coding session.
 `pageKey` tracks each goal's identity, title, phase, stage, status, phase hold,
-criteria and running mark, and inline details such as explicit hold reasons,
-log detail, blocker question and attached PR state. It tracks session identity,
-advisor and check-ins, and the desk's waiting ids, not-ready, failed and stuck
-counts and decided figures, not ages or cost. It also tracks programme
-headings, archive status and attention reason, horizon references, labels,
-membership and read warnings,
-which sessions are in flight, MAINTENANCE facts without their ages (session
-items by identity), and MERGE and DEPLOY row facts. If the key changes while
-the top of the page is off-screen, the live reader prints the whole page so
-scrolling up finds the new state. A changed PR count, including a PR without
-a goal, refreshes off-screen horizon facts even at the same line count.
-A change only to an archive attention reason also refreshes off-screen rows.
-Clocks alone do not trigger that reset.
+criteria and running mark, hold reason, last log entry, question and attached PR
+state. It tracks session identity, advisor and check-ins, and the desk's waiting
+ids, not-ready, failed and stuck counts and decided figures, not ages or cost.
+It also tracks programme priority, record and archive state, aim, open desk
+acts, draft and uncut parts, horizons and their read warnings, which sessions
+are in flight, MAINTENANCE facts without their ages (session items by identity),
+and MERGE and DEPLOY row facts. If the key changes while the top of the page is
+off-screen, the live reader prints the whole page so scrolling up finds the new
+state. Clocks alone do not trigger that reset.
 
 ## The live page
 
 The page under that prompt keeps telling the truth. **Every 30 seconds the
 rows that changed are rewritten where they stand, and nothing else on the
-screen is written to at all** — not the scrollback above, not the two key
-lines, not the prompt, not the cursor in whatever the person is half-way
+screen is written to at all** — not the scrollback above, not the key
+rows, not the prompt, not the cursor in whatever the person is half-way
 through typing. An ordinary frame does not reprint the page or clear the
 screen: that was `--watch`, and it is why `--watch` went. The few frames that
 cannot be written in place are printed whole from an empty terminal — see
@@ -746,9 +699,9 @@ the page drawn again after a verb (`show`) clear the same way. The terminal
 scrolls at the bottom as the first print scrolled it, so the tab only ever
 holds the current page plus whatever scrolled off since the last whole print.
 Before 2026-11 a whole print erased from the page's first reachable row
-(`CSI 0J`) and printed under the old copy, and since the page is taller than
-most screens every one of them left another page in the scrollback — after a
-few hours an endless scroll of old pages. The price of the clear is stated:
+(`CSI 0J`) and printed under the old copy, and since the page was taller than
+most screens then, every one of them left another page in the scrollback — after
+a few hours an endless scroll of old pages. The price of the clear is stated:
 the first whole print also clears whatever was in the terminal before `mc`
 started. `CSI L` (insert line) was rejected for the opposite reason: it
 shifts the region down without scrolling anything into the scrollback, and
@@ -799,10 +752,11 @@ page's footprint plus the rows the block the menu prints under it occupies on
 screen. `rows` is the terminal's height, and it bounds how far up the writes reach —
 the cursor is on the last row of the screen, so `rows - 1` rows above it are
 addressable and **a changed row further up than that is not written at
-all**. That is what makes a page taller than the terminal safe: the page is
-96 rows at the current `~/mc`, taller than most terminals, and what has
-scrolled off the top is history. History is not rewritten and not scrolled
-back to.
+all**. That is what makes a view taller than the terminal safe: what has
+scrolled off the top is history, and history is not rewritten and not scrolled
+back to. The operations and maintenance views are taller than most terminals.
+The first page is not: with sixteen open horizons it is at most 36 rows at 100
+columns and 37 at 60, keys included.
 
 **The footprint is what the print left, and every print leaves the same.** The
 first print and every whole print end each line with a newline, so the cursor
@@ -884,20 +838,20 @@ still at the prompt with the cursor after it, backspace taking it back, `q`
 leaving with exit 0, no alternate screen buffer (`\x1b[?1049` never written),
 and `stty -g` identical before and after. What it does not do is press return
 on that `1`, because that exercised the interactive menu rather than the refresh loop.
-`front-door.test.js` checks that goal numbers open goal details and that former
-programme selectors are rejected. The programme trees are already visible
-in the overview.
+What a number, a name and each key do is pinned by `front-door.test.js` and
+`page.test.js`.
 
 ## The modules and tests
 
 - `src/mc/commands/home.js`: page, arguments, menu, freshness and restart on new code.
 - `src/mc/page-collect.js`: pure section builders plus the machine-facing collector.
-- `src/mc/page-desk.js`: the DESK section — `readPageDesk`, `deskLines` and `deskKey`.
+- `src/mc/page-desk.js`: the desk on the page — `readPageDesk`, `deskLines` (the DESK panel) and `deskKey`.
 - `src/mc/desk-opening.js`: the desk opening's read-only figures (texts, acts, stuck, not ready, decided, cost and `last-open.json`), shared by `mc martin` and the page, and the page's own reader of the ask ledger (`ledgerAsks`), which the opening does not use; it has no sync, lock or writer.
-- `src/mc/page-horizons.js`: the HORIZONS section and the programme headings — `horizonsLines`, `horizonFigures`, `programmeHeading`, `horizonWords`, `programmeFacts`.
-- `src/mc/page-overview.js`: the overview — `headerRows`, `flightRows` (the sessions DESK counts and MAINTENANCE draws), `maintenanceItems`, `maintenanceRows`, `maintenanceLines` and `maintenanceView` (MAINTENANCE and its view), `mergeDeployRows` and `overviewLines`, which draws the sections in order.
+- `src/mc/page-front.js`: the first page and the horizon view — `frontPage`, `horizonView` and `stuckEntries`.
+- `src/mc/page-programmes.js`: the programme view — `programmeView`.
+- `src/mc/page-overview.js`: the warnings and the maintenance view — `warningLines`, `headerRows`, `flightRows`, `maintenanceItems`, `maintenanceRows` and `maintenanceView`.
 - `src/mc/page-maintenance.js`: MAINTENANCE's sources — `SOURCES`, `maintenanceSection` (one row per source, a failed read red) and each source's reading and machine read.
-- `src/mc/page-render.js`, `page-programmes.js`, `page-activity.js`, `page-operations.js` and `page-grid.js`: page composition, work tree, activity, operations, widths and palette.
+- `src/mc/page-render.js`, `page-activity.js`, `page-operations.js` and `page-grid.js`: page composition and the operations view, activity frames, operational panels, widths and palette.
 - `src/mc/page-cache.js`: the PR cache.
 - `src/mc/dev-pool.js`: DEV's data — `readPool`, the one reader of the dev-server pool, and `devSection`.
 - `src/mc/dev-holder.js`: who holds a dev server — `leaseHolder`, written when a verb takes one, and `holderLabel`.
@@ -908,17 +862,20 @@ in the overview.
 
 `tests/mc/landed.test.js` pins the 24-hour outcome and which sessions each
 stage frame counts; `tests/mc/desk-cost.test.js` pins which transcripts are
-interactive, the incremental reading and the partial first reading. `tests/mc/page.test.js` builds sections from fixtures, compares the palette
-tables and checks painted/plain widths. `tests/mc/front-door.test.js` pins
-menu routing, including `d` and `desk`, goal numbers, removed programme selectors, `h` and `home`, and piped output. The horizons collector cases (on a temporary home), the HORIZONS and inline programme renders at 160 and 80 columns, and `run()`'s view and numbers across live frames are in `tests/mc/page.test.js`. The DESK section's fixture, its agreement with the opening, its held-lock and error cases and its render are in `tests/mc/page.test.js`. `tests/mc/page.test.js` also holds the overview's order and its absence of a budget, drawn from a normal-day and a heavy-day fixture (every row accounted for by identity, at 60 to 160 columns), the operations view, and `a` drawing the hero frame and each Manager's frame without changing programme cards. `tests/mc/page-live.test.js` and
-`tests/mc/page-frame.test.js` cover refresh arithmetic without launching a tool.
+interactive, the incremental reading and the partial first reading.
+`tests/mc/page.test.js` builds sections from fixtures, compares the palette
+tables, checks painted/plain widths, and draws the first page, the horizon and
+programme views and the operations view, also across live frames.
+`tests/mc/front-door.test.js` pins menu routing and piped output,
+`tests/mc/page-maintenance.test.js` the maintenance view, and
+`tests/mc/page-live.test.js` and `tests/mc/page-frame.test.js` cover refresh
+arithmetic without launching a tool.
 
-## The header and the operations view's hero frame
+## The operations view's figures and pipeline
 
-The overview's header is two rows (above). FIGURES 24 h below, the hero frame, is the
-top of the operations view. It says what mc is and what
-came out of it; the pipeline under it says where work stands now. The overview
-carries neither.
+FIGURES 24 h, the hero frame, is the first frame of the operations view, under
+MODEL PRIORITY and PROVIDERS. It says what mc is and what came out of it; the
+pipeline under it says where work stands now. The first page carries neither.
 
 **Hero frame** (FIGURES 24 h). Active and dormant programmes, the runner's list-price cost
 today (`runner ≈$…`, its own sessions only), busy lanes of the lanes set, and
@@ -990,12 +947,4 @@ The name is bold in the terminal's own foreground; a count is bold above zero
 and grey at zero; the arrows are grey; `⚑` keeps its yellow and `⊘` its red, and
 a blocked goal changes nothing else. `done` and
 `dropped` have no box; what landed is in the hero frame. Complete header fields
-wrap within the hero frame on narrow terminals. The header's action reads `d  mc martin`: `mc martin` (or `d`
-at the page prompt) opens the desk. The interactive manager is gone: `m`, `manager`, `b` or `brief` at the page
-prompt prints the refusal `mc manager` gives, naming `mc martin` and `mc manager --headless --prompt`, and draws the
-page again. Manager's open state is shown below the pipeline, including
-foreground records from before the rename.
-
-Maintenance groups repository measurements beneath their names. Below its
-title it carries the eye's open state and last collection from
-runs.tsv, including a failed run or an explicit absence of a record.
+wrap within the hero frame on narrow terminals.
