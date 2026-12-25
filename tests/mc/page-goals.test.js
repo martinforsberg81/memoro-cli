@@ -8,6 +8,7 @@ import {
 import { renderPageLines } from '../../src/mc/page-render.js';
 import { width } from '../../src/mc/status-render.js';
 import { SEQUENTIAL, phaseOpen } from '../../src/mc/goals.js';
+import { programmeViews } from './_helpers/programme-views.js';
 
 const NOW = new Date('2026-11-01T12:00:00Z');
 
@@ -62,13 +63,6 @@ const plain = (line) => line.replace(/\u001b\[[0-9;]*m/gu, '');
 /** The goal row named `name`, found by its kind and its name. */
 const goalLineOf = (lines, name) => lines.find((line) => new RegExp(`^ +\\d+ ${name}(?: |$)`, 'u').test(plain(line)));
 
-/** The programmes' lines, from the first programme heading to the end of the page. */
-function programmesOf(lines) {
-  const head = lines.findIndex((line) => /^ {6}[a-z][a-z-]*(?: |$)/u.test(plain(line)));
-  assert.ok(head >= 0, 'a programme heading is drawn');
-  return lines.slice(head);
-}
-
 describe('goal rows on the page', () => {
   it('keeps merge goals in the programme with PR states and excludes the active PR from the full queue', () => {
     const goal = { goal: 'ship', programme: 'mc', dir: '/goals/ship', repos: ['memoro-cli'],
@@ -86,8 +80,9 @@ describe('goal rows on the page', () => {
     assert.deepEqual(merges.landings.map((item) => item.pr), [31]);
     assert.deepEqual(merges.queued.items.map((item) => item.pr), [32, 33]);
     for (const columns of [60, 80, 120]) {
-      const text = renderPageLines(pageData({ merges, programmes, runner }), { columns, now: NOW, expand: true }).join('\n');
-      const programme = text.slice(0, text.indexOf('MERGE & DEPLOY'));
+      const data = pageData({ merges, programmes, runner });
+      const programme = programmeViews(data, { columns, now: NOW, expand: true }).join('\n');
+      const text = renderPageLines(data, { columns, now: NOW, expand: true, operations: true }).join('\n');
       assert.match(programme, /stage merge · status ready/u);
       assert.match(programme, /memoro-cli#31 · merging/u);
       assert.match(programme, /memoro-cli#32 · in queue/u);
@@ -106,7 +101,7 @@ describe('goal rows on the page', () => {
     const held = goalRow({ ...GOALS[0], name: 'rollout', hold });
     for (const columns of [80, 120]) {
       const data = pageData({ programmes: programmesSection({ goalRows: [held, GOALS[1]], programmes: PROGRAMMES }) });
-      const lines = programmesOf(renderPageLines(data, { columns, now: NOW }));
+      const lines = programmeViews(data, { columns, now: NOW });
       const at = lines.findIndex((line) => /^ +\d+ rollout(?: |$)/u.test(plain(line)));
       assert.ok(at >= 0, 'the held goal row is drawn');
       const holdLine = lines.slice(at, at + 4).map(plain).find((line) => line.includes('held by plan'));
@@ -119,11 +114,11 @@ describe('goal rows on the page', () => {
 
   it('goal rows are drawn under their programme and phase, with menu numbers', () => {
     const data = pageData({ programmes: programmesSection({ goalRows: GOALS, programmes: PROGRAMMES }) });
-    const lines = programmesOf(renderPageLines(data, { columns: 120, now: NOW }));
+    const lines = programmeViews(data, { columns: 120, now: NOW });
     const at = (re) => lines.findIndex((line) => re.test(line));
 
 
-    const mcHeading = at(/^ {6}mc(?: |$)/u);
+    const mcHeading = at(/^mc(?: |$)/u);
     const cleanup = at(/^ +1 cleanup$/u);
     const rollout = at(/^ +2 rollout$/u);
     assert.ok(mcHeading >= 0 && mcHeading < cleanup, 'the goals are under their programme\'s heading');
@@ -133,14 +128,14 @@ describe('goal rows on the page', () => {
   it('shows criteria met/total beside each goal in both views', () => {
     const rows = [{ ...GOALS[1], criteria: { met: 1, all: 2 } }, { ...GOALS[0], criteria: { met: 2, all: 2 } }];
     const data = pageData({ programmes: programmesSection({ goalRows: rows, programmes: PROGRAMMES }) });
-    const lines = programmesOf(renderPageLines(data, { columns: 120, now: NOW }));
+    const lines = programmeViews(data, { columns: 120, now: NOW });
     for (const [name, count] of [['cleanup', '1/2'], ['rollout', '2/2']]) {
       const at = lines.indexOf(goalLineOf(lines, name));
       assert.ok(at >= 0);
       assert.ok(lines[at + 1].endsWith(`criteria ${count}`));
     }
     assert.match(lines.join('\n'), /the second repository/u, 'the log detail is inline');
-    const expanded = programmesOf(renderPageLines(data, { columns: 120, now: NOW, expand: true }));
+    const expanded = programmeViews(data, { columns: 120, now: NOW, expand: true });
     assert.ok(expanded.some((line) => /the second repository$/u.test(line)));
     for (const [name, count] of [['cleanup', '1/2'], ['rollout', '2/2']]) {
       assert.ok(expanded[expanded.indexOf(goalLineOf(expanded, name)) + 1].endsWith(`criteria ${count}`));
@@ -150,7 +145,7 @@ describe('goal rows on the page', () => {
 
   it('the state words keep their colours', () => {
     const data = pageData({ programmes: programmesSection({ goalRows: GOALS, programmes: PROGRAMMES }) });
-    const painted = programmesOf(renderPageLines(data, { columns: 120, now: NOW, colour: true }));
+    const painted = programmeViews(data, { columns: 120, now: NOW, colour: true });
     const rollout = painted[painted.indexOf(goalLineOf(painted, 'rollout')) + 1];
     const cleanup = painted[painted.indexOf(goalLineOf(painted, 'cleanup')) + 1];
     // Status stays canonical even while a session is running.
@@ -166,13 +161,13 @@ describe('goal rows on the page', () => {
       { name: 'letgo', programme: 'mc', repos: ['memoro-cli'], stage: 'dropped', status: 'ready', sessions: 0, archive_refused: 'waiting on archive', last: { done: null, next: 'build it', comment: 'wrong goal' }, running: false, problems: [] },
     ];
     const data = pageData({ programmes: programmesSection({ goalRows: finished.map(goalRow), programmes: PROGRAMMES }) });
-    const lines = programmesOf(renderPageLines(data, { columns: 160, now: NOW, expand: true })).map(plain);
+    const lines = programmeViews(data, { columns: 160, now: NOW, expand: true }).map(plain);
     const landed = goalLineOf(lines, 'landed');
     assert.ok(lines.some((line) => /landed #1235 as 60e9f82$/u.test(line)));
     assert.doesNotMatch(landed, /Merge #1235/u);
     assert.ok(lines.some((line) => /stage dropped · status ready/u.test(line)));
     assert.ok(lines.some((line) => /wrong goal$/u.test(line)));
-    const painted = programmesOf(renderPageLines(data, { columns: 160, now: NOW, colour: true, expand: true }));
+    const painted = programmeViews(data, { columns: 160, now: NOW, colour: true, expand: true });
     for (const name of ['landed', 'letgo']) {
       const codes = [...goalLineOf(painted, name).matchAll(/\u001b\[(\d+)m/gu)].map((match) => match[1]);
       assert.ok(!goalLineOf(painted, name).includes(`\u001b[90m${name}\u001b[0m`), 'the name keeps the readable terminal foreground');
@@ -187,7 +182,7 @@ describe('goal rows on the page', () => {
       problems: ['repos names no repository'],
     }];
     const data = pageData({ programmes: programmesSection({ goalRows: broken.map(goalRow), programmes: PROGRAMMES }) });
-    const lines = programmesOf(renderPageLines(data, { columns: 120, now: NOW, colour: true }));
+    const lines = programmeViews(data, { columns: 120, now: NOW, colour: true });
     const row = goalLineOf(lines, 'broken');
     assert.ok(row, 'the broken goal is drawn');
     // The problem is drawn in full where it fits; a longer one is cut to the width.
@@ -197,9 +192,9 @@ describe('goal rows on the page', () => {
 
   it('the programme header counts its goals, or says it has none yet', () => {
     const data = pageData({ programmes: programmesSection({ goalRows: GOALS, programmes: PROGRAMMES }) });
-    const lines = programmesOf(renderPageLines(data, { columns: 120, now: NOW, expand: true }));
-    const mcHeading = lines.find((line) => /^ {6}mc(?: |$)/u.test(line));
-    const docxHeading = lines.find((line) => /^ {6}docx-editing-surface\s/u.test(line));
+    const lines = programmeViews(data, { columns: 120, now: NOW, expand: true });
+    const mcHeading = lines.find((line) => /^mc(?: |$)/u.test(line));
+    const docxHeading = lines.find((line) => /^docx-editing-surface\s/u.test(line));
     assert.match(mcHeading, /2 goals/u);
     assert.match(docxHeading, /0 goals/u, 'a programme with no goal says so');
   });
@@ -207,7 +202,7 @@ describe('goal rows on the page', () => {
   it('no row is wider than the terminal, at 80 and at 120 columns', () => {
     const data = pageData({ programmes: programmesSection({ goalRows: GOALS, programmes: PROGRAMMES }) });
     for (const columns of [80, 120]) {
-      const lines = programmesOf(renderPageLines(data, { columns, now: NOW }));
+      const lines = programmeViews(data, { columns, now: NOW });
       const wide = lines.filter((line) => width(line) > columns);
       assert.deepEqual(wide, [], `at ${columns} columns`);
     }
@@ -270,7 +265,7 @@ describe('a goal\'s stage and status on the page, and one waiting on a person', 
       { name: 'stuck', programme: 'mc', repos: ['memoro-cli'], stage: 'finish', status: 'Martin', sessions: 2, last: { next: null, comment: 'split it?' }, running: false, person: true, question: 'split the goal in two?', problems: [] },
     ];
     const data = pageData({ programmes: programmesSection({ goalRows: rows.map(goalRow), programmes: PROGRAMMES }) });
-    const lines = programmesOf(renderPageLines(data, { columns: 140, now: NOW, colour: true }));
+    const lines = programmeViews(data, { columns: 140, now: NOW, colour: true });
     const line = (name) => lines[lines.indexOf(goalLineOf(lines, name)) + 1];
     assert.match(plain(line('judged')), /stage review · status ready/u);
     assert.match(plain(line('landing')), /stage merge · status ready/u);
@@ -309,7 +304,7 @@ describe('a goal in a phase its programme has not reached', () => {
 
   it('the page labels future phases without replacing the goal status', () => {
     const data = pageData({ programmes: programmesSection({ goalRows: goalsOf({ goals }), programmes: PROGRAMMES }) });
-    const lines = programmesOf(renderPageLines(data, { columns: 160, now: NOW, colour: true, expand: true }));
+    const lines = programmeViews(data, { columns: 160, now: NOW, colour: true, expand: true });
     assert.ok(lines.some((line) => /stage draft · status ready/u.test(plain(line))));
     assert.ok(lines.some((line) => /Phase 3 · after phase 2/u.test(line)), 'phase eligibility is separate from goal status');
   });
@@ -342,17 +337,18 @@ describe('programme pull requests', () => {
       [34, null], [33, 'mc'], [32, 'study'], [31, 'mc'],
     ]);
     for (const columns of [60, 80, 120, 160]) {
-      const lines = renderPageLines(pageData({ programmes, prs: pulls }), { columns, now: NOW, expand: true });
-      const divider = lines.findIndex((line) => line.includes('PRs outside goals'));
-      assert.match(lines[divider + 1], /1 open · 1 nobody's/u);
-      for (const number of [31, 32, 33, 34]) {
-        const own = lines.map((line, index) => ({ line, index })).filter(({ line }) => line.includes(`#${number}`));
-        // An owned PR is drawn once, under its programme. #34 is nobody's: a MAINTENANCE row, and under `a` also the
-        // operations view's list of PRs outside goals; neither is in a programme's frame.
-        assert.equal(own.length, number === 34 ? 2 : 1, `#${number} is drawn ${number === 34 ? 'in MAINTENANCE and the outside-goals list' : 'once'} at ${columns} columns`);
-        assert.equal(own.every(({ index }) => index < divider), number !== 34);
-        if (number === 34) assert.ok(lines.slice(0, lines.findIndex((line) => line.includes('MAINTENANCE'))).every((line) => !line.includes('#34')), '#34 is in no programme');
-      }
+      const data = pageData({ programmes, prs: pulls });
+      const views = programmeViews(data, { columns, now: NOW });
+      // An owned PR is drawn once, in its programme's view. #34 is nobody's: no programme has it, `m` shows it as a
+      // source that waits and the operations view lists it among the PRs outside goals.
+      for (const number of [31, 32, 33]) assert.equal(views.filter((line) => line.includes(`#${number}`)).length, 1, `#${number} at ${columns} columns`);
+      assert.ok(views.every((line) => !line.includes('#34')), '#34 is in no programme');
+      const maintenance = renderPageLines(data, { columns, now: NOW, maintenance: true });
+      assert.equal(maintenance.filter((line) => line.includes('#34')).length, 1, `#34 in maintenance at ${columns} columns`);
+      const operations = renderPageLines(data, { columns, now: NOW, operations: true, expand: true });
+      const divider = operations.findIndex((line) => line.includes('PRs outside goals'));
+      assert.match(operations[divider + 1], /1 open · 1 nobody's/u);
+      assert.ok(operations.slice(divider).some((line) => line.includes('#34')), `#34 outside the goals at ${columns} columns`);
     }
   });
 
@@ -371,7 +367,7 @@ describe('programme pull requests', () => {
     assert.deepEqual(group('new-programme').prs, [newProgramme]);
     assert.equal(group('empty').dormant, false, 'a PR keeps its programme visible');
     for (const columns of [60, 80, 120]) {
-      const lines = programmesOf(renderPageLines(pageData({ programmes }), { columns, now: NOW }));
+      const lines = programmeViews(pageData({ programmes }), { columns, now: NOW });
       for (const number of [3, 4, 5, 6]) assert.equal(lines.filter((line) => line.includes(`#${number}`)).length, 1);
       assert.ok(lines.some((line) => /memoro-cli#5 · open +Change 5/u.test(line)), 'standalone PR has its own row');
       assert.ok(lines.every((line) => width(line) <= columns));
@@ -401,7 +397,7 @@ describe('a programme whose record states its phases', () => {
   });
 
   it('draws one heading for the waiting phase, with what it waits for, and none for the others', () => {
-    const lines = programmesOf(renderPageLines(pageData({ programmes: sectionOf(STATED) }), { columns: 160, now: NOW, expand: true }));
+    const lines = programmeViews(pageData({ programmes: sectionOf(STATED) }), { columns: 160, now: NOW, expand: true });
     const headings = lines.map(plain).filter((line) => /Phase \d/u.test(line));
     assert.ok(headings.some((line) => line.includes('Phase 3 · after phase 1, 2')), headings.join('\n'));
     assert.equal(lines.map(plain).filter((line) => line.includes('after phase')).length, 1);

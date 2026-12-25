@@ -9,8 +9,11 @@
  * own opening is built from (desk-opening.js); the changes, the horizons and the archive, which cost half a second,
  * are not read.
  */
+import { join } from 'node:path';
+
 import { programsHome } from './paths.js';
-import { listDeskItems } from './desk-items.js';
+import { itemDirectory, listDeskItems, REPAIR_STOP_KIND } from './desk-items.js';
+import { listCases, waitsForDesk } from './legal-case.js';
 import { readDeskText } from './desk-budget.js';
 import { dueFollowUps } from './follow-ups.js';
 import {
@@ -18,10 +21,7 @@ import {
 } from './desk-opening.js';
 import { programsGoals } from './goals.js';
 import { detail, panelEnd, panelHeading } from './page-operations.js';
-import { clip, width } from './status-render.js';
 
-/** Waiting rows the panel draws; the rest is a count. */
-export const DESK_ROWS = 5;
 
 const LAST_OPEN_INVALID = 'last-open.json is not valid — mc martin opens again once it is corrected or removed';
 
@@ -48,7 +48,7 @@ const row = (item, now) => ({
  */
 export function readPageDesk({ env = process.env, home = programsHome(env), now = new Date(), read = readDeskText } = {}) {
   const empty = (error) => ({
-    since: null, last_opened: null, waiting: 0, texts: [], acts: [], follow_ups: [], untested: [],
+    since: null, last_opened: null, waiting: 0, texts: [], acts: [], follow_ups: [], untested: [], stuck_items: [], legal_waiting: 0,
     decided: { since: null, asks: null, against: null, closed_for_you: null, unreadable_lines: 0, error: null },
     not_ready: { count: 0, oldest_age_hours: null, failed: 0, stuck: 0 },
     cost: { day: now.toISOString().slice(0, 10), today: null, ceiling: null, error: null },
@@ -68,6 +68,13 @@ export function readPageDesk({ env = process.env, home = programsHome(env), now 
     const stuck = openingStuck(items);
     const untested = openingUntested(items);
     const notReady = openingNotReady({ items, stuck, now });
+    // What the desk holds that no one is moving: the opening's stuck items and a programme's repair stop.
+    const byId = new Map(items.map((item) => [item.id, item]));
+    const repairStops = items.filter((item) => item.kind === REPAIR_STOP_KIND && item.state === 'for-martin');
+    const stuckItems = [...stuck.map(({ id }) => byId.get(id)), ...repairStops].map((item) => ({
+      id: item.id, kind: item.kind, reference: item.reference, source_at: item.source_at ?? null,
+      brief_line: briefLineOf(read(join(itemDirectory(item, env), 'brief.md'))),
+    }));
     const cost = costReading({ env, now, read });
 
     const decided = { since, asks: null, against: null, closed_for_you: null, unreadable_lines: 0, error: lastError };
@@ -80,7 +87,10 @@ export function readPageDesk({ env = process.env, home = programsHome(env), now 
       since, last_opened: last, waiting: texts.length + acts.length + followUps.length + untested.length,
       texts: texts.map((item) => ({ ...row(item, now), text: item.text, goal: item.goal, brief_line: briefLineOf(item.brief) })),
       acts: acts.map((item) => ({ ...row(item, now), brief_line: briefLineOf(item.brief) })),
-      untested: untested.map(({ id, title }) => ({ id, title })),
+      untested: untested.map(({ id, title, reference, source_at }) => ({ id, title, reference, source_at })),
+      stuck_items: stuckItems,
+      // As the desk's opening counts them.
+      legal_waiting: listCases(env).filter(waitsForDesk).length,
       follow_ups: followUps.map(({ id, programme, act, due_since, latest, late, line }) => ({ id, programme, act, due_since, latest, late, line })),
       decided,
       not_ready: { count: notReady.count, oldest_age_hours: notReady.oldest?.age_hours ?? null, failed: notReady.failed.length, stuck: stuck.length },
@@ -112,44 +122,19 @@ const stamp = (iso) => String(iso).replace('T', ' ').slice(0, 16);
 const money = (value) => `$${Number(value).toFixed(2)}`;
 
 /**
- * The DESK panel, drawn from `desk` alone. A page whose data has no `desk` draws none. `deskSessions` is how many desk
- * sessions are open (martin, manager, helper); DESK's title counts them, and a null count says nothing.
+ * The DESK panel of the operations view: what was decided without Martin, what the desk still prepares and what it
+ * costs, from `desk` alone. A page whose data has no `desk` draws none. What waits for him is the first page's.
  */
-export function deskLines(lines, c, wide, desk, { deskSessions = null } = {}) {
+export function deskLines(lines, c, wide, desk) {
   if (!desk) return;
-  const indent = 4, room = wide - indent;
-  const put = (text, ...tones) => lines.push(`${' '.repeat(indent)}${c(clip(text, room), ...tones)}`);
-  const waiting = (desk.texts?.length || 0) + (desk.acts?.length || 0) + (desk.follow_ups?.length || 0) + (desk.untested?.length || 0);
-  const sessionWords = deskSessions ? `${deskSessions} desk session${deskSessions === 1 ? '' : 's'} open` : '';
-  panelHeading(lines, c, wide, 'DESK', desk.error ? '' : [waiting ? `${waiting} waiting for you` : 'Nothing waits for you.', sessionWords].filter(Boolean).map((text) => ({ text, styles: ['grey'] })), 'd  mc martin');
+  const indent = 4;
+  panelHeading(lines, c, wide, 'DESK', '', 'd  mc martin');
+  const wrap = (text, ...tone) => detail(lines, c, wide, indent, text, tone);
   if (desk.error) {
-    put(`desk unreadable — ${desk.error}`, 'red');
+    wrap(`desk unreadable — ${desk.error}`, 'red');
     panelEnd(lines, c, wide);
     return;
   }
-  const rows = [
-    ...(desk.texts || []).map((item) => ({ lead: 'text', subject: item.text, extra: item.goal || 'no goal', item })),
-    ...(desk.acts || []).map((item) => ({ lead: 'act', subject: item.reference, extra: null, item })),
-  ];
-  for (const { lead, subject, extra, item } of rows.slice(0, DESK_ROWS)) {
-    const brief = item.brief_line === null ? 'brief.md is missing' : item.brief_line === '' ? 'brief.md is empty' : item.brief_line;
-    const tail = [waitedWords(item.waited_minutes), item.blocks > 0 ? `blocks ${item.blocks}` : null].filter(Boolean);
-    const parts = [`${lead.padEnd(4)}  ${subject}`, extra, brief, ...tail].filter((part) => part !== null);
-    const at = parts.indexOf(brief);
-    const total = () => parts.reduce((sum, part) => sum + width(part), 0) + 3 * (parts.length - 1);
-    // The brief gives way first, then the name: the frame holds every row by the page's own measure.
-    if (total() > room) parts[at] = clip(brief, Math.max(1, width(brief) - (total() - room)));
-    if (total() > room) parts[0] = clip(parts[0], Math.max(1, width(parts[0]) - (total() - room)));
-    const [first, ...rest] = parts;
-    lines.push(`${' '.repeat(indent)}${c(first.slice(0, 4), 'bold')}${first.slice(4)}${rest.map((part) => `${c(' · ', 'grey')}${part}`).join('')}`);
-  }
-  if (rows.length > DESK_ROWS) put(`+${rows.length - DESK_ROWS} more — d opens the desk`, 'grey');
-  for (const { title } of desk.untested || []) detail(lines, c, wide, indent, title, ['red']);
-  // Every due follow-up, in the opening's own words; the day it is due by leads the line, so clipping keeps it.
-  for (const { line } of desk.follow_ups || []) put(line);
-
-  // The three rows that always follow wrap at the room rather than lose a figure.
-  const wrap = (text, ...tone) => detail(lines, c, wide, indent, text, tone);
   const d = desk.decided || {};
   if (d.error && d.asks === null && d.closed_for_you === null) wrap(d.error, 'red');
   else {

@@ -28,12 +28,12 @@ import {
 import { intakeArchiveDir, intakeDir } from '../../src/mc/helper-collect.js';
 import { actEnd, actStart, endRun, startRun } from '../../src/mc/language-runs.js';
 import { colourFor, columnsFor, renderPageLines as drawPage } from '../../src/mc/page-render.js';
-import { horizonFigures, programmeFacts, programmeHeading } from '../../src/mc/page-horizons.js';
-import { flightRows, maintenanceItems, mergeDeployRows } from '../../src/mc/page-overview.js';
+import { programmeFacts, programmeHeading } from '../../src/mc/page-horizons.js';
+import { flightRows, maintenanceItems } from '../../src/mc/page-overview.js';
 import { KIND_TONE, STATE_TONE } from '../../src/mc/page-grid.js';
 import { controlPaths, drainLine, drainState } from '../../src/mc/run-control.js';
 import { width } from '../../src/mc/status-render.js';
-import { codeCommit, pageKey, restartPage, run as page } from '../../src/mc/commands/home.js';
+import { codeCommit, keyRows, pageKey, restartPage, run as page } from '../../src/mc/commands/home.js';
 import { RESTART } from '../../src/mc/page-live.js';
 import { goalJson } from './_helpers/goal-file.js';
 import { buildOpening, costReading } from '../../src/mc/desk-opening.js';
@@ -45,33 +45,40 @@ import { ledgerPath } from '../../src/mc/jev.js';
 import { holderPath, lockPath } from '../../src/mc/runner-lock.js';
 import { programsHome } from '../../src/mc/paths.js';
 import { RUNS_HEADER } from '../../src/mc/run-plan.js';
+import { programmeViews } from './_helpers/programme-views.js';
+import { horizonList, stuckEntries } from '../../src/mc/page-front.js';
 
 const NOW = new Date('2026-08-29T12:00:00Z');
 
-/**
- * The page as most of this file reads it: the operations view, which holds the hero frame and the panels the
- * overview leaves out. Tests of the overview draw the default page; `expand`
- * also draws the operations and Manager details below it.
- */
-/** The programme entries and their indented details, keyed by name. */
-const programmeRow = /^ {6}(\S+)(?: {2}|$)/u;
+/** A programme's view: its heading at the margin, its tree indented below it, under the warnings every view repeats. */
+const programmeRow = /^([a-z][\w-]*)(?: {2}|$)/u;
 const programmeEntriesOf = (lines) => {
-  const start = lines.findIndex((row) => /^ {2}(?:HORIZONS\b|OTHER PROGRAMMES$)/u.test(row));
-  const stop = lines.findIndex((row, index) => index > start && /^ {2}┌─ /u.test(row));
-  const rows = lines.slice(start + 1, stop < 0 ? lines.length : stop);
+  const heads = lines.map((row) => row.replace(/\u001b\[[0-9;]*m/gu, ''));
+  const warnings = lines.slice(0, Math.max(0, heads.findIndex((row) => programmeRow.test(row))));
   const entries = new Map();
-  rows.forEach((row, i) => {
+  heads.forEach((row, i) => {
     const head = programmeRow.exec(row);
     if (!head) return;
     let end = i + 1;
-    while (rows[end]?.startsWith('        ') || (rows[end] === '' && rows[end + 1]?.startsWith('        '))) end += 1;
-    entries.set(head[1], { heading: row, body: rows.slice(i + 1, end) });
+    // A blank line parts two goals; the next view's header is not part of this one's tree.
+    while (heads[end] === '' || (heads[end]?.startsWith('  ') && !/^ {2}MC /u.test(heads[end]) && !warnings.includes(lines[end]))) end += 1;
+    while (heads[end - 1] === '') end -= 1;
+    entries.set(head[1], { heading: lines[i], body: lines.slice(i + 1, end) });
   });
   return entries;
 };
-const renderPageLines = (data, { overview = false, ...options } = {}) => drawPage(data, {
-  ...options, operations: !overview && options.operations !== false,
-});
+/** Where the sessions, goals and sources are drawn: every programme's own view, `m`, and under `a` the operations view. */
+const inViews = (data, options = {}) => [
+  ...programmeViews(data, options), '',
+  ...drawPage(data, { ...options, maintenance: true }),
+  ...(options.expand ? ['', ...drawPage(data, { ...options, operations: true })] : []),
+];
+/**
+ * The page as most of this file reads it: the operations view, which holds the hero frame and the panels.
+ * `overview` reads the views that hold goals, sessions and sources instead; the first page is `drawPage`.
+ */
+const renderPageLines = (data, { overview = false, ...options } = {}) => (overview ? inViews(data, options)
+  : drawPage(data, { ...options, operations: options.operations !== false }));
 
 /** Whether a frame titled `title`, with `facts` after it, has its top rule among `lines`. */
 const hasFrame = (lines, title, facts = '') => lines.some((row) => new RegExp(`^ {2}┌─ ${title}${facts ? ` {2}${facts.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')}` : ''}(?: ─+)?(?: [^─]+ )?[─┐]*$`, 'u').test(row.replace(/\u001b\[[0-9;]*m/gu, '')));
@@ -79,7 +86,7 @@ const hasFrame = (lines, title, facts = '') => lines.some((row) => new RegExp(`^
 const renderPage = (data, options = {}) => `${renderPageLines(data, options).join('\n')}\n`;
 
 /** What `a` draws of a session: its activity under its goal in its programme, or a MAINTENANCE row when no goal has it. */
-const activityPage = (data, options = {}) => drawPage(data, { ...options, expand: true });
+const activityPage = (data, options = {}) => inViews(data, { ...options, expand: true });
 /** The goals the sessions of a test work on, so the page draws them under their programme. */
 const goalsFor = (...names) => programmesSection({ goalRows: names.map((full) => { const [programme, name] = full.split('/'); return goalRow(name, programme, { running: true }); }) });
 
@@ -179,13 +186,13 @@ describe('SESSIONS', () => {
       assert.match(activity.join('\n'), /pid 98765/u);
       // A goal's session is drawn once, under its goal, its kind first; a project's two sessions are MAINTENANCE rows, each once.
       for (const [name, kind] of [['runner-sessions', 'BUILD'], ['review-and-land', 'REVIEW'], ['headless-plan', 'PLAN']]) {
-        const at = activity.findIndex((line) => new RegExp(`^ {10}\\d+ ${name}$`, 'u').test(line));
+        const at = activity.findIndex((line) => new RegExp(`^ {4}\\d+ ${name}$`, 'u').test(line));
         assert.ok(at >= 0, `${columns}: goal ${name}`);
         const box = activity[at + 2].includes('criteria ') ? at + 3 : at + 2;
         assert.match(activity[box + 1], new RegExp(`● · ${kind} · `, 'u'), `${columns}: ${name} draws its ${kind} session`);
       }
       for (const name of ['docx-editor', 'mc-ui'])
-        assert.equal(activity.filter((line) => line.startsWith(`      ${name}  build · open `)).length, 1, name);
+        assert.equal(activity.filter((line) => line.trimStart().startsWith(`${name}  build · open `)).length, 1, name);
     }
   });
 
@@ -339,7 +346,7 @@ describe('SESSIONS', () => {
 
     // The step is on a goal: its activity is drawn under it, with the advisor. One that is on no goal is a MAINTENANCE row.
     const bare = renderPageLines(pageData({ runner }), { columns: 120, now: NOW, expand: true, overview: true }).join('\n');
-    assert.match(bare, /^ {6}docx-editor {2}build · open 10 min · claude · sonnet · on no goal of a programme$/mu);
+    assert.match(bare, /^ {20}docx-editor {2}build · open 10 min · claude · sonnet · on no goal of a programme$/mu);
     for (const session of runner.sessions) session.goal = `p/${session.name}`;
     const programmes = goalsFor('p/docx-editor', 'p/mc-ui');
     const lines = renderPageLines(pageData({ runner, programmes }), { columns: 120, now: NOW, expand: true });
@@ -830,19 +837,19 @@ describe('LANGUAGE — the cached readings, the last run, and an open gap', () =
     assert.doesNotMatch(lines.map(strip).join('\n'), /LANGUAGE|rows waiting|read 9 d ago|last run sv-forms/u);
   });
 
-  it('puts one red line above every section while a run is stopped inside a gap', () => {
-    const lines = drawn({
-      languages: [],
-      last_run: LAST,
-      open_gap: { manifest: 'sv-forms-cutover', act: 'purge-wiktionary-forms', says: 'sv has no forms', started: LAST.started },
-    });
-    const gap = rowWith(lines, 'mc language resume');
-    assert.equal(strip(gap), '  language: sv-forms-cutover stopped after purge-wiktionary-forms — sv has no forms · mc language resume');
-    assert.equal(signature(gap), 'red+bold');
-    // Above every section of the overview and of the operations view alike.
-    const home = paintedPage(pageData({ programmes: goalsFor('p/g'), language: { languages: [], last_run: LAST, open_gap: { manifest: 'sv-forms-cutover', act: 'purge-wiktionary-forms', says: 'sv has no forms', started: LAST.started } } }), { overview: true });
-    assert.ok(home.indexOf(rowWith(home, 'mc language resume')) < home.findIndex((line) => strip(line).startsWith('      p  ')), 'above the first programme');
-    assert.ok(lines.indexOf(gap) < lines.findIndex((line) => strip(line).startsWith('  ┌─ MERGE & DEPLOY')), 'above the panels');
+  it('puts one red line above every view while a run is stopped inside a gap', () => {
+    const language = { languages: [], last_run: LAST, open_gap: { manifest: 'sv-forms-cutover', act: 'purge-wiktionary-forms', says: 'sv has no forms', started: LAST.started } };
+    const data = pageData({ programmes: goalsFor('p/g'), language });
+    for (const over of [{ operations: false }, { operations: false, view: { kind: 'programme', name: 'p' } }, { maintenance: true }, {}]) {
+      const lines = paintedPage(data, over);
+      const gap = rowWith(lines, 'mc language resume');
+      assert.equal(strip(gap), '  language: sv-forms-cutover stopped after purge-wiktionary-forms — sv has no forms · mc language resume');
+      assert.equal(signature(gap), 'red+bold');
+    }
+    const front = paintedPage(data, { operations: false });
+    assert.ok(front.indexOf(rowWith(front, 'mc language resume')) < front.findIndex((line) => strip(line).startsWith('MC ')), 'above the first page');
+    const operations = paintedPage(data);
+    assert.ok(operations.indexOf(rowWith(operations, 'mc language resume')) < operations.findIndex((line) => strip(line).startsWith('  ┌─ MERGE & DEPLOY')), 'above the panels');
   });
 
   it('is gathered from the cache and the run records, offline', async () => {
@@ -1494,15 +1501,15 @@ describe('INTAKE', () => {
     for (const columns of [60, 80, 120, 160]) {
       const lines = renderPageLines(pageData({ intake, sessions, programmes }), { columns });
       const header = lines.slice(0, lines.findIndex((line) => /^ {2}(?:┌─ )?(?:MERGE|DEV|MAINTENANCE)/u.test(line) || line.includes('── SYSTEM'))).join('\n');
-      // The header rows are the overview's; `o` begins with its first frame.
+      // `o` begins with the two rows the first page no longer draws, then its first frame.
       assert.doesNotMatch(header, /d {2}mc martin|^ {2}MC /mu);
-      assert.match(lines.find((line) => line.trim()), /^ {2}┌─ FIGURES 24 h /u);
+      assert.match(lines.filter((line) => line.trim()).join('\n'), /^ {2}MODEL PRIORITY {2}auto\n {2}PROVIDERS [^\n]*\n {2}┌─ FIGURES 24 h /u);
       // The manager has its frame under `a`; the proposals frame is the operations view's.
       const home = renderPageLines(pageData({ intake, sessions, programmes }), { columns, overview: true, expand: true });
       assert.ok(home.some((line) => /● · MANAGER · .*pid 102/u.test(line)), `${columns}: the manager under a`);
       assert.match(header, /┌─ proposals ─+┐/u);
       assert.match(header, /│ +3 +│/u);
-      assert.ok(!lines.some(line => /HELPER|Last collection failed/u.test(line)), 'the helper and its collection are MAINTENANCE\'s, on the overview');
+      assert.ok(!lines.some(line => /HELPER|Last collection failed/u.test(line)), 'the helper and its collection are MAINTENANCE\'s, not the operations view\'s');
       assert.ok(lines.every((line) => width(line) <= columns), `${columns} columns`);
     }
   });
@@ -1531,7 +1538,7 @@ describe('INTAKE', () => {
       const lines = renderPageLines(pageData({ intake, sessions, checks }), { columns });
       const text = lines.join('\n');
       // The queues and the errors are MAINTENANCE's rows on the overview (page-maintenance.test.js), not the operations view's.
-      assert.doesNotMatch(text, /New \/ unassigned|Unhandled|Other intake|HELPER|MAINTENANCE/u);
+      assert.doesNotMatch(text, /New \/ unassigned|Unhandled|Other intake|MAINTENANCE/u);
       assert.ok(lines.every(line => width(line) <= columns));
     }
     assert.equal(first.repos[0].first, true);
@@ -1750,10 +1757,10 @@ describe('operational panels', () => {
       assert.ok(!lines.some((line) => /MAINTENANCE|MARTIN QUEUE/u.test(line)), 'both are the overview\'s');
       for (const [text, start, end] of [
         ['PRs outside goals', panels[0], panels[1]], ['#99901', panels[0], panels[1]],
-        ['codex plan available', footer, lines.length], ['disk: 16.0 GB free', footer, lines.length],
+        ['codex plan available', 0, panels[0]], ['disk: 16.0 GB free', footer, lines.length],
       ]) assert.ok(lines.slice(start, end).some(line => line.includes(text)), text);
       assert.equal(lines.filter(line => line.includes('#99901')).length, 1);
-      assert.ok(lines.slice(footer).map(line => line.trim()).join(' ').includes(data.billing), 'both provider routes survive billing wrapping');
+      assert.ok(lines.slice(0, panels[0]).map(line => line.trim()).join(' ').includes(data.billing), 'both provider routes survive wrapping');
       assert.ok(!lines.some(line => line.includes('#99902') || /^  (CHECKS|PULL REQUESTS) /u.test(line)));
       assert.ok(lines.slice(0, panels[0]).some(line => line.includes('New sessions paused — low disk space')));
     }
@@ -1767,7 +1774,8 @@ describe('the page', () => {
       billing: 'plan · available',
       mc: mcSection({ process: DATA.runner.process, commit: 'abc1234', main: 'def5678', behind: 2, now: NOW }),
     }, { columns: 120, version: '0.7.11', now: NOW });
-    const at = ['  ┌─ MERGE & DEPLOY', '  ┌─ DEV', '  ┌─ SYSTEM', '    MC  ', '    BILLING'].map(head => text.indexOf(`\n${head}`));
+    assert.match(text, /^ {2}MODEL PRIORITY {2}auto\n {2}PROVIDERS {2}plan · available$/mu);
+    const at = ['  ┌─ MERGE & DEPLOY', '  ┌─ DEV', '  ┌─ SYSTEM', '    MC  '].map(head => text.indexOf(`\n${head}`));
     assert.doesNotMatch(text, /^ {2}INTAKE/mu, 'the intake is what lies on the helper\'s desk');
     assert.ok(at.every((index, n) => index >= 0 && (n === 0 || index > at[n - 1])), text);
     assert.match(text, /MC {2}0\.7\.11/u);
@@ -1779,21 +1787,16 @@ describe('the page', () => {
     assert.doesNotMatch(text, /in flight ·|Goals: \d+ total/u, 'the old count lines are gone');
     assert.match(text, /■ stopping since an unknown time/u);
     assert.match(text, /runner running · 1\/2 lanes/u);
-    // The overview: every programme in name order, then what belongs to no programme.
+    // What belongs to no programme is maintenance's, not the operations view's.
     const home = renderPage({ ...DATA, billing: 'plan · available' }, { columns: 120, version: '0.7.11', now: NOW, overview: true });
-    const order = ['      assistant-avatar  ', '      docx-editing-surface  ', '      dormant-one  ', '      mc  ', '┌─ MAINTENANCE', '┌─ MERGE'].map((head) => home.indexOf(head));
-    assert.ok(order.every((index, n) => index >= 0 && (n === 0 || index > order[n - 1])), home);
-    assert.doesNotMatch(home, /IN FLIGHT|UNASSIGNED ACTIVITY|NEEDS ATTENTION/u);
-    assert.match(home, /^ {6}mc-ui {2}build · open 20 min · claude · opus · on no goal of a programme$/mu);
+    assert.match(home, /^ +mc-ui {2}build · open 20 min · claude · opus · on no goal of a programme$/mu);
     assert.match(text, /start takes over now/u);
-    // The helper is a desk session: DESK counts it; its box was the operations MAINTENANCE's, which `a` no longer draws.
-    assert.doesNotMatch(renderPage({ ...DATA }, { columns: 120, version: '0.7.11', now: NOW, overview: true, expand: true }), /● · HELPER/u);
     assert.doesNotMatch(text, /^  (HELPER|BRIEF)\b/mu);
     // No WORK: every session is a programme's or a desk's, and a tmux session
     // nobody's is a stray in MAINTENANCE (goal mc/no-work).
     assert.doesNotMatch(text, /^ {2}WORK/mu);
-    assert.match(home, /^ {2}┌─ MAINTENANCE {2}1 source ─+┐$/mu);
-    assert.match(home, /^ {6}mc-docx-editor\s+not an area mc knows · tmux session · open 60 min$/mu);
+    assert.match(home, /^ {2}┌─ MAINTENANCE {2}1 source ─/mu);
+    assert.match(home, /^ {20}mc-docx-editor\s+not an area mc knows · tmux session · open 60 min$/mu);
     // Per kind: the two old `step` rows are builds, and the triage row is not a
     // session of the runner's kinds, so it is `other`.
     assert.doesNotMatch(text, /^  NEXT /mu);
@@ -1832,23 +1835,12 @@ describe('the page', () => {
     assert.ok(!/note: PRs from cache/u.test(text), 'the cache line already says it');
   });
 
-  it('draws dormant programmes inline with stable goal numbers in both modes', () => {
-    const folded = renderPageLines(DATA, { columns: 120, now: NOW, overview: true });
-    const all = renderPageLines(DATA, { columns: 120, now: NOW, expand: true, overview: true });
-    const names = (lines) => lines.filter((line) => /^ +[123] (avatar-self-serve|docx-editor|mc-ui)$/u.test(line));
-    assert.deepEqual(names(folded), names(all));
-    for (const lines of [folded, all]) {
-      assert.ok(lines.some((line) => /^ {6}dormant-one /u.test(line)));
-      assert.ok(!lines.some((line) => /with nothing under way/u.test(line)));
-    }
-  });
-
   /**
    * `a` at the menu, driven through `run` — the closure that renders is the one
    * the live loop refreshes through, so the mode has to survive the redraw
    * rather than live inside one call.
    */
-  it('a expands operational details while programme cards remain inline', async () => {
+  it('a expands and collapses the operations view\'s details', async () => {
     const shown = [];
     const asked = ['a', 'a', 'q'];
     const data = { ...DATA,
@@ -1865,15 +1857,10 @@ describe('the page', () => {
     });
     assert.equal(code, 0);
     assert.equal(shown.length, 2);
-    assert.match(shown[0], /^ {6}dormant-one {2}0 goals$/mu);
     assert.match(shown[0], /#14008 +queued/u);
     assert.match(shown[0], /goal\/preview-only/u);
-    assert.match(shown[1], /dormant-one/u);
     assert.doesNotMatch(shown[1], /goal\/preview-only/u);
-    assert.match(shown[1], /MERGE +memoro · 9 queued/u, 'the queue stays one row when details collapse');
-    for (const text of shown) {
-      assert.match(text, /^ {6}mc-ui {2}build · open 20 min/mu, 'live activity never collapses');
-    }
+    assert.match(shown[1], /memoro · 9 in queue/u, 'the queue stays one row when details collapse');
     assert.match(shown[0], /stopping since an unknown time/u, 'runner stop is drawn in full on `a`');
     assert.match(shown[1], /New sessions paused — runner stopping/u, 'runner stop remains visible when details collapse');
   });
@@ -1887,11 +1874,12 @@ describe('the page', () => {
       const root = mkdtempSync(join(tmpdir(), 'mc-page-view-'));
       t.after(() => rmSync(root, { recursive: true, force: true }));
       const older = dataWith([goalRow('mc-ui', 'mc')], root);
-      const newer = dataWith([goalRow('aaa', 'aaa'), goalRow('mc-ui', 'mc')], root);
+      const newer = dataWith([goalRow('aaa', 'mc'), goalRow('mc-ui', 'mc')], root);
       const number = newer.programmes.programmes.flatMap((g) => g.goals).find((g) => g.name === 'aaa').number;
       let release; const slow = new Promise((resolve) => { release = resolve; });
       const calls = [async () => older, () => slow, async () => newer, async () => newer];
       let slowFrame; const opened = []; const steps = [
+        () => 'mc',
         ({ frame }) => { slowFrame = frame(); return 'r'; },
         async () => { release(older); await slowFrame; return String(number); },
         () => 'q',
@@ -1901,7 +1889,7 @@ describe('the page', () => {
         showGoal: async (argv) => { opened.push(argv[1]); return 0; },
         reader: ({ page: frame }) => ({ show: () => {}, ask: async () => steps.shift()({ frame }) }) });
       assert.equal(code, 0);
-      assert.deepEqual(opened, ['aaa/aaa']);
+      assert.deepEqual(opened, ['mc/aaa']);
     });
 
     it('keeps operations through refresh and returns home from operations and maintenance', async (t) => {
@@ -1917,12 +1905,12 @@ describe('the page', () => {
       assert.match(frames[0], /MERGE & DEPLOY/u);
       assert.match(live[0], /MERGE & DEPLOY/u);
       assert.match(frames[1], /MERGE & DEPLOY/u);
-      assert.match(frames[2], /HORIZONS/u);
-      assert.match(frames[2], /^ {6}mc {2}/mu);
+      assert.match(frames[2], /^FOR YOU /mu);
+      assert.doesNotMatch(frames[2], /MERGE & DEPLOY|┌─ MAINTENANCE/u);
       assert.match(frames[3], /┌─ MAINTENANCE/u);
-      assert.doesNotMatch(frames[3], /HORIZONS|^ {6}mc {2}/mu);
-      assert.match(frames[4], /HORIZONS/u);
-      assert.match(frames[4], /^ {6}mc {2}/mu);
+      assert.doesNotMatch(frames[3], /FOR YOU/u);
+      assert.match(frames[4], /^FOR YOU /mu);
+      assert.doesNotMatch(frames[4], /┌─ MAINTENANCE/u);
     });
   });
 
@@ -1943,11 +1931,11 @@ describe('the page', () => {
       assert.equal(code, 0);
       assert.equal(readModels(env).providerPriority, 'codex');
       assert.match(output.join(''), /provider priority: codex/u);
-      assert.match(shown.at(-1).text, /PROVIDER PRIORITY  codex/u, 'the operations view shows the setting');
+      assert.match(shown.at(-1).text, /MODEL PRIORITY  codex/u, 'the operations view shows the setting');
       assert.notEqual(shown.at(-1).key, '');
       for (const columns of [80, 120]) {
         const lines = renderPageLines(render('codex'), { columns, now: NOW }).join('\n');
-        assert.match(lines, /PROVIDER PRIORITY  codex/u);
+        assert.match(lines, /MODEL PRIORITY  codex/u);
       }
       assert.ok(!readFileSync(modelsPath(env), 'utf8').includes('claude-code'), 'the real command wrote only the priority setting');
     } finally { rmSync(root, { recursive: true, force: true }); }
@@ -2358,8 +2346,7 @@ describe('collectPage', () => {
       const group = page.programmes.programmes.find((g) => g.programme === 'finished');
       assert.deepEqual(group.archive, expected);
       const lines = renderPageLines(page, { columns: 160, now: NOW, overview: true });
-      assert.equal(horizonFigures(page)[0].programmes, 1);
-      assert.ok(lines.some((line) => line.includes('1 programme')), lines.join('\n'));
+      assert.equal(horizonList(page)[0].programmes.length, 1);
       const frame = programmeEntriesOf(lines).get('finished');
       assert.ok(frame.heading.includes(expected.status === 'pending' ? 'archive pending' : 'archive needs attention'));
       if (reason) assert.ok(frame.body.some((line) => line.includes(reason)), lines.join('\n'));
@@ -2423,8 +2410,8 @@ describe('collectPage', () => {
     const completed = await fx.collect();
     assert.deepEqual(completed.horizons.open[0].programmes, []);
     assert.ok(!completed.programmes.programmes.some((g) => g.programme === 'finished'));
-    assert.equal(horizonFigures(completed)[0].programmes, 0);
-    assert.ok(renderPageLines(completed, { columns: 160, now: NOW, overview: true }).some((line) => line.includes('No programmes')));
+    assert.equal(horizonList(completed)[0].programmes.length, 0);
+    assert.ok(drawPage(completed, { columns: 160, now: NOW, view: { kind: 'horizon', slug: 'first' } }).includes('  No programme yet.'));
   });
 
   it('keeps the final-record repair on the desk after the programme moves', async (t) => {
@@ -2451,8 +2438,7 @@ describe('collectPage', () => {
     assert.deepEqual(page.desk.acts.filter((entry) => entry.id === item.id).map((entry) => entry.reference), ['archive:finished']);
     assert.deepEqual(maintenanceItems(page).filter((entry) => entry.key === 'pr:memoro#9000').map((entry) => entry.key), ['pr:memoro#9000']);
     assert.deepEqual(maintenanceItems(page).filter((entry) => entry.text.includes('mc plan with no programme')).map((entry) => entry.key), ['stray:programs/finished']);
-    assert.equal(horizonFigures(page)[0].programmes, 0);
-    assert.ok(renderPageLines(page, { columns: 160, now: NOW, overview: true }).some((line) => line.includes('No programmes')));
+    assert.ok(drawPage(page, { columns: 160, now: NOW, view: { kind: 'horizon', slug: 'first' } }).includes('  No programme yet.'));
   });
 
   it('collects a draft with no goals into JSON and draws draft at 160 and 80 columns', async (t) => {
@@ -2485,7 +2471,7 @@ describe('collectPage', () => {
     const group = data.programmes.programmes.find(group => group.programme === 'mc');
     assert.equal(group.record_state, 'draft');
     for (const columns of [160, 80]) {
-      const lines = drawPage(data, { columns, now: NOW });
+      const lines = drawPage(data, { columns, now: NOW, view: { kind: 'programme', name: 'mc' } });
       assert.ok(!lines.some(line => line.includes('mc is draft')), 'the heading says draft; no goal repeats it');
       assert.ok(lines.some(line => /status paused/u.test(line)), 'a ready goal of a draft programme reads paused');
       assert.ok(!lines.some(line => /status ready/u.test(line)));
@@ -2496,7 +2482,8 @@ describe('collectPage', () => {
     const ready = await fx.collect();
     const free = ready.programmes.programmes.find(group => group.programme === 'mc');
     assert.equal(free.record_state, 'ready');
-    const lines = drawPage(ready, { columns: 80, now: NOW });
+    const lines = drawPage(ready, { columns: 80, now: NOW, view: { kind: 'programme', name: 'mc' } });
+    assert.ok(lines.some(line => /status ready/u.test(line)));
     assert.ok(!lines.some(line => line.includes('mc is draft')));
     assert.ok(!lines.some(line => /status paused/u.test(line)), 'ready restores the goal\'s status');
     assert.equal(free.goals[0].phase, group.goals[0].phase);
@@ -2611,85 +2598,45 @@ describe('collectPage', () => {
     return data;
   }
 
-  const sectionText = (rows) => rows.map((row) => row.trim()).join(' ').replace(/ +/gu, ' ');
-
-  function checkGroupedOverview(data, expand) {
-    const expected = [
-      { title: '01  Title of first', facts: '1 programme · 1 goal open · 1 running', active: ['mc'], folded: [] },
-      { title: '02  Title of second', facts: '2 programmes · 1 goal open · 1 held', active: ['p-second'], folded: ['p-dormant-second'] },
-      { title: '04  Title of pr', facts: '2 programmes · 1 draft · 0 goals open · 1 PR', active: ['p-draft', 'p-pr'], folded: [] },
-      { title: '05  Title of empty', facts: 'No programmes · 0 goals open', active: [], folded: [] },
-      { title: 'Title of unknown', facts: '1 programme · 0 goals open · 1 finished in tree', active: [], folded: ['p-unknown'] },
-      { title: 'OTHER PROGRAMMES', facts: '', active: ['p-unheld', 'plan-only'], folded: ['p-broken', 'p-dropped', 'p-invalid', 'p-none', 'p-reached'] },
-    ];
-    for (const columns of [160, 100, 96, 60]) {
-      const options = { columns, now: NOW, expand, overview: true };
-      const lines = renderPageLines(data, options);
-      assert.ok(lines.every((row) => width(row) <= columns), `${columns}: ${lines.filter((row) => width(row) > columns).join('\n')}`);
-      const start = lines.findIndex((line) => line.startsWith('  HORIZONS'));
-      const end = lines.findIndex((line) => line.startsWith('  ┌─ MAINTENANCE'));
-      assert.ok(lines.findIndex((line) => line.startsWith('  ┌─ DESK')) < start && start < end);
-      const area = lines.slice(start, end);
-      assert.doesNotMatch(area.join('\n'), /Serving no horizon|UNASSIGNED ACTIVITY|IN FLIGHT|NEEDS ATTENTION/u);
-      assert.doesNotMatch(area.join('\n'), /[┌┐└┘]/u);
-      const sections = area.map((line, i) => /^ {2}(?:HORIZONS\b|OTHER PROGRAMMES$|\S.* ─{3,})/u.test(line) ? i : -1).filter((i) => i >= 0);
-      assert.deepEqual(sections.map((i) => area[i].trim().split(' ─')[0].replace(/^HORIZONS  .*$/u, 'HORIZONS')),
-        ['HORIZONS', ...expected.map(({ title }) => title)]);
-      const rollup = area.slice(0, sections[1]).filter(Boolean);
-      const summary = '5 open · 6 programmes under way · 2 goals open · 2 running';
-      assert.equal(sectionText([rollup[0].replace(/^ {2}HORIZONS/u, ''), ...rollup.slice(1, -1)]).trim(), summary);
-      assert.equal(rollup.at(-1).trim(), '1 horizon record cannot be read: broken');
-
-      for (const [i, { title, facts, active, folded }] of expected.entries()) {
-        const group = area.slice(sections[i + 1], sections[i + 2]).filter(Boolean);
-        const label = `${columns} columns, ${title}, a=${expand}`;
-        const firstChild = group.findIndex((line) => programmeRow.test(line));
-        const continuation = group.slice(1, firstChild < 0 ? group.length : firstChild);
-        assert.equal(sectionText([group[0].split(/─{3,}/u)[1] || '', ...continuation]).trim(), facts, label);
-        if (facts) {
-          assert.equal(width(group[0]), columns - 2, label);
-          for (const row of continuation) assert.equal(width(row), columns - 2, label);
-        }
-        const frames = programmeEntriesOf(group);
-        assert.deepEqual([...frames.keys()], [...active, ...folded].sort((a, b) => a.localeCompare(b)), label);
-        const heading = (name) => sectionText([frames.get(name).heading, ...frames.get(name).body]);
-        if (title.startsWith('01 ')) {
-          const mc = frames.get('mc');
-          assert.match(mc.body.join('\n'), /^ {8}Phase 1\n {10}1 The page\n {13}stage \S+ · status /mu, label);
-          assert.doesNotMatch(heading('mc'), /horizon 1/u);
-        }
-        if (title.startsWith('02 ')) {
-          assert.doesNotMatch(heading('p-second'), /horizon 2/u);
-          assert.doesNotMatch(heading('p-dormant-second'), /horizon 2/u);
-        }
-        if (title === 'Title of unknown') {
-          const reference = heading('p-unknown');
-          assert.doesNotMatch(reference, /horizon unknown/u, label);
-          assert.doesNotMatch(reference, /record invalid/u, label);
-        }
-        if (title === 'OTHER PROGRAMMES') {
-          assert.match(heading('p-unheld'), /horizon ghost \(not held\)/u);
-          assert.match(heading('plan-only'), /no horizon/u);
-          assert.ok(frames.get('plan-only').body.some((row) => /PRs without a goal/u.test(row)));
-          {
-            assert.match(heading('p-broken'), /horizon broken \(unreadable\)/u);
-            assert.match(heading('p-dropped'), /horizon gone \(dropped\)/u);
-            assert.match(heading('p-invalid'), /horizon unknown · record invalid/u);
-            assert.match(heading('p-none'), /no horizon/u);
-            assert.match(heading('p-reached'), /horizon done-one \(reached\)/u);
-            const painted = renderPageLines(data, { ...options, colour: true });
-            assert.equal(painted.filter((row) => row.includes('\x1b[31mrecord invalid\x1b[0m')).length, 1, label);
-          }
-        }
-      }
+  it('lists the horizons in the desk\'s order, each number opening onto its own programmes', async (t) => {
+    const data = await overviewData(t);
+    for (const columns of [160, 100, 60]) {
+      const front = drawPage(data, { columns, now: NOW });
+      assert.ok(front.every((row) => width(row) <= columns), `${columns}: ${front.filter((row) => width(row) > columns).join('\n')}`);
+      const rows = front.slice(front.findIndex((line) => line.startsWith('HORIZONS'))).filter((line) => /^ +\d+ /u.test(line) && !/cannot be read/u.test(line));
+      assert.deepEqual(rows.map((line) => /^ +(\d+) +(?:! )?(Title of \w+|No horizon)/u.exec(line).slice(1)), [
+        ['1', 'Title of first'], ['2', 'Title of second'], ['3', 'Title of pr'], ['5', 'Title of unknown'], ['6', 'No horizon'],
+        ['4', 'Title of empty'],
+      ], `${columns}: a horizon with no ready programme is last`);
+      assert.ok(front.some((line) => /1 horizon record cannot be read: broken/u.test(line)));
+      const opened = Object.fromEntries([...front.targets].map(([number, target]) => {
+        assert.equal(target.kind, 'horizon');
+        const lines = drawPage(data, { columns, now: NOW, view: target });
+        assert.ok(lines.every((row) => width(row) <= columns), `${columns}: horizon ${number}`);
+        const names = [...lines.targets.values()].map((row) => row.name);
+        const drafts = lines.join(' ').split('drafts: ')[1]?.split(/ · | +/u).filter(Boolean) || [];
+        return [number, { names: names.sort(), drafts, lines }];
+      }));
+      assert.deepEqual(Object.values(opened).flatMap((horizon) => [...horizon.names, ...horizon.drafts]).sort(),
+        data.programmes.programmes.map((group) => group.programme).sort(), `${columns}: every programme is in one horizon view`);
+      assert.deepEqual([opened[1].names, opened[2].names, opened[3].drafts, opened[5].names], [
+        ['mc'], ['p-dormant-second', 'p-second'], ['p-draft'], ['p-unknown'],
+      ]);
+      assert.ok(opened[4].lines.includes('  No programme yet.'));
+      // The record nothing can read is a row of its own, so the `!` of its horizon is found there.
+      assert.match(opened[6].lines.join('\n'), /^ +1 +! p-invalid /mu);
     }
-  }
-
-  it('draws HORIZONS below the desk with exact group facts and ordered inline cards', async (t) => {
-    checkGroupedOverview(await overviewData(t), false);
+    const heading = (name) => drawPage(data, { columns: 160, now: NOW, view: { kind: 'programme', name } })[0];
+    for (const [name, words] of [
+      ['p-unheld', 'horizon ghost (not held)'], ['plan-only', 'no horizon'], ['p-broken', 'horizon broken (unreadable)'],
+      ['p-dropped', 'horizon gone (dropped)'], ['p-invalid', 'horizon unknown · record invalid'], ['p-reached', 'horizon done-one (reached)'],
+    ]) assert.ok(heading(name).includes(words), `${name}: ${heading(name)}`);
+    assert.doesNotMatch(heading('p-second'), /horizon/u);
+    const painted = drawPage(data, { columns: 160, now: NOW, colour: true, view: { kind: 'programme', name: 'p-invalid' } });
+    assert.equal(painted.filter((row) => row.includes('\x1b[31mrecord invalid\x1b[0m')).length, 1);
   });
 
-  it("a programme's frame carries its goals' held, blocked, waiting and malformed states and its sessions, and HORIZONS counts them", async (t) => {
+  it("a programme's view carries its goals' held, blocked, waiting and malformed states and its sessions", async (t) => {
     const data = await overviewData(t);
     const group = data.programmes.programmes.find((item) => item.programme === 'mc');
     const [base] = group.goals;
@@ -2717,18 +2664,14 @@ describe('collectPage', () => {
       assert.ok(lines.every((row) => width(row) <= columns), `${columns}: ${lines.filter((row) => width(row) > columns).join('\n')}`);
       const frame = programmeEntriesOf(lines).get('mc');
       const body = frame.body.join('\n');
-      assert.match(body, /^ {13}held by martin since 2026-11-14T10:00:00Z — wait for the(?: |\n {13})deploy$/mu, `${columns}: the held goal`);
-      assert.match(body, /^ {13}stage build · status blocked/mu, `${columns}: the blocked goal`);
-      assert.match(body, /^ {13}waits on Martin$/mu, `${columns}: the goal waiting on Martin`);
+      assert.match(body, /^ {7}held by martin since 2026-11-14T10:00:00Z — wait for the(?: |\n {7})deploy$/mu, `${columns}: the held goal`);
+      assert.match(body, /^ {7}stage build · status blocked/mu, `${columns}: the blocked goal`);
+      assert.match(body, /^ {7}waits on Martin$/mu, `${columns}: the goal waiting on Martin`);
       assert.match(body, /NEEDS ATTENTION[\s\S]*GOAL\.json: GOAL\.json does not parse/u, `${columns}: the malformed goal`);
       assert.match(body, /runner pid 4000/u, `${columns}: the runner session sits under its goal`);
       assert.equal(body.match(/runner pid 4000/gu).length, 1);
       assert.match(body, /pid 4001/u, `${columns}: the programme's own session`);
       if (columns === 160) assert.match(frame.heading, / {2}phase 1 of 3 · 6 goals · priority 5 · 1 finished in tree · record invalid/u, frame.heading);
-      // HORIZONS counts the same goals: open, landed, held, and a mark while a session works.
-      const at = lines.findIndex((line) => /Title of first/u.test(line));
-      const heading = sectionText(lines.slice(at, at + 2));
-      assert.match(heading, /1 programme · 4 goals open · 1 finished in tree · 1 held · 2 running/u);
     }
   });
 
@@ -2742,69 +2685,41 @@ describe('collectPage', () => {
     const advisor = 'claude-opus-4.7';
     data.runner = { ...data.runner, sessions: [{ goal: `mc/${goal.name}`, kind: 'build', repo: 'memoro-cli', advisor, check_ins: 0 }] };
     for (const columns of [60, 96, 160]) {
-      const lines = drawPage(data, { columns, now: NOW });
+      const lines = drawPage(data, { columns, now: NOW, view: { kind: 'programme', name: 'mc' } });
       assert.ok(lines.every((line) => width(line) <= columns));
       const body = programmeEntriesOf(lines).get('mc').body;
       const joined = body.map((line) => line.trim()).join(' ');
       assert.ok(joined.includes(reason), joined);
       assert.ok(joined.includes('mc-ui · memoro-cli · 2 sessions'), joined);
       assert.ok(joined.includes('Verify the complete offer'), joined);
-      const end = body.findIndex((row) => /^ {13}╰─+╯$/u.test(row));
+      const end = body.findIndex((row) => /^ {7}╰─+╯$/u.test(row));
       assert.ok(end >= 0, 'the rounded frame shares the stage row inset');
-      const pr = body.findIndex((row, i) => i > end && /^ {13}↳ memoro-cli#7 · open/u.test(row));
+      const pr = body.findIndex((row, i) => i > end && /^ {7}↳ memoro-cli#7 · open/u.test(row));
       assert.ok(pr > end, 'the PR comes after the frame at the same inset');
       const detail = body.slice(end + 1, pr);
       assert.equal(detail.length, columns === 60 ? 2 : 1, `${columns}: ${detail.join('\n')}`);
-      assert.ok(detail.every((row) => /^ {15}\S/u.test(row)), detail.join('\n'));
+      assert.ok(detail.every((row) => /^ {9}\S/u.test(row)), detail.join('\n'));
       assert.equal(detail.map((row) => row.trim()).join(' '), `memoro-cli · ${advisor} advisor · 0 check-ins`);
       if (columns === 96) assert.deepEqual(body.slice(pr, pr + 3), [
-        '             ↳ memoro-cli#7 · open  Add the offer',
-        '             mc-ui · memoro-cli · 2 sessions',
-        '             Verify the complete offer',
+        '       ↳ memoro-cli#7 · open  Add the offer',
+        '       mc-ui · memoro-cli · 2 sessions',
+        '       Verify the complete offer',
       ]);
     }
   });
 
-  it('keeps the overview and its inline details on the default page', async (t) => {
-    const data = await overviewData(t);
-    for (const columns of [160, 80]) {
-      const lines = drawPage(data, { columns, now: NOW });
-      assert.ok(lines.every((row) => width(row) <= columns));
-      assert.ok(lines.some((row) => row.includes('HORIZONS')));
-      assert.ok(lines.some((row) => row.startsWith('      mc  ')));
-      assert.ok(lines.some((row) => /mc-ui · memoro-cli/u.test(row)));
-    }
-  });
-
-  it('a keeps all programme cards in their groups without a fold', async (t) => {
-    const data = await overviewData(t);
-    checkGroupedOverview(data, true);
-    // A page with no horizons section data draws the same programmes, with no HORIZONS and no horizon words.
-    const bare = renderPageLines({ ...data, horizons: undefined }, { columns: 160, now: NOW, expand: true, overview: true });
-    assert.ok(!bare.some((row) => /HORIZONS/u.test(row)));
-    const named = programmeEntriesOf(bare);
-    assert.deepEqual([...named.keys()], ['mc', 'p-broken', 'p-dormant-second', 'p-draft', 'p-dropped', 'p-invalid', 'p-none', 'p-pr', 'p-reached', 'p-second', 'p-unheld', 'p-unknown', 'plan-only']);
-    assert.ok([...named.values()].every((frame) => !/horizon/u.test(frame.heading)));
-  });
-
   it('says a horizon store that cannot be listed in red under HORIZONS', () => {
     const data = { ...DATA, horizons: { open: [], none: [], unreadable: [], error: 'ENOTDIR: not a directory' } };
-    const lines = renderPageLines(data, { columns: 100, now: NOW, colour: true, overview: true });
-    const row = lines.find((line) => line.includes('horizons unreadable'));
-    assert.ok(row.includes('\u001b[31m'), row);
-    const plainLines = renderPageLines(data, { columns: 100, now: NOW, overview: true });
-    const at = plainLines.findIndex((line) => line.startsWith('  HORIZONS'));
-    assert.equal(plainLines[at + 1], '    horizons unreadable — ENOTDIR: not a directory');
-    assert.equal(plainLines[at + 2], '');
+    const painted = drawPage(data, { columns: 100, now: NOW, colour: true });
+    assert.ok(painted.find((line) => line.includes('horizons unreadable')).includes('\u001b[31m'));
+    const lines = drawPage(data, { columns: 100, now: NOW });
+    const at = lines.findIndex((line) => line.startsWith('HORIZONS'));
+    assert.equal(lines[at + 1], '  horizons unreadable — ENOTDIR: not a directory');
   });
 
-  it('draws the empty HORIZONS summary on one line', () => {
-    const data = { ...DATA, horizons: { open: [], none: [], unreadable: [] } };
-    const lines = renderPageLines(data, { columns: 100, now: NOW, overview: true });
-    const at = lines.findIndex((line) => line.startsWith('  HORIZONS'));
-    assert.ok(at >= 0, lines.join('\n'));
-    assert.match(lines[at], /^ {2}HORIZONS {2}0 open · /u);
-    assert.equal(lines[at + 1], '');
+  it('says HORIZONS holds nothing when there is no horizon and no programme', () => {
+    const lines = drawPage(pageData({ horizons: { open: [], none: [], unreadable: [] } }), { columns: 100, now: NOW });
+    assert.match(lines.at(-1), /^HORIZONS +nothing$/u);
   });
 
   it('says a horizon store that cannot be listed in horizons.error, and still numbers the programmes', async (t) => {
@@ -2821,10 +2736,10 @@ describe('collectPage', () => {
     assert.deepEqual(data.horizons.none, data.programmes.programmes.map((group) => group.programme));
     assert.ok(data.programmes.programmes.every((group) => Number.isInteger(group.number)));
     assert.equal(data.programmes.programmes.find((group) => group.programme === 'mc').horizon_state, 'not held');
-    const lines = renderPageLines(data, { columns: 100, now: NOW, overview: true });
-    assert.ok(lines.some((line) => /horizons unreadable/u.test(line)), lines.join('\n'));
-    const other = lines.findIndex((line) => line.startsWith('  OTHER PROGRAMMES'));
-    assert.match(lines[other + 1], /^ {6}mc {2}horizon first \(unreadable\) · /u);
+    const front = drawPage(data, { columns: 100, now: NOW });
+    assert.ok(front.some((line) => /horizons unreadable/u.test(line)), front.join('\n'));
+    const view = drawPage(data, { columns: 100, now: NOW, view: { kind: 'programme', name: 'mc' } });
+    assert.match(view[0], /^mc {2}horizon first \(unreadable\) · /u);
   });
 
   it('draws a missing and a readable empty horizon store alike, and the json keeps every key it had', async (t) => {
@@ -2839,20 +2754,11 @@ describe('collectPage', () => {
       assert.deepEqual(data.horizons, { open: [], none: ['mc', 'p-none'], unreadable: [], error: null });
       assert.deepEqual(data.programmes.programmes.map(({ programme, horizon_state }) => [programme, horizon_state]),
         [['mc', 'not held'], ['p-none', null]]);
-      for (const expand of [false, true]) {
-        const lines = renderPageLines(data, { columns: 100, now: NOW, expand, overview: true });
-        const rollup = lines.findIndex((line) => line.startsWith('  HORIZONS'));
-        assert.equal(lines[rollup], '  HORIZONS  0 open · 1 programme under way · 0 goals open');
-        assert.equal(lines[rollup + 1], '');
-        assert.match(lines[rollup + 2], /^ {2}OTHER PROGRAMMES$/u);
-        const other = lines.slice(rollup + 2, lines.findIndex((line) => line.startsWith('  ┌─ MAINTENANCE')));
-        const frames = programmeEntriesOf(other);
-        assert.deepEqual([...frames.keys()], ['mc', 'p-none']);
-        assert.match(frames.get('mc').heading, /horizon ghost \(not held\)/u);
-        assert.match(frames.get('p-none').heading, /no horizon/u);
-        assert.ok(!other.some((line) => line.includes('with nothing under way')));
+      for (const [name, words] of [['mc', 'horizon ghost (not held)'], ['p-none', 'no horizon']]) {
+        assert.ok(drawPage(data, { columns: 100, now: NOW, view: { kind: 'programme', name } })[0].includes(words), name);
       }
     }
+    assert.deepEqual(drawPage(missing, { columns: 100, now: NOW }), drawPage(empty, { columns: 100, now: NOW }));
     const data = missing;
     // Every top-level key `mc --json` had on origin/main is still there, and `horizons` is the one that is new.
     const had = ['runner', 'billing', 'providerPriority', 'desk', 'sessions', 'dev', 'merges', 'prs', 'checks', 'docker', 'landed', 'desk_cost', 'intake', 'programmes', 'language', 'mc', 'caches', 'notes'];
@@ -3088,7 +2994,7 @@ describe('collectPage', () => {
     assert.equal(data.caches.fresh, false);
     assert.equal(data.caches.prs.age_seconds, 7200);
     // The whole page renders from it without throwing.
-    assert.match(renderPage(data, { columns: 100, now: NOW, overview: true }), /HORIZONS/u);
+    assert.match(drawPage(data, { columns: 100, now: NOW }).join('\n'), /^HORIZONS /mu);
   });
 
   it('collects repository pauses, merger liveness and landed PR history from the supplied homes', async (t) => {
@@ -3380,8 +3286,8 @@ describe('the palette', () => {
     const lines = [...paintedPage(DATA, { overview: true }), ...paintedPage(DATA)];
     assert.ok(lines.some((line) => /\x1b\[31mMartin/u.test(line)));
     assert.ok(lines.some((line) => /\x1b\[37mready/u.test(line)));
-    assert.match(rowWith(lines, 'assistant-avatar'), /^ {6}\x1b\[1massistant-avatar/u);
-    assert.ok(lines.some((line) => /^ {6}mc /u.test(strip(line))), 'programme boundary stays visible');
+    assert.match(rowWith(lines, 'assistant-avatar'), /^\x1b\[1massistant-avatar/u);
+    assert.ok(lines.some((line) => /^mc /u.test(strip(line))), 'programme boundary stays visible');
   });
 
   it('adds every escape outside the width: a coloured row is as wide as its plain twin', () => {
@@ -3514,7 +3420,7 @@ describe('the palette', () => {
       programmes: programmesSection({ strays: [{ name: 'jobbet', checkout: false, uncommitted: 0 }] }),
     }), { overview: true }).filter((line) => strip(line).includes('jobbet'));
     assert.equal(stray.length, 1);
-    assert.match(strip(stray[0]), /^ {6}jobbet {2}not an area mc knows/u);
+    assert.match(strip(stray[0]), /^ {20}jobbet {2}not an area mc knows/u);
     assert.match(signature(stray[0]), /^bold yellow$/u);
   });
 
@@ -3842,41 +3748,39 @@ describe('DESK — what waits for Martin, read by the page', () => {
       cost: { day: '2026-11-14', today: 0.75, ceiling: 5, error: null },
       ...over,
     });
-    const draw = (desk, columns = 80) => renderPageLines({ ...base, desk }, { columns, now: NOW, overview: true });
+    const draw = (desk, columns = 80) => drawPage({ ...base, desk }, { columns, now: NOW, operations: true });
+    const front = (desk, columns = 80) => drawPage({ ...base, desk }, { columns, now: NOW });
     const panel = (lines) => {
       const start = lines.findIndex((line) => line.includes('┌─ DESK'));
       return lines.slice(start, start + lines.slice(start).findIndex((line) => line.includes('└')) + 1);
     };
+    /** FOR YOU's rows, its heading first, up to the blank row that ends it. */
+    const forYou = (lines) => {
+      const rows = lines.slice(lines.findIndex((line) => line.startsWith('FOR YOU')));
+      return rows.slice(0, rows.findIndex((line) => line.startsWith('STUCK')));
+    };
 
-    it('is the first panel, under the header, with the order d opens', () => {
-      const lines = draw(waiting(), 100);
-      const text = lines.join('\n');
-      assert.ok(text.indexOf('┌─ DESK') > text.indexOf('MC'), 'under the header');
-      assert.ok(text.indexOf('┌─ DESK') < text.search(/HORIZONS|┌─ assistant-avatar|MAINTENANCE/u), 'above HORIZONS and the programmes');
-      assert.match(text, /┌─ DESK {2}3 waiting for you · 1 desk session open ─+ d {2}mc martin ┐/u);
-      assert.match(text, /d {2}mc martin/u);
+    it('heads the operations view\'s panels with what d opens', () => {
+      const text = draw(waiting(), 100).join('\n');
+      assert.ok(text.indexOf('┌─ DESK') < text.indexOf('┌─ MERGE & DEPLOY'));
+      assert.match(text, /┌─ DESK ─+ d {2}mc martin ┐/u);
       assert.doesNotMatch(text, /mc manager/u, 'the header offers no interactive manager (D10)');
     });
 
-    it('draws texts before acts with their lead, brief line, age and what they block', () => {
-      const rows = panel(draw(waiting(), 120)).filter((line) => /^ {4}(text|act) /u.test(line));
-      assert.equal(rows.length, 3);
-      assert.match(rows[0], /^ {4}text {2}alpha\/one · alpha\/one · Which rule of alpha should stand\? · waited 4d · blocks 2$/u);
-      assert.match(rows[1], /^ {4}text {2}canon\/x\.md · no goal · /u);
-      assert.match(rows[2], /^ {4}act {3}gamma\/res · brief\.md is missing · waited 6h$/u);
-      assert.doesNotMatch(rows.join('\n'), /due/u);
-      assert.match(rows[1], /waited 30m$/u);
+    it('draws what waits under FOR YOU: texts before acts, each by its programme and brief line', () => {
+      const rows = forYou(front(waiting(), 120));
+      assert.equal(rows[0], 'FOR YOU    3 · d opens the desk');
+      assert.match(rows[1], /^ {2}alpha +Which rule of alpha should stand\?$/u);
+      assert.match(rows[2], /^ {2}canon +Ett långt /u);
+      assert.match(rows[3], /^ {2}gamma +an act waits$/u);
     });
 
-    it('shows five rows and a count for the rest, and one row when nothing waits', () => {
-      const many = waiting({ texts: Array.from({ length: 6 }, (_, n) => ({ ...waiting().texts[0], id: `t${n}`, reference: `alpha/g${n}`, text: `alpha/g${n}`, goal: `alpha/g${n}` })) });
-      const rows = panel(draw(many, 120));
-      assert.equal(rows.filter((line) => /^ {4}(text|act) /u.test(line)).length, 5);
-      assert.ok(rows.some((line) => /^ {4}\+2 more — d opens the desk$/u.test(line)), rows.join('\n'));
-      assert.deepEqual(rows.filter((line) => /g\d/u.test(line)).map((line) => /alpha\/g(\d)/u.exec(line)[1]), ['0', '1', '2', '3', '4']);
-      const none = panel(draw(waiting({ texts: [], acts: [], waiting: 0 }), 100)).join('\n');
-      assert.match(none, /^ {2}┌─ DESK {2}Nothing waits for you\. · 1 desk session open ─+ d {2}mc martin ┐$/mu);
-      assert.doesNotMatch(none, /^ {4}(text|act) /mu);
+    it('shows five rows, the count of the rest among them, and one row when nothing waits', () => {
+      const many = waiting({ texts: Array.from({ length: 6 }, (_, n) => ({ ...waiting().texts[0], id: `t${n}`, goal: `alpha${n}/g` })) });
+      const rows = forYou(front(many, 120)).filter((line) => line.startsWith('  '));
+      assert.deepEqual(rows.map((line) => line.trim().split(' ')[0]), ['alpha0', 'alpha1', 'alpha2', 'alpha3', '+3']);
+      assert.equal(rows.at(-1), '  +3 more — d opens the desk');
+      assert.deepEqual(forYou(front(waiting({ texts: [], acts: [], waiting: 0 }), 100)).filter(Boolean), ['FOR YOU    nothing']);
     });
 
     it('always ends with what was decided without him, what is not ready and what it costs', () => {
@@ -3891,25 +3795,26 @@ describe('DESK — what waits for Martin, read by the page', () => {
     });
 
     it('draws each error as a row of its own', () => {
-      const lastOpen = panel(draw(waiting({ decided: { since: null, asks: null, against: null, closed_for_you: null, unreadable_lines: 0, error: 'last-open.json is not valid — mc martin opens again once it is corrected or removed' } }), 160)).join('\n');
-      assert.match(lastOpen, /last-open\.json is not valid — mc martin opens again once it is corrected or removed/u);
-      assert.match(lastOpen, /text {2}alpha\/one/u, 'what waits is still drawn');
+      const unopened = waiting({ decided: { since: null, asks: null, against: null, closed_for_you: null, unreadable_lines: 0, error: 'last-open.json is not valid — mc martin opens again once it is corrected or removed' } });
+      assert.match(panel(draw(unopened, 160)).join('\n'), /last-open\.json is not valid — mc martin opens again once it is corrected or removed/u);
+      assert.ok(front(unopened, 160).some((line) => line.includes('Which rule of alpha')), 'what waits is still drawn');
       const ledger = panel(draw(waiting({ decided: { since: LAST, asks: null, against: null, closed_for_you: 3, unreadable_lines: 0, error: 'jev ledger unreadable — EISDIR' } }), 160)).join('\n');
       assert.match(ledger, /jev ledger unreadable — EISDIR · 3 desk items closed for you/u);
       assert.match(panel(draw(waiting({ cost: { day: 'd', today: null, ceiling: null, error: 'runs.tsv unreadable: EACCES' } }), 120)).join('\n'), /desk cost — runs\.tsv unreadable: EACCES/u);
-      const whole = panel(draw({ ...waiting(), error: 'boom', waiting: 0, texts: [], acts: [] }, 100)).join('\n');
+      const boom = { ...waiting(), error: 'boom', waiting: 0, texts: [], acts: [] };
+      const whole = panel(draw(boom, 100)).join('\n');
       assert.match(whole, /^ {4}desk unreadable — boom$/mu);
       assert.doesNotMatch(whole, /Not ready|Cost:/u);
+      assert.deepEqual(forYou(front(boom, 100)).filter(Boolean), ['FOR YOU', '  desk unreadable — boom']);
     });
 
-    it('clips a line longer than the page, with an ellipsis, so no panel line passes the width', () => {
+    it('clips a row longer than the page, with an ellipsis, so none passes the width', () => {
       for (const columns of [60, 80, 120]) {
-        const lines = draw(waiting(), columns);
-        const rows = panel(lines);
-        assert.ok(rows.every((line) => width(line) <= columns - 2 + 2 && width(line) <= columns), `${columns}: ${rows.map((line) => width(line))}`);
-        assert.ok(rows.some((line) => /Ett långt/u.test(line) && line.includes('…')) || columns >= 160, `${columns}: ${rows.join('\n')}`);
+        const lines = front(waiting(), columns);
+        assert.ok(lines.every((line) => width(line) <= columns), `${columns}: ${lines.map((line) => width(line))}`);
+        assert.ok(forYou(lines).some((line) => /Ett långt/u.test(line) && line.endsWith('…')), `${columns}: ${lines.join('\n')}`);
+        assert.ok(panel(draw(waiting(), columns)).every((line) => width(line) <= columns), `${columns}: the panel`);
       }
-      assert.ok(draw(waiting(), 100).filter((line) => /^ {4}text {2}canon/u.test(line)).every((line) => width(line) <= 98));
     });
 
     it('draws no panel for a page whose data has no desk', () => {
@@ -4025,67 +3930,137 @@ describe('the overview: its order, its programmes and what belongs to none', () 
   const draw = (data, options = {}) => renderPageLines(data, { columns: 160, now: NOW, version: '0.7.11', overview: true, ...options }).map(TEXT);
   const framesOf = (lines) => new Map([...programmeEntriesOf(lines)].filter(([name]) => /^prog-\d+$/u.test(name)));
 
-  it('draws the normal day in order — header, DESK, HORIZONS, every programme under way in name order, MERGE — at every width', () => {
+  const home = (data, columns = 100) => drawPage(data, { columns, now: NOW, version: '0.7.11' });
+  const maintenance = (data, options = {}) => drawPage(data, { columns: 160, now: NOW, version: '0.7.11', maintenance: true, ...options }).map(TEXT);
+  const operations = (data, options = {}) => drawPage(data, { columns: 120, now: NOW, version: '0.7.11', operations: true, ...options }).map(TEXT);
+  /** The first page, every horizon a number on it opens, and every programme a number in one of those opens. */
+  const opened = (data, columns = 160) => {
+    const open = (target) => drawPage(data, { columns, now: NOW, version: '0.7.11', view: target });
+    const first = home(data, columns);
+    const horizons = [...first.targets.values()].map(open);
+    const programmes = horizons.flatMap((view) => [...view.targets.values()].map(open));
+    return {
+      first: first.map(TEXT),
+      horizons: horizons.map((view) => view.map(TEXT)),
+      programmes: programmes.map((view) => view.map(TEXT)),
+      reached: horizons.flatMap((view) => [...view.targets.values()].map((target) => target.name)).sort(),
+    };
+  };
+
+  it('draws the header, FOR YOU, STUCK and HORIZONS and nothing else, and numbers lead on to every programme, at every width', () => {
     const data = normalDay();
     const names = data.programmes.programmes.map((group) => group.programme).sort();
     assert.equal(names.length, 14);
     for (const columns of WIDTHS) {
-      const lines = draw(data, { columns });
-      assert.ok(lines.every((row) => width(row) <= columns), `${columns}: a row over the width`);
-      const at = (pattern) => lines.findIndex((row) => pattern.test(row));
-      const order = [/^ {2}MC /u, /^ {2}┌─ DESK/u, /^ {2}HORIZONS/u, /^ {6}prog-01 /u, /^ {6}prog-14 /u, /^ {2}┌─ MERGE/u].map(at);
-      assert.ok(order.every((i) => i >= 0), `${columns}: ${order}\n${lines.join('\n')}`);
+      const { first, horizons, programmes, reached } = opened(data, columns);
+      assert.ok([first, ...horizons, ...programmes].every((view) => view.every((row) => width(row) <= columns)), `${columns}: a row over the width`);
+      const order = [/^MC /u, /^FOR YOU /u, /^STUCK /u, /^HORIZONS /u].map((pattern) => first.findIndex((row) => pattern.test(row)));
+      assert.ok(order.every((i) => i >= 0), `${columns}: ${order}\n${first.join('\n')}`);
       assert.deepEqual(order, [...order].sort((a, b) => a - b), `${columns}: in order ${order}`);
-      assert.deepEqual([...framesOf(lines).keys()], names, `${columns}: every programme, in name order`);
-      assert.doesNotMatch(lines.join('\n'), /IN FLIGHT|NEEDS ATTENTION|Serving no horizon|▸|nothing under way/u, `${columns}: none of the sections that are gone, no fold`);
-      assert.equal(lines.filter((row) => /^ {2}\d{2} {2}Horizon \d/u.test(row)).length, 3, `${columns}: a row for each open horizon`);
-    }
-    const lines = draw(data);
-    assert.ok(lines.some((row) => /^ {2}┌─ DESK {2}2 waiting for you · 3 desk sessions open ─/u.test(row)), lines.join('\n'));
-    assert.ok(hasFrame(lines, 'MERGE', 'memoro · 1 queued'));
-    // The programmes name their horizon; the five serving none say so.
-    const frames = framesOf(lines);
-    assert.match(frames.get('prog-01').heading, /prog-01 {2}phase 1 of 1/u);
-    assert.match(frames.get('prog-10').heading, /no horizon/u);
-    assert.match(lines.find((row) => /Horizon 1 /u.test(row)), /3 programmes · 3 goals open · 1 held · 3 running/u);
-  });
-
-  it('has no row budget and no fold: the heavy day draws every programme and every session whole, at every width', () => {
-    for (const columns of [60, 100, 160]) {
-      const lines = draw(heavyDay(), { columns });
-      assert.ok(lines.every((row) => width(row) <= columns), `${columns}: a row over the width`);
-      assert.equal(framesOf(lines).size, 30, `${columns}: 30 programmes under way`);
-      assert.ok(lines.length > 150 && !lines.some((row) => /▸/u.test(row)), `${columns}: ${lines.length} rows, none a fold`);
-      assert.equal(lines.filter((row) => /^ {2}┌─ MERGE /u.test(row)).length, 2, `${columns}: both merging repositories`);
-      assert.ok(lines.some((row) => /^ {2}┌─ DEPLOY /u.test(row)), `${columns}: the deploy`);
+      assert.doesNotMatch(first.join('\n'), /[┌╭▸]|MERGE|MAINTENANCE|DEPLOY|DESK|MODEL PRIORITY|PROVIDERS|prog-\d+\/goal/u, `${columns}: nothing else`);
+      assert.deepEqual(reached, names, `${columns}: every programme behind a number`);
     }
   });
 
-  it('draws a runner session once, under its goal in its programme, and counts the desk\'s sessions in DESK\'s title', () => {
-    const data = normalDay();
-    const lines = draw(data, { columns: 120 });
-    const frames = framesOf(lines);
-    for (let i = 0; i < 7; i += 1) {
-      assert.equal(frames.get(`prog-${nn(i + 1)}`).body.filter((row) => row.includes(`runner pid ${5000 + i}`)).length, 1, `session ${5000 + i} is in prog-${nn(i + 1)}`);
+  /** Sixteen open horizons with ready programmes, one programme outside them, fifty programmes in all, and six rows each for FOR YOU and STUCK. */
+  function fullHouse() {
+    const data = day({ open: 16, per: 3, none: 2, runner: 7, managers: 0, desk: 6 });
+    data.horizons.open[15].programmes.push('prog-49');
+    data.horizons.none = ['prog-50'];
+    data.horizons.open[0].title = 'A title far longer than the column it stands in, so that it is the title that gives way';
+    for (let n = 10; n <= 15; n += 1) patch(data, `prog-${n}/goal-${n}`, { status: 'blocked' });
+    data.provider_use = [{ provider: 'codex', used: 100 }, { provider: 'claude', used: 92 }, { provider: 'agy', used: 0 }];
+    data.runner = { ...data.runner, production: { ...data.runner.production, at: '2026-08-29T02:54:00Z' } };
+    return data;
+  }
+
+  it('holds sixteen horizons and six rows each of FOR YOU and STUCK in 36 rows at 100 columns and 37 at 60, keys included, without wrapping', () => {
+    const data = fullHouse();
+    assert.equal(data.programmes.programmes.length, 50);
+    for (const [columns, most] of [[100, 36], [60, 37]]) {
+      const first = home(data, columns);
+      const lines = first.map(TEXT);
+      const keys = keyRows(columns).split('\n');
+      // The keys stand under the page after one blank row.
+      const rows = lines.length + 1 + keys.length;
+      assert.ok(rows <= most, `${columns}: ${rows} rows\n${lines.join('\n')}`);
+      assert.ok([...lines, ...keys].every((row) => width(row) <= columns), `${columns}: a row over the width`);
+      assert.equal(first.targets.size, 17, `${columns}: every horizon and No horizon has its number`);
+      assert.equal(lines.filter((row) => /^ {2}\+2 more — d opens the desk$/u.test(row)).length, 2, `${columns}: four rows and the rest counted, twice`);
+      assert.match(lines.find((row) => /^ +1 /u.test(row)), /A title .*… .*● prog-01/u, `${columns}: the title gives way, the programme at work stays`);
+      assert.match(lines[0], /^MC {3}runner on · 7 running · deployed 02:54/u);
     }
-    assert.equal(lines.filter((row) => /runner pid \d+/u.test(row)).length, 7, 'seven runner sessions, each drawn once');
-    assert.equal(flightRows(data).runner.length, 7);
-    const title = (options) => draw(day({ open: 1, per: 1, none: 0, runner: 0, managers: 0, rooms: 0, desk: 2, ...options })).find((row) => /┌─ DESK/u.test(row));
-    assert.match(title({ martin: true }), /┌─ DESK {2}2 waiting for you · 1 desk session open ─/u);
-    assert.match(title({ managers: 2 }), /┌─ DESK {2}2 waiting for you · 3 desk sessions open ─/u);
-    assert.doesNotMatch(title({ martin: false }), /desk session/u, 'no session, nothing counted');
+    assert.match(TEXT(home(data, 100)[0]), /· codex 100% · claude 92% · agy 0%$/u);
+    assert.doesNotMatch(TEXT(home(data, 60)[0]), /codex/u, 'the providers give way first');
   });
 
-  it('draws dormant programmes in name order in either mode', () => {
-    const data = patch(quiet(), 'prog-01/goal-01', { stage: 'done', status: 'done' });
-    const lines = draw(data);
-    const all = draw(data, { expand: true });
-    assert.deepEqual([...framesOf(lines).keys()], ['prog-01', 'prog-02']);
-    assert.deepEqual([...framesOf(all).keys()], ['prog-01', 'prog-02']);
-    assert.deepEqual([...framesOf(lines).values()], [...framesOf(all).values()]);
-    assert.ok(!lines.some((row) => /with nothing under way/u.test(row)));
-    assert.match(lines.find((row) => /^ {2}HORIZONS/u.test(row)), /1 programme under way/u);
-    assert.match(lines.find((row) => /Horizon 1 /u.test(row)), /2 programmes · 1 goal open/u);
+  it('lists under STUCK every kind that does not move without someone, and nothing that waits its turn, is taken next, is held or waits for a desk act', () => {
+    const data = day({ open: 1, per: 14, none: 0, runner: 0, managers: 0, desk: 0, martin: false });
+    const goal = (n, change) => patch(data, `prog-${nn(n)}/goal-${nn(n)}`, change);
+    const group = (n, change) => Object.assign(data.programmes.programmes.find((entry) => entry.programme === `prog-${nn(n)}`), change);
+    goal(1, { status: 'blocked' });
+    goal(2, { problems: ['criterion 2 has no check'] });
+    goal(3, { stage: 'done', status: 'done', archive_refused: 'a review is open' });
+    group(4, { archive: { status: 'attention', reason: 'a review is open' } });
+    group(6, { record_invalid: true });
+    goal(7, { stage: 'merge', prs: [{ repo: 'memoro', number: 907 }] });
+    goal(9, { status: 'blocked', hold: { by: 'martin', at: at(60), reason: 'wait' } });
+    goal(10, { held: true });
+    goal(11, { runnable: true });
+    goal(12, { stage: 'merge', status: 'blocked', runnable: true });
+    goal(13, { stage: 'done', status: 'done', archive_refused: 'open desk act 1: release it' });
+    group(14, { archive: { status: 'attention', reason: 'open desk act 1: purge the old rows' } });
+    data.merges = { ...data.merges, repos: [{ repo: 'memoro', waiting: [{ pr: 908 }], reds: [
+      { repo: 'memoro', pr: 907, recovery: { state: 'unassigned' }, age_seconds: 600 },
+      { repo: 'memoro', pr: 908, recovery: { state: 'unassigned' }, age_seconds: 600 },
+    ] }] };
+    data.checks = {
+      main_mend: [{ repo: 'memoro', entries: [{ file: 'red-1.md', state: 'Martin', reason: 'needs a decision', created: at(60) }, { file: 'red-2.md', state: 'running' }] }],
+      deploy_mend: { state: 'Martin', reason: 'the bundle', since: at(50) },
+    };
+    data.runner = { ...data.runner, production: { ...data.runner.production, failed: { short: 'abc1234' }, preparation: { state: 'failed', short: '0a1b2c3' } } };
+    data.desk = {
+      ...deskOf(0),
+      stuck_items: [{ id: 's1', kind: 'goal-question', reference: 'goal:prog-05/goal-05', source_at: at(300) }],
+      untested: [{ id: 'u1', reference: 'move:memoro', title: 'memoro has no tested version since yesterday', source_at: at(3000) }],
+    };
+    const rows = stuckEntries(data, NOW).map((entry) => `${entry.label}: ${entry.text}`);
+    const kinds = [
+      /^prog-01: .* — blocked$/u, /^prog-02: goal-02 is malformed — criterion 2/u, /^prog-03: .* — not archived$/u,
+      /^prog-04: not archived — a review is open$/u, /^prog-05: part 1, /u, /^prog-06: its record cannot be read$/u,
+      /^prog-07: .* — merge of #907 failed$/u, /^memoro: repair of main waits on Martin — needs a decision$/u,
+      /^deploy: repair waits on Martin — the bundle$/u, /^deploy: preparation failed 0a1b2c3$/u, /^deploy: attempt failed abc1234$/u,
+      /^memoro: memoro has no tested version/u,
+    ];
+    for (const kind of kinds) assert.equal(rows.filter((row) => kind.test(row)).length, 1, `${kind}\n${rows.join('\n')}`);
+    assert.equal(rows.length, kinds.length, `and nothing else\n${rows.join('\n')}`);
+    const lines = home(data).map(TEXT);
+    const head = lines.findIndex((row) => row.startsWith('STUCK'));
+    assert.match(lines[head], /^STUCK {6}12 · d opens the desk$/u);
+    assert.match(lines[head + 1], /^ {2}memoro +memoro has no tested version since yesterday · 2d$/u, 'the longest stopped is first');
+    assert.match(lines[head + 5], /^ {2}\+8 more — d opens the desk$/u);
+    // In the horizon the stuck stand first, and a desk act that is not due makes none of them stuck.
+    const [horizon] = opened(data).horizons;
+    assert.deepEqual(horizon.filter((row) => /^ +\d+ +! /u.test(row)).map((row) => row.trim().split(/ +/u)[2]).sort(), [1, 2, 3, 4, 5, 6, 7].map((n) => `prog-${nn(n)}`));
+    assert.match(horizon.find((row) => row.includes('prog-01')), /^ +[1-7] +! /u);
+  });
+
+  it('reaches every session, stopped goal and pull request of a heavy day from some view', () => {
+    const data = heavyDay();
+    const { first, horizons, programmes } = opened(data);
+    const elsewhere = [...maintenance(data), ...operations(data)];
+    const all = [first, ...horizons, ...programmes, elsewhere].flat().join('\n');
+    for (let i = 0; i < 14; i += 1) {
+      const rows = programmes.flat().filter((row) => row.includes(`runner pid ${5000 + i}`));
+      assert.equal(rows.length, 1, `runner pid ${5000 + i} is drawn once, in its programme`);
+    }
+    for (const pid of [6000, 6001, 6500, 7000, 7001, 7002]) assert.match(all, new RegExp(`pid ${pid}\\b`, 'u'), `session ${pid}`);
+    const of = (name) => programmes.find((view) => view.some((row) => row.startsWith(`${name}  `))).join('\n');
+    for (const name of ['prog-01', 'prog-02']) assert.match(of(name), /held by martin .* — wait for the deploy/u);
+    for (const name of ['prog-03', 'prog-04']) assert.match(of(name), /status blocked/u);
+    assert.match(of('prog-05'), /memoro#904/u);
+    assert.match(elsewhere.join('\n'), /memoro · 3 in queue[\s\S]*#100 #101 #102[\s\S]*memoro-cli · 2 in queue[\s\S]*def5678/u);
+    assert.match(elsewhere.join('\n'), /stray-0 +not an area mc knows/u);
   });
 
   /** A goal of the day changed in place, wherever the page's data holds it. */
@@ -4099,9 +4074,9 @@ describe('the overview: its order, its programmes and what belongs to none', () 
   }
   const quiet = () => day({ open: 1, per: 2, none: 0, runner: 0, managers: 0, rooms: 0, desk: 0, martin: false });
 
-  describe('the header', () => {
+  describe('the header of the maintenance view', () => {
     it('keeps the compact header at 160 columns and shows priority and provider usage below it', () => {
-      const lines = draw({ ...normalDay(), providerPriority: 'codex', billing: 'claude 45% plan · codex 9% plan (API off)' });
+      const lines = maintenance({ ...normalDay(), providerPriority: 'codex', billing: 'claude 45% plan · codex 9% plan (API off)' });
       assert.match(lines[0], /^ {2}MC 0\.7\.11 · runner on · \d+\/\d+ lanes · runner ≈\$[\d.]+ today · deploy none recorded {2,}d {2}mc martin$/u, lines[0]);
       assert.equal(width(lines[0]), 160 - 2 + 0, 'the action stands at the right edge');
       assert.equal(lines[1], '  MODEL PRIORITY  codex');
@@ -4112,7 +4087,7 @@ describe('the overview: its order, its programmes and what belongs to none', () 
 
     it('wraps the header and provider status on narrow terminals without hiding either provider', () => {
       const billing = 'claude 99% (stale) plan · codex 100% API (read failed)';
-      const lines = draw({ ...normalDay(), billing }, { columns: 60 });
+      const lines = maintenance({ ...normalDay(), billing }, { columns: 60 });
       assert.match(lines[0], /d {2}mc martin$/u);
       assert.ok(/^ {2}\S/u.test(lines[1]) && !lines[1].includes('d  mc martin'), lines[1]);
       assert.equal(lines[2], '  MODEL PRIORITY  auto');
@@ -4123,10 +4098,9 @@ describe('the overview: its order, its programmes and what belongs to none', () 
     });
 
     it('leaves the hero frame, the 24-hour figures and the pipeline to the operations view', () => {
-      const overview = draw(heavyDay(), { columns: 120 }).join('\n');
-      assert.ok(!/┌─ (MC|proposals|pipeline)|Programs: \d+ active|last 24 h/iu.test(overview), overview);
-      const operations = drawPage(heavyDay(), { columns: 120, now: NOW, version: '0.7.11', operations: true }).map(TEXT).join('\n');
-      assert.ok(operations.includes('┌'), 'the operations view has the hero frame');
+      const first = home(heavyDay(), 120).map(TEXT).join('\n');
+      assert.ok(!/┌|Programs: \d+ active|last 24 h/iu.test(first), first);
+      assert.ok(operations(heavyDay()).join('\n').includes('┌'), 'the operations view has the hero frame');
     });
   });
 
@@ -4136,12 +4110,12 @@ describe('the overview: its order, its programmes and what belongs to none', () 
 
     it('draws a held goal, a blocked goal and a goal stopped for no progress under their goal', () => {
       const held = framed(patch(quiet(), 'prog-01/goal-01', { hold: ago }));
-      assert.ok(held.body.some((row) => /^ {13}held by martin since 2026-08-28T10:00:00Z — wait$/u.test(row)), held.body.join('\n'));
-      assert.ok(held.body.some((row) => /^ {13}stage \S+ · status paused/u.test(row)), `a held ready goal reads paused\n${held.body.join('\n')}`);
+      assert.ok(held.body.some((row) => /^ {7}held by martin since 2026-08-28T10:00:00Z — wait$/u.test(row)), held.body.join('\n'));
+      assert.ok(held.body.some((row) => /^ {7}stage \S+ · status paused/u.test(row)), `a held ready goal reads paused\n${held.body.join('\n')}`);
       const blocked = framed(patch(quiet(), 'prog-01/goal-01', { status: 'blocked' }));
-      assert.ok(blocked.body.some((row) => /^ {13}stage build · status blocked/u.test(row)) && blocked.body.some((row) => /^ {13}a mend session resolves the obstacle$/u.test(row)), blocked.body.join('\n'));
+      assert.ok(blocked.body.some((row) => /^ {7}stage build · status blocked/u.test(row)) && blocked.body.some((row) => /^ {7}a mend session resolves the obstacle$/u.test(row)), blocked.body.join('\n'));
       const stopped = framed(patch(quiet(), 'prog-01/goal-01', { status: 'Martin', last: { next: 'x', comment: 'no progress: three sessions in a row' } }));
-      assert.ok(stopped.body.some((row) => /^ {13}no progress: three sessions in a row$/u.test(row)), stopped.body.join('\n'));
+      assert.ok(stopped.body.some((row) => /^ {7}no progress: three sessions in a row$/u.test(row)), stopped.body.join('\n'));
       assert.deepEqual(maintenanceItems(patch(quiet(), 'prog-01/goal-01', { hold: ago, status: 'blocked' })), [], 'a goal is the programme\'s, never MAINTENANCE\'s');
     });
 
@@ -4153,12 +4127,12 @@ describe('the overview: its order, its programmes and what belongs to none', () 
         if (at >= 0) group.phases.push({ number: null, goals: phase.goals.splice(at, 1) });
       }
       const malformed = framed(data);
-      assert.ok(malformed.body.some((row) => /^ {8}NEEDS ATTENTION$/u.test(row)) && malformed.body.some((row) => /^ {13}GOAL\.json: criterion 2 has no check$/u.test(row)), malformed.body.join('\n'));
+      assert.ok(malformed.body.some((row) => /^ {2}NEEDS ATTENTION$/u.test(row)) && malformed.body.some((row) => /^ {7}GOAL\.json: criterion 2 has no check$/u.test(row)), malformed.body.join('\n'));
       const refused = patch(quiet(), 'prog-02/goal-02', { stage: 'done', status: 'done', archive_refused: 'a review is open' });
-      assert.ok(framed(refused, 'prog-02').body.some((row) => /^ {13}not archived — a review is open$/u.test(row)));
+      assert.ok(framed(refused, 'prog-02').body.some((row) => /^ {7}not archived — a review is open$/u.test(row)));
       assert.ok(!draw(refused).some((row) => /with nothing under way/u.test(row)), 'a programme that holds a goal nobody has archived is not asleep');
       const open = patch(quiet(), 'prog-02/goal-02', { stage: 'done', status: 'done', prs: [{ repo: 'memoro-cli', number: 5 }] });
-      assert.ok(framed(open, 'prog-02').body.some((row) => /^ {13}not archived — memoro-cli#5 is open/u.test(row)));
+      assert.ok(framed(open, 'prog-02').body.some((row) => /^ {7}not archived — memoro-cli#5 is open/u.test(row)));
     });
 
     it('keeps a finished goal with a live session while hiding an ordinary finished goal', () => {
@@ -4182,20 +4156,20 @@ describe('the overview: its order, its programmes and what belongs to none', () 
       assert.deepEqual(maintenanceItems(data), []);
       const alone = quiet();
       alone.merges = { ...alone.merges, red: { items: [{ repo: 'memoro', pr: 77, prs: [{ number: 77 }], said: 'Merge conflict' }] } };
-      assert.ok(draw(alone).some((row) => /^ {6}memoro +merge failed — memoro#77/u.test(row)));
+      assert.ok(maintenance(alone).some((row) => /^ {20}memoro +merge failed — memoro#77/u.test(row)));
     });
 
     it('does not repeat a goal waiting on Martin with a question outside its programme: DESK holds it', () => {
       const data = patch(quiet(), 'prog-01/goal-01', { status: 'Martin', question: 'Which of the two?', last: { next: 'x', comment: 'asked' } });
       assert.deepEqual(maintenanceItems(data), []);
-      assert.ok(!draw(data).some((row) => /MAINTENANCE/u.test(row)));
+      assert.ok(!maintenance(data).some((row) => row.includes('prog-01/goal-01')));
     });
   });
 
   describe('MAINTENANCE', () => {
-    it('is not drawn when nothing is outside the programmes', () => {
+    it('has no row when nothing is outside the programmes', () => {
       assert.deepEqual(maintenanceItems(quiet()), []);
-      assert.ok(!draw(quiet()).some((row) => /MAINTENANCE/u.test(row)));
+      assert.ok(maintenance(quiet()).some((row) => /MAINTENANCE {2}0 sources/u.test(row)));
     });
 
     it('has a row for a main-red file and a deploy repair that wait on Martin, and for a stray area', () => {
@@ -4205,12 +4179,12 @@ describe('the overview: its order, its programmes and what belongs to none', () 
         deploy_mend: { state: 'Martin', line: 'deploy red', reason: 'the bundle', session_log: null },
       };
       data.programmes = { ...data.programmes, strays: [{ name: 'old-area', checkout: true, uncommitted: 2 }] };
-      const lines = draw(data);
+      const lines = maintenance(data);
       assert.ok(hasFrame(lines, 'MAINTENANCE', '1 source'), lines.join('\n'));
-      assert.ok(lines.some((row) => /^ {6}memoro · red-1\.md +main red waits on Martin · #12 — needs a decision/u.test(row)), lines.join('\n'));
+      assert.ok(lines.some((row) => /^ {20}memoro · red-1\.md +main red waits on Martin · #12 — needs a decision/u.test(row)), lines.join('\n'));
       assert.ok(!lines.some((row) => /red-2\.md/u.test(row)), 'a repair that is running is not Martin\'s');
-      assert.ok(lines.some((row) => /^ {6}deploy +repair waits on Martin — deploy red — the bundle/u.test(row)));
-      assert.ok(lines.some((row) => /^ {6}old-area +not an area mc knows · checkout yes · 2 uncommitted$/u.test(row)));
+      assert.ok(lines.some((row) => /^ {20}deploy +repair waits on Martin — deploy red — the bundle/u.test(row)));
+      assert.ok(lines.some((row) => /^ {20}old-area +not an area mc knows · checkout yes · 2 uncommitted$/u.test(row)));
     });
 
     it('tells a failed deploy preparation from a failed deploy attempt, each by its own field', () => {
@@ -4231,9 +4205,9 @@ describe('the overview: its order, its programmes and what belongs to none', () 
       assert.deepEqual(maintenanceItems(data), [], 'the session open in prog-02 is in prog-02\'s frame');
       data.runner = { ...data.runner, sessions: [{ kind: 'build', goal: 'ghost/none', repo: 'memoro-cli', tool: 'claude', model: 'opus', pid: 4000, started: at(5), elapsed_seconds: 300 }] };
       data.sessions = { ...data.sessions, programme_sessions: { ...data.sessions.programme_sessions, ghost: [{ verb: 'project', programme: 'ghost', area: 'programs/ghost', tool: 'claude', model: 'opus', pid: 4100, started: at(9), age_seconds: 540 }] } };
-      const lines = draw(data);
-      assert.ok(lines.some((row) => /^ {6}ghost\/none +build · .* · on no goal of a programme$/u.test(row)), lines.join('\n'));
-      assert.ok(lines.some((row) => /^ {6}ghost +project session with no programme · open 9 min/u.test(row)), lines.join('\n'));
+      const lines = maintenance(data);
+      assert.ok(lines.some((row) => /^ {20}ghost\/none +build · .* · on no goal of a programme$/u.test(row)), lines.join('\n'));
+      assert.ok(lines.some((row) => /^ {20}ghost +project session with no programme · open 9 min/u.test(row)), lines.join('\n'));
       assert.ok(!lines.some((row) => /prog-02 +project session with no programme/u.test(row)));
     });
 
@@ -4245,71 +4219,28 @@ describe('the overview: its order, its programmes and what belongs to none', () 
         { repo: 'memoro', number: 9, title: 'Landing', branch: 'land', merging: 'landing', owner: { kind: 'none' } },
       ] };
       assert.deepEqual(maintenanceItems(data).map((item) => item.key), ['pr:memoro#7']);
-      const lines = draw(data);
-      assert.ok(lines.some((row) => /^ {6}memoro#7 +pull request outside goals · nobody's — A stray fix$/u.test(row)), lines.join('\n'));
-    });
-  });
-
-  describe('MERGE and DEPLOY', () => {
-    it('draw nothing when nothing lands, queues or deploys', () => {
-      const lines = draw(quiet());
-      assert.ok(!lines.some((row) => /^ {2}┌─ (MERGE|DEPLOY)/u.test(row)), lines.join('\n'));
-      assert.deepEqual(mergeDeployRows(quiet()), []);
-    });
-
-    it('draw one MERGE row per repository with a landing or a queue, and DEPLOY while a deploy or its preparation runs', () => {
-      const lines = draw(heavyDay());
-      assert.ok(hasFrame(lines, 'MERGE', 'memoro · 3 queued') && hasFrame(lines, 'MERGE', 'memoro-cli · 2 queued'), lines.join('\n'));
-      assert.ok(hasFrame(lines, 'DEPLOY', 'def5678 · running 4 min'), lines.join('\n'));
-      const landing = quiet();
-      landing.merges = { ...landing.merges, repos: [{ repo: 'memoro', landing: { prs: [{ number: 31 }] }, waiting: [{}, {}] }] };
-      assert.ok(hasFrame(draw(landing), 'MERGE', 'memoro · landing #31 · 2 queued'));
-      const preparing = quiet();
-      preparing.runner = { ...preparing.runner, production: { ...preparing.runner.production, preparation: { state: 'running', short: '0a1b2c3', stage_words: 'running the suite' } } };
-      assert.ok(hasFrame(draw(preparing), 'DEPLOY', 'preparing 0a1b2c3 · running the suite'), draw(preparing).join('\n'));
+      const lines = maintenance(data);
+      assert.ok(lines.some((row) => /^ {20}memoro#7 +pull request outside goals · nobody's — A stray fix$/u.test(row)), lines.join('\n'));
     });
   });
 
   describe('the operations view', () => {
-    const operations = (data, options = {}) => drawPage(data, { columns: 120, now: NOW, version: '0.7.11', operations: true, ...options }).map(TEXT);
-
-    it('draws FIGURES 24 h and the operational panels in order, with no header, MARTIN QUEUE or MAINTENANCE, and none of the overview\'s sections', () => {
+    it('draws model priority, providers, the 24-hour figures and the operational panels in order, and none of the first page', () => {
       const data = heavyDay();
       data.checks = { main_mend: [{ repo: 'memoro', entries: [{ file: 'red-1.md', state: 'Martin', reason: 'x', session_log: null }] }] };
       const lines = operations(data);
       const at = (pattern) => lines.findIndex((row) => pattern.test(row));
-      const order = [/FIGURES 24 h/u, /┌─ PIPELINE/u, /MERGE & DEPLOY/u, /DEV/u, /SYSTEM/u].map(at);
+      const order = [/^ {2}MODEL PRIORITY/u, /^ {2}PROVIDERS/u, /FIGURES 24 h/u, /┌─ PIPELINE/u, /┌─ DESK/u, /MERGE & DEPLOY/u, /┌─ DEV/u, /┌─ SYSTEM/u].map(at);
       assert.ok(order.every((i) => i >= 0), `${order}\n${lines.join('\n')}`);
       assert.deepEqual(order, [...order].sort((a, b) => a - b), `in order: ${order}`);
-      assert.match(lines.find((row) => row.trim()), /^ {2}┌─ FIGURES 24 h /u, 'the first frame is the first thing drawn: the header rows are the overview\'s');
-      for (const moved of [/MARTIN QUEUE/u, /MAINTENANCE/u, /^ {2}MC \d/u, /d {2}mc martin/u]) assert.ok(!lines.some((row) => moved.test(row)), `${moved}`);
-      for (const gone of [/DESK/u, /HORIZONS/u, /IN FLIGHT/u, /NEEDS ATTENTION/u, /Serving no horizon/u, /┌─ prog-/u]) assert.ok(!lines.some((row) => gone.test(row)), `${gone}\n${lines.join('\n')}`);
+      for (const gone of [/^MC {3}/u, /MARTIN QUEUE/u, /MAINTENANCE/u, /FOR YOU/u, /STUCK/u, /HORIZONS/u, /IN FLIGHT/u, /NEEDS ATTENTION/u, /┌─ prog-/u]) {
+        assert.ok(!lines.some((row) => gone.test(row)), `${gone}\n${lines.join('\n')}`);
+      }
     });
 
     it('has no budget: it draws every row of its panels, and `a` draws at least as many', () => {
       assert.ok(operations(heavyDay(), { expand: true }).length >= operations(heavyDay()).length);
       assert.ok(!operations(heavyDay()).some((row) => /▸/u.test(row)));
-    });
-
-    it('draws, under `a`, the overview whole and then the operations sections', () => {
-      // The 24-hour figures, in landed.js's shape, so the hero frame `a` draws carries them.
-      const data = { ...heavyDay(), landed: { goals: 2, without_goal: 1, prs: 3, attempts: 4, measured: 0, first_pass: 0 } };
-      const all = draw(data, { overview: true, expand: true, columns: 120 });
-      assert.ok(!all.some((row) => /▸/u.test(row)), 'a folds nothing');
-      for (let n = 1; n <= 30; n += 1) assert.ok(all.some((row) => row.includes(`prog-${nn(n)}`)), `prog-${nn(n)} is drawn`);
-      assert.ok(all.some((row) => /SYSTEM/u.test(row)), 'the operations sections follow');
-      // The operations sections begin, as in `o`, with the hero frame: its 24-hour figures and the pipeline boxes.
-      const at = (pattern) => all.findIndex((row) => pattern.test(row));
-      const order = [/^ {2}HORIZONS/u, /^ {6}prog-30 /u, /Programs: \d+ active/u, /Landed 24 h/u, /┌─ proposals/u, /MERGE & DEPLOY/u, /SYSTEM/u].map(at);
-      assert.ok(order.every((i) => i >= 0), `${order}\n${all.join('\n')}`);
-      assert.deepEqual(order, [...order].sort((a, b) => a - b), `in order: ${order}`);
-      // Each Manager keeps its frame and pid under `a`, below the hero frame (D6).
-      for (const pid of [6000, 6001]) {
-        const rows = all.map((row, i) => [row, i]).filter(([row]) => row.includes(`pid ${pid}`));
-        assert.equal(rows.length, 1, `manager pid ${pid} once`);
-        assert.ok(rows[0][1] > order[4] && rows[0][1] < order[5], `manager pid ${pid} between the hero frame and the panels`);
-      }
-      assert.ok(!draw(data, { columns: 120 }).some((row) => /Landed 24 h|┌─ proposals|pid 600[01]/u.test(row)), 'not in the collapsed overview');
     });
   });
 });

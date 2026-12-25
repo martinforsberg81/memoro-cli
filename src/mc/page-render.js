@@ -48,7 +48,8 @@ import { activityLines, sessionGoal } from './page-activity.js';
 import { deployLines, devLines, detail, frameEnd, frameTop, mergesLines, panelHeading, panelEnd } from './page-operations.js';
 import { programmeTreeLines } from './page-programmes.js';
 import { programmeFacts, programmeHeading } from './page-horizons.js';
-import { flightRows, headerRows, maintenanceView, outsidePrs, overviewLines, ownerWords, warningLines } from './page-overview.js';
+import { frontPage, horizonView } from './page-front.js';
+import { flightRows, headerRows, maintenanceView, outsidePrs, ownerWords, warningLines } from './page-overview.js';
 import { deskLines } from './page-desk.js';
 import { ageWords } from './page-cache.js';
 import { drainLine, stopLine } from './run-control.js';
@@ -730,8 +731,7 @@ function pipelineLines(lines, c, raw, wide, data) {
 /* ------------------------------------------------------------------- page */
 
 /**
- * The operations view's panels, and what `a` draws after the overview: merges, pull requests, deploy, DEV and SYSTEM.
- * MAINTENANCE and DESK (the Martin queue) are the overview's. No budget applies to them.
+ * The operations view's panels: merges, pull requests, deploy, DEV and SYSTEM. No budget applies to them.
  */
 function operationsBody(lines, c, wide, data, { expand, version, at }) {
   const runner = data.runner || {};
@@ -757,8 +757,6 @@ function operationsBody(lines, c, wide, data, { expand, version, at }) {
   mcLine(lines, c, wide, data.mc, data.caches, version);
   runnerLines(lines, c, wide, { ...runner, at_ms: at }, expand);
   dockerLine(lines, c, wide, data.docker);
-  if (data.billing) detail(lines, c, wide, 4, `BILLING  ${data.billing}`);
-  detail(lines, c, wide, 4, `PROVIDER PRIORITY  ${data.providerPriority || 'auto'}`);
   for (const note of data.notes || []) {
     // How old the PR cache is was the page's last line, every time, and it was
     // never what anybody came for; `mc --json` has it under `caches`.
@@ -768,15 +766,46 @@ function operationsBody(lines, c, wide, data, { expand, version, at }) {
   panelEnd(lines, c, wide);
 }
 
+/** One programme alone, as its tree stands: each part's number shows the goal. */
+function programmeView(c, wide, data, name) {
+  const group = (data.programmes?.programmes || []).find((item) => item.programme === name);
+  if (!group) return { lines: [`  ${name} is not among the programmes any more.`], targets: new Map() };
+  const sessions = data.runner?.sessions || [];
+  return {
+    lines: [
+      ...programmeHeading(c, wide, data, group, programmeFacts(group, sessions)),
+      ...programmeBody(c, wide, group, sessions),
+      // A draft has no tree yet: its parts are the headings its document gives them.
+      ...(group.draft_parts || []).map((part) => `  ${clip(`part ${part.number} — ${part.name}`, wide - 2)}`),
+    ],
+    targets: new Map((group.goals || []).map((goal) => [goal.number, { kind: 'goal', programme: group.programme, name: goal.name }])),
+  };
+}
+
+/**
+ * The operations view: the model priority and the providers in full, the 24-hour figures and the pipeline, each desk
+ * session's frame, the warnings, the desk's decisions and cost, and the panels.
+ */
+function operationsView(lines, c, paintText, wide, data, body) {
+  detail(lines, c, wide, 2, `MODEL PRIORITY  ${data.providerPriority || 'auto'}`, []);
+  detail(lines, c, wide, 2, `PROVIDERS  ${data.billing || 'usage unknown'}`, []);
+  headerLines(lines, c, paintText, wide, data, body.version);
+  deskFrames(lines, c, wide, data, body.expand);
+  warningLines(lines, c, wide, data);
+  deskLines(lines, c, wide, data.desk);
+  operationsBody(lines, c, wide, data, body);
+}
+
 /**
  * The whole page, as lines. `data` is exactly what `--json` prints: one key
  * per section, so the two can never say different things.
  *
- * Three views are drawn from it: the overview (the default, page-overview.js),
- * maintenance, and operations (the hero frame and the panels).
+ * Three views are drawn from it: the page (the default) — the first screen, or
+ * the horizon or programme `view` opened on it (page-front.js) —, maintenance,
+ * and operations. `lines.targets` says what each number in the frame opens.
  */
 export function renderPageLines(data, {
-  columns = 100, colour = false, version = '', now = new Date(), expand = false, operations = false, maintenance = false,
+  columns = 100, colour = false, version = '', now = new Date(), expand = false, operations = false, maintenance = false, view = null,
 } = {}) {
   const paintText = painter(colour);
   // Secondary information must remain readable on dark terminal palettes.
@@ -785,47 +814,35 @@ export function renderPageLines(data, {
   const wide = Math.max(60, Math.min(columns, 160)) - 2;
   const at = now instanceof Date ? now.getTime() : Number(now);
   const lines = [];
-  const runnerSessions = data.runner?.sessions || [];
-  const body = { expand, version, at };
+  let targets = new Map();
 
   if (maintenance) {
-    // The overview's header rows and the warnings, then the frame: FIGURES 24 h and PIPELINE are the operations view's.
+    // The header rows and the warnings, then the frame.
     lines.push(...headerRows(c, wide, data, version), '');
     warningLines(lines, c, wide, data);
     maintenanceView(lines, c, wide, data);
-    return lines;
-  }
-  if (operations) {
-    // FIGURES 24 h and PIPELINE are its first frames: the header rows are the overview's.
-    headerLines(lines, c, paintText, wide, data, version);
+  } else if (operations) {
+    operationsView(lines, c, paintText, wide, data, { expand, version, at });
+  } else {
     warningLines(lines, c, wide, data);
-    operationsBody(lines, c, wide, data, body);
-    return lines;
+    const opened = view?.kind === 'horizon' ? horizonView(c, wide, data, view.slug, { now: new Date(at) })
+      : view?.kind === 'programme' ? programmeView(c, wide, data, view.name)
+        : frontPage(c, wide, data, { now: new Date(at) });
+    lines.push(...opened.lines);
+    targets = opened.targets;
   }
-  lines.push(...overviewLines(c, wide, data, {
-    version,
-    drawProgramme: (group, childWide) => ({
-      heading: programmeHeading(c, childWide, data, group, programmeFacts(group, runnerSessions)),
-      body: programmeBody(c, childWide, group, runnerSessions),
-    }),
-  }));
-  if (expand) {
-    // `a` holds what the single page held (D10): the operations view's sections expanded, beginning with its hero
-    // frame (the 24-hour figures and the pipeline), and each desk session's own frame with its trigger and pid (D6).
-    if (lines.at(-1) === '') lines.pop();
-    headerLines(lines, c, paintText, wide, data, version);
-    managerFrames(lines, c, wide, data, expand);
-    operationsBody(lines, c, wide, data, body);
-  }
+  // Beside the rows rather than among them: the menu reads it, and what compares or prints the lines never sees it.
+  Object.defineProperty(lines, 'targets', { value: targets, enumerable: false });
   return lines;
 }
 
-/** Each Manager's frame, with its trigger and pid: under the hero frame in a programme's view and under `a`. */
-function managerFrames(lines, c, wide, data, expand) {
-  const managers = data.sessions?.desk_sessions?.manager
-    || (data.sessions?.desks?.manager ? [data.sessions.desks.manager] : []);
-  for (const session of managers) lines.push(...activityLines(c, wide, { ...session, kind: 'manager' }, { indent: 2, expand }));
-  if (managers.length) lines.push('');
+/** Each desk session's own frame, with its trigger and pid. */
+function deskFrames(lines, c, wide, data, expand) {
+  const desks = data.sessions?.desk_sessions
+    || Object.fromEntries(Object.entries(data.sessions?.desks || {}).filter(([, session]) => session).map(([kind, session]) => [kind, [session]]));
+  const all = Object.entries(desks).flatMap(([kind, sessions]) => (sessions || []).map((session) => ({ ...session, kind })));
+  for (const session of all) lines.push(...activityLines(c, wide, session, { indent: 2, expand }));
+  if (all.length) lines.push('');
 }
 
 export function renderPage(data, options = {}) {

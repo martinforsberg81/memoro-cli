@@ -8,13 +8,13 @@
  * each printed a list of their own. They are one page now, and it is the one
  * a person lands on.
  *
- * What it prints is `page-collect.js`'s five sections drawn by
+ * What it prints is `page-collect.js`'s sections drawn by
  * `page-render.js`. What it does after printing depends only on where it is
  * printing to:
  *
- *   - a terminal      the page, then a menu — a goal's number shows the
- *                     goal (`mc goal show`), and the numbers are the ones in
- *                     PROGRAMMES above the prompt. The page stays true while
+ *   - a terminal      the page, then a menu — a number in the frame above the
+ *                     prompt opens its row: a horizon, a programme, a part's
+ *                     goal (`mc goal show`). The page stays true while
  *                     the menu waits: every 30 seconds the rows that changed
  *                     are rewritten where they stand
  *   - a pipe, --json  the page, and exit 0. Nothing prompts, ever, and
@@ -41,7 +41,7 @@ import { collectPage } from '../page-collect.js';
 import { CLEAR_ALL } from '../page-frame.js';
 import { LIVE_MIN_COLUMNS, RESTART, liveReader, plainReader } from '../page-live.js';
 import { deskKey } from '../page-desk.js';
-import { flightRows, maintenanceItems, mergeDeployRows } from '../page-overview.js';
+import { flightRows, maintenanceItems } from '../page-overview.js';
 import { colourFor, columnsFor, renderPageLines } from '../page-render.js';
 import { interactive } from '../prompt.js';
 import { childEnv, mcCheckout } from '../run-control.js';
@@ -74,11 +74,10 @@ export async function run(argv, deps = {}) {
 
   const collect = deps.collect || collectPage;
   const version = await getPackageVersion().catch(() => '');
-  // The live loop draws through this closure, preserving the selected view
-  // and whether operations and Manager details are expanded.
+  // The live loop draws through this closure, preserving the open screen
+  // and whether the operations view's details are shown.
   let expand = false;
-  let operations = false;
-  let maintenance = false;
+  let screen = HOME;
   // At a terminal the page keeps its own pull requests current: every draw,
   // the live loop's included, asks GitHub when the cache is older than five
   // minutes (page-collect.js, `fresh: 'stale'`). A pipe reads the cache as it
@@ -111,11 +110,24 @@ export async function run(argv, deps = {}) {
   let started = 0;
   let kept = 0;
   let latest = null;
-  const page = async () => {
+  // What the numbers of the last drawn frame open.
+  let drawn = new Map();
+  const draw = (data) => {
+    const lines = renderPageLines(data, {
+      columns: columnsFor(stdout), colour: colourFor(stdout, env), version, expand, ...screen,
+    });
+    drawn = lines.targets;
+    return { data, restart: movedTo !== null, key: pageKey(data), lines };
+  };
+  // `again` draws the open screen from what is already read: a horizon or a programme opened collects nothing.
+  const page = async ({ again = false } = {}) => {
+    if (again && latest) return draw(latest);
     const call = ++started;
     const fresh = freshFor({ opts, live, once: freshOnce, now: clock(), askedAt });
     freshOnce = false;
-    const data = await collect({ fresh, offline: opts.offline });
+    // The sources only `o` or `m` draws are read when their view is open.
+    const views = { operations: screen.operations, maintenance: screen.maintenance };
+    const data = await collect({ fresh, offline: opts.offline, views });
     if (data?.caches?.prs?.asked) askedAt = clock();
     const now = startedOn ? commitOf() : null;
     if (now && now !== startedOn) movedTo = now;
@@ -123,19 +135,8 @@ export async function run(argv, deps = {}) {
       kept = call;
       latest = data;
     }
-    return {
-      data,
-      restart: movedTo !== null,
-      key: pageKey(data),
-      lines: renderPageLines(data, {
-        columns: columnsFor(stdout),
-        colour: colourFor(stdout, env),
-        version,
-        expand,
-        operations,
-        maintenance,
-      }),
-    };
+    // A collect a later one overtook draws the later one's data: what the numbers mean never goes back.
+    return draw(latest);
   };
   if (opts.json) {
     stdout.write(`${JSON.stringify(await collect({ fresh: opts.fresh, offline: opts.offline }), null, 2)}\n`);
@@ -153,9 +154,8 @@ export async function run(argv, deps = {}) {
   const reader = typeof deps.reader === 'function' ? deps.reader({ page, first }) : deps.reader || readerFor({ stdout, lines: first.lines, page, key: first.key });
   return menu(first.data, {
     stdout, stderr, env, page, reader, expand: (on) => { expand = on; }, fresh: () => { freshOnce = true; },
-    showGoal: deps.showGoal, current: () => latest,
-    operate: (on) => { operations = on; if (on) maintenance = false; },
-    maintain: (on) => { maintenance = on; if (on) operations = false; },
+    showGoal: deps.showGoal, current: () => latest, targets: () => drawn,
+    go: (next) => { screen = next; },
     restart: () => (deps.restartPage || restartPage)({ stdout, env, from: startedOn, to: movedTo }),
   });
 }
@@ -241,6 +241,19 @@ export function readerFor({ stdout, lines, page, key = null }) {
   return plainReader({ stdout });
 }
 
+/** Which landings are queued or running and which deploy is under way, without their clocks. */
+function mergeFacts(data) {
+  const merges = (data?.merges?.repos || []).map((repo) => {
+    const landings = repo.landings?.length ? repo.landings : repo.landing ? [repo.landing] : [];
+    const refs = landings.flatMap((item) => (item.prs || []).map((pr) => `#${pr.number}`));
+    return landings.length || repo.waiting?.length ? `${repo.repo}:${refs.join(' ')}:${repo.waiting?.length || 0}` : null;
+  });
+  const production = data?.runner?.production || {};
+  const running = production.running ? `deploy:${production.running.short || production.short || ''}:${production.running.late ? 'late' : ''}` : null;
+  const preparing = production.preparation?.state === 'running' ? `preparing:${production.preparation.short || ''}` : null;
+  return [...merges, running, preparing].filter(Boolean).join(',');
+}
+
 /**
  * Where every goal stands, as one string: the facts PROGRAMMES draws that a
  * person acts on, and none of the clocks beside them.
@@ -277,7 +290,7 @@ export function pageKey(data) {
     // A session's row says how long it has been open: its identity is its key, not its age. A stray session's row
     // carries its age too; its `fact` is the row without it.
     maintenanceItems(data || {}).map((item) => (item.key.startsWith('session:') ? item.key : `${item.key}:${item.fact ?? item.text}`)).join(','),
-    mergeDeployRows(data || {}).map((row) => `${row.key}:${row.fact ?? row.text}`).join(','),
+    mergeFacts(data),
     // The sources MAINTENANCE draws: which are read and how many wait, not how long ago they were collected.
     (data?.maintenance?.sources || []).map((source) => `${source.id}:${source.state}:${source.count ?? ''}`).join(','),
   ].join('/');
@@ -298,12 +311,24 @@ export function parsePageArgs(argv) {
 
 /* --------------------------------------------------------------------- menu */
 
-const KEYS = [
-  '  <n>  show a goal   ·   a  all / collapse   ·   o  operations   ·   h  home   ·   d  desk',
-  `  priority <${providerPriorities().join('|')}>   ·   f  fresh from GitHub   ·   q  quit`,
-  '  priority <programme>... --set <n>   higher number goes first within a stage',
-  '  r  refresh   ·   m  maintenance   ·   c  clear finished goals   ·   deploy  deploy to production',
-  '  start  ·  stop [--force]  ·  update [--force]   the runner, from here',
+/** The page, or what is open on it: `view` is the horizon or the programme, `null` the first screen. */
+const HOME = { operations: false, maintenance: false, view: null };
+
+/** The keys under the page: one row, or two where the terminal is narrower than the row. */
+export function keyRows(columns) {
+  const open = '  <n> open   b back   h home   d desk';
+  const rest = 'o operations   m maintenance   ? keys   q quit';
+  const row = `${open}   ${rest}`;
+  return row.length < columns ? row : `${open}\n  ${rest}`;
+}
+
+/** What `?` prints. */
+const keyHelp = () => [
+  '  <n>  open a horizon, a programme or a part   ·   <programme>  open it by name',
+  '  b  back   ·   h  home   ·   d  desk   ·   o  operations   ·   a  its details   ·   m  maintenance',
+  '  r  refresh   ·   f  fresh from GitHub   ·   c  clear finished goals   ·   q  quit',
+  `  priority <${providerPriorities().join('|')}>   ·   priority <programme>... --set <n>`,
+  '  start  ·  stop [--force]  ·  update [--force]   the runner   ·   deploy   to production',
 ].join('\n');
 
 /**
@@ -347,10 +372,11 @@ async function showGoalVerb(argv, io) {
 /**
  * The way on from the page.
  *
- * The numbers are the page's — the page above the prompt is the listing, so the
- * menu has none of its own. A goal's number shows it (`mc goal show`), even
- * if its row is hidden. `h` returns to the overview and `a` toggles operations
- * and Manager details. Unrecognised input is reported before redrawing.
+ * The numbers are the frame's — what is above the prompt is the listing, so the
+ * menu has none of its own: a horizon's opens it, a programme's opens it, a
+ * part's shows its goal (`mc goal show`). A programme's name opens it from
+ * anywhere. `b` goes one step back and `h` home; `a` shows and hides the
+ * operations view's details. Unrecognised input is said before redrawing.
  *
  * The reading is a `reader` rather than a call, because at a terminal it is
  * two things at once: the line being typed, and the page above it refreshing
@@ -360,20 +386,20 @@ async function showGoalVerb(argv, io) {
  */
 export async function menu(first, {
   stdout, stderr, env = process.env, page, reader, expand = () => {},
-  // The goal numbers the prompt resolves come from the last frame, which the
+  // The data the prompt resolves names in comes from the last frame, which the
   // live loop may have drawn since this menu's own redraw. Without it the menu goes by the data it drew itself.
   current = () => null,
-  // Sets the operations view (`o`) on the caller's closure.
-  operate = () => {},
-  // Sets the maintenance view (`m`) on the caller's closure.
-  maintain = () => {},
+  // What the numbers of the last drawn frame open; without it, those of the frame this menu drew itself.
+  targets = null,
+  // Sets the open screen on the caller's closure.
+  go = () => {},
   // Asks the next draw to go to GitHub for the pull requests (`f`).
   fresh = () => {},
   // `mc run <verb>` — a dependency so a test drives the menu without a runner.
   runOrder = null,
   // Reuse deploy's preflight, which starts the deploy with no confirmation; the live page shows its status.
   deployOrder = null,
-  // `mc goal <verb>` for a goal's number — a dependency, as runOrder is, so a
+  // `mc goal <verb>` for a part's number — a dependency, as runOrder is, so a
   // test drives the menu without a goal on disk.
   showGoal = null,
   // Reuse the programme verb; no separate priority parser for the menu.
@@ -390,33 +416,50 @@ export async function menu(first, {
   // it changes what the next page draws and nothing else, which is why the flag
   // is set on the caller's closure and the page is simply asked for again.
   let all = false;
+  let screen = HOME;
+  const trail = [];
+  let drawn = new Map();
+  // What stands under the page in place of the keys, once: `?`, or what was said about the last line.
+  let below = null;
   for (;;) {
-    const answer = await reader.ask(`\n${KEYS}\n\n`, '>');
+    const keys = keyRows(columnsFor(stdout));
+    const tail = below ?? keys;
+    below = null;
+    const answer = await reader.ask(`\n${tail}\n\n`, '>');
     if (answer === RESTART) return restart();
     if (!answer || answer === 'q') return 0;
-    // Include numbered goals hidden in the overview's finished-goal filter.
     const shown = current() ?? data;
     const groups = shown.programmes?.programmes || [];
-    const goals = groups.flatMap((group) => group.goals || []);
 
-    // Expand operations and Manager details; `a` again collapses them.
+    if (answer === '?') {
+      below = keyHelp();
+      data = await redraw({ again: true });
+      continue;
+    }
+    // The operations view's details: shown and hidden there, and shown when `a` opens it from elsewhere.
     if (answer === 'a' || answer === 'all') {
-      all = !all;
+      all = screen.operations ? !all : true;
       expand(all);
-      data = await redraw();
+      if (screen.operations) data = await redraw();
+      else await open({ ...HOME, operations: true });
       continue;
     }
-    // The operations view: the hero frame and the panels the overview leaves out.
     if (answer === 'o' || answer === 'operations') {
-      operate(true);
-      data = await redraw();
+      await open({ ...HOME, operations: true });
       continue;
     }
-    // The overview again, from the operations or maintenance view.
+    // The maintenance view: every source of maintenance with its detail below its row.
+    if (answer === 'm' || answer === 'manager') {
+      await open({ ...HOME, maintenance: true });
+      continue;
+    }
+    if (answer === 'b' || answer === 'back') {
+      await show(trail.pop() ?? HOME);
+      continue;
+    }
     if (answer === 'h' || answer === 'home') {
-      operate(false);
-      maintain(false);
-      data = await redraw();
+      trail.length = 0;
+      await show(HOME);
       continue;
     }
     // The page again with every pull request asked of GitHub now, rather than
@@ -438,19 +481,12 @@ export async function menu(first, {
       data = await redraw();
       continue;
     }
-    // The desk: `mc martin`, whose own opening is what the DESK panel above summarises.
+    // The desk: `mc martin`, whose own opening is what FOR YOU summarises.
     if (answer === 'd' || answer === 'desk') return (deskOrder || deskVerb)([], { stdout, stderr, env });
-    // The maintenance view: every source of MAINTENANCE with its detail below its row. `m` and `manager` open it, no
-    // longer the manager (gone, D10).
-    if (answer === 'm' || answer === 'manager') {
-      maintain(true);
-      data = await redraw();
-      continue;
-    }
-    // The old letters of the interactive manager say what remains, and the page stays.
-    if (['b', 'brief'].includes(answer)) {
+    // The old word of the interactive manager says what remains, and the page stays.
+    if (answer === 'brief') {
       const { MANAGER_GONE } = await import('./manager.js');
-      stderr.write(`\n${MANAGER_GONE}\n`);
+      below = `${MANAGER_GONE}\n\n${keys}`;
       data = await redraw();
       continue;
     }
@@ -488,18 +524,44 @@ export async function menu(first, {
       data = await redraw();
       continue;
     }
-    // A goal's number shows the goal, and the page is drawn again under the
+
+    const target = /^\d+$/u.test(answer) ? (targets?.() ?? drawn).get(Number(answer)) : null;
+    if (target?.kind === 'horizon') {
+      await open({ ...HOME, view: { kind: 'horizon', slug: target.slug } });
+      continue;
+    }
+    // A number the frame holds means its row, also when a programme is called by it.
+    const named = target ? null : groups.find((group) => group.programme === answer)?.programme;
+    const programme = target?.kind === 'programme' ? target.name : named;
+    if (programme) {
+      await open({ ...HOME, view: { kind: 'programme', name: programme } });
+      continue;
+    }
+    // A part's number shows the goal, and the page is drawn again under the
     // prompt: a goal is looked at, not opened.
-    const goal = goals.find((item) => item.number === Number(answer));
-    if (goal) {
+    if (target?.kind === 'goal') {
       stdout.write('\n');
-      await (showGoal || showGoalVerb)(['show', `${goal.programme}/${goal.name}`], { stdout, stderr });
+      await (showGoal || showGoalVerb)(['show', `${target.programme}/${target.name}`], { stdout, stderr });
       data = await redraw();
       continue;
     }
 
-    typed(answer, { stderr });
+    const said = typed(answer);
+    if (said) below = `${said}\n\n${keys}`;
     data = await redraw();
+  }
+
+  /** `next` on the page: the views with sources of their own are collected, the rest is drawn from what is read. */
+  async function show(next) {
+    screen = next;
+    go(next);
+    data = await redraw({ again: !next.operations && !next.maintenance });
+  }
+
+  /** One step in: `b` comes back here. The screen already open is not a step. */
+  async function open(next) {
+    if (JSON.stringify(next) !== JSON.stringify(screen)) trail.push(screen);
+    await show(next);
   }
 
   /**
@@ -509,25 +571,23 @@ export async function menu(first, {
    * the last frame — a goal, a verb's output — so the page is somewhere
    * else on the screen now, and the reader is what has to be told.
    */
-  async function redraw() {
-    const next = await page();
+  async function redraw({ again = false } = {}) {
+    const next = await page({ again });
+    drawn = next.lines.targets ?? new Map();
     reader.show(next.lines, next.key);
     return next.data;
   }
 }
 
 /**
- * A line typed at the menu that is none of the above: said out loud, and the
- * page is drawn again. A retired verb (`RETIRED_VERBS`) gets the line the
- * shell gives it (`retiredLines`).
+ * What the menu says of a line that is none of the above, `null` of an empty
+ * one. A retired verb (`RETIRED_VERBS`) gets the lines the shell gives it
+ * (`retiredLines`).
  */
-export function typed(answer, { stderr }) {
+export function typed(answer) {
   const words = answer.split(/\s+/u).filter(Boolean);
   if (words[0] === 'mc') words.shift();
-  if (words.length === 0) return;
-  if (RETIRED_VERBS.includes(words[0])) {
-    stderr.write(`\n${retiredLines(words[0]).join('\n')}\n`);
-    return;
-  }
-  stderr.write(`\nmc: nothing here called "${words.join(' ')}" — a goal's number shows it\n`);
+  if (words.length === 0) return null;
+  if (RETIRED_VERBS.includes(words[0])) return retiredLines(words[0]).join('\n');
+  return `mc: nothing here called "${words.join(' ')}" — a number opens its row, a programme's name opens it`;
 }

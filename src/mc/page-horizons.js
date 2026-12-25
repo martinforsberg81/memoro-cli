@@ -1,10 +1,6 @@
-/** Horizon roll-up, per-horizon figures and programme headings for the overview.
- * Both the grouped renderer and its counts use the collected section membership.
- */
-import { detail } from './page-operations.js';
-import { attentionGoals } from './page-programmes.js';
+/** A programme's heading and the figures under it, for its own view. */
+import { attentionGoals, waitsForAct } from './page-programmes.js';
 import { sessionGoal } from './page-activity.js';
-import { width } from './status-render.js';
 
 const FINISHED = ['done', 'dropped'];
 
@@ -106,10 +102,9 @@ export function programmeHeading(c, wide, data, group, facts) {
   const rest = [
     phase && { text: phase, styles: ['grey'] },
     { text: plural(goals, 'goal'), styles: ['grey'] },
-    group.archive?.status && {
-      text: group.archive.status === 'pending' ? 'archive pending' : 'archive needs attention',
-      styles: [group.archive.status === 'pending' ? 'grey' : 'red'],
-    },
+    group.archive?.status && (group.archive.status === 'pending' ? { text: 'archive pending', styles: ['grey'] }
+      : waitsForAct(group.programme, group.archive.reason) ? { text: 'archive waits for a desk act', styles: ['grey'] }
+        : { text: 'archive needs attention', styles: ['red'] }),
     group.priority && { text: `priority ${group.priority}`, styles: ['grey'] },
     facts.done && { text: `${facts.done} finished in tree`, styles: ['grey'] },
   ].filter(Boolean);
@@ -125,94 +120,4 @@ export function programmeHeading(c, wide, data, group, facts) {
   parts.push(...rest);
   if (group.record_invalid && !warningAfterHorizon) parts.push(warning);
   return headingLines(c, wide, [{ text: group.programme, styles: ['bold'] }, { ...parts[0], sep: '  ' }, ...parts.slice(1)]);
-}
-
-/**
- * What each open horizon says, from the data alone: its programmes' state and its goals. `sessions` are the runner's.
- * Exported for the tests that hold the row to the data.
- */
-export function horizonFigures(data, sessions = []) {
-  const groups = data.programmes?.programmes || [];
-  const byName = new Map(groups.map((group) => [group.programme, group]));
-  return (data.horizons?.open || []).map((horizon) => {
-    const own = (horizon.programmes || []).map((name) => byName.get(name)).filter(Boolean);
-    const all = own.map((group) => ({ group, facts: programmeFacts(group, sessions) }));
-    const sum = (pick) => all.reduce((n, item) => n + pick(item), 0);
-    return {
-      horizon,
-      programmes: own.length,
-      drafts: own.filter((group) => group.record_state === 'draft').length,
-      open: sum(({ facts }) => facts.unfinished),
-      landed: sum(({ facts }) => facts.done),
-      held: sum(({ group }) => (group.goals || []).filter((goal) => !finished(goal) && goal.hold).length),
-      prs: sum(({ facts }) => facts.prs),
-      running: sum(({ facts }) => facts.sessions),
-    };
-  });
-}
-
-/**
- * HORIZONS, drawn into `lines`: one row for every open horizon, in the desk's order. Nothing is drawn for a page
- * without `data.horizons`. `sessions` are the runner's (`runner.sessions`).
- */
-export function horizonsLines(lines, c, wide, data, { sessions = [] } = {}) {
-  const horizons = data.horizons;
-  if (!horizons) return;
-  const groups = data.programmes?.programmes || [];
-  const figures = horizonFigures(data, sessions);
-  const underway = groups.filter((group) => programmeFacts(group, sessions).underway).length;
-  const goalsOpen = figures.reduce((n, item) => n + item.open, 0);
-  const running = groups.reduce((n, group) => n + programmeFacts(group, sessions).sessions, 0);
-  const summary = [
-    `${figures.length} open`,
-    `${underway} ${underway === 1 ? 'programme' : 'programmes'} under way`,
-    `${goalsOpen} ${goalsOpen === 1 ? 'goal' : 'goals'} open`,
-    running ? `${running} running` : '',
-  ].filter(Boolean).join(' · ');
-  if (width(summary) + 12 <= wide) lines.push(`  ${c('HORIZONS', 'bold')}  ${c(summary, 'grey')}`);
-  else {
-    lines.push(`  ${c('HORIZONS', 'bold')}`);
-    detail(lines, c, wide, 4, summary);
-  }
-  if (horizons.error) detail(lines, c, wide, 4, `horizons unreadable — ${horizons.error}`, ['red']);
-  if (horizons.unreadable?.length) {
-    detail(lines, c, wide, 4, `${plural(horizons.unreadable.length, 'horizon record')} cannot be read: ${horizons.unreadable.join(', ')}`, ['red']);
-  }
-}
-
-/** The title and facts share the far edge when possible. On narrow terminals
- * the title keeps its rule, and the facts continue against the same edge. */
-export function horizonHeading(lines, c, wide, { horizon, ...figure }) {
-  const title = `${horizon.position == null ? '' : `${String(horizon.position).padStart(2, '0')}  `}${horizon.title || horizon.slug}`;
-  const facts = horizonFacts(figure);
-  const rule = (n) => c('─'.repeat(n), 'rule');
-  const room = wide - width(title) - width(facts) - 4;
-  if (room >= 3) {
-    lines.push(`  ${c(title, 'bold')} ${rule(room)} ${c(facts, 'grey')}`);
-    return;
-  }
-  const titleRows = [];
-  detail(titleRows, (text) => text, wide - 4, 2, title);
-  const last = titleRows.pop();
-  lines.push(...titleRows.map((row) => `  ${c(row.trimStart(), 'bold')}`));
-  lines.push(`  ${c(last.trimStart(), 'bold')} ${rule(wide - width(last) - 1)}`);
-  const factRows = [];
-  detail(factRows, (text) => text, wide, 4, facts);
-  for (const row of factRows) {
-    const text = row.trimStart();
-    lines.push(`${' '.repeat(wide - width(text))}${c(text, 'grey')}`);
-  }
-}
-
-/** Facts belonging to one horizon, including dormant programmes. */
-export function horizonFacts(figure) {
-  return [
-    figure.programmes ? plural(figure.programmes, 'programme') : 'No programmes',
-    figure.drafts ? `${figure.drafts} draft` : null,
-    `${plural(figure.open, 'goal')} open`,
-    figure.landed ? `${figure.landed} finished in tree` : null,
-    figure.held ? `${figure.held} held` : null,
-    figure.prs ? `${figure.prs} PR` : null,
-    figure.running ? `${figure.running} running` : null,
-  ].filter(Boolean).join(' · ');
 }

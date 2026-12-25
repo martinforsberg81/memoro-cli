@@ -8,6 +8,13 @@ import { detail } from './page-operations.js';
 const finished = (goal) => ['done', 'dropped'].includes(goal.stage);
 const one = (value) => String(value ?? '').replace(/\s+/gu, ' ').trim();
 const GOAL_DETAIL = 7;
+
+/** Why a programme is not archived, without the name and the words the runner's notice puts first. */
+export const archiveWhy = (programme, reason) => String(reason ?? '')
+  .replace(`${programme}: `, '').replace(/^not archived — /u, '');
+
+// An archive that only waits for a desk act the order declared is not a fault: the act is under FOR YOU when it is due.
+export const waitsForAct = (programme, reason) => /^open desk act \d+:/u.test(archiveWhy(programme, reason));
 /**
  * Why a finished goal is still under `goals/` and needs a person's eye: the
  * runner's refusal to archive it (`archive_refused`), or an open pull request
@@ -146,10 +153,16 @@ export function programmeTreeLines(c, wide, group, { sessions = [] } = {}) {
       goalLines(lines, c, wide, goal, owned(goal), null, goalOptions);
     }
   }
-  if (needing.length || group.archive?.status === 'attention') {
+  const actWaits = group.archive?.status === 'attention' && waitsForAct(group.programme, group.archive.reason);
+  if (actWaits) {
+    if (lines.length) lines.push('');
+    line(lines, c, wide, 2, `not archived — ${archiveWhy(group.programme, group.archive.reason)}`, ['grey']);
+  }
+  const refused = group.archive?.status === 'attention' && !actWaits;
+  if (needing.length || refused) {
     if (lines.length) lines.push('');
     line(lines, c, wide, 2, 'NEEDS ATTENTION', ['red', 'bold']);
-    if (group.archive?.status === 'attention') line(lines, c, wide, 4, group.archive.reason, ['red']);
+    if (refused) line(lines, c, wide, 4, group.archive.reason, ['red']);
     for (const [index, goal] of needing.entries()) {
       if (index > 0) lines.push('');
       goalLines(lines, c, wide, goal, owned(goal), finished(goal) ? notArchived(goal) : null, goalOptions);

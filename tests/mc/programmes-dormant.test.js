@@ -1,8 +1,7 @@
 /**
  * Dormant programmes (Martin, 2026-11-02): a programme with no goal, of any
- * status, is dormant. a programme's heading counts its goals; the overview draws
- * the programmes with something under way as frames and folds the rest into one frame; `a` (expand) draws them all. `mc --json`
- * keeps every programme, flagged. `mc programs list` reads the same sources
+ * status, is dormant. Every programme, dormant too, has its own view, opened by
+ * its name, whose heading counts its goals. `mc --json` keeps every programme, flagged. `mc programs list` reads the same sources
  * through the same collector and gives the same verdict.
  */
 import assert from 'node:assert/strict';
@@ -14,9 +13,9 @@ import { describe, it } from 'node:test';
 import {
   intakeSection, mergesSection, programmesSection, readProgrammes, runnerSection, sessionsSection,
 } from '../../src/mc/page-collect.js';
-import { renderPageLines } from '../../src/mc/page-render.js';
 import { listingText, programmesListing, run as programs } from '../../src/mc/commands/programs.js';
 import { goalJson } from './_helpers/goal-file.js';
+import { programmeViews } from './_helpers/programme-views.js';
 
 const NOW = new Date('2026-11-02T12:00:00Z');
 
@@ -36,14 +35,8 @@ function pageData(over = {}) {
 
 const plain = (line) => line.replace(/\u001b\[[0-9;]*m/gu, '');
 
-/** The programme lines, from the first heading to the next section (MAINTENANCE or MERGE). */
-function programmesOf(lines) {
-  const text = lines.map(plain);
-  const head = text.findIndex((line) => /^ {6}[a-z][a-z-]*(?: |$)/u.test(line) || /^ {6}\d+ programmes? with nothing under way/u.test(line));
-  assert.ok(head >= 0, 'a programme heading is drawn');
-  const end = text.findIndex((line, n) => n > head && /^ {2}┌─ (?:MAINTENANCE|MERGE )/u.test(line));
-  return text.slice(head, end < 0 ? undefined : end);
-}
+/** The lines of every programme's view. */
+const viewsOf = (data, options) => programmeViews(data, { columns: 120, now: NOW, ...options }).map(plain);
 
 /**
  * Four programmes: `mc` with an open goal, `done-only` whose one goal is done,
@@ -83,18 +76,18 @@ describe('dormant programmes in the collector', () => {
 });
 
 /** Whether a programme headed `name` is drawn among `lines`. */
-const hasHeading = (lines, name) => lines.some((line) => new RegExp(`^ {6}${name}(?: |$)`, 'u').test(line));
+const hasHeading = (lines, name) => lines.some((line) => new RegExp(`^${name}(?: |$)`, 'u').test(line));
 
 describe('programmes with nothing under way on the page', () => {
-  it('draws all programmes in name order on first render', () => {
-    const lines = programmesOf(renderPageLines(pageData({ programmes: section() }), { columns: 120, now: NOW }));
-    const names = ['done-only', 'empty', 'goal-only', 'mc'];
-    const positions = names.map((name) => lines.findIndex((line) => new RegExp(`^ {6}${name}(?: |$)`, 'u').test(line)));
-    assert.ok(positions.every((at) => at >= 0));
-    assert.deepEqual(positions, [...positions].sort((a, b) => a - b));
-    assert.equal(positions[1], positions[0] + 1, 'programmes without details are consecutive');
-    assert.equal(lines[positions[3] - 1], '', 'a programme with details starts after a gap');
-    assert.ok(!lines.some((line) => /nothing under way/u.test(line)));
+  it('gives every programme its view, a dormant one too, with and without details, and keeps the goal numbers', () => {
+    const data = pageData({ programmes: section() });
+    for (const expand of [false, true]) {
+      const lines = viewsOf(data, { expand });
+      for (const name of ['done-only', 'empty', 'goal-only', 'mc']) assert.ok(hasHeading(lines, name), name);
+      assert.ok(lines.some((line) => /^empty {2}0 goals/u.test(line)));
+    }
+    const numbers = data.programmes.programmes.flatMap((group) => group.goals).map((row) => row.number);
+    assert.deepEqual(numbers.sort(), [1, 2, 3]);
   });
 
   it('shows no proposal count on a heading: proposals wait in the areas, not in a programme', () => {
@@ -102,42 +95,15 @@ describe('programmes with nothing under way on the page', () => {
       goalRows: GOALS.slice(0, 1),
       programmes: ['empty', 'mc'],
     });
-    const wide = programmesOf(renderPageLines(pageData({ programmes }), { columns: 120, now: NOW, expand: true }));
-    for (const name of ['mc', 'empty']) assert.doesNotMatch(wide.find((line) => line.startsWith(`      ${name} `)), /proposal/u, name);
-  });
-
-  it('keeps dormant entries visible under a', () => {
-    const data = pageData({ programmes: section() });
-    const normal = programmesOf(renderPageLines(data, { columns: 120, now: NOW }));
-    const expanded = programmesOf(renderPageLines(data, { columns: 120, now: NOW, expand: true }));
-    for (const name of ['empty', 'done-only']) {
-      assert.ok(hasHeading(normal, name));
-      assert.ok(hasHeading(expanded, name));
-    }
-  });
-
-  it('draws no folded frame when every programme is under way', () => {
-    const programmes = programmesSection({ goalRows: GOALS.slice(0, 1) });
-    const lines = programmesOf(renderPageLines(pageData({ programmes }), { columns: 120, now: NOW }));
-    assert.ok(hasHeading(lines, 'mc'));
-    assert.ok(!lines.some((line) => /nothing under way/u.test(line)));
-  });
-
-  it('expanded, draws every programme and keeps the numbers', () => {
-    const data = pageData({ programmes: section() });
-    const lines = programmesOf(renderPageLines(data, { columns: 120, now: NOW, expand: true }));
-    for (const name of ['done-only', 'empty', 'goal-only', 'mc']) assert.ok(hasHeading(lines, name), name);
-    assert.ok(lines.some((line) => /^ {6}empty {2}0 goals/u.test(line)));
-    assert.ok(!lines.some((line) => /nothing under way/u.test(line)));
-    const numbers = data.programmes.programmes.flatMap((group) => group.goals).map((row) => row.number);
-    assert.deepEqual(numbers.sort(), [1, 2, 3]);
+    const lines = viewsOf(pageData({ programmes }), { expand: true });
+    for (const name of ['mc', 'empty']) assert.doesNotMatch(lines.find((line) => line.startsWith(`${name} `)), /proposal/u, name);
   });
 });
 
 it('shows programme priority on the page and in the listing', () => {
   const programmes = programmesSection({ goalRows: GOALS, priority: (name) => name === 'mc' ? 7 : 0 });
-  const lines = programmesOf(renderPageLines(pageData({ programmes }), { columns: 120, now: NOW }));
-  assert.match(lines.find((line) => line.startsWith('      mc ')), /priority 7/u);
+  const lines = viewsOf(pageData({ programmes }));
+  assert.match(lines.find((line) => line.startsWith('mc ')), /priority 7/u);
   const listing = programmesListing({ section: programmes });
   assert.equal(listing.programmes.find((item) => item.name === 'mc').priority, 7);
   assert.match(listingText(listing), /mc\s+active\s+priority 7/u);

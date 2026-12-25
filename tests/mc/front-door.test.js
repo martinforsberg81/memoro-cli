@@ -24,7 +24,7 @@ import { after, describe, it } from 'node:test';
 
 import { runMcCliAsync } from './_helpers/mc-cli.js';
 import { runVerb } from './_helpers/mc-verb.js';
-import { freshFor, menu, parsePageArgs, runnerOrder } from '../../src/mc/commands/home.js';
+import { freshFor, menu, parsePageArgs, run as openPage, runnerOrder } from '../../src/mc/commands/home.js';
 import { plainReader } from '../../src/mc/page-live.js';
 import { programmesSection } from '../../src/mc/page-collect.js';
 
@@ -77,20 +77,13 @@ describe('bare mc', () => {
     {
       const result = RAN.page;
       assert.equal(result.status, 0, result.stderr);
-      // The overview: its sections, and what it leaves to the operations view (`o`).
-      for (const section of ['HORIZONS', 'MAINTENANCE']) {
-        assert.match(result.stdout, new RegExp(`^\\s+${section === 'MAINTENANCE' ? '┌─ ' : ''}${section}\\b`, 'mu'), `${section} is missing`);
+      // The first page: its three sections, and what is one step in.
+      for (const section of ['FOR YOU', 'STUCK', 'HORIZONS']) {
+        assert.match(result.stdout, new RegExp(`^${section}\\b`, 'mu'), `${section} is missing`);
       }
-      for (const section of ['IN FLIGHT', 'NEEDS ATTENTION', 'PROGRAMMES', 'MERGE & DEPLOY', 'DEV', 'SYSTEM']) {
-        assert.doesNotMatch(result.stdout, new RegExp(`^\\s+(?:┌─ |── )?${section}\\b`, 'mu'), `${section} belongs to the operations view`);
+      for (const section of ['MAINTENANCE', 'MERGE', 'DEPLOY', 'MODEL PRIORITY', 'PROVIDERS', 'PROGRAMMES', 'NEEDS ATTENTION', 'DEV', 'SYSTEM']) {
+        assert.doesNotMatch(result.stdout, new RegExp(`^\\s*(?:┌─ |── )?${section}\\b`, 'mu'), `${section} is one step in`);
       }
-      assert.doesNotMatch(result.stdout, /┌─ proposals|^\s+┌─ MC\b/mu, 'no pipeline box, no hero frame');
-      // No WORK heading: every session is a programme's or a desk's, and the
-      // two folders nothing explains are rows of MAINTENANCE.
-      assert.doesNotMatch(result.stdout, /^\s+WORK\b/mu);
-      assert.match(result.stdout, /^ +alpha +not an area mc knows · checkout yes · 0 uncommitted$/mu);
-      assert.match(result.stdout, /^ +beta +not an area mc knows · checkout yes · 0 uncommitted$/mu);
-      assert.doesNotMatch(result.stdout, /unplanned-workareas/u);
     }
   });
 
@@ -100,7 +93,7 @@ describe('bare mc', () => {
       const result = await runVerb(['--json'], fx.env);
       assert.equal(result.status, 0, result.stderr);
       const page = JSON.parse(result.stdout);
-      assert.deepEqual(Object.keys(page), ['runner', 'billing', 'providerPriority', 'desk', 'sessions', 'dev', 'merges', 'prs', 'checks', 'docker', 'landed', 'desk_cost', 'intake', 'maintenance', 'programmes', 'horizons', 'language', 'mc', 'caches', 'notes']);
+      assert.deepEqual(Object.keys(page), ['runner', 'billing', 'provider_use', 'providerPriority', 'desk', 'sessions', 'dev', 'merges', 'prs', 'checks', 'docker', 'landed', 'desk_cost', 'intake', 'maintenance', 'programmes', 'horizons', 'language', 'mc', 'caches', 'notes']);
       assert.equal(page.providerPriority, 'auto');
       assert.deepEqual(page.merges.repos.map((repo) => [repo.repo, repo.state, repo.waiting, repo.day_count]),
         [['memoro', 'idle', [], 0], ['memoro-cli', 'idle', [], 0]]);
@@ -147,8 +140,8 @@ describe('bare mc', () => {
 
       // Once, not once per refresh. Every section heading appears exactly one
       // time in the whole of stdout.
-      for (const section of ['HORIZONS', 'MAINTENANCE']) {
-        const seen = printed[''].match(new RegExp(`^\\s+(?:┌─ |── )?${section}\\b`, 'gmu')) || [];
+      for (const section of ['FOR YOU', 'HORIZONS']) {
+        const seen = printed[''].match(new RegExp(`^${section}\\b`, 'gmu')) || [];
         assert.equal(seen.length, 1, `${section} was printed ${seen.length} times`);
       }
       // And --json is one document, not a stream of them.
@@ -347,7 +340,6 @@ describe('the menu under the page', () => {
   function drive(answers, { data = DATA, ...extra } = {}) {
     const written = [];
     const opened = [];
-    const programmes = [];
     const queue = [...answers];
     // The reader a terminal too narrow for the live page gets, with the line
     // handed in instead of read: the menu has one way of asking, and this is
@@ -355,7 +347,6 @@ describe('the menu under the page', () => {
     const stdout = { columns: 100, write: (text) => written.push(text) };
     return {
       opened,
-      programmes,
       written,
       run: () => menu(data, {
         stdout,
@@ -368,53 +359,95 @@ describe('the menu under the page', () => {
     };
   }
 
-  it('shows what a number names — PROGRAMMES\' number, not a list of its own', async () => {
-    const first = drive(['1', 'q']);
-    assert.equal(await first.run(), 0);
-    assert.deepEqual(first.opened, ['docx-editing-surface/docx-editor']);
+  /**
+   * The page as `mc` opens it: `run`'s own closure draws every frame with the real renderer, so a number is
+   * read off the frame that was drawn and what a draw collects is what the command would collect.
+   */
+  async function page(answers, data = WORLD) {
+    const frames = [];
+    const collected = [];
+    const opened = [];
+    const queue = [...answers];
+    const code = await openPage([], {
+      stdout: { columns: 100, write: () => {} },
+      stderr: { write: (text) => assert.fail(text) },
+      env: {},
+      checkAndPrintFreshInstall: async () => {},
+      interactive: () => true,
+      commit: () => null,
+      collect: async ({ views }) => { collected.push(views); return data; },
+      reader: ({ first }) => {
+        frames.push(first.lines.join('\n'));
+        return { ask: async () => queue.shift() ?? null, show: (lines) => frames.push(lines.join('\n')) };
+      },
+      showGoal: async (argv) => { opened.push(argv[1]); return 0; },
+    });
+    assert.equal(code, 0);
+    /** Which screen a frame is, by the line only that screen draws; a warning may stand above any. */
+    const screens = frames.map((frame) => (/^MC {3}runner /mu.test(frame) ? 'home'
+      : /^ {2}MODEL PRIORITY/u.test(frame) ? 'operations'
+        : /MAINTENANCE/u.test(frame) ? 'maintenance'
+          : /^\d+ {2}(.+?) {3,}/mu.exec(frame)?.[1] ?? /^([\w-]+) {2}phase /mu.exec(frame)?.[1] ?? frame));
+    return { frames, screens, collected, opened };
+  }
 
-    const second = drive(['2', 'q']);
-    assert.equal(await second.run(), 0);
-    assert.deepEqual(second.opened, ['mc/mc-ui']);
-  });
-
-  /** A page's data with the programmes numbered after the goals, as the collector numbers them. */
-  const numbered = (rows) => {
-    const programmes = programmesSection({ goalRows: rows });
-    programmes.programmes.forEach((group, index) => { group.number = programmes.count + 1 + index; });
-    return { programmes };
+  const open = (name, programme) => ({ name, programme, repos: ['memoro-cli'], status: 'open', sessions: 0, last: null, running: false, problems: [] });
+  const WORLD = {
+    programmes: programmesSection({ goalRows: [open('outbox', 'mail'), open('mc-ui', 'mc')] }),
+    horizons: {
+      open: [
+        { slug: 'post', title: 'All mail in one place', position: 1, programmes: ['mail'] },
+        { slug: 'tools', title: 'The tools run themselves', position: 2, programmes: ['mc'] },
+      ],
+      none: [], unreadable: [], error: null,
+    },
   };
-  const row = (name, programme) => ({ name, programme, repos: ['memoro-cli'], status: 'open', sessions: 0, last: null, running: false, problems: [] });
 
-  it('rejects former programme selectors while retaining goal numbers and home', async () => {
-    const data = numbered([row('mc-ui', 'mc'), row('docx-editor', 'docx-editing-surface'),
-      { ...row('finished', 'sleep'), stage: 'done' }]);
-    const hidden = data.programmes.programmes.flatMap((group) => group.goals).find((goal) => goal.name === 'finished');
-    const session = drive(['4', 'docx-editing-surface', String(hidden.number), 'q'], { data });
-    assert.equal(await session.run(), 0);
-    assert.match(session.written.join(''), /nothing here called "4"/u);
-    assert.match(session.written.join(''), /nothing here called "docx-editing-surface"/u);
-    assert.deepEqual(session.opened, ['sleep/finished']);
+  it('opens what a number of the drawn frame names — horizon, programme, part — with b one step back and h home', async () => {
+    const session = await page(['2', '1', '2', 'b', 'b', '1', 'h', 'mail', 'b', 'q']);
+    assert.deepEqual(session.screens, [
+      'home', 'The tools run themselves', 'mc',
+      'mc', // the part's goal is shown and the frame drawn again under it
+      'The tools run themselves', 'home', 'All mail in one place', 'home', 'mail', 'home',
+    ]);
+    assert.deepEqual(session.opened, ['mc/mc-ui'], 'the part\'s number shows its goal');
   });
 
-  it('retains command precedence for operations and maintenance and goal numbers', async () => {
-    const data = numbered([row('first-goal', '1'), row('second-goal', 'manager')]);
-    const calls = [];
-    const session = drive(['manager', '1', 'o', 'operations', 'h', 'q'], {
-      data, maintain: (on) => calls.push(`maintain ${on}`),
-      operate: (on) => calls.push(`operate ${on}`),
+  it('opens a view from what is read, keeps it over a refresh, and reads the sources of o and m only for them', async () => {
+    const session = await page(['2', 'r', 'o', 'b', 'm', 'h', 'q']);
+    assert.deepEqual(session.screens, [
+      'home', 'The tools run themselves', 'The tools run themselves',
+      'operations', 'The tools run themselves', 'maintenance', 'home',
+    ]);
+    // The first draw, the refresh, `o` and `m`: opening a horizon and going back or home collect nothing.
+    assert.deepEqual(session.collected, [
+      { operations: false, maintenance: false },
+      { operations: false, maintenance: false },
+      { operations: true, maintenance: false },
+      { operations: false, maintenance: true },
+    ]);
+  });
+
+  it('opens the operations view with its details on `a` from elsewhere, and there shows and hides them', async () => {
+    const flags = [];
+    const screens = [];
+    const session = drive(['a', 'a', 'a', 'h', 'a', 'q'], { expand: (on) => flags.push(on), go: (next) => screens.push(next.operations) });
+    assert.equal(await session.run(), 0);
+    assert.deepEqual(flags, [true, false, true, true]);
+    assert.deepEqual(screens, [true, false, true], 'opened, left by h, opened again');
+  });
+
+  it('takes its own words before a programme of the same name, and a number before a programme called by it', async () => {
+    const data = { programmes: programmesSection({ goalRows: [open('first-goal', '1'), open('second-goal', 'manager')] }) };
+    const screens = [];
+    const session = drive(['manager', 'o', 'h', '1', 'q'], {
+      data,
+      go: (next) => screens.push(next.maintenance ? 'maintenance' : next.operations ? 'operations' : next.view?.name ?? 'home'),
+      targets: () => new Map([[1, { kind: 'goal', programme: 'manager', name: 'second-goal' }]]),
     });
     assert.equal(await session.run(), 0);
-    assert.deepEqual(calls, ['maintain true', 'operate true', 'operate true', 'operate false', 'maintain false']);
-    assert.deepEqual(session.opened, ['1/first-goal']);
-  });
-
-  it('`a` toggles details across menu redraws', async () => {
-    const data = numbered([row('mc-ui', 'mc')]);
-    const flags = [];
-    const session = drive(['a', '2', 'a', 'h', 'a', 'q'], { data, expand: (on) => flags.push(on) });
-    assert.equal(await session.run(), 0);
-    assert.deepEqual(flags, [true, false, true]);
+    assert.deepEqual(screens, ['maintenance', 'operations', 'home']);
+    assert.deepEqual(session.opened, ['manager/second-goal']);
   });
 
   // `d` and `desk` are the desk: `mc martin`, which the page's DESK panel summarises. The order is injected, so no session opens.
@@ -433,35 +466,31 @@ describe('the menu under the page', () => {
     assert.deepEqual(calls, []);
   });
 
-  // `m` and `manager` open the maintenance view (they no longer open the manager); `b` and `brief` still print the refusal (D10).
-  it('opens the maintenance view on m or manager, and answers b and brief with the refusal and draws the page again', async () => {
-    for (const answer of ['m', 'manager']) {
-      const calls = [];
-      // `h`, the key the view's frame names, leaves it for the overview.
-      const session = drive([answer, 'h', '1', 'q'], { maintain: (on) => calls.push(on) });
-      assert.equal(await session.run(), 0, answer);
-      assert.deepEqual(calls, [true, false], answer);
-      assert.doesNotMatch(session.written.join(''), /the interactive manager is gone/u, answer);
-      assert.deepEqual(session.opened, ['docx-editing-surface/docx-editor'], `${answer}: the page is still there to answer`);
-    }
-    for (const answer of ['b', 'brief']) {
-      const session = drive([answer, '1', 'q']);
-      assert.equal(await session.run(), 0, answer);
-      assert.match(session.written.join(''), /mc: the interactive manager is gone — talk to the desk with `mc martin`, or give the manager one task with `mc manager --headless --prompt/u, answer);
-      assert.deepEqual(session.opened, ['docx-editing-surface/docx-editor'], `${answer}: the page is still there to answer`);
-    }
+  it('answers brief with where the manager went, and draws the page again', async () => {
+    const session = drive(['brief', 'q']);
+    assert.equal(await session.run(), 0);
+    assert.match(session.written.join(''), /mc: the interactive manager is gone — talk to the desk with `mc martin`, or give the manager one task with `mc manager --headless --prompt/u);
   });
 
-  it('names the desk and the operations view in the first line of keys, the maintenance view in another, and keeps every line of keys within it', async () => {
-    const session = drive(['q']);
-    await session.run();
-    const keys = session.written.join('').split('\n').filter((line) => /^ {2}\S/u.test(line) && /·|<n>|priority|start/u.test(line));
-    assert.ok(keys.some((line) => /^ {2}<n> {2}show a goal {3}· {3}a {2}all \/ collapse {3}· {3}o {2}operations {3}· {3}h {2}home {3}· {3}d {2}desk$/u.test(line)), keys.join('\n'));
-    assert.ok(keys.some((line) => /^ {2}r {2}refresh {3}· {3}m {2}maintenance {3}·/u.test(line)), keys.join('\n'));
-    // Every key line fits within 110 columns.
-    const first = keys.find((line) => /<n>/u.test(line));
-    assert.ok(first.length <= 110, `${first.length} columns`);
-    assert.ok(keys.every((line) => line.length <= 110), keys.map((line) => line.length).join(','));
+  it('keeps the keys under the page in one row when they fit and two when not, and lists them all on ?', async () => {
+    const written = [];
+    for (const columns of [100, 60]) {
+      const answers = columns === 100 ? ['?', 'q'] : ['q'];
+      const tails = [];
+      await menu(DATA, {
+        stdout: { columns, write: () => {} },
+        page: async () => ({ data: DATA, lines: [] }),
+        reader: { ask: async (prompt) => { tails.push(prompt.split('\n').filter((line) => line.trim() && line !== '>')); return answers.shift(); }, show: () => {} },
+      });
+      assert.ok(tails[0].every((line) => line.length <= columns), tails[0].join('\n'));
+      assert.equal(tails[0].length, columns === 100 ? 1 : 2, tails[0].join('\n'));
+      written.push(tails);
+    }
+    const [keys, help] = written[0].map((lines) => lines.join('\n'));
+    for (const key of ['<n> open', 'b back', 'h home', 'd desk', 'o operations', 'm maintenance', '? keys', 'q quit']) assert.ok(keys.includes(key), `${key}: ${keys}`);
+    for (const word of ['<programme>', 'a  its details', 'r  refresh', 'f  fresh from GitHub', 'c  clear finished goals', 'priority <', 'start', 'stop [--force]', 'update [--force]', 'deploy']) {
+      assert.ok(help.includes(word), `${word}: ${help}`);
+    }
   });
 
   it('quits on q or on nothing', async () => {
@@ -478,7 +507,7 @@ describe('the menu under the page', () => {
     const typo = drive(['mc-uii', 'q']);
     assert.equal(await typo.run(), 0);
     assert.deepEqual(typo.opened, []);
-    assert.match(typo.written.join(''), /nothing here called "mc-uii" — a goal's number shows it/u);
+    assert.match(typo.written.join(''), /nothing here called "mc-uii" — a number opens its row, a programme's name opens it/u);
   });
 
   it('answers a workarea verb typed at the prompt with the line the shell gives, and opens nothing', async () => {
@@ -490,27 +519,6 @@ describe('the menu under the page', () => {
     assert.match(text, /nothing here called "n"/u, 'n starts nothing any more');
   });
 
-  it('offers a and the desk beside the numbers, and no plan, project, watch or new', async () => {
-    const shown = drive(['q']);
-    await shown.run();
-    const keys = shown.written.join('');
-    for (const key of ['<n>  show a goal', 'a  all / collapse', 'h  home', 'd  desk', 'q  quit']) {
-      assert.ok(keys.includes(key), `${key} is not offered: ${keys}`);
-    }
-    assert.ok(!keys.includes('plan a programme'), 'mc plan is gone, and so is the key that opened it');
-    assert.ok(!keys.includes('m  manager'), 'the interactive manager is gone (D10)');
-    assert.ok(!keys.includes('s <name>'), 'the menu offers no project');
-    assert.ok(!keys.includes('watch'), 'the menu offers no watch');
-    assert.ok(!keys.includes('start something new'), 'the menu starts no workarea');
-  });
-
-  /**
-   * `a` is a way of looking, not a verb: it turns the collapsing off, asks for
-   * the page again, and goes back to the prompt. The flag it sets belongs to
-   * the caller's closure, because the live loop refreshes through that same
-   * closure and a frame that did not know the mode would put the rows away
-   * again thirty seconds later (`commands/home.js`).
-   */
   // The runner's switch without a second terminal (2026-10-10): the verb's
   // own answer under the page, then the page again, and the menu stays.
   it('runs start, stop and update on the runner, and draws the page again', async () => {
@@ -618,53 +626,6 @@ describe('the menu under the page', () => {
     assert.equal(freshFor({ opts: plain, live: true, now: 299_000, askedAt: 0 }), false);
     assert.equal(freshFor({ opts: plain, live: true, now: 300_000, askedAt: 0 }), 'stale');
   });
-
-  it('turns collapsing off and on again with a, and draws the page each time', async () => {
-    const modes = [];
-    const written = [];
-    const answers = ['a', 'a', 'q'];
-    const stdout = { columns: 100, write: (text) => written.push(text) };
-    const code = await menu(DATA, {
-      stdout,
-      stderr: { write: (text) => written.push(text) },
-      page: async () => ({ data: DATA, lines: ['  PROGRAMMES'] }),
-      reader: plainReader({ stdout, ask: () => answers.shift() ?? null }),
-      open: async () => 0,
-      expand: (on) => modes.push(on),
-    });
-    assert.equal(code, 0);
-    assert.deepEqual(modes, [true, false], 'a shows them all, a again puts them back');
-  });
-
-  // A goal's number shows the goal with `mc goal show`, and the page is drawn
-  // again under the prompt, as `s` does; the goal is never opened as a project.
-  it("a goal's number opens mc goal show", async () => {
-    const goalData = {
-      programmes: programmesSection({
-        goalRows: [{
-          name: 'rollout', programme: 'mc', repos: ['memoro-cli'], status: 'open', sessions: 0, last: null, running: false, problems: [],
-        }],
-      }),
-    };
-    const shown = [];
-    const opened = [];
-    const answers = ['1', 'q'];
-    const written = [];
-    const stdout = { columns: 100, write: (text) => written.push(text) };
-    let drawn = 0;
-    const code = await menu(goalData, {
-      stdout,
-      stderr: stdout,
-      page: async () => { drawn += 1; return { data: goalData, lines: ['  PROGRAMMES'] }; },
-      reader: plainReader({ stdout, ask: () => answers.shift() ?? null }),
-      open: async (name) => { opened.push(name); return 0; },
-      showGoal: async (argv) => { shown.push(argv.join(' ')); return 0; },
-    });
-    assert.equal(code, 0);
-    assert.deepEqual(shown, ['show mc/rollout'], 'the goal is shown by its programme and name');
-    assert.deepEqual(opened, [], 'a goal is not opened as a project');
-    assert.equal(drawn, 1, 'the page is drawn again under the goal');
-  });
 });
 
 it('the page forwards programme priority settings and redraws after the command', async () => {
@@ -683,16 +644,15 @@ it('the page forwards programme priority settings and redraws after the command'
   assert.equal(redraws, 1);
 });
 
-it('c and clear archive every finished goal through the verb and redraw, naming the key in the menu', async () => {
+it('c and clear archive every finished goal through the verb and redraw', async () => {
   const data = { programmes: { programmes: [] } };
   const answers = ['c', 'clear', 'q'];
   const orders = [];
-  const prompts = [];
   let redraws = 0;
   const stdout = { write() {} };
   const code = await menu(data, {
     stdout, stderr: { write(text) { assert.fail(text); } },
-    reader: { ask: async (prompt) => { prompts.push(prompt); return answers.shift(); }, show: () => { redraws += 1; } },
+    reader: { ask: async () => answers.shift(), show: () => { redraws += 1; } },
     page: async () => ({ data, lines: [], key: 'changed' }),
     archiveOrder: async (io) => { orders.push(io); return 0; },
   });
@@ -700,5 +660,4 @@ it('c and clear archive every finished goal through the verb and redraw, naming 
   assert.equal(orders.length, 2, 'both spellings archive');
   assert.ok(orders.every((io) => io.stdout === stdout), 'the verb writes to the page\'s output');
   assert.equal(redraws, 2, 'the page is drawn again after each');
-  assert.match(prompts[0], /c {2}clear finished goals/u);
 });
