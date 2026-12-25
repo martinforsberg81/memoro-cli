@@ -104,7 +104,7 @@ import {
   classifyStop, closeInterrupted, deployMendLine, deployMendReading, FINISHED, gateStopCode, readDeployMends, requestDeployRepair,
 } from '../deploy-repair.js';
 import {
-  deployWorktreePath, isOwnWorktree, leftoverStamps, placeWorktree, STAMP_FILES, strayLines, strayPaths, takeHolder, worktreeState,
+  deployWorktreePath, isOwnWorktree, leftoverStamps, placeWorktree, STAMP_FILES, strayLines, strayPaths, takeHolder, deployAlso, worktreeState,
 } from '../deploy-worktree.js';
 import { fullRunVerdict, gateRecord, measureGate, redDetailsForRun, pickCommit, reds, suiteLines, suiteWords, withMendsNow } from '../deploy-gate.js';
 import { outputRoot, settleOutputs } from '../gate-output.js';
@@ -1049,7 +1049,7 @@ export async function run(argv, deps = {}) {
   const source = productionSource({ path, git, env, create: !opts.dryRun });
   const state = source.absent
     ? { dirty: [], ahead: null, behind: null }
-    : worktreeState({ worktree: source.worktree, git });
+    : worktreeState({ worktree: source.worktree, git, also: deployAlso({ worktree: source.worktree, git }) });
   const own = isOwnWorktree(source.worktree, env);
   const plan = {
     ...base,

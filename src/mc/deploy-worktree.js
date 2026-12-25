@@ -37,6 +37,7 @@ import { tryGit } from './git.js';
 import { processAlive } from './lease-owner.js';
 import { mcHome, workRoot } from './paths.js';
 import { realLock } from './runner-lock.js';
+import { PRODUCTION_BRANCH } from './production-name.js';
 
 const REPO = 'memoro';
 const short = (sha) => (sha ? String(sha).slice(0, 7) : 'unknown');
@@ -60,18 +61,34 @@ export function deployWorktreePath(env = process.env) {
  * The three readings that decide whether that worktree may be deployed from:
  * uncommitted files, commits it has that `origin/main` does not, and how far
  * behind it is. Read in the worktree itself — a working tree is its own, while
- * `origin/main` is a ref every worktree of the repository shares.
+ * `origin/main` is a ref every worktree of the repository shares. A commit that
+ * one of the `also` refs holds is not counted as one the ref lacks.
  */
-export function worktreeState({ worktree, git = tryGit, ref = 'origin/main' }) {
+export function worktreeState({ worktree, git = tryGit, ref = 'origin/main', also = [] }) {
   const status = git(worktree, ['status', '--porcelain']);
   const dirty = String(status || '').split('\n').filter((line) => line.trim());
-  const count = (range) => {
-    const out = git(worktree, ['rev-list', '--count', range]);
+  const count = (...range) => {
+    const out = git(worktree, ['rev-list', '--count', ...range]);
     const value = Number(out);
     return out !== null && Number.isFinite(value) ? value : null;
   };
   // A status git could not give is not a clean tree: the caller refuses it.
-  return { dirty, unreadable: status === null, ahead: count(`${ref}..HEAD`), behind: count(`HEAD..${ref}`) };
+  return { dirty, unreadable: status === null, ahead: also.length ? count('HEAD', `^${ref}`, ...also.map((other) => `^${other}`)) : count(`${ref}..HEAD`), behind: count(`HEAD..${ref}`) };
+}
+
+const PRODUCTION_LINE = `origin/${PRODUCTION_BRANCH}`;
+
+/**
+ * The refs a deploy's checkout may stand on besides `origin/main`: `production`,
+ * whose repairs ship before they are back on main. Empty where there is none.
+ */
+export function deployAlso({ worktree, git = tryGit }) {
+  return git(worktree, ['rev-parse', '--verify', '--quiet', `refs/remotes/${PRODUCTION_LINE}`]) === null ? [] : [PRODUCTION_LINE];
+}
+
+/** Whether `commit` is on `origin/main`'s line or on `production`'s. */
+export function onDeployLine({ worktree, commit, git = tryGit }) {
+  return ['origin/main', PRODUCTION_LINE].some((ref) => git(worktree, ['merge-base', '--is-ancestor', commit, ref]) !== null);
 }
 
 /** Whether `worktree` is the one mc made for itself — the only `main` whose
@@ -145,14 +162,14 @@ function pathsWords(paths) {
  * not say what stands there), `reason` names what stood, `head` is the commit
  * that stood (null when git could not read it), `lines` what stderr says.
  *
- * It never discards work: a modified tracked file, a commit origin/main lacks
- * or a HEAD off origin/main's line is a stop, because in this tree it means
+ * It never discards work: a modified tracked file, a commit that neither
+ * origin/main nor origin/production holds, or a HEAD off their lines is a stop, because in this tree it means
  * something went wrong that is worth seeing.
  */
 export function placeWorktree({ worktree, sha, git = tryGit, branch = null }) {
   if (branch) return placeOnBranch({ worktree, sha, git, branch });
   const head = git(worktree, ['rev-parse', '--verify', 'HEAD']);
-  const state = worktreeState({ worktree, git });
+  const state = worktreeState({ worktree, git, also: deployAlso({ worktree, git }) });
   const stop = (stopped_at, reason, lines = []) => ({ ok: false, stopped_at, reason, head: head || null, lines });
 
   if (state.unreadable) return stop('unreadable', `git status failed in ${worktree} — what stands there is unknown`);
@@ -180,9 +197,9 @@ export function placeWorktree({ worktree, sha, git = tryGit, branch = null }) {
   if (head !== sha) {
     const past = ancestor(sha, head);
     if (past) {
-      // Past the pick: put back only along origin/main's own line, a movement to a commit it contains.
-      if (!ancestor(head, 'origin/main')) {
-        return stop('moved', `main stands on ${short(head)}, which origin/main does not contain — it is not ${short(sha)}`);
+      // Past the pick: put back only along a deploy's own lines, a movement to a commit they contain.
+      if (!onDeployLine({ worktree, commit: head, git })) {
+        return stop('moved', `main stands on ${short(head)}, which neither origin/main nor origin/production contains — it is not ${short(sha)}`);
       }
       if (git(worktree, ['reset', '--keep', sha]) === null) {
         return {
@@ -218,15 +235,15 @@ export function placeWorktree({ worktree, sha, git = tryGit, branch = null }) {
   return { ok: true, moved: how !== null, how, strays, restored: restore, from: head };
 }
 
-/** Put the deploy worktree on `branch` at `sha`, a commit of origin/main. */
+/** Put the deploy worktree on `branch` at `sha`, a commit of origin/main or of origin/production. */
 function placeOnBranch({ worktree, sha, git, branch }) {
   const head = git(worktree, ['rev-parse', '--verify', 'HEAD']);
   const state = worktreeState({ worktree, git });
   const stop = (reason) => ({ ok: false, stopped_at: 'moved', reason, head, lines: [] });
-  const onMain = (commit) => git(worktree, ['merge-base', '--is-ancestor', commit, 'origin/main']) !== null;
+  const onLine = (commit) => onDeployLine({ worktree, commit, git });
   if (!head || state.unreadable) return stop(`could not read the deploy worktree at ${worktree}`);
-  if (!onMain(head)) return stop(`the deploy worktree holds ${short(head)}, which origin/main does not contain`);
-  if (!onMain(sha)) return stop(`${short(sha)} is not on origin/main`);
+  if (!onLine(head)) return stop(`the deploy worktree holds ${short(head)}, which origin/main does not contain`);
+  if (!onLine(sha)) return stop(`${short(sha)} is not on origin/main or origin/production`);
   const tracked = state.dirty.filter((line) => !line.startsWith('?? '));
   if (tracked.length) {
     if (!leftoverStamps({ worktree, dirty: tracked, git })) return stop(`${worktree} has modified tracked files (${pathsWords(tracked)})`);
@@ -236,7 +253,7 @@ function placeOnBranch({ worktree, sha, git, branch }) {
   }
   const current = git(worktree, ['symbolic-ref', '--quiet', '--short', 'HEAD']);
   const local = git(worktree, ['rev-parse', '--verify', `refs/heads/${branch}`]);
-  if (local && !onMain(local)) return stop(`local ${branch} holds commits not on origin/main`);
+  if (local && !onLine(local)) return stop(`local ${branch} holds commits not on origin/main`);
   const changed = current !== branch || head !== sha;
   if (changed && git(worktree, ['switch', '-C', branch, sha]) === null) {
     return stop(`could not place ${worktree} at ${short(sha)} on ${branch}`);

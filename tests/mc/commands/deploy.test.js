@@ -184,6 +184,8 @@ function fakeGit({
       const listed = typeof chain === 'function' ? chain(args.at(-1)) : (chain || [sha]);
       return listed === null ? null : listed.join('\n');
     }
+    // What the checkout holds that neither origin/main nor origin/production does.
+    if (args[0] === 'rev-list' && args[2] === 'HEAD' && args[3] === '^origin/main') return String(at(cwd).ahead);
     if (args[0] === 'rev-list') {
       const range = args.at(-1);
       if (range === 'origin/main..HEAD') return String(at(cwd).ahead);
@@ -3314,7 +3316,7 @@ describe('mc deploy — a suite that does not gate a deploy', () => {
     assert.equal(spawned.length, 1, 'the deploy went on');
     assert.deepEqual(calls.suites[0].names, ['smoke'], 'only the suites that gate were run');
     assert.match(out.stdout, /mc: suites — 1 declared, run against a local server of 1a2b3c4:/u);
-    assert.match(out.stdout, /mc: suites — 1 more declared, not run: they do not gate a deploy \(gate: false on main's tip\):\nmc: {3}not a gate {2}flaky — red on the server against the live commit d1dda92/u);
+    assert.match(out.stdout, /mc: suites — 1 more declared, not run: they do not gate a deploy \(gate: false in this commit\):\nmc: {3}not a gate {2}flaky — red on the server against the live commit d1dda92/u);
     assert.equal(out.stdout.match(/not a gate {2}flaky/gu).length, 1, 'named once');
     assert.equal(row.suites, 'smoke:ok', 'the row keeps what ran');
     assert.equal(row.outcome, 'deployed');
@@ -3335,71 +3337,25 @@ describe('mc deploy — a suite that does not gate a deploy', () => {
   });
 });
 
-describe('mc deploy — which suites gate is main\'s tip\'s, not the shipped commit\'s', () => {
-  const TIP_WHY = 'measures wall-clock time; the server\'s load decides its verdict (memoro #15421)';
+describe('mc deploy — which suites gate is read from the head that ships', () => {
   const env = { dev: { service: 'app' } };
-  /** The `.mc/test.json` main's tip holds, as `git show origin/main:.mc/test.json` prints it. */
-  const tipText = (suites) => JSON.stringify({
-    schema_version: 1, environments: env, suites: suites.map((suite) => ({ argv: ['node', `${suite.name}.js`], ...suite })),
-  });
-  // The shipped commit (an older green pick) still makes msr-performance a gate.
-  const shipped = { suites: [{ name: 'smoke' }, { name: 'msr-performance' }], environments: env };
-  const tipSaysNotGate = { 'origin/main': tipText([{ name: 'smoke' }, { name: 'msr-performance', gate: false, gate_why: TIP_WHY }]) };
+  const WHY = 'repaired on production; main has not got it yet';
+  const shipped = { suites: [{ name: 'smoke' }, { name: 'msr-performance', gate: false, gate_why: WHY }], environments: env };
+  // main's tip still makes both gates: it has not got the repair.
+  const mainSays = { 'origin/main': JSON.stringify({ schema_version: 1, environments: env, suites: ['smoke', 'msr-performance'].map((name) => ({ name, argv: ['node', `${name}.js`] })) }) };
 
-  it('a suite the tip declares gate: false is not run and does not refuse, though the shipped commit makes it a gate', async () => {
-    const { code, out, spawned, calls, row } = await attempt([], { declared: shipped, shown: tipSaysNotGate, outcomes: { 'msr-performance': 'red' } });
+  it('a suite the shipped head declares gate: false is not run, though main\'s tip makes it a gate', async () => {
+    const { code, spawned, calls, row } = await attempt([], { declared: shipped, shown: mainSays, outcomes: { 'msr-performance': 'red' } });
     assert.equal(code, 0);
     assert.equal(spawned.length, 1, 'the deploy went on');
-    assert.deepEqual(calls.suites[0].names, ['smoke'], 'only the tip\'s gates were run');
-    assert.match(out.stdout, /not a gate {2}msr-performance — measures wall-clock time; the server's load decides its verdict/u, 'named with the tip\'s reason');
+    assert.deepEqual(calls.suites[0].names, ['smoke']);
     assert.equal(row.suites, 'smoke:ok');
-    assert.ok(calls.git.some((call) => call.args.join(' ') === 'show origin/main:.mc/test.json'), 'the gate set was read from main\'s tip');
+    assert.equal(calls.git.some((call) => call.args.join(' ') === 'show origin/main:.mc/test.json'), false, 'main\'s tip is not asked');
   });
 
-  it('the suites that run are the shipped commit\'s own: its argv, not the tip\'s', async () => {
-    const shippedArgv = { suites: [{ name: 'smoke', argv: ['node', 'old-smoke.js'] }], environments: env };
-    const fake = gateFake({ declared: shippedArgv, head: MID, served: 'checkout', shown: { 'origin/main': tipText([{ name: 'smoke', argv: ['node', 'new-smoke.js'] }]) } });
-    let ran = null;
-    const runSuites = async (options) => { ran = options.declaration.suites; return { results: [], gone: [], skipped: [] }; };
-    await exerciseApp({ sha: MID, env: {}, deps: { ...fake.suites, runSuites } });
-    assert.deepEqual(ran.map((suite) => suite.argv), [['node', 'old-smoke.js']]);
-  });
-
-  it('a tip gate the shipped commit does not have is named "not in this commit" and does not refuse', async () => {
-    const shown = { 'origin/main': tipText([{ name: 'smoke' }, { name: 'msr-performance' }, { name: 'new-journey' }]) };
-    const { code, out, spawned, calls } = await attempt([], { declared: shipped, shown });
-    assert.equal(code, 0);
-    assert.equal(spawned.length, 1, 'the deploy went on');
-    assert.deepEqual(calls.suites[0].names, ['smoke', 'msr-performance']);
-    assert.match(out.stdout, /mc: suites — 1 gate on main's tip not run: not in this commit:\nmc: {3}not in this commit {2}new-journey/u);
-  });
-
-  it('a suite of the shipped commit the tip does not declare is not run, and is named', async () => {
-    const shown = { 'origin/main': tipText([{ name: 'smoke' }]) };
-    const fake = gateFake({ declared: shipped, head: MID, served: 'checkout', shown, outcomes: { 'msr-performance': 'red' } });
-    const result = await exerciseApp({ sha: MID, env: {}, deps: fake.suites });
-    assert.deepEqual(result.suites.map((suite) => suite.name), ['smoke']);
-    assert.deepEqual(result.not_on_tip, ['msr-performance']);
-    assert.deepEqual(result.not_in_commit, []);
-  });
-
-  it('a tip whose declaration cannot be read refuses as cannot-run, and the shipped commit\'s is not asked in its place', async () => {
-    const fake = gateFake({ declared: shipped, head: MID, served: 'checkout', shown: { 'origin/main': '{ not json' } });
-    const result = await exerciseApp({ sha: MID, env: {}, deps: fake.suites });
-    assert.match(result.error, /origin\/main:\.mc\/test\.json/u);
-    assert.deepEqual(result.suites, []);
-    assert.equal(fake.calls.suites.length, 0, 'no suite ran');
-  });
-
-  it('gateSet: the tip names the gates, the shipped commit gives the suites', () => {
-    const tip = { suites: [{ name: 'a' }, { name: 'b', gate: false, gate_why: 'slow' }, { name: 'c' }] };
-    const commit = { suites: [{ name: 'd', argv: ['d'] }, { name: 'b', argv: ['b'] }, { name: 'a', argv: ['a'], gate: false, gate_why: 'old' }] };
-    assert.deepEqual(gateSet({ tip, shipped: commit }), {
-      gating: [{ name: 'a', argv: ['a'], gate: false, gate_why: 'old' }],
-      notGate: [{ name: 'b', why: 'slow' }],
-      notInCommit: ['c'],
-      notOnTip: ['d'],
-    });
+  it('gateSet: the declaration names its gates and why each other is none', () => {
+    const declaration = { suites: [{ name: 'a', argv: ['a'] }, { name: 'b', argv: ['b'], gate: false, gate_why: 'slow' }] };
+    assert.deepEqual(gateSet(declaration), { gating: [{ name: 'a', argv: ['a'] }], notGate: [{ name: 'b', why: 'slow' }] });
   });
 });
 
@@ -3465,8 +3421,8 @@ describe('mc deploy — the deployer puts mc\'s own worktree at the pick, and no
     assert.match(out.stderr, /main in .* stands on 1a2b3c4, not 5b2d000/u);
   });
 
-  it('a HEAD origin/main does not contain is not reset away', async () => {
-    const { code, git, spawned, row } = await shipping({ head: TIP, ancestors: (older, newer) => newer !== 'origin/main' });
+  it('a HEAD neither origin/main nor origin/production contains is not reset away', async () => {
+    const { code, git, spawned, row } = await shipping({ head: TIP, ancestors: (older, newer) => !newer.startsWith('origin/') });
     assert.equal(code, 1);
     assert.deepEqual(calls(git, 'reset'), []);
     assert.equal(spawned.length, 0);
@@ -4008,11 +3964,18 @@ describe('mc deploy — the own route: the suites run in the deploy worktree, at
       assert.deepEqual(calls.ensures, []);
     });
 
-    it('a HEAD off origin/main\'s line is cannot-run, and is not reset away', async () => {
+    it('a HEAD off both lines is cannot-run, and is not reset away', async () => {
+      const git = walkingGit({ head: TIP, state: { [OWN]: clean }, ancestors: (older, newer) => !newer.startsWith('origin/') });
+      const { result } = await exercise({ served: MID }, { swap: { deps: { placeWorktree, git } } });
+      assert.match(result.error, /main stands on 1a2b3c4, which neither origin\/main nor origin\/production contains/u);
+      assert.deepEqual(git.calls.filter((call) => call.args[0] === 'reset'), []);
+    });
+
+    it('a HEAD only origin/production contains, a repair main has not got, is moved from', async () => {
       const git = walkingGit({ head: TIP, state: { [OWN]: clean }, ancestors: (older, newer) => newer !== 'origin/main' });
       const { result } = await exercise({ served: MID }, { swap: { deps: { placeWorktree, git } } });
-      assert.match(result.error, /main stands on 1a2b3c4, which origin\/main does not contain/u);
-      assert.deepEqual(git.calls.filter((call) => call.args[0] === 'reset'), []);
+      assert.equal(result.error, null);
+      assert.equal(git.calls.filter((call) => call.args[0] === 'reset').length, 1);
     });
 
     it('a failed git reading is cannot-run, and says the state is unknown', async () => {
