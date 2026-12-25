@@ -645,7 +645,8 @@ nothing to `runner.log`. `--refresh` goes only with `--billing` alone:
 `mc run --billing --refresh codex on` is refused with
 `mc: --refresh takes no provider — mc run --billing --refresh`, exit 2.
 
-The API reserve is switched per provider:
+The API reserve is the sessions' own switch; `mc keys api` is the one for every
+other call ([mc-keys.md](mc-keys.md), *The API switch*). It is switched per provider:
 `mc run --billing <claude|codex> <on|off>`. Off, a spent plan stays the plan —
 the session meets the plan's own refusal and the runner waits it out — and a
 catalog-routed goal passes over that provider's reserve for the next enabled

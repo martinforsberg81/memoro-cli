@@ -57,7 +57,7 @@
  */
 import { billingProviders } from '../../adapters/index.js';
 import { commandUsage } from '../command-help.js';
-import { readBillingApi, readBillingState, writeBillingApi } from '../billing.js';
+import { readBillingApi, readCallsApi, readBillingState, writeBillingApi } from '../billing.js';
 import { billingRoute, billingStatus } from '../billing-route.js';
 import { readCapacity } from '../model-capacity.js';
 import { LANES_REPLACED, readLaneCount, writeLaneCount } from '../lane-count.js';
@@ -175,6 +175,7 @@ async function billing(opts, deps) {
     const next = billingRoute({ provider, capacity, state, api, now, runner: true });
     lines.push(`next ${provider} session: ${next.billing === 'credits' ? 'API' : 'plan'} — ${next.why}`);
   }
+  lines.push(`mc's own calls: API ${(deps.readCallsApi || (() => readCallsApi({ root })))() ? 'on' : 'off'} — mc keys api <on|off>`);
   return { ok: true, code: refreshed && !refreshed.any ? 1 : 0, lines };
 }
 

@@ -26,9 +26,38 @@ shell text. Blank lines, comments, `export NAME=value`, quoted values,
 backslash escapes (including `\n` in double quotes), and unquoted inline
 comments are supported. Duplicate names, malformed assignments, reserved
 runtime names, and missing or unreadable files fail before the script starts.
-Errors do not include values. All valid entries are delivered in the child
+Errors do not include values. All valid entries, less those the API switch withholds (below), are delivered in the child
 environment on each invocation, including nonsecret identifiers and
 configuration such as paths. Referenced private-key files are not opened. For ASC consumers, `ASC_PRIVATE_KEY_PATH` is delivered as an ordinary path value; the trusted ASC script reads and signs the file, or passes it through the existing altool interface and manages its altool symlink. Keys does not validate, resolve or take custody of that file.
+
+## The API switch
+
+mc has two API switches, apart from each other (Martin, 2026-12-25). `mc run
+--billing <claude|codex> <on|off|first>` says whether mc's sessions may go over
+to an API key when their plan is spent ([mc-run.md](mc-run.md), *Billing*).
+`mc keys api <on|off>` says whether every other call mc makes gets the model
+providers' keys, whoever starts it: a session the runner launched, the desk or
+a person. `mc keys api` alone prints it, and so does `mc run --billing`.
+
+It is off until Martin turns it on, and off when its file does not read. It is
+stored as `calls` in `~/mc/runner/billing.json`. A headless session may read
+it, never set it. While it is off:
+
+- `mc keys run` and `mc keys serve` start as usual, with every entry except
+  the model providers' keys (`MODEL_API_KEY_NAMES` in
+  `src/mc/runtime-secrets.js`: OpenAI, Anthropic, Google AI), and name on
+  stderr the ones they held back. A script that needs no model runs
+  unchanged; one that does stops on its missing key. A dev server serves the
+  app, and its AI functions do not answer.
+- `mc legal translate` is refused before it starts.
+
+The switch is read at each start, so a server already running keeps the keys
+it was given until it is restarted. Not covered: staging's own keys
+(`STAGING_*`), the reader behind `mc ask` (`TYPESAFE_API_KEY`), Google's map,
+speech and voice services, and a script run without `mc keys` that opens the
+dotenv source itself.
+
+## What a script is trusted with
 
 This is deliberately a trusted-script interface, not a per-script permission
 system. Any script and any dependency it loads can read every delivered entry
@@ -61,7 +90,7 @@ entries. Same-user processes are not isolated and may inspect child process
 environments. Stronger isolation requires a separate principal or sandbox.
 
 `<mc home>/keys/runs.jsonl` records value-free start and exit events: script,
-source names, timestamps and exit status. `content_hash` is always `null`
+names given and names withheld, timestamps and exit status. `content_hash` is always `null`
 because source verification does not occur. Script arguments and output are
 not recorded. Failure to write the start event prevents launch; an interrupted
 mc process may leave a start without an exit. The ordinary mc invocation log

@@ -5,8 +5,9 @@ import { constants } from 'node:os';
 import { extname, join, resolve } from 'node:path';
 import { Writable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
-import { mcHome } from './paths.js';
-import { rememberRuntimeSecretNames, scrubRuntimeSecretsFromEnv } from './runtime-secrets.js';
+import { readCallsApi } from './billing.js';
+import { mcHome, runnerDir } from './paths.js';
+import { MODEL_API_KEY_NAMES, rememberRuntimeSecretNames, scrubRuntimeSecretsFromEnv } from './runtime-secrets.js';
 import { KeysDotenvError, readKeysDotenv } from './keys-dotenv.js';
 import { keyOutputFilter } from './keys-filter.js';
 
@@ -74,8 +75,16 @@ function output(destination) {
   return new Writable({ write(chunk, _encoding, callback) { destination.write(chunk, callback); } });
 }
 
+/** What the child is given: every entry, less the model providers' keys while the API switch is off. */
+function delivered(values, env) {
+  if (readCallsApi({ root: runnerDir(env) })) return { given: values, withheld: [] };
+  const withheld = MODEL_API_KEY_NAMES.filter((name) => values[name]);
+  return { given: Object.fromEntries(Object.entries(values).filter(([name]) => !MODEL_API_KEY_NAMES.includes(name))), withheld };
+}
+
 function childEnvironment(env, values) {
   const next = scrubRuntimeSecretsFromEnv(env);
+  for (const name of MODEL_API_KEY_NAMES) delete next[name];
   delete next[KEYS_CHILD_FILE];
   for (const name of Object.keys(next)) {
     if (EXECUTOR_PREFIX.test(name) || EXECUTOR_CONTROLS.has(name)) delete next[name];
@@ -108,7 +117,7 @@ export function serveWithKeys(command, args = [], options = {}) {
 
 async function runWithKeys(script, args = [], { cwd = process.cwd(), env = process.env,
   stdout = process.stdout, stderr = process.stderr, home = process.env.HOME, spawn: spawnChild = spawn } = {}, nodeScript) {
-  const record = { run: randomUUID(), script, content_hash: null, names: [], time: new Date().toISOString(), exit: null };
+  const record = { run: randomUUID(), script, content_hash: null, names: [], withheld: [], time: new Date().toISOString(), exit: null };
   let audit;
   let values = null;
   try {
@@ -117,13 +126,16 @@ async function runWithKeys(script, args = [], { cwd = process.cwd(), env = proce
     audit = openSync(join(directory, 'runs.jsonl'), 'a', 0o600);
     const loaded = readKeysDotenv({ cwd, env, home });
     values = loaded.values;
-    record.names = Object.keys(values).sort();
-    rememberRuntimeSecretNames(record.names, env);
+    const { given, withheld } = delivered(values, env);
+    record.names = Object.keys(given).sort();
+    record.withheld = withheld;
+    rememberRuntimeSecretNames(Object.keys(values), env);
     const entry = nodeScript ? resolve(cwd, script) : script;
     if (nodeScript && !['.js', '.mjs', '.cjs'].includes(extname(entry))) throw new KeysDotenvError('only Node .js, .mjs and .cjs scripts are supported');
+    if (withheld.length) stderr.write(`mc keys: API is off for mc's own calls; ${withheld.join(', ')} not given (mc keys api on is Martin's)\n`);
     writeSync(audit, `${JSON.stringify({ ...record, event: 'start' })}\n`);
     const child = spawnChild(nodeScript ? process.execPath : entry, nodeScript ? [entry, ...args] : args, {
-      cwd, env: childEnvironment(env, values), stdio: ['ignore', 'pipe', 'pipe'],
+      cwd, env: childEnvironment(env, given), stdio: ['ignore', 'pipe', 'pipe'],
     });
     // A caller that keeps the wrapper alive needs the child's pid while it starts, and its exit when it leaves.
     const childFile = env[KEYS_CHILD_FILE] || null;

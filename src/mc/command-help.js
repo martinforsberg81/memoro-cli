@@ -361,7 +361,10 @@ export const COMMAND_USAGE = Object.freeze({
     "usage — mc keys run <script> [args…]   run a trusted Node script with shared dotenv entries\n",
     "        mc keys serve <command> [args…] supervise a trusted server through the same keys runner\n",
     "        mc keys list                   names in the shared dotenv source, never values\n",
-    "        Reads ~/mc/self/memoro/.dev.vars (or MC_KEYS_FILE); scripts receive all entries.\n",
+    "        Reads ~/mc/self/memoro/.dev.vars (or MC_KEYS_FILE); scripts receive all entries,\n",
+    "        less the model providers' keys while the API switch is off\n",
+    "        mc keys api [on|off]           that switch, read or set; off until Martin turns it on\n",
+    "                                    (mc run --billing is the sessions' own switch)\n",
   ].join(''),
   shot: [
     "usage — mc shot <dev|prod> <target>   a PNG of the running app; prints its path first, alone\n",
