@@ -1,6 +1,6 @@
 ---
 name: improving-a-feature
-description: From "this is not good enough" to a feature as good as the best there is — walk it whole, find the causes, measure the best, draw every state, go in rounds, build and compare. Use when Martin asks for something that exists to be gone through, polished, redesigned or made top notch.
+description: From "this is not good enough" to a feature as good as the best there is — walk it whole, find the causes, set the bar from outside, draw every state, go in rounds, build and compare. Use when Martin asks for something that exists to be gone through, polished, redesigned or made top notch.
 ---
 # Improving a feature
 
@@ -12,7 +12,12 @@ A feature is improved whole, against the best one there is, and measured rather 
 
 3. **Mend at once what needs no choice.** A fault with one right answer is repaired and published by itself while the design goes on. He sees progress, and the design is not held up by it.
 
-4. **Measure the best one.** What people already know is easiest for them, so begin from the leading product and depart from it only for a reason that can be said in one line. Work from its own pictures: his screenshot, or the maker's guide. Read off in points where each thing stands, how large it is, and what is not there. A layout drawn from memory misses, and each miss costs a round.
+4. **Set the bar from outside.** A session's own sense of good is no bar, and neither is today's app (Martin, 2026-12-25: "Vi behöver extern input. Vad är best practice. Var ligger ribban."). Before the first sheet, answer from sources opened now, never from memory:
+   - *Who is best at this?* The one or two products people already know for it, and any he compares with. What do they do, and what do their users praise and complain of?
+   - *What is established practice?* The platform's own guidelines, the accessibility standard, and published findings on this kind of task.
+   - *What does it measure?* From the best one's own pictures (his screenshot, the maker's guide), read off in points where each thing stands, how large it is, and what is not there; count the steps and the time to the result. A layout drawn from memory misses, and each miss costs a round.
+
+   Write **The bar** in the design's README: three to seven lines, each something one can see or measure, with its source and date, and beside each where memoro stands today. What people already know is easiest for them, so follow it, and depart only for a reason said in one line, such as something memoro knows that the best one does not. Where no good source was found, say so. Ask for his own example only when none can be found.
 
 5. **Read what the platform offers.** Go through its documentation for this feature from end to end and list what is used, what is not, and what each would give the user. Mark what his device lacks. What the platform does not offer is said early, with what can be had instead.
 
@@ -24,16 +29,16 @@ A feature is improved whole, against the best one there is, and measured rather 
    - Every state that looks different: each mode, busy, in the dark, a failure, something chosen, controls hidden. Success that needs no word gets none.
    - One idea holds across the sheets: the same thing stands in the same place everywhere. Each phone has a short name and one or two lines on why.
 
-8. **Be the first to find fault.** Open each sheet and look at it as he will: does anything collide, get cut, repeat, contradict the next phone, promise what the app cannot do, or lose a control from step 6? Correct and look again until a round finds nothing. He never sees a fault you could have seen.
+8. **Be the first to find fault.** Hold each sheet against the bar, line by line, and then look at it as he will: does anything collide, get cut, repeat, contradict the next phone, promise what the app cannot do, or lose a control from step 6? Correct and look again until a round finds nothing. He never sees a fault you could have seen.
 
-9. **Show a round.** One short message: the recommendation, a link to each sheet with one line, and at most three questions about the whole, each with what you recommend. Details are settled and not asked. Count on three rounds. A round answers every remark in the last one and says what changed; when he says that something differs from the best one, go back to step 4 and measure again instead of adjusting by eye. Write each yes in the design's README with his words and the date, and what is still open beside it.
+9. **Show a round.** One short message: the recommendation, where the bar lies and whose it is, a link to each sheet with one line, and at most three questions about the whole, each with what you recommend. Details are settled and not asked. Count on three rounds. A round answers every remark in the last one and says what changed; when he says that something differs from the best one, go back to step 4 and measure again instead of adjusting by eye. Write each yes in the design's README with his words and the date, and what is still open beside it.
 
 10. **Build what was drawn.** Work that touches different files is built side by side, each with the sheets, the measurements, what it must not touch, and a demand to report every departure and what was not verified. The next part is drawn while the last one is built. What outgrows the conversation becomes a programme document with the same sheets ([writing a programme document](writing-a-programme-document.md)).
 
-11. **Compare, then publish.** Read the whole change yourself. Photograph the built surface in the states of the sheets, lay it beside them and correct until they agree. A departure is either undone or has a reason written in the README and told to him. Write what now runs in `docs/technical/`, and publish as [publish-and-merge](publish-and-merge.md) says. What could not be tried here, such as code only his Mac can build, is said in those words.
+11. **Compare, then publish.** Read the whole change yourself. Photograph the built surface in the states of the sheets, lay it beside them and against the bar, and correct until they agree. A departure is either undone or has a reason written in the README and told to him. Write what now runs in `docs/technical/`, and publish as [publish-and-merge](publish-and-merge.md) says. What could not be tried here, such as code only his Mac can build, is said in those words.
 
 12. **Say when he has it.** Merged is not in his hand. Say what is left before he can see it, and gather the parts so that he needs one deploy and one build. What was found beside the work becomes proposals ([proposals](proposals.md)). When he has used it, take his remarks as step 1 again.
 
-**How much.** A single look needs steps 1, 6, 7, 8 and 9 with one sheet. A single fault needs 1, 2, 3 and 11. A feature that does not exist yet has no best version of its own to walk: find its concept first.
+**How much.** A single look needs steps 1, 4, 6, 7, 8 and 9 with one sheet and a bar of a line or two. A single fault needs 1, 2, 3 and 11. A feature that does not exist yet has no best version of its own to walk: find its concept first.
 
-**What spoils it.** Asking him about details. Showing a first draft as a round. Describing in words what could be drawn. Copying the best one where memoro knows more. Calling something done because its tests are green.
+**What spoils it.** A bar from the session's own head. Asking him about details. Showing a first draft as a round. Describing in words what could be drawn. Copying the best one where memoro knows more. Calling something done because its tests are green.
