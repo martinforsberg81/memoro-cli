@@ -122,6 +122,10 @@ export function checkIosDeclaration(text, where) {
     const missing = LIST_KEYS.has(key) ? !Array.isArray(value) : (value === undefined || value === null || value === '');
     if (missing) return { ok: false, reason: `memoro's ${DECLARATION_PATH} ${where} has no ${key}` };
   }
+  // The Mac is optional; a half-declared one would fail only after the iPhone's build.
+  if (declaration.mac && !(declaration.mac.export_options && Array.isArray(declaration.mac.upload))) {
+    return { ok: false, reason: `memoro's ${DECLARATION_PATH} ${where} has a mac without export_options and upload` };
+  }
   return { ok: true, declaration };
 }
 
@@ -615,7 +619,7 @@ export function codesignVerify(appDir) {
  * problem naming the field and both values.
  */
 export function readBack({
-  appDir, declaration, sha, build = null,
+  appDir, declaration, sha, build = null, info: infoPath = 'Info.plist', resources = '.',
   readFile = (path) => readFileSync(path, 'utf8'), plutil = plutilJson, codesign = codesignVerify,
 }) {
   const problems = [];
@@ -625,7 +629,7 @@ export function readBack({
     problems.push(`${name} is ${said}, expected ${show(expected)}`);
   };
   let info = null;
-  try { info = plutil(join(appDir, 'Info.plist')); } catch (error) {
+  try { info = plutil(join(appDir, infoPath)); } catch (error) {
     problems.push(`Info.plist could not be read (${error?.message || error})`);
   }
   if (info) {
@@ -634,7 +638,7 @@ export function readBack({
     if (build !== null && build !== undefined) differs('CFBundleVersion', String(info.CFBundleVersion ?? ''), String(build));
   }
   let config = null;
-  try { config = JSON.parse(readFile(join(appDir, 'capacitor.config.json'))); } catch (error) {
+  try { config = JSON.parse(readFile(join(appDir, resources, 'capacitor.config.json'))); } catch (error) {
     problems.push(`capacitor.config.json could not be read (${error?.message || error})`);
   }
   if (config) {
@@ -815,11 +819,41 @@ export function stepNote(label, r, timeoutMs) {
 /** How many archive directories are kept under `<mcHome>/build/archives/`. */
 export const ARCHIVES_KEPT = 5;
 
-/** Where a TestFlight build of number `build` archives and exports. */
+/** Where a TestFlight build of number `build` archives and exports, for the iPhone and for the Mac. */
 export function archivePaths(build, env = process.env) {
   const root = join(mcHome(env), 'build', 'archives');
   const dir = join(root, String(build));
-  return { root, dir, archive: join(dir, 'App.xcarchive'), exportDir: join(dir, 'export') };
+  return {
+    root, dir, archive: join(dir, 'App.xcarchive'), exportDir: join(dir, 'export'),
+    mac: { archive: join(dir, 'App-mac.xcarchive'), exportDir: join(dir, 'export-mac') },
+  };
+}
+
+/**
+ * The two binaries one TestFlight build makes: the iPhone and iPad app, and
+ * the Mac app when the declaration has a `mac` (its `export_options` and
+ * `upload`). `suffix` tells the Mac's steps apart in the log and the register.
+ * A Mac app keeps its Info.plist and resources one level down.
+ */
+const IPHONE = {
+  suffix: '', destination: 'generic/platform=iOS', kind: 'IPA', ext: '.ipa', info: 'Info.plist', resources: '.',
+  unpack: (file, dir) => ['unzip', ['unzip', '-q', '-o', file, 'Payload/App.app/*', '-d', dir]],
+};
+const MAC = {
+  suffix: ' (Mac)', destination: 'generic/platform=macOS,variant=Mac Catalyst', kind: 'Mac package', ext: '.pkg',
+  info: 'Contents/Info.plist', resources: 'Contents/Resources',
+  // pkgutil makes the directory itself and refuses one that exists.
+  unpack: (file, dir) => ['pkgutil', ['pkgutil', '--expand-full', file, join(dir, 'pkg')]],
+};
+
+/** The one `.app` an unpacked IPA or Mac package holds directly in a `Payload`, or null. */
+export function unpackedApp(dir) {
+  let found = [];
+  try {
+    found = readdirSync(dir, { recursive: true }).map(String)
+      .filter((path) => /(?:^|\/)Payload\/[^/]+\.app$/u.test(path));
+  } catch { found = []; }
+  return found.length === 1 ? join(dir, found[0]) : null;
 }
 
 /** The app inside an archive. */
@@ -904,73 +938,90 @@ export async function buildIos(job, deps = {}) {
     const hint = xcodeHint(r.output);
     return hint ? fail(stoppedAt, `${label} failed — ${hint}`) : failed(label, r, timeoutMs, stoppedAt);
   };
-  const readBackHere = (appDir, build) => (deps.readBack || readBack)({
-    appDir, declaration, sha, build, readFile: deps.readFile, plutil: deps.plutil, codesign: deps.codesign,
+  const readBackHere = (appDir, build, { info, resources } = IPHONE) => (deps.readBack || readBack)({
+    appDir, declaration, sha, build, info, resources, readFile: deps.readFile, plutil: deps.plutil, codesign: deps.codesign,
   });
   const refusedApp = (stoppedAt, what, read) => {
     for (const problem of read.problems) stderr.write(`mc:   ${problem}\n`);
     return fail(stoppedAt, `${what} is not what was declared: ${read.problems.join('; ')}`);
   };
 
-  /** (f)–(k): archive, read back, export, read the IPA back, and stop or upload. */
+  /** (f)–(i) for one binary: `{ file, shipped }`, or `{ code }` when it stopped. */
+  const packageFor = async (platform, { archive, exportDir, exportOptions }, number) => {
+    const { suffix, kind } = platform;
+    const stop = (code) => ({ code });
+
+    // (f) The archive, with the same two fixed directories as a device build.
+    const archived = await run(`xcodebuild archive${suffix}`, [
+      'xcodebuild', '-project', declaration.project, '-scheme', declaration.scheme, '-configuration', 'Release',
+      '-destination', platform.destination, '-derivedDataPath', derived, '-clonedSourcePackagesDirPath', spm,
+      '-archivePath', archive, '-allowProvisioningUpdates', 'archive',
+    ], { timeoutMs: 60 * MIN, stoppedAt: `archive${suffix}` });
+    if (!archived.ok) return stop(xcodeFailed(`xcodebuild archive${suffix}`, archived, 60 * MIN, `archive${suffix}`));
+
+    // (g) The archived app read back, number and all.
+    at = `read-back${suffix}`;
+    stdout.write(`▸ read-back${suffix}\n`);
+    const archivedDir = archivedApp(archive);
+    const read = readBackHere(archivedDir, number, platform);
+    if (!read.ok) return stop(refusedApp(`read-back${suffix}`, `the archived app${suffix}`, read));
+    stdout.write(`mc: ${archivedDir} says ${declaration.bundle_id}, ${read.version} (${read.build}) from ${short(sha)}, ${declaration.server_url}; signed\n`);
+
+    // (h) The export, with memoro's tracked options: the one that leaves the number alone.
+    const exported = await run(`xcodebuild -exportArchive${suffix}`, [
+      'xcodebuild', '-exportArchive', '-archivePath', archive,
+      '-exportOptionsPlist', join(worktree, exportOptions), '-exportPath', exportDir,
+      '-allowProvisioningUpdates',
+    ], { timeoutMs: 30 * MIN, stoppedAt: `export${suffix}`, env: systemToolsFirst(env) });
+    if (!exported.ok) return stop(xcodeFailed(`xcodebuild -exportArchive${suffix}`, exported, 30 * MIN, `export${suffix}`));
+
+    // (i) The IPA or package itself, unpacked and read back again: an export that
+    // renumbered the app, or signed it with anything but Distribution, stops here.
+    const stoppedAt = `export-read-back${suffix}`;
+    at = stoppedAt;
+    let files = [];
+    try { files = (deps.readdir || readdirSync)(exportDir).filter((name) => name.endsWith(platform.ext)); } catch { files = []; }
+    if (files.length !== 1) return stop(fail(stoppedAt, `${exportDir} holds ${files.length} ${platform.ext} files, not one`));
+    const file = join(exportDir, files[0]);
+    const unpacked = mkdtempSync(join(deps.scratch || tmpdir(), 'mc-ipa-'));
+    let shipped;
+    try {
+      const [label, argv] = platform.unpack(file, unpacked);
+      const opened = await run(label, argv, { timeoutMs: 10 * MIN, stoppedAt });
+      if (!opened.ok) return stop(failed(label, opened, 10 * MIN, stoppedAt));
+      at = stoppedAt;
+      stdout.write(`▸ ${kind} read-back\n`);
+      const app = platform === IPHONE ? join(unpacked, 'Payload', 'App.app') : (deps.unpackedApp || unpackedApp)(unpacked);
+      if (!app) return stop(fail(stoppedAt, `${file} does not hold one app`));
+      shipped = readBackHere(app, number, platform);
+      if (!shipped.ok) return stop(refusedApp(stoppedAt, `the app in ${file}`, shipped));
+      const display = (deps.codesignDisplay || codesignDisplay)(app);
+      if (!/^Authority=Apple Distribution:/mu.test(display)) {
+        const authority = /^Authority=(.*)$/mu.exec(display)?.[1];
+        return stop(fail(stoppedAt, `${file} is not signed by Apple Distribution (codesign -dvv says ${authority ? `Authority=${authority}` : 'no Authority'})`));
+      }
+    } finally {
+      rmSync(unpacked, { recursive: true, force: true });
+    }
+    stdout.write(`mc: ${file} says ${declaration.bundle_id}, ${shipped.version} (${number}) from ${short(sha)}; signed by Apple Distribution\n`);
+    return { file, shipped };
+  };
+
+  /** (f)–(k): each binary archived, exported and read back; then stop, or upload. */
   const shipTestflight = async () => {
     const number = Number(job.build);
     const paths = archivePaths(number, env);
     // A directory left by an earlier try at this number would leave a second IPA beside the new one.
     rmSync(paths.dir, { recursive: true, force: true });
 
-    // (f) The archive, with the same two fixed directories as a device build.
-    const archived = await run('xcodebuild archive', [
-      'xcodebuild', '-project', declaration.project, '-scheme', declaration.scheme, '-configuration', 'Release',
-      '-destination', 'generic/platform=iOS', '-derivedDataPath', derived, '-clonedSourcePackagesDirPath', spm,
-      '-archivePath', paths.archive, '-allowProvisioningUpdates', 'archive',
-    ], { timeoutMs: 60 * MIN, stoppedAt: 'archive' });
-    if (!archived.ok) return xcodeFailed('xcodebuild archive', archived, 60 * MIN, 'archive');
-
-    // (g) The archived app read back, number and all.
-    at = 'read-back';
-    stdout.write('▸ read-back\n');
-    const archivedDir = archivedApp(paths.archive);
-    const read = readBackHere(archivedDir, number);
-    if (!read.ok) return refusedApp('read-back', 'the archived app', read);
-    stdout.write(`mc: ${archivedDir} says ${declaration.bundle_id}, ${read.version} (${read.build}) from ${short(sha)}, ${declaration.server_url}; signed\n`);
-
-    // (h) The export, with memoro's tracked options: the one that leaves the number alone.
-    const exported = await run('xcodebuild -exportArchive', [
-      'xcodebuild', '-exportArchive', '-archivePath', paths.archive,
-      '-exportOptionsPlist', join(worktree, declaration.export_options), '-exportPath', paths.exportDir,
-      '-allowProvisioningUpdates',
-    ], { timeoutMs: 30 * MIN, stoppedAt: 'export', env: systemToolsFirst(env) });
-    if (!exported.ok) return xcodeFailed('xcodebuild -exportArchive', exported, 30 * MIN, 'export');
-
-    // (i) The IPA itself, unpacked and read back again: an export that
-    // renumbered the app, or signed it with anything but Distribution, stops here.
-    at = 'export-read-back';
-    let ipas = [];
-    try { ipas = (deps.readdir || readdirSync)(paths.exportDir).filter((name) => name.endsWith('.ipa')); } catch { ipas = []; }
-    if (ipas.length !== 1) return fail('export-read-back', `${paths.exportDir} holds ${ipas.length} .ipa files, not one`);
-    const ipa = join(paths.exportDir, ipas[0]);
-    const unpacked = mkdtempSync(join(deps.scratch || tmpdir(), 'mc-ipa-'));
-    let shipped;
-    try {
-      const unzip = await run('unzip', ['unzip', '-q', '-o', ipa, 'Payload/App.app/*', '-d', unpacked], {
-        timeoutMs: 10 * MIN, stoppedAt: 'export-read-back',
-      });
-      if (!unzip.ok) return failed('unzip', unzip, 10 * MIN, 'export-read-back');
-      at = 'export-read-back';
-      stdout.write('▸ IPA read-back\n');
-      const ipaApp = join(unpacked, 'Payload', 'App.app');
-      shipped = readBackHere(ipaApp, number);
-      if (!shipped.ok) return refusedApp('export-read-back', `the app in ${ipa}`, shipped);
-      const display = (deps.codesignDisplay || codesignDisplay)(ipaApp);
-      if (!/^Authority=Apple Distribution:/mu.test(display)) {
-        const authority = /^Authority=(.*)$/mu.exec(display)?.[1];
-        return fail('export-read-back', `${ipa} is not signed by Apple Distribution (codesign -dvv says ${authority ? `Authority=${authority}` : 'no Authority'})`);
-      }
-    } finally {
-      rmSync(unpacked, { recursive: true, force: true });
-    }
-    stdout.write(`mc: ${ipa} says ${declaration.bundle_id}, ${shipped.version} (${number}) from ${short(sha)}; signed by Apple Distribution\n`);
+    const iphone = await packageFor(IPHONE, { ...paths, exportOptions: declaration.export_options }, number);
+    if (!iphone.file) return iphone.code;
+    // Both are made and verified before either leaves the machine.
+    const mac = declaration.mac
+      ? await packageFor(MAC, { ...paths.mac, exportOptions: declaration.mac.export_options }, number)
+      : null;
+    if (mac && !mac.file) return mac.code;
+    const { file: ipa, shipped } = iphone;
 
     const prune = () => {
       try {
@@ -986,7 +1037,9 @@ export async function buildIos(job, deps = {}) {
     if (!job.upload) {
       recordEnd(key, { outcome: BUILT, ...done }, env);
       prune();
-      stdout.write(`mc: built ${ipa} — ${shipped.name} ${shipped.version} (${number}) from ${short(sha)}; not uploaded\n`);
+      for (const { file } of [iphone, mac].filter(Boolean)) {
+        stdout.write(`mc: built ${file} — ${shipped.name} ${shipped.version} (${number}) from ${short(sha)}; not uploaded\n`);
+      }
       return 0;
     }
 
@@ -1004,9 +1057,22 @@ export async function buildIos(job, deps = {}) {
     }
     const uploaded = await run('upload', [...[].concat(declaration.upload), ipa], { env, timeoutMs: 30 * MIN });
     if (!uploaded.ok) return failed('upload', uploaded, 30 * MIN);
-    recordEnd(key, { outcome: UPLOADED, ...done, delivery: deliveryId(uploaded.output) }, env);
+    // The iPhone's binary is with Apple whatever becomes of the Mac's, so the
+    // row says uploaded either way and names a Mac app that did not follow.
+    const row = { outcome: UPLOADED, ...done, delivery: deliveryId(uploaded.output) };
+    recordEnd(key, row, env);
     prune();
     stdout.write(`mc: uploaded ${shipped.name} ${shipped.version} (${number}) from ${short(sha)}\n`);
+    if (mac) {
+      const sent = await run('upload', [...declaration.mac.upload, mac.file], { env, timeoutMs: 30 * MIN });
+      if (!sent.ok) {
+        const note = `the Mac app was not uploaded: ${stepNote('upload', sent, 30 * MIN)}`;
+        recordEnd(key, { ...row, note }, env);
+        stderr.write(`mc: ${note}\nmc: it is built and verified at ${mac.file}; the iPhone app is uploaded\n`);
+        return 1;
+      }
+      stdout.write(`mc: uploaded ${shipped.name} for the Mac ${mac.shipped.version} (${number}) from ${short(sha)}\n`);
+    }
     stdout.write(`next, by hand when it has processed: ${attachCommand(shipped.version, number)} (in memoro)\n`);
     return 0;
   };

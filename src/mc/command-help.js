@@ -691,6 +691,8 @@ export const COMMAND_USAGE = Object.freeze({
     "(~/mc/runner/log/ios-builds.tsv). --sha builds an older commit production contains. A\n",
     "build runs in its own process holding the heavy lane and is read back against\n",
     ".mc/ios.json; ^C stops watching, not the build. --no-upload stops at the verified IPA.\n",
+    "--testflight makes the Mac app too, under the same number, when .mc/ios.json has a mac;\n",
+    "both are verified before either is uploaded.\n",
     "--sim keeps derived data in $MC_SCRATCH/DerivedData in a runner session, else in\n",
     "<mcHome>/build/ios-sim-derived, so a second build is incremental; it seeds packages from\n",
     "the shared ios-spm, prefetches the binary artifacts, and stops after 5 silent minutes.\n",

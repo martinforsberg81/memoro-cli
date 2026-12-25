@@ -17,8 +17,8 @@ import { dirname, join } from 'node:path';
 
 import { run } from '../../src/mc/commands/asc.js';
 import {
-  archivedApp, archivePaths, atRev, buildIos, buildPaths, deliveryId, listBuilds, pruneArchives, reasonLine, runSync,
-  keysRunCommand, systemToolsFirst,
+  archivedApp, archivePaths, atRev, buildIos, buildPaths, checkIosDeclaration, deliveryId, listBuilds, pruneArchives, readBack,
+  reasonLine, runSync, keysRunCommand, systemToolsFirst, unpackedApp,
 } from '../../src/mc/ios-build.js';
 import { readIosBuilds, recordStart } from '../../src/mc/ios-builds.js';
 
@@ -332,7 +332,7 @@ function fakeStep(events, { fails = {}, uploadOutput = '' } = {}) {
 
 function builder({
   upload = false, ipaBuild = String(NEXT), authority = 'Authority=Apple Distribution: T (Y)', fails, uploadOutput,
-  ascAgain = ASC,
+  ascAgain = ASC, mac = null, macApp = '/x/Mac.app',
 } = {}) {
   const env = {
     MC_WORK_ROOT: mkdtempSync(join(tmpdir(), 'mc-ios-tf-work-')),
@@ -349,7 +349,7 @@ function builder({
     CFBundleShortVersionString: '1.4', CFBundleDisplayName: 'memoro me',
   });
   const job = {
-    key, sha: SHA, live: SHA, repoPath: '/repos/memoro', declaration: DECLARATION, root: env.MC_WORK_ROOT,
+    key, sha: SHA, live: SHA, repoPath: '/repos/memoro', declaration: { ...DECLARATION, ...(mac ? { mac } : {}) }, root: env.MC_WORK_ROOT,
     kind: 'testflight', build: NEXT, upload,
   };
   const deps = {
@@ -359,7 +359,8 @@ function builder({
     releaseGateLock: () => {},
     runningRound: () => null,
     readMerger: () => null,
-    readdir: () => ['memoro me.ipa', 'DistributionSummary.plist'],
+    readdir: (dir) => [dir.endsWith('-mac') ? 'memoro me.pkg' : 'memoro me.ipa', 'DistributionSummary.plist'],
+    unpackedApp: () => macApp,
     plutil: (path) => { events.push(path.includes('/Payload/') ? 'IPA read-back' : 'read-back'); return plist(path); },
     readFile: () => JSON.stringify({ server: { url: 'https://example.test' }, packageClassList: ['MemoroCameraPlugin'] }),
     codesign: () => ({ ok: true, detail: '' }),
@@ -481,6 +482,78 @@ describe('buildIos --testflight — the builder', () => {
     assert.equal(await buildIos(b.job, b.deps), 0, b.stderr.text);
     assert.equal(readdirSync(root).length, 5);
     assert.ok(existsSync(join(root, String(NEXT))));
+  });
+});
+
+describe('buildIos --testflight — the Mac app beside the iPhone\'s', () => {
+  const mac = { export_options: 'ios/ExportOptions.plist', upload: ['node', 'scripts/upload.mjs', '--platform=macos'] };
+  const pkg = (env) => join(archivePaths(NEXT, env).mac.exportDir, 'memoro me.pkg');
+
+  it('makes and verifies both under one number before it uploads either', async () => {
+    const b = builder({ upload: true, mac });
+    assert.equal(await buildIos(b.job, b.deps), 0, b.stderr.text);
+    assert.deepEqual(b.events.slice(b.events.indexOf('npm run cap:build') + 1), [
+      'xcodebuild archive', 'read-back', 'xcodebuild -exportArchive', 'unzip', 'IPA read-back',
+      'xcodebuild archive (Mac)', 'read-back', 'xcodebuild -exportArchive (Mac)', 'pkgutil', 'read-back',
+      'asc list', 'upload', 'upload',
+    ]);
+    const archive = b.step.calls.find((c) => c.label === 'xcodebuild archive (Mac)').argv;
+    assert.equal(archive[archive.indexOf('-destination') + 1], 'generic/platform=macOS,variant=Mac Catalyst');
+    const [iphone, own] = b.step.calls.filter((c) => c.label === 'upload').map((c) => c.argv.slice(4));
+    const script = join(buildPaths(b.env).worktree, 'scripts/upload.mjs');
+    assert.deepEqual(iphone, [script, ipaPath(b.env)]);
+    assert.deepEqual(own, [script, '--platform=macos', pkg(b.env)]);
+    assert.equal(readIosBuilds(b.env)[0].outcome, 'uploaded');
+  });
+
+  it('a Mac app that fails to build leaves the iPhone app unsent', async () => {
+    const b = builder({ upload: true, mac, fails: { 'xcodebuild archive (Mac)': {} } });
+    assert.equal(await buildIos(b.job, b.deps), 1);
+    assert.equal(b.events.includes('upload'), false);
+    assert.equal(readIosBuilds(b.env)[0].stopped_at, 'archive (Mac)');
+  });
+
+  it('a Mac package without one app in it stops before any upload', async () => {
+    const b = builder({ upload: true, mac, macApp: null });
+    assert.equal(await buildIos(b.job, b.deps), 1);
+    assert.equal(b.events.includes('upload'), false);
+    assert.equal(readIosBuilds(b.env)[0].stopped_at, 'export-read-back (Mac)');
+  });
+
+  it('says so when only the iPhone app was sent, and keeps its row uploaded', async () => {
+    const b = builder({ upload: true, mac });
+    let uploads = 0;
+    const { step } = b.deps;
+    b.deps.step = (label, ...rest) => {
+      if (label !== 'upload' || ++uploads === 1) return step(label, ...rest);
+      return { ok: false, code: 1, signal: null, timedOut: false, error: null, output: 'ERROR: refused\n' };
+    };
+    assert.equal(await buildIos(b.job, b.deps), 1);
+    const [row] = readIosBuilds(b.env);
+    assert.equal(row.outcome, 'uploaded', 'the next number and the native diff count from it');
+    assert.match(row.note, /^the Mac app was not uploaded: /u);
+    assert.ok(b.stderr.text.includes(`it is built and verified at ${pkg(b.env)}; the iPhone app is uploaded`));
+  });
+
+  it('reads a Mac app one level down, and finds it in an unpacked package', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'mc-mac-pkg-'));
+    const app = join(dir, 'pkg', 'test.bundle.pkg', 'Payload', 'memoro me.app');
+    mkdirSync(join(app, 'Contents', 'PlugIns', 'Share.appex'), { recursive: true });
+    assert.equal(unpackedApp(dir), app);
+    const seen = [];
+    readBack({
+      appDir: app, declaration: DECLARATION, sha: SHA, info: 'Contents/Info.plist', resources: 'Contents/Resources',
+      plutil: (path) => { seen.push(path); return {}; }, readFile: (path) => { seen.push(path); return '{}'; },
+      codesign: () => ({ ok: true, detail: '' }),
+    });
+    assert.deepEqual(seen, [join(app, 'Contents/Info.plist'), join(app, 'Contents/Resources/capacitor.config.json')]);
+  });
+
+  it('refuses a declaration whose mac is half written', () => {
+    const text = JSON.stringify({ ...DECLARATION, mac: { export_options: 'x' } });
+    assert.deepEqual(checkIosDeclaration(text, 'here'), {
+      ok: false, reason: "memoro's .mc/ios.json here has a mac without export_options and upload",
+    });
   });
 });
 
