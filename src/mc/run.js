@@ -2683,12 +2683,16 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
       return 'ran';
     } finally {
       try {
+        const already = claimed && result ? repairedBefore(item, result) : null;
         // mc publish and the merger may already have advanced these rows. Never overwrite them.
         if (claimed) updateMainMends(state, (entries) => {
           for (const entry of entries) {
             if (!ids.has(entry.id) || entry.state !== 'running' || entry.owner !== name || entry.session_log !== `${out}.jsonl`) continue;
             if (reserveRefusal || cutShort) returnMendToQueue(entry);
-            else if (result?.spawnError) failMainMend(entry, `could not start the mend session (${result.spawnError}); inspect ${out}.json.err`);
+            else if (already && !entry.check) {
+              Object.assign(entry, { state: 'landed', landed_commit: already, reason: `nothing left to repair at ${already.slice(0, 7)}: an earlier repair on production holds it` });
+              say(`mc: ${entry.file} needed no repair of its own — production at ${already.slice(0, 7)} holds an earlier one; it is run again there`);
+            } else if (result?.spawnError) failMainMend(entry, `could not start the mend session (${result.spawnError}); inspect ${out}.json.err`);
             else failMainMend(entry, `session ended without a published PR (exit ${result?.status ?? 'unknown'}); inspect ${entry.session_log}`);
           }
         });
@@ -2951,6 +2955,23 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
   function convertAfter() {
     const answers = phaseGoals({ home: programsHome(deps.env), list: deps.list, read: deps.read, write: deps.write, now: deps.now(), tool: 'runner' });
     for (const answer of answers) say(answer.problems ? `goal:${answer.name}: not converted — ${answer.problems.join('; ')}` : `goal:${answer.name}: phase ${answer.phase}, ${answer.stage} · ${answer.status}${answer.from ? ` (was ${answer.from})` : ''}`);
+  }
+
+  /**
+   * The head a repair on production found nothing left to repair at, or null. A red is measured at the moved
+   * commit, and a repair landed since can hold it. Only a session that ended well, with nothing changed, on a head
+   * of production with a repair the red was not measured with; the move runs the red again there, which decides.
+   */
+  function repairedBefore({ mainMend }, result) {
+    const [first] = mainMend;
+    if (!first.production || result.status !== 0 || result.timedOut || result.stalled) return null;
+    const worktree = readMainMends(mendState(PRODUCTION_REPO)).find((entry) => entry.id === first.id)?.worktree;
+    const asked = (args) => { const r = deps.git(worktree, args); return r.ok ? String(r.stdout ?? '').trim() : null; };
+    const head = worktree && asked(['rev-parse', 'HEAD']);
+    if (!head || asked(['status', '--porcelain']) !== '') return null;
+    if (asked(['merge-base', '--is-ancestor', head, `origin/${PRODUCTION_BRANCH}`]) === null) return null;
+    const newer = (entry) => entry.base !== head && asked(['merge-base', '--is-ancestor', entry.base, head]) !== null;
+    return mainMend.every(newer) ? head : null;
   }
 
   /** The finished repairs' trees, removed by the one rule (`removeFinishedWorktrees`); `busy(entry)` is the runner's own claim on an entry's owner. */

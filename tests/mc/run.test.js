@@ -7266,6 +7266,34 @@ test('a repair for a move starts from production\'s head and publishes against p
   assert.notEqual(second.branch, first.branch);
 });
 
+test('a repair for a move that finds its red already repaired on production is no failure, and only then', async () => {
+  const repaired = { 'rev-parse HEAD': { ok: true, stdout: 'repaired-head\n' }, 'status --porcelain': { ok: true, stdout: '' } };
+  const no = { ok: false, stdout: '' };
+  const cases = [
+    ['repaired since', {}, okSession(), ['landed', 0, 'repaired-head']],
+    ['production still at the measured commit', { 'rev-parse HEAD': { ok: true, stdout: 'head-run-1\n' } }, okSession(), ['queued', 1, undefined]],
+    ['changes left uncommitted', { 'status --porcelain': { ok: true, stdout: ' M src/x.js\n' } }, okSession(), ['queued', 1, undefined]],
+    ['commits never published', { 'merge-base --is-ancestor repaired-head origin/production': no }, okSession(), ['queued', 1, undefined]],
+    ['a session that failed', {}, (call) => ({ ...okSession()(call), status: 1 }), ['queued', 1, undefined]],
+  ];
+  for (const [name, answers, session, expected] of cases) {
+    const f = productionRedFixture(['run-1', 'tests/red.test.js']);
+    const git = f.deps.git;
+    f.deps.git = (cwd, args) => {
+      const key = args.join(' ');
+      if (cwd.includes('mend-production-memoro-')) {
+        const answer = { ...repaired, ...answers }[key];
+        if (answer) return answer;
+        if (args[0] === 'merge-base') return { ok: true, stdout: '' };
+      }
+      return git(cwd, args);
+    };
+    f.answer = session;
+    assert.equal((await createRunner({ deps: f.deps }).pass()).ran, 1, name);
+    assert.deepEqual(f.mainEntries().map((entry) => [entry.state, entry.failures, entry.landed_commit]), [expected], name);
+  }
+});
+
 test('a repair still running when its move ends is stopped, and no further session starts on it', async () => {
   const f = productionRedFixture(['run-1', 'tests/red.test.js']);
   const killed = [];
