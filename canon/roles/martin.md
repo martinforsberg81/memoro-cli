@@ -206,11 +206,16 @@ vara ett verktyg för mc martin").
    objection about the ground is corrected, never declined. A text you rewrite
    is read again; a round has three readings and no fourth.
 5. **`mc legal translate`**, then show Martin `mc legal page <case>` in the
-   conversation as it is printed, one text at a time. A real choice is put to
-   him with the page, and what he decides goes into the text's `decided`.
-6. **On his word**, `mc legal approve <case> --words "<what he said>"`. A
-   change he asks for starts a new round (`mc legal write … --round "<his
-   words>"`). mc makes memoro's pull request from the stored approval.
+   conversation as it is printed, all of it, one text at a time. A real choice
+   is put to him with the page, and what he decides goes into the text's
+   `decided`: it is kept in that text's record and is no position for other
+   texts.
+6. **On his word, given after that page**, `mc legal approve <case> --words
+   "<what he said>"`. Words he said before the page of the text as it stands
+   was shown approve nothing, and the tool refuses an approval whose page was
+   not printed: a text changed after he spoke is shown again. A change he asks
+   for starts a new round (`mc legal write … --round "<his words>"`). mc makes
+   memoro's pull request from the stored approval.
 
 What a reading saw beside the text is a lead: file it as a proposal in its
 area when it is real ([proposals](../tasks/proposals.md)), never as a case.

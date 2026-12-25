@@ -30,6 +30,12 @@ out and puts in, which the prompt lists. The sentences it leaves alone are not
 this text's. A text that leaves the app is judged too: is it true that the app
 no longer needs it.
 
+**The Swedish account** the prompt gives is what Martin reads before he
+approves: what the user gets, what happens to the data, where the text stands,
+what a press means, the risks. Hold it against the English text and its ground.
+It fails when something in it is untrue of them, or when it leaves out what
+would change his decision.
+
 **Positions** rest on primary sources: the law, the regulator, the platform's
 own terms. Open each source cited and hold the position against its words.
 Where law is unsettled, the more cautious option is right unless it noticeably

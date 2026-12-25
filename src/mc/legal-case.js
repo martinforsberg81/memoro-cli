@@ -107,6 +107,7 @@ const WORK = ['text', 'reading', 'statements', 'translations'];
 export function reopen(found) {
   for (const key of WORK) delete found[key];
   delete found.unread_need;
+  delete found.shown;
   for (const one of found.objections) if (one.status === 'open') one.status = 'closed';
   Object.assign(found, { stage: 'need', cycle: found.cycle + 1, readings: 0, seq: found.seq + 1 });
 }

@@ -2,14 +2,15 @@
  * `mc legal` — the desk's tool for a legal text, from a need to an approved text. Any session reports a need and
  * writes no text. The desk writes the text with its ground, has it read once by a separate session, answers the
  * objections, has it translated and shows Martin the page in the conversation; his approval is recorded here, on
- * his word, and nowhere else. `check` holds a finished build to what was approved. Nothing runs by itself.
+ * his word given on the page as it was printed, and nowhere else. `check` holds a finished build to what was
+ * approved. Nothing runs by itself.
  */
 import { readFileSync } from 'node:fs';
 
 import { commandUsage } from '../command-help.js';
 import { MAX_READINGS, listCases, needsOf, openCase, openObjections, parseNeed, readCase, standingObjections, statusOf } from '../legal-case.js';
 import { checkBuild } from '../legal-check.js';
-import { TEXT_SHAPE, answerObjections, approve, dropCase, edit, previousOf, readText, translateText, writeText } from '../legal-desk.js';
+import { TEXT_SHAPE, answerObjections, approve, dropCase, edit, pageShown, previousOf, readText, translateText, writeText } from '../legal-desk.js';
 import { publishApproval } from '../legal-publish.js';
 import { sessionIdentity } from '../session-role.js';
 import { scanArgs } from './flags.js';
@@ -149,7 +150,7 @@ function show(found, { env, stdout }) {
     need: `Next: write the text and its ground — mc legal write ${found.name} --file <path>`,
     written: `Next: mc legal read ${found.name}`,
     read: openObjections(found).length ? `Next: mc legal answer ${found.name} --file <path>   [ { "objection": "O1", "taken": true } | { "objection": "O2", "taken": false, "reason": "…" } ], or write the text again` : `Next: mc legal translate ${found.name}`,
-    ready: `Next: show Martin mc legal page ${found.name}; on his word, mc legal approve ${found.name} --words "<what he said>"`,
+    ready: `Next: show Martin all of mc legal page ${found.name}; on what he says after it, mc legal approve ${found.name} --words "<what he said>"`,
   }[found.stage];
   if (next) out.push(next);
   stdout.write(`${out.join('\n')}\n`);
@@ -247,14 +248,19 @@ const DESK = {
     if (typeof got === 'number') return got;
     const found = readCase(io.env, got.name);
     if (!found) { io.stderr.write(`mc: no legal case ${got.name}\n`); return 2; }
+    // An approved text keeps the page it was approved on.
+    if (found.approval?.page && ['approved', 'published'].includes(found.stage)) { io.stdout.write(`${found.approval.page}\n`); return 0; }
     if (found.stage !== 'ready') { io.stderr.write(`mc: ${got.name} is ${statusOf(found)} — Martin is shown a text that is read and translated\n`); return 2; }
-    io.stdout.write(`${page(found)}\n`);
+    const text = page(found);
+    // The approval is given on this page: printing it is what lets `approve` name it.
+    if (!pageShown(io.env, got.name, text, { now: io.now() })) { io.stderr.write(`mc: ${got.name} changed meanwhile — run it again\n`); return 1; }
+    io.stdout.write(`${text}\n`);
     return 0;
   },
   async approve(argv, io) {
     const got = caseAnd(argv, io, 'approve');
     if (typeof got === 'number') return got;
-    const done = approve(io.env, got.name, { words: got.flags.words, now: io.now() });
+    const done = approve(io.env, got.name, { words: got.flags.words, render: page, now: io.now() });
     const code = refused(done, got.name, io);
     if (code !== null) return code;
     io.stdout.write(`mc: ${got.name} — the approval is stored\n`);
