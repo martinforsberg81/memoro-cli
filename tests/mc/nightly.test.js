@@ -1671,6 +1671,7 @@ function moveFixture(t) {
     const verdict = outcome.stopped_at ? 'stopped' : outcome.red ? 'red' : 'green';
     const result = report({ ...outcome, verdict, commit: head });
     if (outcome.red) result.candidate.red_files = outcome.red;
+    if (outcome.unanswered) result.unanswered = { files: outcome.unanswered, commands: [] };
     return { ...result, ok: !outcome.stopped_at };
   };
   const tick = async (extra = {}) => {
@@ -1789,6 +1790,18 @@ describe('a move of main to production', () => {
     assert.deepEqual([f.move().state, f.move().runs.map((entry) => entry.result)], ['untested', ['red', 'unmeasured', 'red']]);
     assert.match(f.said.at(-1), /ended untested: tests\/a\.test\.js is still red after 3 runs — the repairs made go back to main; the next move is at 20:00$/u);
     assert.deepEqual([await f.tick(), f.reruns.length, f.queued().length], ['none', 3, 0]);
+  });
+
+  it('does not count a run green while a member of it gave no verdict', async (t) => {
+    const f = moveFixture(t);
+    startMove({ root: f.root }, { why: 'schedule', now: f.now });
+    f.outcomes.whole.push({ unanswered: ['tests/b.test.js'] });
+    await f.tick();
+    f.outcomes.again.push({ unanswered: ['tests/b.test.js'] });
+    assert.equal(await f.tick(), 'run');
+    assert.deepEqual([f.move().state, f.move().runs.map((entry) => entry.result)], ['running', ['unmeasured']]);
+    assert.equal(await f.tick(), 'run');
+    assert.equal(f.move().state, 'tested');
   });
 
   it('ends untested on a repair that failed twice or was dropped', async (t) => {
