@@ -1111,8 +1111,8 @@ of memoro's main to `production` ([mc-deploy.md](mc-deploy.md#production)).
 Both stand in the chore pass before the standing full runs, in that order, and
 are also asked every 15 seconds between passes (`MOVE_POLL_MS`); neither runs
 under `--once`, and neither starts anything under STOP or UPDATE. `runMove`
-starts the scheduled move in the first ten minutes of 02, 08, 14 and 20 Swedish
-time and takes the open move's next step. A scheduled time is skipped, not made
+starts the scheduled move in the first ten minutes of 02 Swedish time,
+once a day, and takes the open move's next step. A scheduled time is skipped, not made
 up, when the runner is not running, a move is open, a deploy is preparing or
 shipping, or the repairs made before have not reached main; a time when
 `production` already holds main's content, tested, starts no move. No move takes

@@ -1714,12 +1714,12 @@ function moveFixture(t) {
 }
 
 describe('a move of main to production', () => {
-  it('starts at the four Swedish times only, once each, and not one that passed', (t) => {
+  it('starts at 02:00 Swedish time only, once a day, and not when that has passed', (t) => {
     const f = moveFixture(t);
-    for (const at of ['2027-01-05T00:59:00.000Z', '2027-01-05T02:00:00.000Z', '2027-01-05T01:12:00.000Z']) assert.equal(f.scheduled(at), 'none', at);
+    for (const at of ['2027-01-05T00:59:00.000Z', '2027-01-05T07:00:00.000Z', '2027-01-05T13:00:00.000Z', '2027-01-05T19:00:00.000Z', '2027-01-05T01:12:00.000Z']) assert.equal(f.scheduled(at), 'none', at);
     assert.equal(f.scheduled('2027-01-05T01:00:00.000Z'), 'started');
     assert.equal(f.scheduled('2027-01-05T01:05:00.000Z'), 'none', 'one time starts one move');
-    assert.equal(f.scheduled('2027-01-05T07:00:00.000Z'), 'skipped', 'a move is in progress');
+    assert.equal(f.scheduled('2027-01-06T01:00:00.000Z'), 'skipped', 'a move is in progress');
     assert.equal(readMovesRecord({ root: f.root }).moves.length, 1);
     assert.equal(f.holds(), null, 'the start alone moves nothing');
   });
@@ -1727,23 +1727,23 @@ describe('a move of main to production', () => {
   it('is skipped while a deploy ships, and for nothing new only when production is tested', async (t) => {
     const f = moveFixture(t);
     assert.equal(f.scheduled('2027-01-05T01:00:00.000Z', { busy: () => true }), 'skipped');
-    assert.equal(f.scheduled('2027-01-05T07:00:00.000Z'), 'started');
+    assert.equal(f.scheduled('2027-01-06T01:00:00.000Z'), 'started');
     assert.deepEqual([await f.tick({ busy: () => true }), f.holds(), f.whole], ['wait', null, []], 'a deploy that began after the start holds production still');
     f.outcomes.whole.push({ stopped_at: 'killed' }, { stopped_at: 'killed' });
     assert.deepEqual([await f.tick(), await f.tick()], ['test', 'test']);
     assert.equal(f.move().state, 'untested');
     assert.ok(f.freed(), 'what was repaired goes back to main');
     assert.match(f.said.at(-1), /ended untested: the whole test could not be measured twice in a row \(killed\)$/u);
-    assert.match(untestedItem(readMovesRecord({ root: f.root }).moves).line, /^memoro has no tested version since 2027-01-05 08:00 — the move of 08:00 ended untested: /u);
-    assert.equal(f.scheduled('2027-01-05T13:00:00.000Z'), 'started', 'nothing new, and untested: made again');
+    assert.match(untestedItem(readMovesRecord({ root: f.root }).moves).line, /^memoro has no tested version since 2027-01-06 02:00 — the move of 02:00 ended untested: /u);
+    assert.equal(f.scheduled('2027-01-07T01:00:00.000Z'), 'started', 'nothing new, and untested: made again');
     assert.equal(await f.tick(), 'test');
     assert.equal(f.move().state, 'tested');
     assert.equal(untestedItem(readMovesRecord({ root: f.root }).moves), null);
-    assert.equal(f.scheduled('2027-01-05T19:00:00.000Z'), 'still', 'nothing new, and tested: no move');
+    assert.equal(f.scheduled('2027-01-08T01:00:00.000Z'), 'still', 'nothing new, and tested: no move');
     git(f.dir, 'commit -q --allow-empty -m same');
     git(f.dir, 'push -q origin main');
     const same = git(f.dir, 'rev-parse HEAD');
-    for (const at of ['2027-01-06T01:00:00.000Z', '2027-01-06T07:00:00.000Z']) {
+    for (const at of ['2027-01-09T01:00:00.000Z', '2027-01-10T01:00:00.000Z']) {
       assert.deepEqual([f.scheduled(at), f.holds()], ['still', same], 'a new commit with tested content is taken without a test');
     }
     assert.equal(f.whole.length, 3);
@@ -1789,7 +1789,7 @@ describe('a move of main to production', () => {
     assert.equal(await f.tick(), 'run');
     assert.equal(await f.tick(), 'run');
     assert.deepEqual([f.move().state, f.move().runs.map((entry) => entry.result)], ['untested', ['red', 'unmeasured', 'red']]);
-    assert.match(f.said.at(-1), /ended untested: tests\/a\.test\.js is still red after 3 runs — the repairs made go back to main; the next move is at 20:00$/u);
+    assert.match(f.said.at(-1), /ended untested: tests\/a\.test\.js is still red after 3 runs — the repairs made go back to main; the next move is at 02:00$/u);
     assert.ok(f.freed(), 'the repairs made are free to go back');
     assert.deepEqual([await f.tick(), f.reruns.length, f.queued().length], ['none', 3, 0]);
   });
@@ -1875,6 +1875,31 @@ describe('a move of main to production', () => {
     assert.deepEqual([f.reruns.map((entry) => entry.members), f.move().state], [[[]], 'tested']);
   });
 
+  it('tests and repairs what production holds without taking main, also while its repairs are not back', async (t) => {
+    const f = moveFixture(t);
+    startMove({ root: f.root }, { why: 'schedule', now: f.now });
+    f.outcomes.whole.push({ red: ['tests/a.test.js'] });
+    await f.tick();
+    const repaired = f.land();
+    updateMainMends({ root: f.root, repo: 'memoro' }, (entries) => { Object.assign(entries[0], { state: 'dropped', failures: 0, reason: 'x' }); });
+    await f.tick();
+    assert.equal(f.move().state, 'untested');
+    git(f.dir, 'commit -q --allow-empty -m newer');
+    git(f.dir, 'push -q origin main');
+    startMove({ root: f.root }, { why: 'deploy', source: 'production', now: f.now });
+    assert.equal(await f.tick(), 'run');
+    assert.deepEqual([f.holds(), f.move().state, f.move().head, f.whole.length], [repaired, 'tested', repaired, 1]);
+    assert.deepEqual(f.reruns, [{ head: repaired, since: f.second, members: ['tests/a.test.js'] }]);
+    // A red check after a deploy of that version: repaired on it, with no second whole test and nothing from main.
+    const check = { key: checkMemberKey('health', f.clock.at), part: 'health', why: 'no answer', sha: repaired, started: f.clock.at, verdict: '/v.md', taken_back: false, finder: 'the check of a deploy' };
+    moveNext({ root: f.root }, { why: 'red check after a deploy', source: 'production', checks: [check], now: f.now });
+    assert.equal(await f.tick(), 'wait', 'the repair is asked for at once');
+    assert.deepEqual([f.holds(), f.queued().map((entry) => entry.file)], [repaired, [check.key]]);
+    const again = f.land();
+    assert.equal(await f.tick(), 'run');
+    assert.deepEqual([f.move().state, f.move().head, f.whole.length, f.reruns.at(-1).since], ['tested', again, 1, repaired]);
+  });
+
   it('asks the deploy mend for a whole test, or a run after repairs, that cannot start', async (t) => {
     const whole = moveFixture(t);
     startMove({ root: whole.root }, { why: 'schedule', now: whole.now });
@@ -1902,7 +1927,7 @@ describe('a move of main to production', () => {
     const f = moveFixture(t);
     assert.equal(pushProduction({ path: f.dir, sha: f.second }).ok, true);
     const ahead = f.commitOnProduction();
-    assert.equal(f.scheduled('2027-01-05T13:00:00.000Z'), 'skipped', 'a scheduled time on the way back is skipped');
+    assert.equal(f.scheduled('2027-01-06T01:00:00.000Z'), 'skipped', 'a scheduled time on the way back is skipped');
     startMove({ root: f.root }, { why: 'deploy', now: f.now });
     assert.deepEqual([await f.tick(), await f.tick(), f.holds()], ['wait', 'wait', ahead]);
     assert.equal(f.said.filter((line) => line.includes('waits for the repairs before to reach main')).length, 1);

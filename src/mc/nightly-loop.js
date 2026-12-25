@@ -605,7 +605,7 @@ export async function fullRunTick({
   let stopped = false;
   for (const repo of known) {
     if (leaving()) { stopped = true; break; }
-    if (repo.name === moveRepo) { waiting.push({ repo: repo.name, why: 'its whole test is a move of main to production: at its times, or for a typed deploy' }); continue; }
+    if (repo.name === moveRepo) { waiting.push({ repo: repo.name, why: 'its whole test is a move of main to production: at 02:00, or when mc deploy asks' }); continue; }
     if (running.has(repo.path)) { busy.push(repo.name); continue; }
     const due = fullRunDue(repo, { root, head, clock, retryMs });
     if (!due.due) { waiting.push({ repo: repo.name, why: due.why }); continue; }

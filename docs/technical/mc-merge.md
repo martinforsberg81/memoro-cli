@@ -1689,8 +1689,8 @@ hands its reds to the main-red repair like the runner's run.
 ### memoro's whole test
 
 The runner's full run does not follow memoro's main. memoro's whole test is made
-by a [move of main to `production`](mc-deploy.md#production), at 02:00, 08:00,
-14:00 and 20:00 Swedish time (`Europe/Stockholm`) or for a typed `mc deploy`. It
+by a [move of main to `production`](mc-deploy.md#production), at 02:00
+Swedish time (`Europe/Stockholm`), or when a typed `mc deploy` asks. It
 is a full run of the commit `production` was moved to, at **eight lanes**
 (`MOVE_LANES`; `MC_FULL_RUN_LANES` wins), and `main` stays open while it runs.
 [Agent sessions stand back for it](mc-run.md#sessions-run-behind-the-whole-test).
