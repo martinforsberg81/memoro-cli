@@ -35,7 +35,7 @@ Keep the findings for the chosen technical solution in the programme's evidence 
 
 ## A part
 - **Closes.** What is wrong or missing today, as the user meets it.
-- **Solution.** Give the user's steps and every exception (empty, too much, failure, return visit, phone). Include only required reuse, unchanged behaviour and binding limits.
+- **Solution.** Give the user's steps and every exception (empty, too much, failure, a second action, return visit, phone). Include only required reuse, unchanged behaviour and binding limits.
   A part whose feature shows a permission text, an agreement, an attestation or information about the user's data holds the line ``Legal text: `<case>`.``, with the name `mc legal need` answered; `state ready` refuses until that text is approved.
   A part that sends, delivers, retries or queues something states what holds when that fails: at most once, at least once with a receiver that ignores a repeat, or exactly once, and which failures it must survive (Martin, 2026-12-06). Review judges against that and no more ([review](../roles/review-session.md)).
 - **Design.** Show what the user gets and how one sees it works: one width in light theme, one picture per choice Martin makes.

@@ -17,6 +17,7 @@ The full run retains every test, including deferred tests and main-only ratchets
 - It answers within 540 s with GREEN/RED, failing lines and log path; give the Bash call `timeout: 600000`. Past budget: `RUNNING`, exit 3; `mc gate --wait` reads the same log. Do not poll or background it. Red: fix, then run its `re-run:` line.
 - `--full` and bypasses (`npm test`, `npm run ci`, bare `node --test`) are refused. Never run `npm ci`/`npm install`; memoro re-attaches its cache with `npm run deps:ensure`.
 - Never lower a threshold, or skip, weaken or delete a test to turn it green.
+- A change that edits a test of behaviour to turn it green says in its pull request which of three it was: a fault in the app, repaired in the app; an ordered change, naming the landed pull request that ordered the new behaviour; or a wrong test, red though the behaviour it names holds, rewritten to check that behaviour. Without that name the app is what is repaired.
 ## `mc publish` — push and open the pull request
 - Refuses on `main`, a dirty tree or moved origin; never forces. Pushes and opens a PR, or edits only requested fields (`--title`, `--body`, `--body-file`, `--base`) on an open one, then queues it for the merger in the same call. `--no-merge` pushes and opens and queues nothing; so does `--json`.
 - A PR that carries a goal before stage `merge` is never queued, with or without `--no-merge`: it prints the goal, its stage and `mc goal stage merge`, which hands it over.
