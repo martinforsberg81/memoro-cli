@@ -152,6 +152,7 @@ export function requestMainRepair({ repo, base, files, tests = [], commands = []
       }
       // `finished`: check members already made and since landed or dropped (a check member is once-only, in any state).
       return { created, open, ...(checks.length ? { finished } : {}), stale, ...(stale.length ? { stale_members: staleMembers } : {}),
+        ...(production ? { production: record.id } : {}),
         ...(withMembers ? { member_results: memberResults } : {}) };
     });
     for (const line of lines) say(line);

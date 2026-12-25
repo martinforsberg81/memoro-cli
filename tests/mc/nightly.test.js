@@ -32,7 +32,10 @@ import { nightlyLogPath } from '../../src/mc/nightly.js';
 import { nightlyReading, readNightlyHistory, recordNightlyRun } from '../../src/mc/nightly-history.js';
 import { fullRun, fullRunDue, fullRunTick, loggedTick, repairFromRun, scheduledRound, sweepHistory, sweepRun, sweepRound, sweepStatus, sweepTick } from '../../src/mc/nightly-loop.js';
 import { readDeployMends, requestDeployRepair } from '../../src/mc/deploy-repair.js';
-import { requestMainRepair, readMainMends, updateMainMends } from '../../src/mc/main-repair.js';
+import { landOnProduction, requestMainRepair, readMainMends, updateMainMends } from '../../src/mc/main-repair.js';
+import { advanceMove, closeDeployCycle, deployRed, startMove, startScheduledMove } from '../../src/mc/move.js';
+import { readMovesRecord, untestedItem } from '../../src/mc/move-record.js';
+import { readProductionRepairs } from '../../src/mc/production-repair.js';
 import { advanceRound, followRound, loggedRound, newestOnMain, readRounds, roundByHand, roundLines, startNightRound, startRound } from '../../src/mc/full-round.js';
 import { gate } from '../../src/mc/commands/repo.js';
 import { moveProduction, pushProduction, readProductionRecord } from '../../src/mc/production-branch.js';
@@ -1896,5 +1899,188 @@ describe('production holds the newest green version', () => {
       assert.match(pushed.why, /rejected|failed to push/u);
     }
     assert.equal(f.holds(), f.second);
+  });
+});
+
+/** memoro's repository, a fake clock, a fake whole test and run after repairs, and Part 1's repairs. */
+function moveFixture(t) {
+  const f = productionFixture(t);
+  const repo = { name: 'memoro', path: f.dir };
+  const env = { MC_WORK_ROOT: f.root, MC_HOME: f.root };
+  const said = [];
+  const whole = [];
+  const reruns = [];
+  const outcomes = { whole: [], again: [] };
+  const clock = { at: '2027-01-05T13:00:00.000Z' };
+  const now = () => new Date(clock.at);
+  const run = async (measured, { sha, repair }) => {
+    whole.push(sha);
+    const { red = [], unanswered = [], stopped_at = null } = outcomes.whole.shift() || {};
+    if (red.length) repair({ repo: measured.name, base: sha, files: red });
+    return { repo: measured.name, commit: sha, red: stopped_at ? null : red, unanswered, stopped_at, tests: 100,
+      verdict: stopped_at ? 'stopped' : red.length ? 'red' : 'green' };
+  };
+  const again = async ({ head, since, members, onPlan }) => {
+    reruns.push({ head, since, members });
+    onPlan({ changed: 14 });
+    const outcome = outcomes.again.shift() || {};
+    const verdict = outcome.stopped_at ? 'stopped' : outcome.red ? 'red' : 'green';
+    const result = report({ ...outcome, verdict, commit: head });
+    if (outcome.red) result.candidate.red_files = outcome.red;
+    return { ...result, ok: !outcome.stopped_at };
+  };
+  const tick = async (extra = {}) => {
+    const got = advanceMove(repo, { root: f.root, env, say: (line) => said.push(line), now, run, again, runs: () => [], ...extra });
+    await got.done;
+    return got.step;
+  };
+  const move = () => readMovesRecord({ root: f.root }).moves.at(-1);
+  const scheduled = (at, extra = {}) => {
+    clock.at = at;
+    return startScheduledMove(repo, { root: f.root, now, runs: () => [], ...extra }).step;
+  };
+  const queued = () => readMainMends({ root: f.root, repo: 'memoro' }).filter((entry) => entry.state === 'queued');
+  let branches = 0;
+  /** A commit on top of what `production` holds, pushed there. */
+  const commitOnProduction = () => {
+    const name = `repair-${++branches}`;
+    git(f.dir, 'fetch -q origin');
+    git(f.dir, `checkout -q -b ${name} ${f.holds()}`);
+    writeFileSync(join(f.dir, `${name}.txt`), `${name}\n`);
+    git(f.dir, `add ${name}.txt`);
+    git(f.dir, `commit -q -m ${name}`);
+    git(f.dir, 'push -q origin HEAD:production');
+    git(f.dir, 'checkout -q main');
+    return f.holds();
+  };
+  /** Every queued repair lands on `production`, as Part 1's mend does. */
+  const land = () => {
+    const head = commitOnProduction();
+    updateMainMends({ root: f.root, repo: 'memoro' }, (entries) => landOnProduction({ root: f.root }, entries.filter((entry) => entry.state === 'queued'), 100 + branches, head));
+    return head;
+  };
+  return { ...f, repo, said, whole, reruns, outcomes, clock, now, tick, move, scheduled, queued, commitOnProduction, land };
+}
+
+describe('a move of main to production', () => {
+  it('starts at the four Swedish times only, once each, and not one that passed', (t) => {
+    const f = moveFixture(t);
+    for (const at of ['2027-01-05T00:59:00.000Z', '2027-01-05T02:00:00.000Z', '2027-01-05T01:12:00.000Z']) assert.equal(f.scheduled(at), 'none', at);
+    assert.equal(f.scheduled('2027-01-05T01:00:00.000Z'), 'started');
+    assert.equal(f.scheduled('2027-01-05T01:05:00.000Z'), 'none', 'one time starts one move');
+    assert.equal(f.scheduled('2027-01-05T07:00:00.000Z'), 'skipped', 'a move is in progress');
+    assert.equal(readMovesRecord({ root: f.root }).moves.length, 1);
+    assert.equal(f.holds(), null, 'the start alone moves nothing');
+  });
+
+  it('is skipped while a deploy ships, and for nothing new only when production is tested', async (t) => {
+    const f = moveFixture(t);
+    assert.equal(f.scheduled('2027-01-05T01:00:00.000Z', { busy: () => true }), 'skipped');
+    assert.equal(f.scheduled('2027-01-05T07:00:00.000Z'), 'started');
+    f.outcomes.whole.push({ stopped_at: 'killed' }, { stopped_at: 'killed' });
+    assert.deepEqual([await f.tick(), await f.tick()], ['test', 'test']);
+    assert.equal(f.move().state, 'untested');
+    assert.match(f.said.at(-1), /ended untested: the whole test could not be measured twice in a row \(killed\)$/u);
+    assert.match(untestedItem(readMovesRecord({ root: f.root }).moves).line, /^memoro has no tested version since 2027-01-05 08:00 — the move of 08:00 ended untested: /u);
+    assert.equal(f.scheduled('2027-01-05T13:00:00.000Z'), 'started', 'nothing new, and untested: made again');
+    assert.equal(await f.tick(), 'test');
+    assert.equal(f.move().state, 'tested');
+    assert.equal(untestedItem(readMovesRecord({ root: f.root }).moves), null);
+    assert.equal(f.scheduled('2027-01-05T19:00:00.000Z'), 'still', 'nothing new, and tested: no move');
+    assert.equal(f.whole.length, 3);
+  });
+
+  it('moves production forward to main and calls a green whole test tested', async (t) => {
+    const f = moveFixture(t);
+    startMove({ root: f.root }, { why: 'schedule', now: f.now });
+    assert.equal(await f.tick(), 'test');
+    assert.deepEqual([f.holds(), f.whole, f.move().state, f.move().head], [f.second, [f.second], 'tested', f.second]);
+    assert.match(f.said[0], /^mc: main moved to production at [0-9a-f]{7} — one whole test of it; main stays open$/u);
+    assert.match(f.said.at(-1), /: GREEN, 0 min — production holds a tested version$/u);
+    assert.equal(await f.tick(), 'none');
+  });
+
+  it('repairs reds on production and runs them and the silent members again, without a second whole test', async (t) => {
+    const f = moveFixture(t);
+    startMove({ root: f.root }, { why: 'schedule', now: f.now });
+    f.outcomes.whole.push({ red: ['tests/a.test.js'], unanswered: ['tests/b.test.js'] });
+    await f.tick();
+    assert.deepEqual([f.move().state, f.queued().map((entry) => [entry.file, entry.production])], ['repairing', [['tests/a.test.js', f.move().id]]]);
+    assert.ok(f.said.some((line) => /: 1 test gave no verdict — run with the reds after the repairs$/u.test(line)), f.said.join('\n'));
+    assert.equal(await f.tick(), 'wait', 'the repair is not landed');
+    const head = f.land();
+    assert.equal(await f.tick(), 'run');
+    assert.deepEqual(f.reruns, [{ head, since: f.second, members: ['tests/a.test.js', 'tests/b.test.js'] }]);
+    assert.ok(f.said.some((line) => /after 1 repair — running again: 1 red, 1 test without a verdict, 14 tests of what the repairs changed, the rule check$/u.test(line)), f.said.join('\n'));
+    assert.deepEqual([f.move().state, f.move().head, f.whole.length], ['tested', head, 1]);
+    assert.match(f.said.at(-1), /^mc: run 1 of 3 GREEN at [0-9a-f]{7}, 0 min — production holds a tested version; the repairs go back to main$/u);
+    assert.ok(readProductionRepairs({ root: f.root }).records.every((record) => record.ended), 'the repairs are free to go back');
+  });
+
+  it('counts a silent member as never green, and makes at most three runs', async (t) => {
+    const f = moveFixture(t);
+    startMove({ root: f.root }, { why: 'schedule', now: f.now });
+    f.outcomes.whole.push({ unanswered: ['tests/b.test.js'] });
+    await f.tick();
+    assert.equal(f.move().state, 'repairing', 'no red is not green while a member is silent');
+    f.outcomes.again.push({ red: ['tests/a.test.js'] }, { stopped_at: 'killed' }, { red: ['tests/a.test.js'] });
+    assert.equal(await f.tick(), 'run');
+    assert.equal(f.queued().length, 1);
+    f.land();
+    assert.equal(await f.tick(), 'run');
+    assert.equal(await f.tick(), 'run');
+    assert.deepEqual([f.move().state, f.move().runs.map((entry) => entry.result)], ['untested', ['red', 'unmeasured', 'red']]);
+    assert.match(f.said.at(-1), /ended untested: tests\/a\.test\.js is still red after 3 runs — the repairs made go back to main; the next move is at 20:00$/u);
+    assert.deepEqual([await f.tick(), f.reruns.length, f.queued().length], ['none', 3, 0]);
+  });
+
+  it('ends untested on a repair that failed twice or was dropped', async (t) => {
+    for (const [fault, words] of [
+      [{ state: 'dropped', failures: 2, session_log: '/logs/mend.log' }, /the repair of tests\/a\.test\.js failed twice \(\/logs\/mend\.log\)$/u],
+      [{ state: 'dropped', failures: 0, reason: 'not a fault of the code' }, /the repair of tests\/a\.test\.js was dropped \(not a fault of the code\)$/u],
+    ]) {
+      const f = moveFixture(t);
+      startMove({ root: f.root }, { why: 'schedule', now: f.now });
+      f.outcomes.whole.push({ red: ['tests/a.test.js'] });
+      await f.tick();
+      updateMainMends({ root: f.root, repo: 'memoro' }, (entries) => { Object.assign(entries[0], fault); });
+      await f.tick();
+      assert.equal(f.move().state, 'untested');
+      assert.match(f.said.at(-1), words);
+      assert.equal(f.reruns.length, 0);
+    }
+  });
+
+  it('waits for the repairs before to reach main before production takes anything', async (t) => {
+    const f = moveFixture(t);
+    assert.equal(pushProduction({ path: f.dir, sha: f.second }).ok, true);
+    const ahead = f.commitOnProduction();
+    assert.equal(f.scheduled('2027-01-05T13:00:00.000Z'), 'skipped', 'a scheduled time on the way back is skipped');
+    startMove({ root: f.root }, { why: 'deploy', now: f.now });
+    assert.deepEqual([await f.tick(), await f.tick(), f.holds()], ['wait', 'wait', ahead]);
+    assert.equal(f.said.filter((line) => line.includes('waits for the repairs before to reach main')).length, 1);
+    git(f.dir, `push -q origin ${ahead}:refs/heads/main`);
+    assert.equal(await f.tick(), 'test');
+    assert.deepEqual([f.holds(), f.move().state], [ahead, 'tested']);
+  });
+
+  it('repairs a red suite of a deploy on production, at most three runs, and frees the repairs when it ends', async (t) => {
+    const f = moveFixture(t);
+    startMove({ root: f.root }, { why: 'schedule', now: f.now });
+    await f.tick();
+    const red = (head) => deployRed({ deploy: 'one', head, suites: [{ name: 'chat answers', exit: 1 }] }, { root: f.root, now: f.now, mendRoot: f.root });
+    let head = f.second;
+    for (let n = 1; n <= 3; n += 1) {
+      assert.equal(red(head).run, n);
+      assert.equal(f.queued().length, 1);
+      head = f.land();
+      assert.equal(await f.tick(), 'run');
+      assert.equal(f.move().state, 'tested');
+    }
+    assert.deepEqual(f.reruns.map((entry) => entry.members), [[], [], []], 'the suite itself is measured by the deploy');
+    assert.equal(red(head).refused, '3 runs are used');
+    assert.ok(!readProductionRepairs({ root: f.root }).records.find((one) => one.id === 'deploy-one').ended);
+    closeDeployCycle('one', { root: f.root, now: f.now, mendRoot: f.root });
+    assert.ok(readProductionRepairs({ root: f.root }).records.find((one) => one.id === 'deploy-one').ended);
   });
 });

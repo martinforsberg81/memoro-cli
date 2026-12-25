@@ -1187,6 +1187,7 @@ export async function runGate({
             expandSweep(selection, measured.declaration.sweep, null))
           : expandSweep(selection, measured.declaration.sweep, sweep.members ?? null);
         report.sweep.members = picked.members;
+        if (sweep.since) sweep.onPlan?.({ changed: (changed.files?.length || 0) + (changed.commands?.length || 0) });
         report.sweep.left_out = picked.leftOut;
         if (!picked.members.length) return finish('selection', 'no sweep member is in the full plan');
         selection = { ...selection, classes: { ...(changed?.classes || {}), ...(selection.classes || {}) },

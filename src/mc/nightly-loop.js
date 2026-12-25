@@ -354,6 +354,8 @@ export function repairFromRun(repo, report, run, {
     const created = [].concat(asked?.created || []);
     const open = [].concat(asked?.open || []);
     for (const stale of asked?.stale_members || []) say(`${stale.file}: reported at ${run.commit}, which does not contain its landed repair ${stale.landed_commit} (#${stale.pr}) — no repair opened`);
+    // A red of a move or a deploy is not main's: its starter says it.
+    if (asked?.production) return asks;
     if (created.length) say(`${repo.name}: main is red in ${where} at ${run.commit.slice(0, 7)} — main-red mend queued: ${created.join(', ')}${open.length ? `; already under way: ${open.join(', ')}` : ''}`);
     else if (open.length) say(`${repo.name}: main is red in ${where} — its main-red mend is under way: ${open.join(', ')}`);
     else if (!asked?.stale_members?.length) say(`${repo.name}: main is red in ${where} — no main-red mend requested: ${asked?.skipped || 'nothing new'}`);
@@ -467,7 +469,7 @@ export function earlyHandoffs(repo, { root = mcHome(), env = process.env, say = 
     const created = answers.flatMap(({ asked }) => asked?.created || []);
     const open = answers.flatMap(({ asked }) => asked?.open || []);
     if (early) {
-      const message = `${repo.name}: ${file} red at ${commit.slice(0, 7)} after ${durationWords(Math.floor((clock() - startedAt) / 1000))} — main-red mend ${created.length ? `queued: ${created.map(id => id.slice(0, 8)).join(', ')}` : open.length ? `already requested: ${open.map(id => id.slice(0, 8)).join(', ')}` : 'not queued; the end hands it over again'}`;
+      const message = `${repo.name}: ${file} red at ${commit.slice(0, 7)} after ${durationWords(Math.floor((clock() - startedAt) / 1000))} — ${answers.some(({ asked }) => asked?.production) ? 'repair on production' : 'main-red mend'} ${created.length ? `queued: ${created.map(id => id.slice(0, 8)).join(', ')}` : open.length ? `already requested: ${open.map(id => id.slice(0, 8)).join(', ')}` : 'not queued; the end hands it over again'}`;
       try { appendNightlyLog(`${new Date(clock()).toISOString()}  ${message}\n`, { root }); } catch { /* a log failure does not change delivery */ }
       earlySay(message);
     }
