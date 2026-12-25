@@ -1,20 +1,13 @@
 /**
- * The page's overview: what a person reads first, as long as the work (docs/technical/mc-ui.md, The overview).
- *
- * In order: the compact header, DESK, the warnings, HORIZONS, its horizon groups and OTHER PROGRAMMES, MAINTENANCE for what belongs to no
- * programme, and one row for each merge and deploy that is queued or running. The operational panels, the hero frame and
- * the pipeline are the operations view (`o`), drawn by page-render.js.
- *
- * `overviewLines` draws from `data` alone — what `mc --json` prints. There is no row budget or programme fold.
+ * What the page's views share and the maintenance view (`m`): the warnings, the header rows, every session at work as
+ * rows, and MAINTENANCE with what belongs to no programme. All of it draws from `data` alone — what `mc --json` prints.
  *
  * Like page-horizons.js, this module imports nothing from page-render.js, which imports it.
  */
 import { DESKS } from './session-owner.js';
 import { mergeFailureSummary } from './merge-red.js';
 import { ageWords } from './page-cache.js';
-import { deskLines } from './page-desk.js';
 import { clipCell } from './page-grid.js';
-import { horizonFigures, horizonHeading, horizonsLines } from './page-horizons.js';
 import { dayWords, howLong, straysReading } from './page-maintenance.js';
 import { detail, frameTop, panelEnd } from './page-operations.js';
 import { sessionGoal } from './page-activity.js';
@@ -90,8 +83,8 @@ const identity = (session) => JSON.stringify([session.verb || session.kind || ''
 const RUNNER_KINDS = ['plan', 'build', 'review', 'mend'];
 
 /**
- * Every session at work, as rows (they are counted in DESK's title, drawn under their goal and programme, and — with no
- * programme or goal — in MAINTENANCE; the rows are the page's key): `desk` (the sessions of every desk kind, by name: martin, manager, helper, and a kind
+ * Every session at work, as rows (drawn under their goal and programme, and — with no programme or goal — in
+ * MAINTENANCE; the rows are the page's key): `desk` (the sessions of every desk kind, by name: martin, manager, helper, and a kind
  * added later), `interactive` (the programme sessions somebody has open) and `runner` (the runner's, by kind
  * and start). Each row is `{ kind, on, age, who, state, key }`; `key` is the session's identity.
  */
@@ -267,17 +260,6 @@ function itemLines(lines, c, wide, items, indent) {
   }
 }
 
-function maintenanceLines(lines, c, wide, rows) {
-  if (!rows.length) return;
-  lines.push(frameTop(c, wide, 'MAINTENANCE', `${rows.length} ${rows.length === 1 ? 'source' : 'sources'}`));
-  for (const source of rows) {
-    lines.push(sourceRow(c, wide, source));
-    // What is outside the programmes is the facts of its row: each item is drawn beneath it.
-    if (source.id === 'strays') itemLines(lines, c, wide, source.items || [], 6);
-  }
-  panelEnd(lines, c, wide);
-}
-
 /** A group's cells as the view says them: how many, and how long the oldest has waited. */
 function groupWords(source, group) {
   if (source.id === 'errors') {
@@ -322,96 +304,5 @@ export function maintenanceView(lines, c, wide, data) {
     if (source.id === 'strays') itemLines(lines, c, wide, source.items || [], indent);
   }
   panelEnd(lines, c, wide);
-  return lines;
-}
-
-/* ------------------------------------------------------- Merge and deploy */
-
-/** The merge and deploy rows: one per repository with a landing or a queue, one for a deploy or its preparation running. */
-export function mergeDeployRows(data) {
-  const rows = [];
-  for (const repo of data.merges?.repos || []) {
-    const landings = repo.landings?.length ? repo.landings : repo.landing ? [repo.landing] : [];
-    const queued = (repo.waiting || []).length;
-    if (!landings.length && !queued) continue;
-    const refs = landings.flatMap((item) => (item.prs || []).map((pr) => `#${pr.number}`));
-    const parts = [repo.repo, landings.length ? `landing ${refs.length ? refs.join(', ') : 'a pull request'}` : null, queued ? `${queued} queued` : null].filter(Boolean);
-    rows.push({ key: `merge:${repo.repo}`, label: 'MERGE', text: parts.join(' · '), tone: ['orange'] });
-  }
-  const production = data.runner?.production || {};
-  const prep = production.preparation;
-  const parts = [];
-  const facts = [];
-  if (production.running) {
-    const what = `${production.running.short || production.short || 'a commit'} · ${production.running.late ? 'no end recorded' : 'running'}`;
-    facts.push(what);
-    parts.push(`${what}${production.running.age_seconds != null ? ` ${ageWords(production.running.age_seconds)}` : ''}`);
-  }
-  if (prep?.state === 'running') {
-    const what = `preparing ${prep.short || ''}`.trim();
-    facts.push(what);
-    parts.push(`${what}${prep.stage_words ? ` · ${prep.stage_words}` : ''}`);
-  }
-  // `fact` is the row without its clock: what the page's key compares between frames.
-  if (parts.length) rows.push({ key: 'deploy', label: 'DEPLOY', text: parts.join(' · '), fact: facts.join(' · '), tone: ['orange'] });
-  return rows;
-}
-
-function mergeDeployLines(lines, c, wide, rows) {
-  for (const row of rows) {
-    // A frame with nothing beyond its title and facts: its top rule alone.
-    lines.push(frameTop(c, wide, row.label, [{ text: row.text, styles: ['bold'] }]));
-  }
-}
-
-
-/* ----------------------------------------------------------------- overview */
-
-/**
- * The overview, as lines. `drawProgramme(group, width)` returns each
- * programme's heading and details without the group's inset.
- */
-export function overviewLines(c, wide, data, { version = '', drawProgramme }) {
-  const sessions = data.runner?.sessions || [];
-  const flight = flightRows(data);
-  const lines = headerRows(c, wide, data, version);
-  const gap = () => { if (lines.at(-1) !== '') lines.push(''); };
-  gap();
-  deskLines(lines, c, wide, data.desk, { deskSessions: flight.desk.length });
-  gap();
-  warningLines(lines, c, wide, data);
-  gap();
-  if (data.horizons) { horizonsLines(lines, c, wide, data, { sessions }); gap(); }
-
-  const groups = [...(data.programmes?.programmes || [])].sort((a, b) => String(a.programme).localeCompare(String(b.programme)));
-  const assigned = new Set();
-  const programmeIndent = '      ';
-  const drawGroup = (members) => {
-    let previousHasDetails = false;
-    for (const [index, group] of members.entries()) {
-      const { heading, body } = drawProgramme(group, wide - programmeIndent.length);
-      if (index && (previousHasDetails || body.length)) gap();
-      for (const row of [...heading, ...body]) lines.push(row ? programmeIndent + row : '');
-      previousHasDetails = body.length > 0;
-    }
-    gap();
-  };
-  for (const figure of horizonFigures(data, sessions)) {
-    const members = groups.filter((group) => !assigned.has(group.programme) && (figure.horizon.programmes || []).includes(group.programme));
-    for (const group of members) assigned.add(group.programme);
-    horizonHeading(lines, c, wide, figure);
-    drawGroup(members);
-  }
-  const other = groups.filter((group) => !assigned.has(group.programme));
-  if (other.length) {
-    lines.push(`  ${c('OTHER PROGRAMMES', 'bold')}`);
-    drawGroup(other);
-  }
-
-  const rows = maintenanceRows(data);
-  if (rows.length) { maintenanceLines(lines, c, wide, rows); gap(); }
-  const merges = mergeDeployRows(data);
-  if (merges.length) { mergeDeployLines(lines, c, wide, merges); gap(); }
-  if (lines.at(-1) === '') lines.pop();
   return lines;
 }

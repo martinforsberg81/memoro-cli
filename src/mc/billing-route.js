@@ -92,6 +92,14 @@ export function providerRefusal({ provider, capacity, state, now = new Date() } 
   return null;
 }
 
+/** How much of each provider's plan is used, in whole percent of its fullest known window; null when none is known. */
+export function providerUse({ capacity, now = new Date() } = {}) {
+  return billingProviders().map((provider) => {
+    const windows = Object.values(providerAt(capacity, provider, now).windows).filter((window) => window.status === 'known');
+    return { provider, used: windows.length ? Math.round(Math.max(...windows.map((window) => window.fraction_used)) * 100) : null };
+  });
+}
+
 /**
  * Compact, secret-free status for the single MC billing line. A provider held
  * under a refusal says until when, why and since when:

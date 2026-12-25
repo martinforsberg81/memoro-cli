@@ -58,7 +58,8 @@ import { attemptInFlight } from './deploy-check.js';
 import { deployAlive, lastAttempt, lastDeploy, runningDeploy } from './deploys.js';
 import { readDeployProgress } from './deploy-progress.js';
 import { criteriaCount } from './criteria.js';
-import { readRecord } from './programme-record.js';
+import { openActs, readRecord } from './programme-record.js';
+import { partName, partSections } from './programme-turn.js';
 import { archiveDue, archiveReference, failuresSinceItem, liveGoals, readArchiveState } from './archive-turn.js';
 import { itemDirectory, listDeskItems } from './desk-items.js';
 import { briefLineOf } from './page-desk.js';
@@ -98,7 +99,7 @@ import { nightlyReading } from './nightly-history.js';
 import { moveEnded, readMoves } from './move-record.js';
 import { liveClaims } from './full-run-claim.js';
 import { watcherState } from './repo-watch.js';
-import { billingStatus } from './billing-route.js';
+import { billingStatus, providerUse } from './billing-route.js';
 import { readCapacity } from './model-capacity.js';
 import { readModels } from './model-config.js';
 import { readBillingApi, readBillingState } from './billing.js';
@@ -1543,7 +1544,8 @@ export function readStrays(root, { git = runGit } = {}) {
  * `none` for every other group, the directories whose record cannot be read, and `error` when the store directory
  * exists and cannot be listed (`readHorizons` reads that as an empty store). Never throws.
  */
-export function horizonsSection({ programmes, found = () => ({ status: 'none' }), env = process.env } = {}) {
+export function horizonsSection({ programmes, found = () => ({ status: 'none' }), env = process.env,
+  document = (name) => readTextOrNull(join(programsHome(env), name, 'README.md')) } = {}) {
   let read = { horizons: [], unreadable: [] };
   let error = null;
   try {
@@ -1558,13 +1560,19 @@ export function horizonsSection({ programmes, found = () => ({ status: 'none' })
     group.number = number;
     let named = null;
     group.record_state = null;
+    let held_record = null;
     try {
       const record = found(group.programme);
       if (record?.status === 'valid') {
+        held_record = record.record;
         named = record.record.horizon ?? null;
         group.record_state = record.record.state;
       }
     } catch { named = null; }
+    group.part_count = partCount(group, held_record?.phases);
+    group.open_acts = held_record ? openActs(held_record).map((act) => ({ n: act.n, text: act.text, after: act.after ?? [] })) : [];
+    const draft = group.record_state === 'draft' || (group.record_state === null && !group.goals?.length);
+    group.draft_parts = draft ? partSections(document(group.programme) ?? '').map(([part, section]) => ({ number: part, name: partName(section) })) : [];
     group.horizon = named;
     group.horizon_state = named === null ? null : held.get(named)?.state ?? 'not held';
   }
@@ -1580,6 +1588,14 @@ export function horizonsSection({ programmes, found = () => ({ status: 'none' })
     unreadable: read.unreadable,
     error,
   };
+}
+
+/** How many parts a programme has: every phase its record states and every phase a goal of its tree is in. */
+function partCount(group, phases) {
+  const numbers = new Set((group.phases || []).map((phase) => phase.number).filter((number) => number != null));
+  for (const [part, after] of Object.entries(phases?.after ?? {})) for (const number of [Number(part), ...after]) numbers.add(number);
+  for (const part of Object.keys(phases?.outside ?? {})) numbers.add(Number(part));
+  return numbers.size;
 }
 
 /** Read the runner's archive verdict without changing its state or retrying it. */
@@ -1698,7 +1714,12 @@ export async function collectPage({
   pool = (args) => readPool(args),
   // MAINTENANCE's readers by source id (page-maintenance.js): a test replaces one to make its read fail.
   maintenanceReaders = {},
+  // The views that are open. A source only the operations or the maintenance view draws is read when its view is;
+  // `mc --json` asks for both and holds everything.
+  views = { operations: true, maintenance: true },
 } = {}) {
+  const forOperations = views.operations === true;
+  const forMaintenance = views.maintenance === true;
   const root = workRoot(env);
   // mc's own home — the gate locks, lanes.json, the dependency and nightly
   // readings — from the same `env`: a reader left on its default read the
@@ -1827,7 +1848,7 @@ export async function collectPage({
     programmes: localProgrammes(programsHome(env)),
     priority: (name) => readProgrammePriority(name, { home: programsHome(env) }),
     order,
-    strays: readStrays(root, { git }),
+    strays: forMaintenance ? readStrays(root, { git }) : [],
   });
   const nightlyMissing = [];
   const worktrees = Object.fromEntries(present.map((repo) => [
@@ -1852,18 +1873,22 @@ export async function collectPage({
   programmes.active = programmes.programmes.length - programmes.dormant;
   const horizons = horizonsSection({ programmes, found: records.found, env });
 
-  let providerPriority = 'auto';
-  try { providerPriority = readModels(env).providerPriority; } catch (error) { notes.push(`provider priority unreadable (${error.message})`); }
+  // The maintenance view's header rows say both, as the operations view does.
+  const forProviders = forOperations || forMaintenance;
+  let providerPriority = forProviders ? 'auto' : null;
+  try { if (forProviders) providerPriority = readModels(env).providerPriority; } catch (error) { notes.push(`provider priority unreadable (${error.message})`); }
 
   const page = {
     runner,
-    billing: billingStatus({ capacity: readCapacity({ root: join(root, 'runner') }), state: readBillingState({ root: join(root, 'runner') }), api: readBillingApi({ root: join(root, 'runner') }), now }),
+    billing: forProviders ? billingStatus({ capacity: readCapacity({ root: join(root, 'runner') }), state: readBillingState({ root: join(root, 'runner') }), api: readBillingApi({ root: join(root, 'runner') }), now }) : null,
+    // The header's short form of the providers: how much of each plan is used.
+    provider_use: providerUse({ capacity: readCapacity({ root: join(root, 'runner') }), now }),
     providerPriority,
     // What waits for Martin, as the last sync left it: file reads only, no sync and no lock (page-desk.js).
     desk: readPageDesk({ env, home: programsHome(env), now }),
     sessions,
     // File reads and a signal 0 per server; one `git branch` per worktree.
-    dev: devSection({
+    dev: !forOperations ? null : devSection({
       ...pool({ env, alive }),
       now,
       alive,
@@ -1876,28 +1901,28 @@ export async function collectPage({
       const checks = checksSection({
         repos: present.map((repo) => {
           let nightly = null;
-          try { nightly = nightlyReading(repo.path, { root: home }); } catch { nightlyMissing.push(repo.name); notes.push(`${repo.name}: nightly history unreadable`); }
-          return { name: repo.name, nightly, deps: loadSaved(repo.name, home) };
+          if (forMaintenance) try { nightly = nightlyReading(repo.path, { root: home }); } catch { nightlyMissing.push(repo.name); notes.push(`${repo.name}: nightly history unreadable`); }
+          return { name: repo.name, nightly, deps: forMaintenance ? loadSaved(repo.name, home) : null };
         }),
         now,
       });
-      const move = moveSection(home, notes);
+      const move = forOperations ? moveSection(home, notes) : null;
       return { ...checks, main_mend: repos.map((repo) => ({ repo: repo.name, ...mainMendReading({ root, repo: repo.name }) })), deploy_mend: deployMendPage(root), ...(move ? { move } : {}) };
     })(),
     // File reads only, as the rest of the page: the runtime is never asked.
-    docker: dockerSection({ state: readJson(statePath(home)), now, alive }),
+    docker: !forOperations ? null : dockerSection({ state: readJson(statePath(home)), now, alive }),
     // What landed in the last 24 hours and what each goal took (landed.js).
-    landed: landedSection({ rows: allRunRows, now }),
+    landed: !forOperations ? null : landedSection({ rows: allRunRows, now }),
     // The interactive sessions' cost, from the tools' own transcripts (desk-cost.js).
-    desk_cost: readDeskCost({ root, claudeDir: claudeHome(env), codexDir: codexHome(env), agyDir: agyBrainDir(env), now, read: readText }),
-    intake: intakeSection({ runs: allRunRows, digests: readDigests(env), proposals: listAllProposals(env).map((p) => p.file).sort(), intakeFiles: directFiles(intakeDir(env)), now }),
+    desk_cost: !forOperations ? null : readDeskCost({ root, claudeDir: claudeHome(env), codexDir: codexHome(env), agyDir: agyBrainDir(env), now, read: readText }),
+    intake: !(forOperations || forMaintenance) ? null : intakeSection({ runs: allRunRows, digests: readDigests(env), proposals: listAllProposals(env).map((p) => p.file).sort(), intakeFiles: directFiles(intakeDir(env)), now }),
     // MAINTENANCE's one row per source, filled in below once the rest of the page is read (page-maintenance.js).
     maintenance: null,
     programmes,
     horizons,
     // File reads only, as DEPLOY's are: the page never runs a read.
     language: languageState(env),
-    mc: mcSection({
+    mc: !forOperations ? null : mcSection({
       process: runner.process,
       commit: runnerFile?.commit ?? null,
       pid: runnerFile?.pid ?? null,
@@ -1936,7 +1961,7 @@ export async function collectPage({
     },
     notes,
   };
-  page.maintenance = maintenanceSection({
+  if (forMaintenance) page.maintenance = maintenanceSection({
     readers: {
       feedback: () => suggestionReading({ env }),
       proposals: () => proposalsReading({ areas: readProposals({ env }), now }),
