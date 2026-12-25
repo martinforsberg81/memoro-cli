@@ -125,16 +125,16 @@ export function jsonAnswer(text) {
 
 /**
  * One headless reading in the role `legal`: a separate session, so a text is never read back in the conversation
- * that wrote it. `cls` is the model list it is chosen from. `avoid` names the tool the text was written in: a
- * reader on another tool is taken first, and one on the same tool only when no other can run. `independent`
- * keeps the `author` model out altogether. Returns `{ answer, tool, model, other }`, `other` saying whether the
- * reader ran on another tool than `avoid`, and throws when no model can run or the session gave no answer.
+ * that wrote it. `cls` is the model list it is chosen from. `avoid` names the tool the text was written in,
+ * or the one that asks for a build to be checked: a reader on another tool is taken first, and one on the same
+ * tool only when no other can run. Returns `{ answer, tool, model, other }`, `other` saying whether the reader
+ * ran on another tool than `avoid`, and throws when no model can run or the session gave no answer.
  */
-export async function askModel({ name, step, cls, prompt, author = null, independent = false, avoid = null, env, deps = {} }) {
+export async function askModel({ name, step, cls, prompt, avoid = null, env, deps = {} }) {
   const now = deps.now ?? (() => new Date());
   const catalog = deps.catalog ?? readModels(env);
   const walk = (candidates) => readerWalk({
-    cls, catalog: { ...catalog, [cls]: candidates }, capacity: deps.capacity ?? readCapacity({ root: runnerDir(env) }), now: now(), author, env, independent,
+    cls, catalog: { ...catalog, [cls]: candidates }, capacity: deps.capacity ?? readCapacity({ root: runnerDir(env) }), now: now(), env,
     choose: deps.choose ?? chooseCandidate, launch: deps.launch ?? resolveLaunch, billing: deps.billingRoute ?? billingRouteNow,
   });
   const all = catalog[cls] ?? [];

@@ -10,7 +10,6 @@ import { join } from 'node:path';
 
 import { caseDir } from './legal-case.js';
 import { askModel, gitIn, readOnlyCopy, removeTree } from './legal-session.js';
-import { authorOf } from './programme-review.js';
 
 export const REGISTER = 'docs/legal/register.json';
 const GATE = 'scripts/legal-publication-gate.mjs';
@@ -52,12 +51,14 @@ export function writeReceipt(tree, name, { approval, checked, now }) {
 }
 
 /**
- * One independent reading of the code in `dir`: does each statement hold, and which files make it so. The files
- * a statement already names stay watched, since the gate watches them too.
+ * One reading of the code in `dir` by a separate session: does each statement hold, and which files make it so.
+ * `avoid` is the tool of the session that asks, passed by while another can run; `by.other` says whether another
+ * did, and is null when that tool is not known. The files a statement already names stay watched, since the gate
+ * watches them too.
  */
-export async function readStatements({ name, statements, units = [], dir, ask, author = null }) {
+export async function readStatements({ name, statements, units = [], dir, ask, avoid = null }) {
   const listed = statements.map(({ id, statement, files }) => ({ id, statement, files: Array.isArray(files) ? files : Object.keys(files ?? {}) }));
-  const { answer, tool, model } = await ask({ name, step: 'check', cls: 'review', independent: true, author, prompt: { dir, text: [
+  const { answer, tool, model, other = null } = await ask({ name, step: 'check', cls: 'review', avoid, prompt: { dir, text: [
     'STEP: check',
     `These statements were approved with a text memoro me shows about a permission or about its users' data. The build is copied, read-only, at ${dir}. For each statement, find in the code what makes it true and judge whether it holds as the code stands. It holds only when the code does what it says on every path a user can take; one the code does not yet carry out does not hold. Name under "files" the source files whose behaviour makes it true: the smallest set, never a language file or a document.`,
     '', 'Answer with one JSON object in a ```json block: { "statements": [ { "id": "S1", "holds": true | false, "files": [ "src/…" ], "why": "where it is done, or what the code does instead" } ] }', '',
@@ -66,7 +67,7 @@ export async function readStatements({ name, statements, units = [], dir, ask, a
   ].join('\n') } });
   const results = new Map((Array.isArray(answer.statements) ? answer.statements : []).map((one) => [one?.id, one]));
   return {
-    by: { tool, model },
+    by: { tool, model, other },
     statements: listed.map(({ id, statement, files }) => {
       const result = results.get(id);
       if (typeof result?.holds !== 'boolean') throw new Error(`the check does not say whether ${id} holds`);
@@ -89,7 +90,7 @@ export async function readStatements({ name, statements, units = [], dir, ask, a
  * cannot be checked, `{ failed }` with the statements that do not hold, or `{ written }` with the files to commit.
  * A check that does not end clean leaves the checkout as it was.
  */
-export async function checkBuild(name, { env, cwd, now = () => new Date(), ask = (call) => askModel({ ...call, env }) }) {
+export async function checkBuild(name, { env, cwd, avoid = null, now = () => new Date(), ask = (call) => askModel({ ...call, env }) }) {
   const top = gitIn(cwd, ['rev-parse', '--show-toplevel']);
   const root = top.stdout.trim();
   if (!top.ok || !existsSync(join(root, REGISTER))) return { refused: 'run it in the memoro checkout that holds the build' };
@@ -108,13 +109,13 @@ export async function checkBuild(name, { env, cwd, now = () => new Date(), ask =
     mkdirSync(join(dir, '..'), { recursive: true });
     readOnlyCopy(root, gitIn(root, ['rev-parse', 'HEAD']).stdout.trim(), dir);
     let checked;
-    try { checked = await readStatements({ name, statements: record.statements, units: record.units, dir, ask, author: authorOf(env) }); }
+    try { checked = await readStatements({ name, statements: record.statements, units: record.units, dir, ask, avoid }); }
     finally { removeTree(dir); }
     const failed = checked.statements.filter((one) => !one.holds);
     if (failed.length) return { failed };
     writeReceipt(root, name, { approval: record.approval, checked, now: now() });
     kept = true;
-    return { written: [receiptPath(name), REGISTER] };
+    return { written: [receiptPath(name), REGISTER], by: checked.by };
   } finally {
     if (!kept) writeFileSync(join(root, REGISTER), register);
   }

@@ -170,6 +170,16 @@ gets a page that points to the text's record. A pull request that fails is made 
 by the runner from the stored approval; it is the only thing the runner does
 with a legal case.
 
+## The build check
+
+`mc legal check` has a separate session in the role `legal` read a copy of the
+committed build and judge each approved statement. The reader is chosen as the
+reading's is: one on another tool than the session that asks first, one on the
+same tool only when no other can run. The verb's answer and the receipt say
+who read it; the receipt's `by.other` is `false` when it was the same tool.
+A receipt by the same tool is a full receipt and is not made again when
+another tool has capacity. A statement that does not hold stores nothing.
+
 ## Removal
 
 A registered text that leaves the app together with its feature needs no case:

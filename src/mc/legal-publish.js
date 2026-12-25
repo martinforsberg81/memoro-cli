@@ -152,7 +152,7 @@ async function releasable({ name, approval, tree, env, ask, snapshot }) {
   if (statements.every((one) => Object.entries(one.files).every(([file, hash]) => fileHash(tree, file) === hash))) {
     return { release: true, checked: { by: approval.checked_by, statements } };
   }
-  const checked = await readStatements({ name, statements, units: approval.units, dir: snapshot(env).dir, ask, author: approval.written_by });
+  const checked = await readStatements({ name, statements, units: approval.units, dir: snapshot(env).dir, ask, avoid: approval.written_by?.tool ?? null });
   return checked.statements.every((one) => one.holds) ? { release: true, checked } : { release: false };
 }
 
