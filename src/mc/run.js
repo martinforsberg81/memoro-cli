@@ -1479,7 +1479,7 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
     if (stopRequested() || updateRequested()) return null;
     // No once-a-day gate (Martin, 2026-11-15): every pass asks `fullRunDue` of
     // every repository, and only one whose main moved, or whose last run the
-    // runner cut short, is started. The round's repository is not followed.
+    // runner cut short, is started. memoro is not followed: its test is a move.
     const t0 = deps.now().getTime();
     const took = () => Math.round((deps.now().getTime() - t0) / 1000);
     let outcome = null;

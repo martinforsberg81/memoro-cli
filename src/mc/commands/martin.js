@@ -224,7 +224,8 @@ function item(argv, deps) {
       code = 2;
       return null;
     }
-    if ([FULL_ROUND_KIND, UNTESTED_MOVE_KIND].includes(fresh.kind)) return refuse('it closes by itself when a move of main to production ends tested; mc deploy makes one');
+    if (fresh.kind === FULL_ROUND_KIND) return refuse('the round of whole tests is removed; the item closes by itself');
+    if (fresh.kind === UNTESTED_MOVE_KIND) return refuse('it closes by itself when a move of main to production ends tested; mc deploy makes one');
     if (fresh.kind === REPAIR_STOP_KIND) return refuse(`answer it with mc programs disposition ${fresh.reference.slice('repair-stop:'.length)} decline|return|takeover --reason "<text>"`);
     if (verb === 'prepared' && state === 'new' && f.sort && ['mechanical','technical','text','product','judgement','reserved'].includes(f.sort) && exists(join(dir,'prepared.md'))) {
       // product and judgement are the old names of the one sort for a text change; a new record never carries them.
@@ -615,12 +616,12 @@ function renderLaunchSnapshot(data) {
   return [
     `Martin's desk, opened ${data.generated_at}.`,
     `Waiting: ${[plural(data.texts.length, 'proposed text change'), plural(data.acts.length, 'reserved act'),
-      ...(data.rounds?.length ? [plural(data.rounds.length, 'round without green', 'rounds without green')] : []),
+      ...(data.untested?.length ? [plural(data.untested.length, 'untested move')] : []),
       ...(data.follow_ups?.length ? [plural(data.follow_ups.length, 'follow-up')] : []),
       ...(data.stopped_follow_ups?.length ? [plural(data.stopped_follow_ups.length, 'stopped follow-up')] : [])].join(', ')}.`,
     ...(data.backup ? [backupDeskLine(data.backup)] : []),
     ...(data.legal_waiting ? [legalDeskLine(data.legal_waiting)] : []),
-    ...(data.rounds?.length ? ['', ...renderRounds(data.rounds)] : []),
+    ...(data.untested?.length ? ['', ...renderUntested(data.untested)] : []),
     ...(data.repair_stops?.length ? ['', ...renderRepairStops(data.repair_stops)] : []),
     ...(data.review_stops?.length ? ['', ...renderReviewStops(data.review_stops)] : []),
     ...(data.follow_ups?.length ? ['', ...renderFollowUps(data.follow_ups)] : []),
@@ -637,8 +638,8 @@ function renderLaunchSnapshot(data) {
 
 const legalDeskLine = (waiting) => `Legal texts waiting: ${waiting} — mc legal`;
 
-function renderRounds(items) {
-  return ['## Whole tests without a green version', ...items.map((item) => `- ${item.title} (item ${item.id})`)];
+function renderUntested(items) {
+  return ['## No tested version', ...items.map((item) => `- ${item.title} (item ${item.id})`)];
 }
 
 function renderRepairStops(items) {
@@ -670,7 +671,7 @@ export function renderOpening(data) {
   out.push(`Martin's desk, opened ${data.generated_at}. Decided-without-you covers ${data.since} to ${data.generated_at}${data.last_opened ? '' : ' (first opening)'}.`);
   if (data.backup) out.push('', backupDeskLine(data.backup));
   if (data.legal_waiting) out.push('', legalDeskLine(data.legal_waiting));
-  if (data.rounds?.length) out.push('', ...renderRounds(data.rounds));
+  if (data.untested?.length) out.push('', ...renderUntested(data.untested));
   if (data.horizons) out.push('', ...renderHorizons(data.horizons));
   out.push('', `## Proposed changes to your texts (${data.texts.length})`);
   if (!data.texts.length) out.push('', 'No change to a text of yours is proposed.');
