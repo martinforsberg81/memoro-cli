@@ -8,7 +8,7 @@
  * Like page-horizons.js, this module imports nothing from page-render.js, which imports it.
  */
 import { sessionGoal } from './page-activity.js';
-import { waitsForAct } from './page-programmes.js';
+import { archiveWhy, waitsForAct } from './page-programmes.js';
 import { clip, pad, width } from './status-render.js';
 
 const FINISHED = ['done', 'dropped'];
@@ -87,13 +87,13 @@ export function stuckEntries(data, now = new Date()) {
       const key = goalKey(programme, goal.name);
       const row = (words) => add(key, { programme, text: `${goalWords(goal)} — ${words}`, at: goalAt(goal) });
       if (goal.problems?.length) add(key, { programme, text: `${goal.name} is malformed — ${goal.problems[0]}`, at: goalAt(goal) });
-      else if (goal.archive_refused && !waitsForAct(goal.archive_refused)) row('not archived');
+      else if (goal.archive_refused && !waitsForAct(programme, goal.archive_refused)) row('not archived');
       else if (goal.status === 'blocked' && group.record_state !== 'draft' && !goal.runnable && !goal.running && !goal.sessions
         && !(goal.prs || []).some((pr) => pr.merging) && !asked.has(`${programme}/${goal.name}`)) row('blocked');
     }
     if (group.record_invalid) add(`record:${programme}`, { programme, text: 'its record cannot be read' });
-    if (group.archive?.status === 'attention' && !waitsForAct(group.archive.reason)) {
-      add(`archive:${programme}`, { programme, text: `not archived — ${group.archive.reason || 'see the desk'}` });
+    if (group.archive?.status === 'attention' && !waitsForAct(programme, group.archive.reason)) {
+      add(`archive:${programme}`, { programme, text: `not archived — ${archiveWhy(programme, group.archive.reason) || 'see the desk'}` });
     }
   }
 

@@ -103,7 +103,7 @@ export function programmeHeading(c, wide, data, group, facts) {
     phase && { text: phase, styles: ['grey'] },
     { text: plural(goals, 'goal'), styles: ['grey'] },
     group.archive?.status && (group.archive.status === 'pending' ? { text: 'archive pending', styles: ['grey'] }
-      : waitsForAct(group.archive.reason) ? { text: 'archive waits for a desk act', styles: ['grey'] }
+      : waitsForAct(group.programme, group.archive.reason) ? { text: 'archive waits for a desk act', styles: ['grey'] }
         : { text: 'archive needs attention', styles: ['red'] }),
     group.priority && { text: `priority ${group.priority}`, styles: ['grey'] },
     facts.done && { text: `${facts.done} finished in tree`, styles: ['grey'] },
