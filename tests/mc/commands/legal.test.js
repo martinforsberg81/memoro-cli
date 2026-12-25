@@ -330,6 +330,7 @@ describe('approval', () => {
       const ask = tools.ask;
       tools.ask = async (call) => { asked.push(call.prompt.text); return ask(call); };
       const text = { ...TEXT, facts: [], removes: [{ key: 'calls.consent', sv: 'Samtycket i samtal' }],
+        decided: [{ question: 'May the sentence go?', decision: 'Yes.', words: 'Ja, stryk den.', at: '2026-11-14' }],
         existing: [{ ref: 'keep', key: 'policy.keep' }],
         units: [{ id: 'keep', en: 'We keep titles. We delete on request.', rests_on: ['C1'], replaces: 'keep' }] };
       await mc(['need', '--file', '-'], a.env);
@@ -359,6 +360,9 @@ describe('approval', () => {
       const { out } = await mc(['page', CASE], a.env);
       assert.match(out, /Ändring i en text som redan står i appen\. Resten av den, 2 meningar, står kvar som den är\.\n\n\*\*Engelska \(original\)\*\*\n\nFörut:\n\n> Calls are live\.\n\nNu: \(borttaget\)\n\n\*\*Svenska\*\*\n\nFörut:\n\n> Samtal är direkta\.\n\nNu: \(borttaget\)/u);
       assert.doesNotMatch(out, /Vi sparar rubriker/u);
+      // What he has decided stands in his own words; the desk's English account of it is not his page's.
+      assert.match(out, /## Det här har du redan bestämt\n\n- ”Ja, stryk den\.” \(2026-11-14\)\n/u);
+      assert.doesNotMatch(out, /May the sentence go/u);
     } finally { memoro.cleanup(); a.done(); }
   });
 
