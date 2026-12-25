@@ -14,13 +14,15 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { writeJsonAtomic } from './atomic-write.js';
-import { MAX_ROUNDS, PREPARING, caseDir, changeCase, needsOf, openCase, readCase, slug } from './legal-case.js';
+import { MAX_ROUNDS, PREPARING, caseDir, changeCase, needsOf, openCase, readCase, reliedOn, slug } from './legal-case.js';
+import { PLACE_RULE, PLACE_SHAPE, placeProblem } from './legal-place.js';
 import { askModel, memoroContext, translateUnits } from './legal-session.js';
 
 const RETRY_MS = 5 * 60_000;
 const RETRY_MAX_MS = 6 * 60 * 60_000;
 const UNIT_ID = /^[A-Za-z0-9_-]+$/u;
 const STANDING = ['open', 'standing'];
+const LOCALES = ['en-US', 'sv-SE', 'da-DK'];
 
 export const realTools = (env, deps = {}) => ({
   ask: (call) => askModel({ ...call, env, deps }),
@@ -51,6 +53,30 @@ function realChoice(choice, where) {
   if (!choice) return null;
   required(choice, ['question', 'question_sv', 'means_sv', 'recommendation', 'recommendation_sv'], `${where}'s choice`);
   return choiceItem(choice);
+}
+
+/**
+ * The texts the app already shows. Every language says its one place, or null where the text does not stand in it:
+ * a wording left out here would stay in the app after the new one is approved.
+ */
+function existingTexts(value, dir) {
+  const taken = new Set();
+  for (const one of list(value)) {
+    required(one, ['ref'], 'an existing text');
+    if (taken.has(one.ref)) throw new Error(`two existing texts are named ${one.ref}`);
+    taken.add(one.ref);
+    if (!LOCALES.some((locale) => one.files?.[locale])) throw new Error(`the existing text ${one.ref} has no place`);
+    for (const locale of LOCALES) {
+      const place = one.files[locale];
+      if (place === null) continue;
+      const problem = place === undefined ? `${locale} is not answered` : placeProblem(place, dir);
+      if (problem) throw new Error(`the existing text ${one.ref}: ${problem}`);
+      const at = JSON.stringify([place.file, place.key ?? place.around]);
+      if (taken.has(at)) throw new Error(`the existing text ${one.ref} names a place already named`);
+      taken.add(at);
+    }
+  }
+  return list(value);
 }
 
 // --------------------------------------------------------------------------- judge
@@ -133,17 +159,18 @@ const OBJECTION_SHAPE = '{ "unit": "<unit id>", "about": "…", "misled": "what 
 const STEPS = {
   async coverage({ env, found, tools, context }) {
     const { answer, ...model } = await tools.ask({ name: found.name, step: 'coverage', cls: 'decision', prompt: prompt(context, 'coverage',
-      'What already covers this need? Start from the Privacy Policy, the Terms and the approved positions; usually they cover it and only a short text is written. Name under "new" only a kind of data, a purpose or a type of recipient that none of them covers. Name under "existing" each text the app already shows for this need, with the file and the exact current wording in each language.',
-      `{ "title": "the text's name", "kind": "permission" | "information", "new": [ { "slug": "…", "kind": "data" | "purpose" | "recipient", "what": "…", "changed": "for an approved position only: which law or fact has changed" } ], "covered": "what covers the rest, and where", "existing": [ { "ref": "…", "files": { "en-US": { "file": "public/…", "text": "…" }, "sv-SE": { "file": "…", "text": "…" }, "da-DK": { "file": "…", "text": "…" } } } ], ${CHOICE_SHAPE}, ${FINDINGS_SHAPE} }`,
+      'What already covers this need? Start from the Privacy Policy, the Terms and the approved positions; usually they cover it and only a short text is written. Name under "new" only a kind of data, a purpose or a type of recipient that none of them covers. Name under "existing" each text the app already shows for this need, with the place and the exact current wording in each language, or null for a language it does not stand in. ' + PLACE_RULE,
+      `{ "title": "the text's name", "kind": "permission" | "information", "new": [ { "slug": "…", "kind": "data" | "purpose" | "recipient", "what": "…", "changed": "for an approved position only: which law or fact has changed" } ], "covered": "what covers the rest, and where", "existing": [ { "ref": "…", "files": { "en-US": null | <place>, "sv-SE": null | <place>, "da-DK": null | <place> } } ] (a <place> is ${PLACE_SHAPE}), ${CHOICE_SHAPE}, ${FINDINGS_SHAPE} }`,
       [block('The need', needsOf(env, found)), ...publicTexts(context), approved(context), decided(found)]) });
     if (!['permission', 'information'].includes(answer.kind)) throw new Error('the coverage reading does not say permission or information');
     required(answer, ['covered'], 'the coverage reading');
     const known = new Set(context.positions.map((one) => one.slug));
     // An approved position is reused: it is investigated again only when the reading shows what changed.
     const fresh = list(answer.new).filter((one) => { required(one, ['slug', 'what'], 'a new item'); return !known.has(one.slug) || text(one.changed); });
+    const existing = existingTexts(answer.existing, context.dir);
     const choice = realChoice(answer.choice, 'the coverage reading');
     return { model, answer, apply(current, now) {
-      current.coverage = { title: text(answer.title) || current.title, kind: answer.kind, new: fresh, covered: text(answer.covered), existing: list(answer.existing) };
+      current.coverage = { title: text(answer.title) || current.title, kind: answer.kind, new: fresh, covered: text(answer.covered), existing };
       if (choice) toMartin(current, 'choice', [choice], now);
       else current.stage = fresh.length ? 'research' : 'draft';
       return answer.service_findings;
@@ -175,7 +202,7 @@ const STEPS = {
 
   async refute({ found, tools, context }) {
     const { answer, ...model } = await tools.ask({ name: found.name, step: 'refute', cls: 'review', independent: true, author: found.researched_by ?? null, prompt: prompt(context, 'refute',
-      'Another model wrote these positions. Open every source and try to refute each position. A position holds unless you can show which requirement it breaks or what an ordinary user would be misled about.',
+      'Another model wrote these positions. Open every source and try to refute each position. A position holds unless you can show which requirement it breaks or what an ordinary user would be misled about. One that goes against what Martin has decided does not hold: the requirement it breaks is his decision.',
       `{ "results": [ { "slug": "…", "holds": true | false, ${OBJECTION_SHAPE.slice(2, -2)} } ] }`,
       [block('The positions', found.positions.filter((one) => one.by !== 'Martin')), earlierObjections(found, (one) => one.by === 'refute'), decided(found)]) });
     if (!list(answer.results).length) throw new Error('the refuting reading gives no result');
@@ -184,8 +211,12 @@ const STEPS = {
     return { model, answer, apply(current, now) {
       const raised = answer.results.filter((one) => one.holds === false).map((one) => ({ ...one, unit: `position:${one.slug}` }));
       const { counting, returned } = judge(current, raised, 'refute');
+      // One objected to, or whose objection Martin has already settled, is not a position the text may rest on.
+      const settled = new Set(current.objections.filter((one) => one.status === 'settled').map((one) => one.id));
+      const fell = new Set([...counting.map((one) => one.unit), ...raised.filter((one) => settled.has(one.returns)).map((one) => one.unit)]);
+      for (const one of current.positions) if (one.by !== 'Martin') one.held = !fell.has(`position:${one.slug}`);
       if (returned) toMartin(current, 'returned', counting.map(objectionItem), now);
-      else if (!counting.length) current.stage = 'draft';
+      else if (!counting.length) { current.stage = 'draft'; current.positions = reliedOn(current.positions); }
       else if (current.research_round >= MAX_ROUNDS) toMartin(current, 'rounds', counting.map(objectionItem), now);
       else { current.research_round += 1; current.stage = 'research'; }
     } };
@@ -195,7 +226,7 @@ const STEPS = {
     const open = found.objections.filter((one) => one.status === 'open');
     const { answer, ...model } = await tools.ask({ name: found.name, step: 'draft', cls: 'decision', prompt: prompt(context, 'draft',
       'Write the English original (en-US): only what the policy and the Terms do not already say, in the words of an ordinary user. Benefit, technical solution and text are one whole, and any of them may change. Where the text already stands in the app, give the exact current wording each unit replaces. Where objections or a change are listed, meet each. The fields ending in _sv are Swedish, for Martin, without technical detail; "where_sv" is a small picture in plain text of where the text stands.',
-      `{ "units": [ { "id": "letters-digits", "en": "…", "context": "where and what it is, for the translator", "replaces": "the existing ref this unit replaces, or null" } ], "benefit": "…", "data": "…", "where": "…", "benefit_sv": "…", "data_sv": "…", "where_sv": "…", "press_sv": "what a press means, or empty for a text nobody presses", "risks_sv": [ "…" ], ${CHOICE_SHAPE} }`,
+      `{ "units": [ { "id": "letters-digits", "en": "…", "context": "where and what it is, for the translator", "replaces": "the existing ref this unit alone replaces, or null" } ], "benefit": "…", "data": "…", "where": "…", "benefit_sv": "…", "data_sv": "…", "where_sv": "…", "press_sv": "what a press means, or empty for a text nobody presses", "risks_sv": [ "…" ], ${CHOICE_SHAPE} }`,
       [block('The need', needsOf(env, found)), block('What covers it', found.coverage.covered), found.coverage.existing.length ? block('Where the app already shows it', found.coverage.existing) : null,
         found.positions.length ? block('Positions for this case', found.positions) : null, found.draft ? block('The text as it stands', found.draft.units) : null,
         open.length ? block('Objections to meet', open) : null, found.change ? block('The change Martin asks for', found.change) : null,
@@ -203,10 +234,13 @@ const STEPS = {
     required(answer, ['benefit', 'data', 'where', 'benefit_sv', 'data_sv', 'where_sv'], 'the draft');
     if (!list(answer.units).length) throw new Error('the draft has no text');
     const ids = new Set();
+    const free = new Set(found.coverage.existing.map((one) => one.ref));
     for (const one of answer.units) {
       required(one, ['id', 'en'], 'a unit of the draft');
       if (!UNIT_ID.test(one.id) || ids.has(one.id)) throw new Error(`the draft's unit id ${one.id} is not one unique name of letters, digits, - and _`);
       ids.add(one.id);
+      // Taken for a new text, or beside another unit in the same place, its wording would never reach the app.
+      if (one.replaces && !free.delete(one.replaces)) throw new Error(`the draft's unit ${one.id} replaces ${one.replaces}, which is no existing text or already replaced`);
     }
     const choice = realChoice(answer.choice, 'the draft');
     return { model, answer, apply(current, now) {
@@ -348,12 +382,16 @@ export function decide(env, name, { seq, own = null, now = new Date() }) {
     const question = items.map((one) => one.summary || one.summary_sv).join('; ');
     const position = own ?? items.map((one) => one.recommendation || one.recommendation_sv).filter(Boolean).join('; ');
     const number = current.positions.filter((one) => one.by === 'Martin').length + 1;
-    current.positions.push({ slug: `${name}-decision-${number}`, question, position, by: 'Martin', at: now.toISOString() });
     for (const one of current.objections) if (STANDING.includes(one.status)) one.status = 'settled';
     delete current.decision;
     delete current.translations;
     // A choice met on the way resumes there: research still to do after coverage, refuting still to do after research.
-    const next = from === 'research' ? 'refute' : from === 'coverage' && current.coverage.new.length ? 'research' : 'draft';
+    // Research that recommended something else than he decided is done again from his decision.
+    const next = from === 'research' ? (own ? 'research' : 'refute') : from === 'coverage' && current.coverage.new.length ? 'research' : 'draft';
+    // His decision takes the place of the positions that did not hold; those that held stay.
+    const kept = next === 'draft' ? reliedOn(current.positions) : current.positions;
+    const replaces = current.positions.filter((one) => !kept.includes(one)).map((one) => one.slug);
+    current.positions = [...kept, { slug: `${name}-decision-${number}`, question, position, by: 'Martin', at: now.toISOString(), ...(replaces.length ? { replaces } : {}) }];
     Object.assign(current, { stage: next, cycle: current.cycle + 1, round: 1, research_round: 1, failures: 0, retry_after: null });
   }, now);
 }

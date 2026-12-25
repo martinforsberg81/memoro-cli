@@ -6,9 +6,10 @@
  */
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve, sep } from 'node:path';
+import { dirname, join } from 'node:path';
 
 import { caseDir, changeCase, readCase, restart } from './legal-case.js';
+import { PLACE_RULE, PLACE_SHAPE, placeProblem, putWording } from './legal-place.js';
 import { askModel, gitIn, memoroRepo, memoroSnapshot } from './legal-session.js';
 import { mergesPath, parseQueue, queuedFor } from './merge-queue.js';
 import { queueMerge } from './merger.js';
@@ -71,27 +72,31 @@ export function positionPage(name, approval, position) {
   ].join('\n');
 }
 
-const count = (text, part) => (part ? text.split(part).length - 1 : 0);
+/** The page of an earlier position that Martin's decision replaced: later cases start from what is on these pages. */
+const replacedPage = (slug, approval, by) => `# ${slug}\n\nNo longer applies. Replaced by [${by}](${by}.md), decided by Martin: ${approval.at.slice(0, 10)}.\n`;
+
+/** The positions' pages. A page that stood for a position he decided against says what replaced it. */
+function writePositions(tree, name, approval) {
+  mkdirSync(join(tree, 'docs/legal/positions'), { recursive: true });
+  const own = new Set(approval.positions.map((one) => one.slug));
+  for (const one of approval.positions) {
+    writeFileSync(join(tree, positionPath(one.slug)), positionPage(name, approval, one));
+    for (const slug of one.replaces ?? []) {
+      if (!own.has(slug) && existsSync(join(tree, positionPath(slug)))) writeFileSync(join(tree, positionPath(slug)), replacedPage(slug, approval, one.slug));
+    }
+  }
+}
 
 /**
- * Put the approved wording where the app already shows the text. Each place must hold the old words exactly
- * once; a file that already holds the new words is left as it is. Returns the places that could not be found.
+ * Put the approved wording at each place the app already shows the text. A place that already holds it is left as
+ * it is. Returns the places that hold neither the old words nor the new.
  */
 export function replaceWording(tree, units) {
   const lost = [];
-  const base = resolve(tree);
   for (const unit of units) {
     for (const locale of LOCALES) {
       const place = unit.replaces?.[locale];
-      if (!place) continue;
-      const at = resolve(base, String(place.file));
-      if (!at.startsWith(`${base}${sep}`) || !existsSync(at)) { lost.push({ id: unit.id, locale, file: place.file }); continue; }
-      const form = at.endsWith('.json') ? (value) => JSON.stringify(value).slice(1, -1) : (value) => value;
-      const content = readFileSync(at, 'utf8');
-      const [from, to] = [form(place.text), form(unit[locale])];
-      if (from === to) continue;
-      if (count(content, from) === 1) writeFileSync(at, content.replace(from, () => to));
-      else if (count(content, to) < 1) lost.push({ id: unit.id, locale, file: place.file });
+      if (place && !putWording(tree, place, unit[locale])) lost.push({ id: unit.id, locale, file: place.file });
     }
   }
   return lost;
@@ -126,9 +131,8 @@ function buildBranch({ name, approval, env, repo, branch, openPr, git, gh }) {
     const lost = replaceWording(tree, approval.units);
     if (lost.length) return { lost };
     mkdirSync(join(tree, 'docs/legal/approvals'), { recursive: true });
-    mkdirSync(join(tree, 'docs/legal/positions'), { recursive: true });
     writeFileSync(join(tree, approvalPath(name)), approvalRecord(name, approval));
-    for (const one of approval.positions) writeFileSync(join(tree, positionPath(one.slug)), positionPage(name, approval, one));
+    writePositions(tree, name, approval);
     must(git(tree, ['add', '-A']), 'git add');
     must(git(tree, ['commit', '-q', '-m', `Record the approval of the legal text ${name}`]), 'git commit');
     must(git(tree, ['push', '-q', '--force', 'origin', branch]), 'git push');
@@ -143,17 +147,27 @@ function buildBranch({ name, approval, env, repo, branch, openPr, git, gh }) {
   }
 }
 
-/** The places the old wording stands now; the approved words are never touched. */
-async function relocate({ name, found, env, ask }) {
-  const { dir } = memoroSnapshot(env);
+/**
+ * Where the lost places' wording stands now; the approved words are never touched. An answer that does not name one
+ * occurrence on memoro's main for each lost place is a broken reading: it is told to the next one.
+ */
+async function relocate({ name, found, env, ask, snapshot }) {
+  const { dir } = snapshot(env);
+  const lost = found.publication.relocate;
   const { answer } = await ask({ name, step: 'relocate', cls: 'decision', prompt: { dir, text: [
     'STEP: relocate',
-    `Martin has approved new wording for a text the app shows. The old wording is not where it was. memoro's main is copied, read-only, at ${dir}: find there the file and the exact current words each place stands as now. Change no wording of your own.`,
-    '', 'Answer with one JSON object in a ```json block: { "units": [ { "id": "…", "files": { "en-US": { "file": "public/…", "text": "…" }, "sv-SE": { … }, "da-DK": { … } } } ] }', '',
-    JSON.stringify(found.approval.units, null, 1),
+    `Martin has approved new wording for a text the app shows. The old wording is not where it was. memoro's main is copied, read-only, at ${dir}: find there, for each lost place, the file and the exact words that stand there now, which may already be the approved ones. ${PLACE_RULE} Change no wording of your own.`,
+    '', 'Answer with one JSON object in a ```json block: { "places": [ { "id": "<unit id>", "locale": "en-US" | "sv-SE" | "da-DK", "place": ' + PLACE_SHAPE + ' } ] }', '',
+    'The lost places:', JSON.stringify(lost, null, 1), '', `Why they are lost: ${found.publication.last_error}`, '', 'The approved units, with the places as they were:', JSON.stringify(found.approval.units, null, 1),
   ].join('\n') } });
-  const places = new Map((Array.isArray(answer.units) ? answer.units : []).map((one) => [one?.id, one?.files]));
-  return found.approval.units.map((unit) => (unit.replaces && places.get(unit.id) ? { ...unit, replaces: places.get(unit.id) } : unit));
+  const units = structuredClone(found.approval.units);
+  for (const { id, locale } of lost) {
+    const place = (Array.isArray(answer.places) ? answer.places : []).find((one) => one?.id === id && one.locale === locale)?.place;
+    const problem = placeProblem(place, dir);
+    if (problem) throw new Error(`the reading did not find ${id} (${locale}): ${problem}`);
+    units.find((one) => one.id === id).replaces[locale] = place;
+  }
+  return units;
 }
 
 /** Whether an approved case has something to do now. */
@@ -192,8 +206,8 @@ export async function publishApproval(name, { env, now = () => new Date(), deps 
       return { state: 'landed' };
     }
     if (found.publication?.relocate) {
-      const units = await relocate({ name, found, env, ask: deps.ask ?? ((call) => askModel({ ...call, env })) });
-      save({ ...found.publication, relocate: false }, (current) => { current.approval.units = units; });
+      const units = await relocate({ name, found, env, ask: deps.ask ?? ((call) => askModel({ ...call, env })), snapshot: deps.snapshot ?? memoroSnapshot });
+      save({ ...found.publication, relocate: null }, (current) => { current.approval.units = units; });
       return { state: 'relocated' };
     }
     const branch = `legal/${name}-${found.approval.id}`;
@@ -207,7 +221,7 @@ export async function publishApproval(name, { env, now = () => new Date(), deps 
       const built = buildBranch({ name, approval: found.approval, env, repo: memoro.checkout, branch, openPr: open, git, gh });
       if (built.lost) {
         const where = built.lost.map((one) => `${one.id} (${one.locale}, ${one.file})`).join(', ');
-        save({ state: 'pending', attempts: attempts + 1, relocate: true, retry_after: later(Math.min(RETRY_MS * 2 ** attempts, RETRY_MAX_MS)), last_error: `the old wording is not where it was: ${where}` });
+        save({ state: 'pending', attempts: attempts + 1, relocate: built.lost, retry_after: later(Math.min(RETRY_MS * 2 ** attempts, RETRY_MAX_MS)), last_error: `the old wording is not where it was: ${where}` });
         return { state: 'failed', problem: `the old wording is not where it was: ${where}` };
       }
       pr = built.pr;

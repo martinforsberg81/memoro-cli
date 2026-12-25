@@ -4,16 +4,16 @@
  * fixed answers; every case runs under a temporary mc home.
  */
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 
 import { run } from '../../../src/mc/commands/legal.js';
 import { setDeskCeiling } from '../../../src/mc/desk-budget.js';
-import { readCase } from '../../../src/mc/legal-case.js';
+import { openCase, parseNeed, readCase } from '../../../src/mc/legal-case.js';
 import { prepareStep } from '../../../src/mc/legal-prepare.js';
-import { publishApproval } from '../../../src/mc/legal-publish.js';
+import { publishApproval, replaceWording } from '../../../src/mc/legal-publish.js';
 import { legalStep, legalWork } from '../../../src/mc/legal-runner.js';
 import { git, makeTempRepo } from '../_helpers/git-fixture.js';
 
@@ -93,7 +93,8 @@ describe('a case goes to Martin finished, or not at all', () => {
     for (const [say, loop] of [
       [{ counter: () => ({ objections: [objection()] }) }, 'counter'],
       [{ coverage: () => ({ title: 'Calendar connect', kind: 'permission', new: [{ slug: 'events', kind: 'data', what: 'event titles' }], covered: 'little', existing: [] }),
-        refute: () => ({ results: [{ slug: 'events', holds: false, ...objection() }] }) }, 'refute'],
+        research: () => ({ positions: ['events', 'places'].map((slug) => ({ slug, question: `May ${slug} be read?`, position: 'Yes, without consent.', sources: [{ url: 'https://example.invalid/law', quote: 'q' }] })) }),
+        refute: () => ({ results: [{ slug: 'events', holds: false, ...objection() }, { slug: 'places', holds: true }] }) }, 'refute'],
     ]) {
       const a = home();
       try {
@@ -109,8 +110,28 @@ describe('a case goes to Martin finished, or not at all', () => {
         assert.equal(after.stage, 'draft', loop);
         assert.deepEqual(after.positions.filter((one) => one.by === 'Martin').map((one) => one.position), ['say it is stored']);
         assert.equal(after.objections.some((one) => one.status === 'standing' || one.status === 'open'), false);
+        if (loop !== 'refute') continue;
+        // What is approved holds his decision and the position that held, never the one he decided against.
+        assert.equal((await prepare(a.env, tools)).stage, 'ready');
+        await mc([], a.env, { select: () => 'approve', publish: async () => null });
+        assert.deepEqual(readCase(a.env, 'calendar-connect').approval.positions.map((one) => one.slug), ['places', 'calendar-connect-decision-1']);
       } finally { a.done(); }
     }
+  });
+
+  it('rests no text on a position that never held when a new need starts the case over', async () => {
+    const a = home();
+    try {
+      await mc(['need', '--file', '-'], a.env);
+      const tools = models({
+        coverage: (before) => ({ title: 'Calendar connect', kind: 'permission', new: before ? [] : [{ slug: 'events', kind: 'data', what: 'event titles' }], covered: 'little', existing: [] }),
+        refute: () => ({ results: [{ slug: 'events', holds: false, ...objection() }] }),
+      });
+      assert.equal((await prepare(a.env, tools)).stage, 'decision');
+      openCase(a.env, parseNeed(NEED.replace('Meetings show up.', 'Meetings show up in the day.')), { now: NOW });
+      const found = await prepare(a.env, tools);
+      assert.deepEqual([found.stage, found.positions], ['ready', []]);
+    } finally { a.done(); }
   });
 
   it('brings him an objection that returns after it was corrected, without another round', async () => {
@@ -179,7 +200,7 @@ describe('approval', () => {
       await mc(['need', '--file', '-'], env);
       await prepare(env, models({
         coverage: () => ({ title: 'Calendar connect', kind: 'permission', new: [], covered: 'the Privacy Policy',
-          existing: [{ ref: 'connect', files: { 'en-US': { file: 'public/lang/en-US.json', text: 'Old words.' } } }] }),
+          existing: [{ ref: 'connect', files: { 'en-US': { file: 'public/lang/en-US.json', key: ['connect'], text: 'Old words.' }, 'sv-SE': null, 'da-DK': null } }] }),
         draft: () => ({ units: [{ id: 'body', en: 'Memoro reads your event titles.', replaces: 'connect' }], benefit: 'b', data: 'd', where: 'w', benefit_sv: 'b', data_sv: 'd', where_sv: 'w' }),
       }));
 
@@ -218,5 +239,71 @@ describe('approval', () => {
       assert.deepEqual(readCase(env, 'calendar-connect').approval, approval);
       assert.equal(created, 1);
     } finally { memoro.cleanup(); a.done(); }
+  });
+
+  it('changes the words at the place named and nowhere else, and finds a place that has moved', async () => {
+    const a = home();
+    const memoro = makeTempRepo({ name: 'memoro' });
+    const land = (files) => {
+      for (const [file, content] of Object.entries(files)) {
+        mkdirSync(join(memoro.dir, file, '..'), { recursive: true });
+        writeFileSync(join(memoro.dir, file), content);
+      }
+      git(memoro.dir, 'add -A');
+      git(memoro.dir, 'commit -q -m change');
+      git(memoro.dir, 'push -q origin main');
+    };
+    const lang = (key) => `${JSON.stringify({ [key]: 'I understand', other: { again: 'I understand', new: 'Memoro reads your event titles.' } }, null, 2)}\n`;
+    try {
+      land({ 'public/lang/en-US.json': lang('live.confirm'), 'docs/legal/positions/events.md': '# May titles be read?\n\nPosition: Yes, without consent.\n' });
+      const env = { ...a.env, MC_LEGAL_MEMORO: memoro.dir };
+      await mc(['need', '--file', '-'], env);
+      const place = (key) => ({ file: 'public/lang/en-US.json', key: [key], text: 'I understand' });
+      const tools = models({
+        coverage: () => ({ title: 'Calendar connect', kind: 'permission', new: [{ slug: 'events', kind: 'data', what: 'event titles', changed: 'the law' }], covered: 'little',
+          existing: [{ ref: 'confirm', files: { 'en-US': place('live.confirm'), 'sv-SE': null, 'da-DK': null } }] }),
+        refute: () => ({ results: [{ slug: 'events', holds: false, ...objection() }] }),
+        draft: () => ({ units: [{ id: 'body', en: 'Memoro reads your event titles.', replaces: 'confirm' }], benefit: 'b', data: 'd', where: 'w', benefit_sv: 'b', data_sv: 'd', where_sv: 'w' }),
+      });
+      await prepare(env, tools);
+      await mc([], env, { select: () => 'follow' });
+      await prepare(env, tools);
+      await mc([], env, { select: () => 'approve', publish: async () => null });
+
+      land({ 'public/lang/en-US.json': lang('meeting.confirm') });
+      const answers = [{ ...place('meeting.confirm'), key: undefined }, place('meeting.confirm')];
+      const deps = {
+        queue: () => {},
+        snapshot: () => ({ dir: memoro.dir }),
+        ask: async () => ({ answer: { places: [{ id: 'body', locale: 'en-US', place: answers.shift() }] } }),
+        gh: (args) => ({ ok: true, stdout: args[1] === 'list' ? '[]' : 'https://example.invalid/memoro/pull/7\n', stderr: '' }),
+      };
+      const states = [];
+      for (let hour = 1; hour < 5; hour += 1) states.push((await publishApproval('calendar-connect', { env, now: later(hour), deps })).state);
+      assert.deepEqual(states, ['failed', 'failed', 'relocated', 'queued'], 'moved, answered without its key, found, made');
+
+      const branch = `legal/calendar-connect-${readCase(env, 'calendar-connect').approval.id}`;
+      assert.equal(git(memoro.dir, `show ${branch}:public/lang/en-US.json`), lang('meeting.confirm').replace('"I understand"', '"Memoro reads your event titles."').trim());
+      // The approved position he decided against no longer stands for later cases to reuse.
+      assert.match(git(memoro.dir, `show ${branch}:docs/legal/positions/events.md`), /No longer applies\. Replaced by \[calendar-connect-decision-1\]/u);
+    } finally { memoro.cleanup(); a.done(); }
+  });
+
+  it('judges a place outside the language files by the source around it', () => {
+    const a = home();
+    const at = join(a.root, 'page.js');
+    const place = { file: 'page.js', around: '<label>I agree</label>', text: 'I agree' };
+    const put = (content, words) => {
+      writeFileSync(at, content);
+      const lost = replaceWording(a.root, [{ id: 'body', 'en-US': words, replaces: { 'en-US': place, 'sv-SE': null } }]);
+      return lost.length ? 'lost' : readFileSync(at, 'utf8');
+    };
+    try {
+      const other = '<b>I agree</b><b>I agree to all</b>';
+      assert.equal(put(`${other}<label>I agree</label>`, 'I agree to all'), `${other}<label>I agree to all</label>`);
+      assert.equal(put(`${other}<label>I agree to all</label>`, 'I agree to all'), `${other}<label>I agree to all</label>`, 'already there');
+      assert.equal(put(other, 'I agree to all'), 'lost', 'the words elsewhere are not the place');
+      assert.equal(put('<label>I agree</label><label>I agree</label>', 'I agree to all'), 'lost', 'two places are not one');
+    } finally { a.done(); }
   });
 });
