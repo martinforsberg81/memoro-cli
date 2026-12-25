@@ -182,6 +182,7 @@ export function endOpenRound({ root = mcHome(), lock = realLock, now = () => new
     if (!round) return null;
     const reason = 'rounds are replaced by the move to production';
     round.state = 'not-green';
+    round.replaced = true; // no failure to show at the desk
     round.end = { at: now().toISOString(), green: false, reason, line: `round ended without green: ${reason}` };
     delete round.waiting;
     writeJsonAtomic(roundsPath(root), record, { mode: 0o600 });

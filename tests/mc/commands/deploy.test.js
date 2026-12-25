@@ -2065,7 +2065,7 @@ describe('mc deploy — the full run of exactly the commit that would ship', () 
     for (const argv of [['--accept-red', 'known'], ['--accept-red'], ['--accept-red=known'], ['--accept-red', 'known', '--dry-run']]) {
       const { code, out, spawned, started, calls, row } = await attempt(argv, { runs: [RED_RUN()] });
       assert.equal(code, 2, argv.join(' '));
-      assert.match(out.stderr, /^mc: --accept-red is gone: only a green version ships\. mc deploy starts a round when there is none$/mu);
+      assert.match(out.stderr, /^mc: --accept-red is gone: only a green version ships\. mc deploy moves main to production when there is none$/mu);
       assert.deepEqual([spawned.length, started.length, calls.history, calls.suites.length, row], [0, 0, 0, 0, null], argv.join(' '));
     }
   });

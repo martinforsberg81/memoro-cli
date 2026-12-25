@@ -50,7 +50,8 @@ import { withMoveVerdicts } from './move-record.js';
 const REPO = 'memoro';
 
 /** A stop that is the machine's or the runner's: it measured nothing about the tree. */
-const MACHINE_STOPS = [...RETRY_LATER, ...RETRY_NOW];
+// Read at call time: this module and `nightly-loop.js` are in one import cycle.
+const machineStop = (stop) => RETRY_LATER.includes(stop) || RETRY_NOW.includes(stop);
 
 const short = (sha) => (sha ? String(sha).slice(0, 7) : 'unknown');
 const when = (at) => String(at || '').slice(0, 16).replace('T', ' ');
@@ -98,7 +99,7 @@ export function fullRunVerdict(runs, sha) {
   const mine = (runs || [])
     .map(normalized)
     .filter((run) => run.commit && run.commit === sha)
-    .filter((run) => run.measured || !MACHINE_STOPS.includes(run.stopped_at));
+    .filter((run) => run.measured || !machineStop(run.stopped_at));
   const run = mine.at(-1);
   if (!run) return { state: 'none', run: null };
   return { state: classify(run), run };

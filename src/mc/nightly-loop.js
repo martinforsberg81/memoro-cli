@@ -1,8 +1,8 @@
 /**
  * The full run follows main: each repository's whole suite on its main when main
  * has moved, beside everything else on the machine. One repository is not
- * followed: the runner names it (`roundRepo`), and its whole test runs in rounds
- * (`full-round.js`).
+ * followed: the runner names it (`moveRepo`), and its whole test is made by a
+ * move of main to production (`move.js`).
  *
  * Kept apart from the runner that calls it (`runNightly` in `run.js`), for the
  * reason the watcher's round is: a tick is a plain async function, so a test
@@ -567,7 +567,7 @@ export async function fullRunTick({
   root = mcHome(), env = process.env, say = () => {}, narrate = say, earlySay = say,
   repos = null, round = scheduledRound, clock = () => Date.now(), head = remoteHead,
   shouldStop = () => false, running = new Map(), signal = null, handover = null, repair = requestMainRepair,
-  repairFullRun = requestDeployRepair, retryMs = FULL_RUN_RETRY_MS, claims = {}, roundRepo = null,
+  repairFullRun = requestDeployRepair, retryMs = FULL_RUN_RETRY_MS, claims = {}, moveRepo = null,
 } = {}) {
   const at = new Date(clock()).toISOString();
   const known = unique(repos || await knownRepos({ env }));
@@ -602,7 +602,7 @@ export async function fullRunTick({
   let stopped = false;
   for (const repo of known) {
     if (leaving()) { stopped = true; break; }
-    if (repo.name === roundRepo) { waiting.push({ repo: repo.name, why: 'its whole test runs in rounds: at night, by hand or for a typed deploy' }); continue; }
+    if (repo.name === moveRepo) { waiting.push({ repo: repo.name, why: 'its whole test is a move of main to production: at its times, or for a typed deploy' }); continue; }
     if (running.has(repo.path)) { busy.push(repo.name); continue; }
     const due = fullRunDue(repo, { root, head, clock, retryMs });
     if (!due.due) { waiting.push({ repo: repo.name, why: due.why }); continue; }

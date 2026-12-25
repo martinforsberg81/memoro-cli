@@ -3458,7 +3458,7 @@ test('the chores take the move\'s step, and it starts no full run of memoro', as
   assert.equal(steps[0].repo.name, 'memoro', 'memoro is the repository that is moved');
   assert.equal(steps[0].running, f.calls.ticks[0].running, 'the move\'s test is held with the other full runs');
   assert.deepEqual([steps[0].signal, steps[0].handover], [f.calls.ticks[0].signal, f.calls.ticks[0].handover]);
-  assert.equal(f.calls.ticks[0].roundRepo, 'memoro');
+  assert.equal(f.calls.ticks[0].moveRepo, 'memoro');
   f.files['/w/runner/STOP'] = '';
   assert.equal(runner.runMove(), null);
   assert.equal(runner.runStanding(), null);

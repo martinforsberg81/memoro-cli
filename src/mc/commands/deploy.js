@@ -163,7 +163,7 @@ const short = (sha) => (sha ? String(sha).slice(0, 7) : null);
 // `stampedCommit` (same-commit.js) is the one reading, shared with mc asc build.
 const liveCommitOf = (ref) => (ref ? stampedCommit(ref).sha : ref);
 
-const ACCEPT_RED_GONE = '--accept-red is gone: only a green version ships. mc deploy starts a round when there is none';
+const ACCEPT_RED_GONE = '--accept-red is gone: only a green version ships. mc deploy moves main to production when there is none';
 const DROP_RELEASE_GONE = 'there is no release branch to drop — mc deploy --stop-preparation "<reason>" withdraws a standing deploy';
 
 export function parseDeployArgs(argv) {

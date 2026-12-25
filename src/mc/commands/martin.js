@@ -15,7 +15,7 @@ import { scanArgs } from './flags.js';
 import { interactiveToolRefusal } from '../interactive-tool.js';
 import { directoryAccessRefusal } from '../interactive-access.js';
 import { collectMartinQueue, renderMartinQueue } from '../martin-collect.js';
-import { deskItemQuestion, FOLLOW_UP_KIND, FULL_ROUND_KIND, itemDirectory, listDeskItems, readDeskItem, REPAIR_STOP_KIND, repairStopBrief, syncDeskItems, updateDeskItem } from '../desk-items.js';
+import { deskItemQuestion, FOLLOW_UP_KIND, FULL_ROUND_KIND, itemDirectory, listDeskItems, readDeskItem, REPAIR_STOP_KIND, repairStopBrief, syncDeskItems, UNTESTED_MOVE_KIND, updateDeskItem } from '../desk-items.js';
 import { drainDeskPreparation, prepareDeskItem } from '../desk-prepare.js';
 import { deskBudget, readDeskText, setDeskCeiling } from '../desk-budget.js';
 import { sessionIdentity } from '../session-role.js';
@@ -202,7 +202,7 @@ function item(argv, deps) {
     const source = record.kind === 'decision' ? readDecisionRows(env).find((x) => `decision:${x.at}` === record.reference) || null
       : collectMartinQueue({ home: deps.home || programsHome(env) }).items.find((x) => x.reference === record.reference) || null;
     const dir = itemDirectory(record, env); const prepared = maybeRead(join(dir, 'prepared.md'));
-    const brief = record.kind === REPAIR_STOP_KIND ? repairStopBrief(record) : record.kind === FULL_ROUND_KIND ? record.title : maybeRead(join(dir, 'brief.md'));
+    const brief = record.kind === REPAIR_STOP_KIND ? repairStopBrief(record) : [FULL_ROUND_KIND, UNTESTED_MOVE_KIND].includes(record.kind) ? record.title : maybeRead(join(dir, 'brief.md'));
     stdout.write(`${JSON.stringify({ ...record, source, prepared, brief }, null, 2)}\n`); return 0;
   }
   const role = writerRole(env);
@@ -224,7 +224,7 @@ function item(argv, deps) {
       code = 2;
       return null;
     }
-    if (fresh.kind === FULL_ROUND_KIND) return refuse('it closes by itself at the next green whole test of memoro; mc test memoro --full starts a new round');
+    if ([FULL_ROUND_KIND, UNTESTED_MOVE_KIND].includes(fresh.kind)) return refuse('it closes by itself when a move of main to production ends tested; mc deploy makes one');
     if (fresh.kind === REPAIR_STOP_KIND) return refuse(`answer it with mc programs disposition ${fresh.reference.slice('repair-stop:'.length)} decline|return|takeover --reason "<text>"`);
     if (verb === 'prepared' && state === 'new' && f.sort && ['mechanical','technical','text','product','judgement','reserved'].includes(f.sort) && exists(join(dir,'prepared.md'))) {
       // product and judgement are the old names of the one sort for a text change; a new record never carries them.

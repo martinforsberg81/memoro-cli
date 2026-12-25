@@ -5,8 +5,9 @@ import { join } from 'node:path';
 import { stoppedBy } from './act-conditions.js';
 import { writeJsonAtomic } from './atomic-write.js';
 import { horizonsDir, readHorizons } from './desk-horizons.js';
-import { readRounds, roundsPath, testCount } from './full-round-record.js';
+import { readRounds, roundsPath } from './full-round-record.js';
 import { readHorizonActs } from './horizon-acts.js';
+import { MOVE_REPO, movesPath, readMoves, testCount, untestedItem } from './move-record.js';
 import { collectMartinQueue, currentQuestion, reviewRepairStop } from './martin-collect.js';
 import { mainMendPath, readMainMends, wayBackHeld } from './main-repair.js';
 import { readNightlyHistory } from './nightly-history.js';
@@ -31,8 +32,11 @@ export const repairStopReference = programme => `repair-stop:${programme}`;
 /** A due desk act at the desk (follow-ups.js); it is closed where the act is declared, never on the item. */
 export const FOLLOW_UP_KIND = 'follow-up';
 
-/** A round of whole tests that ended without green (full-round.js); the next green whole test closes it. */
+/** A round of whole tests that ended without green; a green whole test or a tested move closes it. */
 export const FULL_ROUND_KIND = 'full-round';
+
+/** The last move of main to `production` that ended is untested (move-record.js); the next tested move closes it. */
+export const UNTESTED_MOVE_KIND = 'untested-move';
 
 /** A whole test of main that was green. */
 const greenWhole = (run) => !run.ref && !run.stopped_at && run.outcome === 'passed';
@@ -200,13 +204,28 @@ function syncHeld({ env, home = programsHome(env), root = workRoot(env), mc = mc
   let rounds = [];
   try { rounds = readRounds({ root: mc }); } catch (error) { issues.set(roundsPath(mc), { path: roundsPath(mc), error: error.message }); }
   for (const round of rounds) {
-    if (round.state !== 'not-green') continue;
+    if (round.state !== 'not-green' || round.replaced) continue;
     const reference = `${FULL_ROUND_KIND}:${round.repo}/${round.id}`;
     const id = deskItemId(FULL_ROUND_KIND, reference, round.end.at);
     if (existing.has(id)) continue;
     const item = { schema: 'mc-desk-item', version: 1, id, kind: FULL_ROUND_KIND, reference, source_at: round.end.at, opened_at: now().toISOString(),
       state: 'for-martin', sort: FULL_ROUND_KIND, reversible: null, due_at: null, outcome: null, repo_path: round.path, title: roundTitle(round, mc) };
     write(join(dir, id, 'item.json'), item); existing.set(id, item);
+  }
+  // One item however many moves in a row end untested. It is Martin's to see too.
+  let moves = null;
+  try { moves = readMoves({ root: mc }); } catch (error) { issues.set(movesPath(mc), { path: movesPath(mc), error: error.message }); }
+  const testedSince = (at) => Boolean(moves?.some((move) => move.state === 'tested' && Date.parse(move.ended_at) > Date.parse(at)));
+  const untested = moves && untestedItem(moves);
+  if (untested) {
+    const held = [...existing.values()].find((item) => item.kind === UNTESTED_MOVE_KIND && open(item) && !testedSince(item.source_at));
+    const id = held?.id || deskItemId(UNTESTED_MOVE_KIND, `${UNTESTED_MOVE_KIND}:${MOVE_REPO}`, untested.since);
+    if (held ? held.title !== untested.line : !existing.has(id)) {
+      const item = held ? { ...held, title: untested.line } : { schema: 'mc-desk-item', version: 1, id, kind: UNTESTED_MOVE_KIND,
+        reference: `${UNTESTED_MOVE_KIND}:${MOVE_REPO}`, source_at: untested.since, opened_at: now().toISOString(),
+        state: 'for-martin', sort: UNTESTED_MOVE_KIND, reversible: null, due_at: null, outcome: null, title: untested.line };
+      write(join(dir, id, 'item.json'), item); existing.set(id, item);
+    }
   }
   for (const source of opens) {
     const id = deskItemId(source.kind, source.reference, source.source_at);
@@ -226,7 +245,7 @@ function syncHeld({ env, home = programsHome(env), root = workRoot(env), mc = mc
     write(join(dir, id, 'item.json'), item); existing.set(id, item);
   }
   for (const item of existing.values()) {
-    if (!open(item) || !['goal', 'main-red', 'programme', 'manager', 'archive', FOLLOW_UP_KIND, FULL_ROUND_KIND].includes(item.kind)) continue;
+    if (!open(item) || !['goal', 'main-red', 'programme', 'manager', 'archive', FOLLOW_UP_KIND, FULL_ROUND_KIND, UNTESTED_MOVE_KIND].includes(item.kind)) continue;
     let summary = null;
     if (item.kind === 'goal') {
       const [programme, goal] = item.reference.split('/'); const gd = join(home, programme, 'goals', goal);
@@ -289,6 +308,9 @@ function syncHeld({ env, home = programsHome(env), root = workRoot(env), mc = mc
     } else if (item.kind === FULL_ROUND_KIND) {
       const green = readNightlyHistory(item.repo_path, { root: mc }).runs.find((run) => greenWhole(run) && Date.parse(run.at) > Date.parse(item.source_at));
       if (green) summary = `The whole test is green again at ${String(green.commit || '').slice(0, 7)}.`;
+      else if (testedSince(item.source_at)) summary = 'A move of main to production ended tested.';
+    } else if (item.kind === UNTESTED_MOVE_KIND) {
+      if (testedSince(item.source_at)) summary = 'A later move ended tested.';
     } else if (item.kind === 'manager') {
       // A manager item was opened by the manager's horizon turn, which is removed: nothing starts that turn again,
       // so the item closes by source.
@@ -307,7 +329,7 @@ function syncHeld({ env, home = programsHome(env), root = workRoot(env), mc = mc
 
 /** Recover the original label from source history, without extending item.json. */
 export function deskItemQuestion(item, { env = process.env, home = programsHome(env), root = workRoot(env), read = readText } = {}) {
-  if (item.kind === REPAIR_STOP_KIND || item.kind === FULL_ROUND_KIND) return firstLine(item.title);
+  if ([REPAIR_STOP_KIND, FULL_ROUND_KIND, UNTESTED_MOVE_KIND].includes(item.kind)) return firstLine(item.title);
   if (item.kind === FOLLOW_UP_KIND) return firstLine(item.text);
   if (item.kind === 'goal') {
     const [programme, goal] = item.reference.split('/');

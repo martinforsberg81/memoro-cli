@@ -95,7 +95,7 @@ import { duration } from './page-grid.js';
 import { readLiveVersion } from './live-version.js';
 import { loadSaved } from './deps.js';
 import { nightlyReading } from './nightly-history.js';
-import { ROUND_REPO, readRounds as readFullRounds, roundLines } from './full-round-record.js';
+import { moveEnded, readMoves } from './move-record.js';
 import { liveClaims } from './full-run-claim.js';
 import { watcherState } from './repo-watch.js';
 import { billingStatus } from './billing-route.js';
@@ -252,7 +252,7 @@ function rehearsalWords(record, state) {
 }
 
 /**
- * The typed deploy that waits on a round, or how it ended without shipping, in
+ * The typed deploy that stands on a move, or how it ended without shipping, in
  * the line the terminal says. An ended one is shown until a later attempt.
  */
 function standingOf(deploy, attempt) {
@@ -882,16 +882,14 @@ export function checksSection({ repos = [], now = new Date() } = {}) {
 }
 
 /**
- * The latest round of whole tests (full-round.js), in its own words, or null where none was started. A round that ended
- * without green reads `green-since` once a later whole test was green.
+ * The latest move of main to production, in the words the terminal says: all of
+ * them while it runs, its end after. Null where no move was made.
  */
-export function roundSection(root, checks, notes = []) {
-  let round;
-  try { round = readFullRounds({ root }).findLast((one) => one.repo === ROUND_REPO); } catch (error) { notes.push(`round record unreadable — ${error.message}`); return null; }
-  if (!round) return null;
-  const test = checks.repos.find((one) => one.repo === round.repo)?.test;
-  const greenSince = round.state === 'not-green' && test && !test.red?.length && Date.parse(test.at) > Date.parse(round.end.at);
-  return { repo: round.repo, state: greenSince ? 'green-since' : round.state, lines: roundLines(round) };
+export function moveSection(root, notes = []) {
+  let move;
+  try { move = readMoves({ root }).at(-1); } catch (error) { notes.push(`move record unreadable — ${error.message}`); return null; }
+  if (!move?.lines?.length) return null;
+  return { state: move.state, lines: moveEnded(move) ? move.lines.slice(-1) : move.lines };
 }
 
 /* ------------------------------------------------------------- PULL REQUESTS */
@@ -1883,8 +1881,8 @@ export async function collectPage({
         }),
         now,
       });
-      const round = roundSection(home, checks, notes);
-      return { ...checks, main_mend: repos.map((repo) => ({ repo: repo.name, ...mainMendReading({ root, repo: repo.name }) })), deploy_mend: deployMendPage(root), ...(round ? { round } : {}) };
+      const move = moveSection(home, notes);
+      return { ...checks, main_mend: repos.map((repo) => ({ repo: repo.name, ...mainMendReading({ root, repo: repo.name }) })), deploy_mend: deployMendPage(root), ...(move ? { move } : {}) };
     })(),
     // File reads only, as the rest of the page: the runtime is never asked.
     docker: dockerSection({ state: readJson(statePath(home)), now, alive }),

@@ -737,9 +737,9 @@ function operationsBody(lines, c, wide, data, { expand, version, at }) {
   const runner = data.runner || {};
   if (lines.length && lines.at(-1) !== '') lines.push('');
   for (const repo of data.checks?.main_mend || []) if (repo.error) detail(lines, c, wide, 2, `${repo.repo}: ${repo.error}`, ['red']);
-  // The latest round of whole tests: all of it while it runs, its end after.
-  const round = data.checks?.round;
-  if (round) for (const line of round.state === 'open' ? round.lines : round.lines.slice(-1)) detail(lines, c, wide, 2, line, round.state === 'not-green' ? ['red'] : []);
+  // The latest move of main to production: all of it while it runs, its end after.
+  const move = data.checks?.move;
+  if (move) for (const line of move.lines) detail(lines, c, wide, 2, line, move.state === 'untested' ? ['red'] : []);
   const deployMend = data.checks?.deploy_mend;
   if (deployMend?.error) detail(lines, c, wide, 2, `deploy repair: ${deployMend.error}`, ['red']);
   if (deployMend?.state !== 'Martin' && deployMend?.line) detail(lines, c, wide, 2, deployMend.line.replace(/^mc: /u, ''), ['yellow']);

@@ -1490,7 +1490,7 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
         running: fullRuns,
         signal: fullRunsAbort.signal,
         handover: handoverAbort.signal,
-        roundRepo: MOVE_REPO,
+        moveRepo: MOVE_REPO,
       });
       const started = tick?.started || [];
       if (started.length) {
@@ -4592,7 +4592,7 @@ export async function runLoop({
   // The disk monitor (disk-pressure.js): every minute while this runner
   // runs, on its own timer, whatever the lanes and chores are in.
   const stopMonitor = !once && deps.every ? deps.every(DISK_POLL_MS, () => runner.diskTick()) : null;
-  // The round's next step is taken on its own timer: a repair that lands starts
+  // The move's next step is taken on its own timer: a repair that lands starts
   // the next test without waiting out the chores' sleep.
   const stopMoves = !once && deps.every && deps.moveTick ? deps.every(MOVE_POLL_MS, () => { runner.runMove(); runner.runStanding(); }) : null;
   const stopCare = !once && deps.every && deps.lowerBrowsers ? deps.every(SESSION_CARE_MS, () => runner.sessionCare()) : null;
