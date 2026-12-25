@@ -15,7 +15,7 @@
  *  2. run the gate inside that lease;
  *  3. check the ground has not moved — the base is still the commit the round
  *     merged into the candidate, and the lease is still ours;
- *  4. squash-merge;
+ *  4. squash-merge — the way back from production alone with a merge commit;
  *  5. pull the source-linked installation, because on this machine that is
  *     what deploying means;
  *  6. write one line to the merge log;
@@ -37,7 +37,7 @@ import { isNetworkFailure } from './network-failure.js';
 import { currentHolder } from './work-identity.js';
 import { log } from './logger.js';
 import { gateRedFiles } from './merge-red.js';
-import { mcHome } from './paths.js';
+import { mcHome, workRoot } from './paths.js';
 import { repoNameOf } from './repos.js';
 import { NO_PULLS, takesNoPulls } from './production-name.js';
 import { recordLandingMainRed } from './selector-miss.js';
@@ -132,7 +132,9 @@ export async function runMergeRound({
   const repo = repoNameOf(repoPath);
   // `production` takes only the repairs mc asked for: refused before the gate measures, after it has read
   // the base, and again before the merge, since what asked for a repair can end during the round.
-  const admits = (number, branch) => productionAdmits({ repo, pr: number, branch, root });
+  // That state is the runner's, under the work root; `root` is mc's own home (leases, main's red evidence).
+  const work = workRoot(env);
+  const admits = (number, branch) => productionAdmits({ repo, pr: number, branch, root: work });
   const admitPr = ({ base, number, head }) => takesNoPulls(repo, base) && !admits(number, head) ? { stop: 'merge', reason: NO_PULLS } : {};
 
   const report = {
@@ -366,12 +368,13 @@ export async function runMergeRound({
       }
       // The way back takes production's head into main's history, so it is merged with a merge commit and
       // never squashed; a branch that no longer holds that head is not the way back.
-      const back = isBackBranch(branch) ? readProductionRepairs({ root }).backs.find((one) => one.branch === branch) : null;
+      const wayBack = isBackBranch(branch);
+      const back = wayBack ? readProductionRepairs({ root: work }).backs.find((one) => one.branch === branch) : null;
       if (back) {
         const held = await askGit(['merge-base', '--is-ancestor', back.head, pin || branch], { cwd: repoPath });
         if (held.status !== 0) return finish('merge', `#${number} no longer holds production's commit ${short(back.head)} — the way back rewrites nothing; not merged`);
       }
-      const merged = await askGh(['pr', 'merge', String(number), back ? '--merge' : '--squash', ...(pin ? ['--match-head-commit', pin] : [])], { cwd: repoPath });
+      const merged = await askGh(['pr', 'merge', String(number), wayBack ? '--merge' : '--squash', ...(pin ? ['--match-head-commit', pin] : [])], { cwd: repoPath });
       if (merged.status !== 0) {
         // A failed call is not a failed merge. On #10844 GitHub took the call,
         // performed it, and timed out on the reply; the round said "nothing was
@@ -604,13 +607,14 @@ function writeMergeLine({ report, verdict, path, clock }) {
   const landed = report.batch
     ? report.batch.merges.filter((item) => item.merged).map((item) => ({
       number: item.number,
+      head: (verdict.prs || []).find((pr) => pr.number === item.number)?.head,
       title: (verdict.prs || []).find((pr) => pr.number === item.number)?.title || null,
       commit: item.merge_commit,
       note: `Batch of ${report.batch.prs.length} (${report.batch.prs.map((n) => `#${n}`).join(' ')}) measured as one candidate, own tests per PR.`,
     }))
-    : [{ number: report.pr.number, title: verdict.pr.title, commit: report.merge_commit, note: '' }];
+    : [{ number: report.pr.number, head: verdict.pr.head, title: verdict.pr.title, commit: report.merge_commit, note: '' }];
   const line = landed.map((item) => `| ${day} | ${basenameOf(report.repo)} #${item.number}${item.title ? ` ${item.title}` : ''} `
-    + `| ${checks} | D (delegerad) | Squash-merge into \`${report.merged_into}\` → \`${short(item.commit)}\`${report.off_default ? ` (NOT ${report.default_branch})` : ''} `
+    + `| ${checks} | D (delegerad) | ${isBackBranch(item.head) ? 'Merge commit' : 'Squash-merge'} into \`${report.merged_into}\` → \`${short(item.commit)}\`${report.off_default ? ` (NOT ${report.default_branch})` : ''} `
     + `| Run by \`mc merge\` as ${report.holder}. ${item.note ? `${item.note} ` : ''}${deployNote(report.deploy)} |`).join('\n');
 
   try {

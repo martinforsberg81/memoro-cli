@@ -171,6 +171,8 @@ async function runAdmin(opts, { stdout, stderr, ...deps }) {
   const problem = repairDoor(repoPath, opts.pr, deps)({ branch: view.headRefName, head: view.headRefOid });
   if (problem) { stderr.write(`mc: #${opts.pr}: ${problem} — nothing was merged or booked\n`); return 1; }
   let sha = view.mergeCommit?.oid || null;
+  // The way back from production is merged with a merge commit, so that production's head is in main's history.
+  const wayBack = isBackBranch(view.headRefName);
   if (view.state === 'MERGED') {
     stderr.write(`mc: #${opts.pr} was already merged as ${sha7(sha)} — booking it\n`);
   } else {
@@ -179,9 +181,7 @@ async function runAdmin(opts, { stdout, stderr, ...deps }) {
       stderr.write(`mc: gh could not read the head of #${opts.pr} — nothing merged\n`);
       return 1;
     }
-    // The way back from production is merged with a merge commit, so that production's head is in main's history.
-    const method = isBackBranch(view.headRefName) ? '--merge' : '--squash';
-    const merged = await gh(['pr', 'merge', number, method, '--admin', '--subject', `${view.title} (#${view.number ?? opts.pr})`, '--match-head-commit', view.headRefOid]);
+    const merged = await gh(['pr', 'merge', number, wayBack ? '--merge' : '--squash', '--admin', '--subject', `${view.title} (#${view.number ?? opts.pr})`, '--match-head-commit', view.headRefOid]);
     const after = ghJson(await gh(['pr', 'view', number, '--json', 'state,mergeCommit']));
     // A read-back that failed is no answer either way: nothing is claimed.
     if (!after) {
@@ -225,7 +225,7 @@ async function runAdmin(opts, { stdout, stderr, ...deps }) {
     stdout.write(`${JSON.stringify({ ok: true, merged: true, merge_commit: sha, merged_into: view.baseRefName, queue }, null, 2)}\n`);
     return 0;
   }
-  stdout.write(`mc: merged #${opts.pr} into ${view.baseRefName} as ${sha7(sha)} (squash, --admin: no gate round)\n`);
+  stdout.write(`mc: merged #${opts.pr} into ${view.baseRefName} as ${sha7(sha)} (${wayBack ? 'merge commit' : 'squash'}, --admin: no gate round)\n`);
   if (queue === 'landing') stdout.write(`mc: #${opts.pr} is landing in the merger's queue — the merger's round for it stops within a minute and books it\n`);
   return 0;
 }
