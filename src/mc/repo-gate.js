@@ -73,7 +73,7 @@ import { prepareCacheDir, prepareCandidate } from './prepare-cache.js';
 import { duplicateRow } from './archive-plan.js';
 import { readRounds, recordRound } from './repo-round-log.js';
 import { PROCESS_PROGRESS_PRELOAD, TIMES_REPORTER, answeredFiles, measuredSeconds, outputCut, recordTestTimes, recordTooSlow, progressTracker, processProgress, runProgress, slowTests, testsMeasured } from './test-times.js';
-import { UNKNOWN, declarationFor, expandSweep, gateLaneOf, repoDeclarationPath, tablePath } from './repo-gate-table.js';
+import { UNKNOWN, declarationFor, expandSweep, joinPicked, gateLaneOf, repoDeclarationPath, tablePath } from './repo-gate-table.js';
 import { intakeDir } from './helper-collect.js';
 import { areaKeysOnDisk, keyProposalsDir } from './area-proposals.js';
 import { classifiedEmptyChange, GATE_MEASUREMENT_VERSION, commandIdentity, findGreen, findGreenForHead, gateConfiguration, selectionHash } from './gate-greens.js';
@@ -1171,11 +1171,26 @@ export async function runGate({
       }));
       if (!selection.ok) return finish('selection', selection.reason);
       if (sweep) {
-        const picked = expandSweep(selection, measured.declaration.sweep, sweep.members ?? null);
+        // The run after repairs (`sweep.since`): the named members, the
+        // declared sweep, and the merge check's selection for the whole
+        // difference from `since`.
+        let changed = null;
+        if (sweep.since) {
+          const narrow = String(declared.declaration.select || '').replace(/\s--base-ref\s+\S+/u, '');
+          changed = await timed('selection', () => select({ command: `${narrow} --base-ref ${sweep.since}`,
+            cwd: headDir, env, say, mainOnly: [], signal: childSignal(),
+            run: (command, options) => shell(command, { ...options, onSpawn: ownSpawn(options) }) }));
+          if (!changed.ok) return finish('selection', changed.reason);
+        }
+        const picked = sweep.since
+          ? joinPicked(selection, changed, expandSweep(selection, measured.declaration.sweep, sweep.members ?? []),
+            expandSweep(selection, measured.declaration.sweep, null))
+          : expandSweep(selection, measured.declaration.sweep, sweep.members ?? null);
         report.sweep.members = picked.members;
         report.sweep.left_out = picked.leftOut;
         if (!picked.members.length) return finish('selection', 'no sweep member is in the full plan');
-        selection = { ...selection, files: picked.files, commands: picked.commands, full: false };
+        selection = { ...selection, classes: { ...(changed?.classes || {}), ...(selection.classes || {}) },
+          files: picked.files, commands: picked.commands, full: false };
       }
       fileClasses = selection.classes || {};
       report.selection = {
@@ -1337,9 +1352,13 @@ export async function runGate({
     // What the run below measures: the whole selection, or the delta's part.
     const runFiles = rerun ? rerun.files : selection?.files;
     const runCommands = rerun ? rerun.commands : selection?.commands;
-    if (wholeSuite && !sweep && selection) {
+    // The declared gates this round runs: all of them in a whole test, and after
+    // repairs those that are members to run again.
+    const declaredGates = !sweep ? (wholeSuite || !declared.declaration.select_full ? declared.declaration.extra_gates || [] : [])
+      : sweep.since ? (declared.declaration.extra_gates || []).filter((gate) => sweep.members?.includes(`command:${gate.name}`)) : [];
+    if (wholeSuite && selection && (!sweep || sweep.since)) {
       planned = { files: [...(runFiles || [])], commands: [...new Set([...(runCommands || []).map((command) => command.packageScript),
-        ...(declared.declaration.extra_gates || []).map((gate) => gate.name)])] };
+        ...declaredGates.map((gate) => gate.name)])] };
     }
     // No test process is needed for a delta with only command work, or for
     // a positively classified empty change. Neither claims a test execution.
@@ -1361,7 +1380,7 @@ export async function runGate({
       : await timed('suite', () => measure({ suite: runSuite, git: askGit, cwd: headDir, command: commandLine.run, say, is, onRed: fileRed, outputDir: suiteOutputDir })));
     if (suiteOutputDir) report.output_path = after.output_path ?? null;
     const selectedGates = !reused && runCommands?.length ? await runSelectedCommands({
-      commands: runCommands, cwd: headDir, env, mode: gateMode, baseRef: report.base.commit || baseRef, say, timed, clock, shell: trackedCommand,
+      commands: runCommands, cwd: headDir, env, mode: gateMode, baseRef: sweep?.since || report.base.commit || baseRef, say, timed, clock, shell: trackedCommand,
       docker: dockerIo, holderPid, dockerLabel, root, signal, outputDir: commandOutputDir,
     }) : [];
     if (signal?.aborted) {
@@ -1407,7 +1426,7 @@ export async function runGate({
       say(`only ${names.join(', ')} failed, declared retry_once — running ${names.length === 1 ? 'it' : 'them'} once more alone`);
       const again = await runSelectedCommands({
         commands: selection.commands.filter((entry) => names.includes(entry.packageScript)),
-        cwd: headDir, env, mode: gateMode, baseRef: report.base.commit || baseRef, say, clock, shell: trackedCommand,
+        cwd: headDir, env, mode: gateMode, baseRef: sweep?.since || report.base.commit || baseRef, say, clock, shell: trackedCommand,
         docker: dockerIo, holderPid, dockerLabel, root, signal, outputDir: commandOutputDir,
         timed: (step, fn) => timed('retry once', fn),
       });
@@ -1473,11 +1492,10 @@ export async function runGate({
     // pipe (measured 2026-08-24 — `# tests` never appears), so without this
     // the red names silently degrade to exit codes on every gate that is a
     // node test. A command that is not node ignores the variable.
-    const gates = !sweep && (wholeSuite || !declared.declaration.select_full) ? declared.declaration.extra_gates || [] : [];
     const gateEnv = { ...env, MC_GATE_ROUND: gateMode };
     delete gateEnv.NODE_TEST_CONTEXT;
     gateEnv.NODE_OPTIONS = `${String(env.NODE_OPTIONS || '').replace(/--test-reporter(-destination)?[=\s]\S+/gu, '').trim()} --test-reporter=tap`.trim();
-    for (const gate of gates) {
+    for (const gate of declaredGates) {
       say(`extra gate ${gate.name}`);
       const outcome = await timed('extra gates', () => trackedCommand(gate.command, { cwd: headDir, env: gateEnv, signal }));
       const head = gateSide(outcome);
@@ -1561,7 +1579,7 @@ export async function runGate({
         const [ran] = await runSelectedCommands({
           commands: [{ packageScript: name, ...selection?.commands?.find(entry => entry.packageScript === name),
             ...(original.source === 'declaration' ? { command: original.command } : {}) }],
-          cwd: headDir, env, mode: gateMode, baseRef: report.base.commit || baseRef, say, timed, clock, shell: trackedCommand,
+          cwd: headDir, env, mode: gateMode, baseRef: sweep?.since || report.base.commit || baseRef, say, timed, clock, shell: trackedCommand,
           docker: dockerIo, holderPid, dockerLabel, root, signal, outputDir: commandOutputDir,
         });
         report.alone.gates.push({ name, outcome: gateInterrupted(ran) ? 'unmeasured' : ran.ok ? 'passed' : 'failed', seconds: (clock() - from) / 1000,

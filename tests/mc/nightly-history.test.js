@@ -91,7 +91,8 @@ it('a deploy full run pins its requested main commit even when origin/main moves
   assert.equal(fullRunVerdict(runs, movedTip).state, 'none');
 });
 
-it('a whole test with a planned member that gave no verdict is never green', async (t) => {
+/** A repository whose whole test has a full plan, with the model's `reset` it needs. */
+function planned(t, name, declaration = {}) {
   const model = fakeGitModel();
   if (model) {
     model.cmd_reset = function ({ dir, gitDir }) {
@@ -101,31 +102,59 @@ it('a whole test with a planned member that gave no verdict is never green', asy
     };
     t.after(() => { delete model.cmd_reset; });
   }
-  const fx = fixture({ name: 'unanswered-member', gh: true });
+  const fx = fixture({ name, gh: true });
   t.after(fx.cleanup);
   mkdirSync(join(fx.dir, '.mc'));
   writeFileSync(join(fx.dir, '.mc', 'test.json'), JSON.stringify({
     prepare: null, prepare_why: 'no dependencies', suite: 'node main-suite.js', suite_why: 'fixture main suite',
-    select: 'node select.js', select_full: 'node select.js --full',
+    select: 'node select.js --base-ref origin/main', select_full: 'node select.js --full', ...declaration,
   }));
   git(fx.dir, 'add .mc/test.json');
   git(fx.dir, 'commit -qm "Declare a full plan"');
   git(fx.dir, 'push -q origin main');
   git(fx.dir, 'symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main');
-  const env = { ...process.env, ...fx.env, PATH: `${fx.bin}:${process.env.PATH}` };
+  return { fx, env: { ...process.env, ...fx.env, PATH: `${fx.bin}:${process.env.PATH}` } };
+}
+
+const passed = (files) => ({ code: 0, tap: 'TAP version 13\n1..1\nok 1 - a\n# tests 1\n# pass 1\n# fail 0\n', tests: [], cut: [], answered: files });
+
+it('a whole test with a planned member that gave no verdict is never green', async (t) => {
+  const { fx, env } = planned(t, 'unanswered-member');
   const ran = await fullRun({ path: fx.dir, name: 'repo' }, {
     root: fx.mcHome, env,
     repair: () => {},
     round: (options) => scheduledRound({ ...options, gate: (options) => runGate({
       ...options, candidateCwds: () => [],
       select: async () => ({ ok: true, files: ['tests/a.test.js', 'tests/b.test.js'], commands: [], classes: {}, full: true }),
-      tests: async () => ({ code: 0, tap: 'TAP version 13\n1..1\nok 1 - a\n# tests 1\n# pass 1\n# fail 0\n', tests: [], cut: [], answered: ['tests/a.test.js'] }),
+      tests: async () => passed(['tests/a.test.js']),
     }) }),
   });
   assert.deepEqual(ran.red, [], ran.reason);
   assert.deepEqual(ran.unanswered, ['tests/b.test.js']);
   const { runs } = readNightlyHistory(fx.dir, { root: fx.mcHome });
   assert.equal(fullRunVerdict(runs, ran.commit).state, 'unmeasured');
+});
+
+it('the run after repairs measures the named members, what the repairs changed and the declared sweep', async (t) => {
+  const { fx, env } = planned(t, 'run-after-repairs', { sweep: { files: ['tests/rules/*.test.js'], gates: [] }, sweep_why: 'the rule check' });
+  const since = git(fx.dir, 'rev-parse HEAD');
+  const selected = [];
+  const ran = [];
+  const report = await runGate({
+    repoPath: fx.dir, root: fx.mcHome, env, full: true, isolated: true, holdLease: false, mode: 'full', expectedSha: since,
+    sweep: { members: ['tests/red.test.js', 'tests/gone.test.js'], since }, candidateCwds: () => [],
+    select: async ({ command }) => {
+      selected.push(command);
+      return { ok: true, classes: {}, commands: [], full: command.endsWith('--full'),
+        files: command.endsWith('--full') ? ['tests/changed.test.js', 'tests/other.test.js', 'tests/red.test.js', 'tests/rules/a.test.js'] : ['tests/changed.test.js'] };
+    },
+    tests: async ({ files }) => { ran.push(...files); return passed(files); },
+  });
+  assert.equal(report.stopped_at, null, report.reason);
+  assert.deepEqual(selected, ['node select.js --full', `node select.js --base-ref ${since}`]);
+  assert.deepEqual(ran, ['tests/changed.test.js', 'tests/red.test.js', 'tests/rules/a.test.js']);
+  assert.deepEqual(report.sweep.left_out, ['tests/gone.test.js']);
+  assert.deepEqual(report.unanswered, { files: [], commands: [] });
 });
 
 /** One measured run: it reached its summary, and these names were red. */

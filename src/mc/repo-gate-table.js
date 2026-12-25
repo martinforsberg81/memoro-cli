@@ -771,6 +771,23 @@ export function expandSweep(selection, sweep, members = null) {
   return { ...picked, leftOut, members: [...picked.files, ...picked.commands.map(command => `command:${command.packageScript}`)] };
 }
 
+/**
+ * What the run after repairs measures out of the full plan: the members named,
+ * the declared sweep (the rule check) and what `changed`, the merge check's
+ * selection of the repairs, reaches. A named member the plan no longer has is
+ * left out and named.
+ */
+export function joinPicked(selection, changed, named, rules) {
+  const files = new Set([...named.files, ...rules.files, ...(changed?.files || [])]);
+  const commands = new Map([...named.commands, ...rules.commands, ...(changed?.commands || [])]
+    .map((command) => [command.packageScript, command]));
+  const planned = new Map(selection.commands.map((command) => [command.packageScript, command]));
+  const picked = { files: selection.files.filter((file) => files.has(file)),
+    commands: [...commands.keys()].filter((name) => planned.has(name)).map((name) => planned.get(name)) };
+  return { ...picked, leftOut: named.leftOut,
+    members: [...picked.files, ...picked.commands.map((command) => `command:${command.packageScript}`)] };
+}
+
 /** `{ files?: string[], gates?: string[] }` and nothing else. */
 function validRetryOnce(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
