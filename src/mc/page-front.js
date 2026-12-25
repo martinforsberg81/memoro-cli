@@ -5,10 +5,9 @@
  *
  * Every frame returns `{ lines, targets }`: `targets` maps each number the frame drew to what it opens.
  *
- * Like page-horizons.js, this module imports nothing from page-render.js, which imports it.
+ * This module imports nothing from page-render.js, which imports it.
  */
 import { sessionGoal } from './page-activity.js';
-import { archiveWhy, waitsForAct } from './page-programmes.js';
 import { clip, pad, width } from './status-render.js';
 
 const FINISHED = ['done', 'dropped'];
@@ -35,8 +34,16 @@ function ageOf(minutes) {
 
 const instant = (value) => { const at = Date.parse(value || ''); return Number.isFinite(at) ? at : null; };
 
-/** `parts a, b and c` */
-const partWords = (numbers) => `part${numbers.length === 1 ? '' : 's'} ${numbers.length < 2 ? numbers.join('') : `${numbers.slice(0, -1).join(', ')} and ${numbers.at(-1)}`}`;
+/** `parts a, b and c`, `act a` */
+export const numberedWords = (word, numbers) => `${word}${numbers.length === 1 ? '' : 's'} ${numbers.length < 2 ? numbers.join('') : `${numbers.slice(0, -1).join(', ')} and ${numbers.at(-1)}`}`;
+const partWords = (numbers) => numberedWords('part', numbers);
+
+/** Why a programme is not archived, without the name and the words the runner's notice puts first. */
+export const archiveWhy = (programme, reason) => String(reason ?? '')
+  .replace(`${programme}: `, '').replace(/^not archived — /u, '');
+
+// An archive that only waits for a desk act the order declared is not a fault: the act is under FOR YOU when it is due.
+export const waitsForAct = (programme, reason) => /^open desk act \d+:/u.test(archiveWhy(programme, reason));
 
 /** A goal as a row names it: `part 2, <title>`. */
 const goalWords = (goal) => (goal.phase == null ? goal.name : `part ${goal.phase}, ${goal.title || goal.name}`);
@@ -45,18 +52,19 @@ const goalWords = (goal) => (goal.phase == null ? goal.name : `part ${goal.phase
 
 /**
  * What does not move without someone, one entry per thing, the longest stopped first and those with no known time
- * last: `{ programme, label, text, at }`. A part that waits its turn, a goal the runner takes next, a held goal and a
- * desk act that is not due are never one.
+ * last: `{ programme, label, text, at }`, with `goal` when it is one goal's and `why` when the reason is more than the
+ * goal's own words. A part that waits its turn, a goal the runner takes next, a held goal and a desk act that is not
+ * due are never one.
  */
 export function stuckEntries(data, now = new Date()) {
   const groups = groupsOf(data);
   const byName = new Map(groups.map((group) => [group.programme, group]));
   const entries = [];
   const seen = new Set();
-  const add = (key, { programme = null, label = programme, text, at = null }) => {
+  const add = (key, { programme = null, label = programme, text, at = null, goal, why }) => {
     if (seen.has(key)) return;
     seen.add(key);
-    entries.push({ programme, label, text: one(text), at });
+    entries.push({ programme, label, text: one(text), at, ...(goal ? { goal } : {}), ...(why ? { why: one(why) } : {}) });
   };
   const goalKey = (programme, name) => `goal:${programme}/${name}`;
   const goalAt = (goal) => instant(goal?.last?.at);
@@ -74,6 +82,7 @@ export function stuckEntries(data, now = new Date()) {
       label: group ? programme : reference,
       text: goal ? goalWords(goal) : item.brief_line || `${item.kind} waits for the desk`,
       at: instant(item.source_at),
+      goal: goal?.name,
     });
   }
 
@@ -85,9 +94,9 @@ export function stuckEntries(data, now = new Date()) {
       if (finished(goal) && !goal.archive_refused) continue;
       if (goal.hold) continue;
       const key = goalKey(programme, goal.name);
-      const row = (words) => add(key, { programme, text: `${goalWords(goal)} — ${words}`, at: goalAt(goal) });
-      if (goal.problems?.length) add(key, { programme, text: `${goal.name} is malformed — ${goal.problems[0]}`, at: goalAt(goal) });
-      else if (goal.archive_refused && !waitsForAct(programme, goal.archive_refused)) row('not archived');
+      const row = (words, why) => add(key, { programme, text: `${goalWords(goal)} — ${words}`, at: goalAt(goal), goal: goal.name, why });
+      if (goal.problems?.length) add(key, { programme, text: `${goal.name} is malformed — ${goal.problems[0]}`, at: goalAt(goal), goal: goal.name, why: `is malformed — ${goal.problems[0]}` });
+      else if (goal.archive_refused && !waitsForAct(programme, goal.archive_refused)) row('not archived', `not archived — ${archiveWhy(programme, goal.archive_refused)}`);
       else if (goal.status === 'blocked' && group.record_state !== 'draft' && !goal.runnable && !goal.running
         && !(goal.prs || []).some((pr) => pr.merging) && !asked.has(`${programme}/${goal.name}`)) row('blocked');
     }
@@ -114,6 +123,8 @@ export function stuckEntries(data, now = new Date()) {
         label: owner?.group.programme ?? repo,
         text: owner ? `${goalWords(owner.goal)} — merge of #${red.pr} failed` : `merge of #${red.pr} failed`,
         at: stoppedFor(red.age_seconds),
+        goal: owner?.goal.name,
+        why: `merge of #${red.pr} failed`,
       });
     }
   }
@@ -143,10 +154,16 @@ export function stuckEntries(data, now = new Date()) {
 
 /* -------------------------------------------------------------- programmes */
 
+/** The numbers of a programme's unfinished parts: a phase with a goal to finish, and a part that has no goal yet. */
+export const unfinishedParts = (group) => new Set([
+  ...(group.phases || []).filter((phase) => phase.number != null && phase.state !== 'finished').map((phase) => phase.number),
+  ...(group.uncut_parts || []).map((part) => part.number),
+]);
+
 /** Which of a programme's waiting words hold: `connected-tools part 1`, `own-mail-address parts 6 and 7`, `part 2`. */
 function waitsFor(group) {
   const phases = group.phases || [];
-  const unfinished = new Set(phases.filter((phase) => phase.number != null && phase.state !== 'finished').map((phase) => phase.number));
+  const unfinished = unfinishedParts(group);
   const first = phases.find((phase) => phase.state === 'waiting');
   if (!first) return null;
   const outside = new Map();
@@ -164,8 +181,10 @@ function waitsFor(group) {
 /** Where one programme stands, from its group, the runner's sessions and what is stuck. */
 export function programmeStanding(data, group, stuck) {
   const goals = group.goals || [];
-  const open = (group.phases || []).filter((phase) => phase.number != null && phase.state !== 'finished').length;
-  const total = group.part_count ?? (group.phases || []).filter((phase) => phase.number != null).length;
+  const open = unfinishedParts(group).size;
+  const numbers = group.part_numbers ?? (group.phases || []).map((phase) => phase.number).filter((number) => number != null);
+  // An order whose record does not state a part added to it has that part all the same.
+  const total = new Set([...numbers, ...(group.uncut_parts || []).map((part) => part.number)]).size;
   const atWork = (data.runner?.sessions || []).filter((session) => sessionGoal(session).startsWith(`${group.programme}/`));
   const draft = group.record_state === 'draft' || (group.record_state == null && !goals.length);
   return {

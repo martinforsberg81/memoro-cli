@@ -1,7 +1,7 @@
 /**
  * Dormant programmes (Martin, 2026-11-02): a programme with no goal, of any
  * status, is dormant. Every programme, dormant too, has its own view, opened by
- * its name, whose heading counts its goals. `mc --json` keeps every programme, flagged. `mc programs list` reads the same sources
+ * its name. `mc --json` keeps every programme, flagged. `mc programs list` reads the same sources
  * through the same collector and gives the same verdict.
  */
 import assert from 'node:assert/strict';
@@ -84,7 +84,7 @@ describe('programmes with nothing under way on the page', () => {
     for (const expand of [false, true]) {
       const lines = viewsOf(data, { expand });
       for (const name of ['done-only', 'empty', 'goal-only', 'mc']) assert.ok(hasHeading(lines, name), name);
-      assert.ok(lines.some((line) => /^empty {2}0 goals/u.test(line)));
+      assert.ok(lines.some((line) => /^empty {2,}draft · no parts yet$/u.test(line)), 'one with nothing at all is a draft with no parts');
     }
     const numbers = data.programmes.programmes.flatMap((group) => group.goals).map((row) => row.number);
     assert.deepEqual(numbers.sort(), [1, 2, 3]);
@@ -96,7 +96,7 @@ describe('programmes with nothing under way on the page', () => {
       programmes: ['empty', 'mc'],
     });
     const lines = viewsOf(pageData({ programmes }), { expand: true });
-    for (const name of ['mc', 'empty']) assert.doesNotMatch(lines.find((line) => line.startsWith(`${name} `)), /proposal/u, name);
+    for (const name of ['mc', 'empty']) assert.doesNotMatch(lines.find((line) => new RegExp(`^${name}(?: |$)`, 'u').test(line)), /proposal/u, name);
   });
 });
 

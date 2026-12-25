@@ -1,13 +1,19 @@
-/** Programme goals retain their phase order, stable numbers, blockers and PR children. */
+/** A programme opened is one row per part: what each row says, which goal its number shows, and that nothing under way is missing. */
 import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
 import { describe, it } from 'node:test';
 
 import {
-  attachPrs, goalsOf, intakeSection, mergesSection, programmesSection, prsSection, runnerSection, sessionsSection,
+  attachPrs, goalsOf, horizonsSection, intakeSection, mergesSection, programmesSection, prsSection, runnerSection, sessionsSection,
 } from '../../src/mc/page-collect.js';
 import { renderPageLines } from '../../src/mc/page-render.js';
 import { width } from '../../src/mc/status-render.js';
-import { SEQUENTIAL, phaseOpen } from '../../src/mc/goals.js';
+import { SEQUENTIAL, listDirsOf, phaseOpen, programmeOrder, programsGoals, readTextOrNull } from '../../src/mc/goals.js';
+import { programsHome } from '../../src/mc/paths.js';
+import { readRecord } from '../../src/mc/programme-record.js';
+import { cutParts, partsOrder } from '../../src/mc/programme-turn.js';
 import { programmeViews } from './_helpers/programme-views.js';
 
 const NOW = new Date('2026-11-01T12:00:00Z');
@@ -27,7 +33,7 @@ function pageData(over = {}) {
   };
 }
 
-/** A programme with no goal: a directory on main, drawn when expanded. */
+/** A programme with no goal: a directory on main. */
 const PROGRAMMES = ['docx-editing-surface'];
 
 /**
@@ -45,25 +51,18 @@ function goalRow(goal) {
   };
 }
 
-/** Two goals under `mc`: one a session is on, one blocked on Martin. */
+/** A goal of `mc` a session is on. */
 const GOALS = [
   {
     name: 'rollout', programme: 'mc', repos: ['memoro-cli', 'memoro'], stage: 'build', status: 'ready', sessions: 3,
     last: { next: 'the second repository', comment: null }, running: true, problems: [],
-  },
-  {
-    name: 'cleanup', programme: 'mc', repos: ['memoro-cli'], stage: 'build', status: 'Martin', sessions: 1,
-    last: { next: null, comment: 'waits on Martin' }, running: false, problems: [],
   },
 ].map(goalRow);
 
 /** A line without its colour codes, for finding it by its words. */
 const plain = (line) => line.replace(/\u001b\[[0-9;]*m/gu, '');
 
-/** The goal row named `name`, found by its kind and its name. */
-const goalLineOf = (lines, name) => lines.find((line) => new RegExp(`^ +\\d+ ${name}(?: |$)`, 'u').test(plain(line)));
-
-describe('goal rows on the page', () => {
+describe('a programme opened', () => {
   it('keeps merge goals in the programme with PR states and excludes the active PR from the full queue', () => {
     const goal = { goal: 'ship', programme: 'mc', dir: '/goals/ship', repos: ['memoro-cli'],
       stage: 'merge', status: 'ready', log: [], prs: [31, 32, 33].map((pr) => ({ repo: 'memoro-cli', pr })) };
@@ -83,11 +82,9 @@ describe('goal rows on the page', () => {
       const data = pageData({ merges, programmes, runner });
       const programme = programmeViews(data, { columns, now: NOW, expand: true }).join('\n');
       const text = renderPageLines(data, { columns, now: NOW, expand: true, operations: true }).join('\n');
-      assert.match(programme, /stage merge · status ready/u);
-      assert.match(programme, /memoro-cli#31 · merging/u);
-      assert.match(programme, /memoro-cli#32 · in queue/u);
-      assert.match(programme, /memoro-cli#33 · in queue/u);
-      assert.doesNotMatch(programme, /╭|REVIEW|BUILD/u);
+      assert.match(programme, /memoro-cli#31 merging/u);
+      assert.match(programme, /memoro-cli#32 in queue/u);
+      assert.match(programme, /memoro-cli#33 in queue/u);
       assert.match(text, /Queue: #32 #33/u);
       assert.match(text, /merging #31/u);
     }
@@ -96,116 +93,233 @@ describe('goal rows on the page', () => {
     assert.deepEqual(dead.queued.items.map((item) => item.pr), [31, 32, 33]);
   });
 
-  it('a held goal row says who holds it, since when and why; an unheld row says nothing', () => {
-    const hold = { by: 'plan', tool: 'claude', at: '2026-11-14T10:00Z', reason: 'taking it over' };
-    const held = goalRow({ ...GOALS[0], name: 'rollout', hold });
-    for (const columns of [80, 120]) {
-      const data = pageData({ programmes: programmesSection({ goalRows: [held, GOALS[1]], programmes: PROGRAMMES }) });
-      const lines = programmeViews(data, { columns, now: NOW });
-      const at = lines.findIndex((line) => /^ +\d+ rollout(?: |$)/u.test(plain(line)));
-      assert.ok(at >= 0, 'the held goal row is drawn');
-      const holdLine = lines.slice(at, at + 4).map(plain).find((line) => line.includes('held by plan'));
-      assert.ok(holdLine, 'the hold row is drawn under the goal row');
-      assert.match(holdLine, /held by plan since 2026-11-14T10:00Z — taking it over/u);
-      const cleanupAt = lines.findIndex((line) => /^ +\d+ cleanup$/u.test(plain(line)));
-      assert.ok(!lines.slice(cleanupAt, cleanupAt + 4).some((line) => plain(line).includes('held by')), 'an unheld row says nothing about a hold');
-    }
+  /** A goal of one part, as the page's sections hold it. */
+  const part = (phase, name, title, over = {}) => goalRow({
+    name, title, phase, programme: 'mail', repos: ['memoro'], stage: 'build', status: 'ready', sessions: 0,
+    last: null, running: false, problems: [], ...over,
   });
-
-  it('goal rows are drawn under their programme and phase, with menu numbers', () => {
-    const data = pageData({ programmes: programmesSection({ goalRows: GOALS, programmes: PROGRAMMES }) });
-    const lines = programmeViews(data, { columns: 120, now: NOW });
-    const at = (re) => lines.findIndex((line) => re.test(line));
-
-
-    const mcHeading = at(/^mc(?: |$)/u);
-    const cleanup = at(/^ +1 cleanup$/u);
-    const rollout = at(/^ +2 rollout$/u);
-    assert.ok(mcHeading >= 0 && mcHeading < cleanup, 'the goals are under their programme\'s heading');
-    assert.ok(rollout > cleanup, 'rollout is drawn after cleanup, in name order');
-  });
-
-  it('shows criteria met/total beside each goal in both views', () => {
-    const rows = [{ ...GOALS[1], criteria: { met: 1, all: 2 } }, { ...GOALS[0], criteria: { met: 2, all: 2 } }];
-    const data = pageData({ programmes: programmesSection({ goalRows: rows, programmes: PROGRAMMES }) });
-    const lines = programmeViews(data, { columns: 120, now: NOW });
-    for (const [name, count] of [['cleanup', '1/2'], ['rollout', '2/2']]) {
-      const at = lines.indexOf(goalLineOf(lines, name));
-      assert.ok(at >= 0);
-      assert.ok(lines[at + 1].endsWith(`criteria ${count}`));
-    }
-    assert.match(lines.join('\n'), /the second repository/u, 'the log detail is inline');
-    const expanded = programmeViews(data, { columns: 120, now: NOW, expand: true });
-    assert.ok(expanded.some((line) => /the second repository$/u.test(line)));
-    for (const [name, count] of [['cleanup', '1/2'], ['rollout', '2/2']]) {
-      assert.ok(expanded[expanded.indexOf(goalLineOf(expanded, name)) + 1].endsWith(`criteria ${count}`));
-    }
-    assert.deepEqual(data.programmes.programmes.find((group) => group.programme === 'mc').goals[0].criteria, { met: 1, all: 2 });
-  });
-
-  it('the state words keep their colours', () => {
-    const data = pageData({ programmes: programmesSection({ goalRows: GOALS, programmes: PROGRAMMES }) });
-    const painted = programmeViews(data, { columns: 120, now: NOW, colour: true });
-    const rollout = painted[painted.indexOf(goalLineOf(painted, 'rollout')) + 1];
-    const cleanup = painted[painted.indexOf(goalLineOf(painted, 'cleanup')) + 1];
-    // Status stays canonical even while a session is running.
-    assert.match(rollout, /\u001b\[[0-9;]*37mready/u);
-    assert.doesNotMatch(plain(rollout), /g · /u, 'no `g ·` before the name');
-    assert.match(plain(goalLineOf(painted, 'rollout')), /^ +2 rollout/u);
-    assert.match(cleanup, /\u001b\[[0-9;]*31mMartin/u);
-  });
-
-  it('a done or dropped goal\'s tail is its last Gjort, never a Nästa that is over', () => {
-    const finished = [
-      { name: 'landed', programme: 'mc', repos: ['memoro-cli'], stage: 'done', status: 'ready', sessions: 2, archive_refused: 'waiting on archive', last: { done: 'landed #1235 as 60e9f82', next: 'Merge #1235', comment: null }, running: false, problems: [] },
-      { name: 'letgo', programme: 'mc', repos: ['memoro-cli'], stage: 'dropped', status: 'ready', sessions: 0, archive_refused: 'waiting on archive', last: { done: null, next: 'build it', comment: 'wrong goal' }, running: false, problems: [] },
+  const AFTER = { kind: 'stated', after: { 4: [1, 3], 5: [3, 4] } };
+  /** Seven parts: two finished, one running, one stuck, one waiting and held, one waiting on two, one waiting outside. */
+  const PARTS = [
+    part(1, 'kept', 'A mail is kept as it came', { stage: 'done' }),
+    part(2, 'read', 'Everything reads the mail', { stage: 'done' }),
+    part(3, 'sends', 'Sending says what happened', { running: true }),
+    part(4, 'reds', 'The tests that go red without a fault', {
+      status: 'Martin', person: false, last: { comment: 'review failed twice: the replay is flaky and the gate reads the wrong file, so nothing can be judged\nsee REVIEW.md', done: null, next: null },
+      prs: [{ repo: 'memoro', number: 17269 }],
+    }),
+    part(5, 'sorts', 'Jev sorts every mail', { hold: { by: 'martin', at: '2026-10-30T10:00Z', reason: 'later' } }),
+    part(6, 'moves', 'Mail that is already here moves over', { stage: 'draft' }),
+  ];
+  function mailData() {
+    const programmes = programmesSection({ goalRows: PARTS, order: () => AFTER, priority: () => 70 });
+    const [group] = programmes.programmes;
+    Object.assign(group, {
+      record_state: 'ready', aim: 'mail is kept, found and sent as it should be', part_numbers: [1, 2, 3, 4, 5, 6], part_count: 6,
+      prs: [{ repo: 'memoro', number: 40, title: 'A plan nobody carries' }],
+      sessions: [{ verb: 'project', tool: 'claude', model: 'opus', age_seconds: 600 }],
+      open_acts: [{ n: 1, after: ['deploy:part-5'], text: 'Fill in the mark on the mail that is there' }],
+      // Every programme with an open act has this, built or not.
+      archive: { status: 'attention', reason: 'mail: not archived — open desk act 1: Fill in the mark on the mail that is there' },
+    });
+    group.phases.find((phase) => phase.number === 6).outside = ['own-mail-address#6', 'own-mail-address#7'];
+    Object.assign(group.phases.find((phase) => phase.number === 6), { state: 'waiting', after: [5] });
+    const runner = runnerSection({ rows: [], now: NOW, alive: () => false });
+    runner.sessions = [
+      { goal: 'mail/sends', kind: 'build', tool: 'claude', model: 'sonnet', elapsed_seconds: 93 * 60 },
+      // The programme's by its owner alone: it is on no goal.
+      { goal: null, name: '4563932187594e38', kind: 'decision', tool: 'claude', model: 'opus', elapsed_seconds: 18 * 60, owner: { kind: 'programme', name: 'mail' } },
     ];
-    const data = pageData({ programmes: programmesSection({ goalRows: finished.map(goalRow), programmes: PROGRAMMES }) });
-    const lines = programmeViews(data, { columns: 160, now: NOW, expand: true }).map(plain);
-    const landed = goalLineOf(lines, 'landed');
-    assert.ok(lines.some((line) => /landed #1235 as 60e9f82$/u.test(line)));
-    assert.doesNotMatch(landed, /Merge #1235/u);
-    assert.ok(lines.some((line) => /stage dropped · status ready/u.test(line)));
-    assert.ok(lines.some((line) => /wrong goal$/u.test(line)));
-    const painted = programmeViews(data, { columns: 160, now: NOW, colour: true, expand: true });
-    for (const name of ['landed', 'letgo']) {
-      const codes = [...goalLineOf(painted, name).matchAll(/\u001b\[(\d+)m/gu)].map((match) => match[1]);
-      assert.ok(!goalLineOf(painted, name).includes(`\u001b[90m${name}\u001b[0m`), 'the name keeps the readable terminal foreground');
-      assert.ok(codes.every((code) => ['37', '0'].includes(code)), 'finished state and metadata remain quiet');
+    return pageData({ programmes, runner });
+  }
+  const view = (data, over = {}, name = 'mail') => renderPageLines(data, { columns: 100, now: NOW, ...over, view: { kind: 'programme', name } });
+  /** The view without the warnings every page repeats above it. */
+  const drawn = (lines, name = 'mail') => lines.map(plain).slice(lines.findIndex((line) => new RegExp(`^${name}(?: |$)`, 'u').test(plain(line))));
+
+  it('draws one row per part in order, finished ones together, then what is on no part and the desk acts', () => {
+    const data = mailData();
+    const lines = view(data);
+    assert.deepEqual(drawn(lines), [
+      'mail                                                                          2 of 6 · priority 70',
+      'mail is kept, found and sent as it should be',
+      '',
+      '   ✓ parts 1–2 done',
+      '   3  ● Sending says what happened              build · 93 min · claude sonnet',
+      '   4  ! The tests that go red without a fault   after 3 · memoro#17269 open',
+      '        review failed twice: the replay is flaky and the gate reads the wrong file, so nothing can',
+      '        be judged',
+      '   5  ○ Jev sorts every mail                    held by martin · after 3, 4',
+      '   6  ○ Mail that is already here moves over    after 5 · after own-mail-address parts 6, 7',
+      '',
+      '      ● project · 10 min · claude opus',
+      '      ● decision · 18 min · claude opus',
+      '        memoro#40 open · A plan nobody carries',
+      '',
+      'LATER, the desk\'s',
+      '   act 1  after part 5 is deployed   Fill in the mark on the mail that is there',
+    ]);
+    // Each number shows the goal of its own row; a finished part has none.
+    assert.deepEqual([...lines.targets].map(([number, target]) => [number, target.name]), [[3, 'sends'], [4, 'reds'], [5, 'sorts'], [6, 'moves']]);
+    const painted = view(data, { colour: true });
+    assert.ok(painted.some((line) => line.includes('\u001b[31m!\u001b[0m The tests')), 'a stuck part is marked in red');
+    assert.equal(painted.filter((line) => /^ {8}\u001b\[31m/u.test(line)).length, 2, 'and its reason is red');
+    // Once every part is built, the act is what the programme waits for.
+    Object.assign(data.programmes.programmes[0], { goals: [], phases: [] });
+    assert.match(drawn(view(data))[0], / 6 of 6 · priority 70 · archive waits for a desk act$/u);
+  });
+
+  it('keeps every part, session, pull request and act at a narrow and at a wide terminal, the reason in two rows at most', () => {
+    const data = mailData();
+    data.programmes.programmes[0].goals.find((goal) => goal.name === 'reds').last.comment = 'word '.repeat(80);
+    for (const columns of [60, 80, 160]) {
+      const lines = view(data, { columns });
+      assert.ok(lines.every((line) => width(line) <= columns), `${columns}: ${lines.filter((line) => width(line) > columns).join('\n')}`);
+      const text = drawn(lines).join('\n');
+      for (const fact of [/parts 1–2 done/u, /93 min/u, /memoro#17269 open/u, /held by martin/u, /own-mail-address parts 6, 7/u, /project · 10 min/u, /decision · 18 min/u, /memoro#40 open/u, /act 1 +after part 5 is deployed/u]) {
+        assert.match(text, fact, `${columns}`);
+      }
+      assert.deepEqual([...lines.targets.keys()], [3, 4, 5, 6], `${columns}`);
+      const reason = drawn(lines).filter((line) => /^ {8}word/u.test(line));
+      assert.equal(reason.length, 2, `${columns}: ${text}`);
+      assert.match(reason[1], /…$/u, `${columns}: it says there is more`);
     }
-
   });
 
-  it('a goal that does not parse is drawn with its problem', () => {
-    const broken = [{
-      name: 'broken', programme: 'mc', repos: [], status: null, sessions: 0, last: null, running: false,
-      problems: ['repos names no repository'],
-    }];
-    const data = pageData({ programmes: programmesSection({ goalRows: broken.map(goalRow), programmes: PROGRAMMES }) });
-    const lines = programmeViews(data, { columns: 120, now: NOW, colour: true });
-    const row = goalLineOf(lines, 'broken');
-    assert.ok(row, 'the broken goal is drawn');
-    // The problem is drawn in full where it fits; a longer one is cut to the width.
-    assert.ok(lines.some((line) => /GOAL\.json: repos names no repository$/u.test(plain(line))));
-    assert.ok(lines.some((line) => /\u001b\[[0-9;]*31mGOAL\.json/u.test(line)), 'the problem is red');
+  it('says what each open act waits for, and that a due one is due', () => {
+    const data = mailData();
+    const acts = [
+      [['deploy:part-5'], 'after part 5 is deployed'],
+      [['deploy'], 'after the deploy'],
+      [['act:2'], 'after act 2'],
+      [['act:7', 'act:4'], 'after acts 4 and 7'],
+      [['act:2'], '14 days after act 2', { days: 14 }],
+      [['deploy:part-6'], '14 days after part 6', { days: 14 }],
+      [['2026-12-30'], 'on 2026-12-30'],
+      [[], 'after the build'],
+      [['deploy'], 'due', {}, true],
+    ];
+    data.programmes.programmes[0].open_acts = acts.map(([after, , over], index) => ({ n: index + 1, after, text: `Do ${index + 1}`, ...over }));
+    data.desk = { follow_ups: acts.flatMap(([, , , due], index) => (due ? [{ programme: 'mail', act: index + 1 }] : [])) };
+    const rows = drawn(view(data, { columns: 160 }));
+    assert.deepEqual(rows.slice(rows.indexOf('LATER, the desk\'s') + 1).map((row) => row.trim().split(/ {2,}/u)),
+      acts.map(([, words], index) => [`act ${index + 1}`, words, `Do ${index + 1}`]));
   });
 
-  it('the programme header counts its goals, or says it has none yet', () => {
-    const data = pageData({ programmes: programmesSection({ goalRows: GOALS, programmes: PROGRAMMES }) });
-    const lines = programmeViews(data, { columns: 120, now: NOW, expand: true });
-    const mcHeading = lines.find((line) => /^mc(?: |$)/u.test(line));
-    const docxHeading = lines.find((line) => /^docx-editing-surface\s/u.test(line));
-    assert.match(mcHeading, /2 goals/u);
-    assert.match(docxHeading, /0 goals/u, 'a programme with no goal says so');
+  it('draws a draft the same way under `draft`, and one without goals from its README headings, without numbers', () => {
+    const data = mailData();
+    const [group] = data.programmes.programmes;
+    Object.assign(group, {
+      record_state: 'draft', goals: [], phases: [], part_numbers: [], part_count: 0, prs: [], sessions: [], open_acts: [],
+      draft_parts: [{ number: 1, name: 'Keep the mail' }, { number: 2, name: 'Find it' }],
+    });
+    data.runner.sessions = [];
+    const without = view(data);
+    assert.deepEqual(drawn(without), [
+      'mail                                                                       draft · 2 parts written',
+      'mail is kept, found and sent as it should be',
+      '',
+      '      ○ Keep the mail',
+      '      ○ Find it',
+    ]);
+    assert.equal(without.targets.size, 0, 'no number where there is no goal');
+    group.draft_parts = [];
+    assert.match(drawn(view(data))[0], / draft · no parts yet$/u);
+    Object.assign(group, { goals: [part(1, 'kept', 'Keep the mail', { stage: 'draft' })], part_numbers: [1], draft_parts: [{ number: 1, name: 'Keep the mail' }] });
+    const written = view(data);
+    assert.match(drawn(written)[0], / draft · 1 part written$/u);
+    assert.equal(drawn(written).at(-1), '   1  ○ Keep the mail');
+    assert.equal(written.targets.get(1).name, 'kept');
   });
 
-  it('no row is wider than the terminal, at 80 and at 120 columns', () => {
-    const data = pageData({ programmes: programmesSection({ goalRows: GOALS, programmes: PROGRAMMES }) });
-    for (const columns of [80, 120]) {
-      const lines = programmeViews(data, { columns, now: NOW });
-      const wide = lines.filter((line) => width(line) > columns);
-      assert.deepEqual(wide, [], `at ${columns} columns`);
+  /**
+   * An order on disk, collected as the page collects it. `order(names)` writes README.md, `ready(names)` states its
+   * order in the record too, `cut()` is the runner's cut, `archive(name)` finishes a goal and moves it to the archive.
+   */
+  function orderOnDisk(t) {
+    const root = mkdtempSync(join(tmpdir(), 'mc-page-uncut-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const env = { MC_WORK_ROOT: root, MC_HOME: root };
+    const home = programsHome(env);
+    const dir = join(home, 'mail');
+    const write = (path, text) => { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, text); };
+    const page = (names) => `# mail — mail is kept\n\n## Parts\n\n${names.map((name, i) => `### Part ${i + 1} — ${name}\n\nText.\n`).join('\n')}`;
+    const order = (names) => write(join(dir, 'README.md'), page(names));
+    return {
+      order,
+      ready: (names, state = 'ready') => {
+        order(names);
+        write(join(dir, 'PROGRAMME.json'), JSON.stringify({ schema: 'mc-programme', version: 2, horizon: null, end: 'Mail is kept.', state,
+          created: '2026-11-01T10:00:00Z', created_by: 'martin', phases: { order: 'stated', ...partsOrder(page(names)) } }));
+      },
+      cut: () => cutParts({ programme: 'mail', home, list: listDirsOf, read: readTextOrNull, write, now: NOW, repositories: () => ({ repos: [{ repo: 'memoro' }] }) }),
+      archive: (name) => {
+        const from = join(dir, 'goals', name);
+        write(join(from, 'GOAL.json'), JSON.stringify({ ...JSON.parse(readTextOrNull(join(from, 'GOAL.json'))), stage: 'done' }));
+        mkdirSync(join(dir, 'goals', '.archive'), { recursive: true });
+        renameSync(from, join(dir, 'goals', '.archive', name));
+      },
+      collect: () => {
+        const found = (name) => readRecord(join(home, name), { read: readTextOrNull });
+        const stated = (name) => programmeOrder(name, { home });
+        const programmes = programmesSection({ programmes: ['mail'], order: stated, goalRows: goalsOf({ goals: programsGoals({ home }), order: stated }).map(goalRow) });
+        return pageData({ programmes, horizons: horizonsSection({ programmes, found, env }) });
+      },
+    };
+  }
+  const opens = (lines) => [...lines.targets].map(([number, target]) => [number, target.name ?? target.kind]);
+
+  it('draws the parts of a ready order that have no goal yet as unfinished, and an archived part as finished', (t) => {
+    const disk = orderOnDisk(t);
+    disk.ready(['Keep the mail', 'Find it']);
+    const fresh = disk.collect();
+    const before = view(fresh);
+    assert.deepEqual(drawn(before), [
+      `mail${' '.repeat(88)}0 of 3`,
+      'mail is kept',
+      '',
+      '   1  ○ Keep the mail',
+      '   2  ○ Find it         after 1',
+      '   3  ○ Documentation   after 2',
+    ]);
+    assert.deepEqual(opens(before), [[1, 'uncut'], [2, 'uncut'], [3, 'uncut']], 'a number with no goal behind it opens none');
+    const horizon = renderPageLines(fresh, { columns: 100, now: NOW, view: { kind: 'horizon', slug: null } }).map(plain).join('\n');
+    assert.match(horizon, /mail +0 of 3 /u);
+    assert.doesNotMatch(horizon, /built/u);
+
+    disk.cut();
+    disk.archive('keep-the-mail');
+    const running = view(disk.collect());
+    assert.deepEqual(drawn(running).slice(3), ['   ✓ part 1 done', '   2  ○ Find it', '   3  ○ Documentation   after 2']);
+    assert.match(drawn(running)[0], / 1 of 3$/u);
+    disk.archive('find-it');
+    disk.archive('mail-documentation');
+    const built = drawn(view(disk.collect()));
+    assert.deepEqual([built[0].slice(-6), ...built.slice(3)], ['3 of 3', '   ✓ parts 1–3 done']);
+  });
+
+  it('draws a part added to an order that is running, beside the last goal that still stands in its number', (t) => {
+    const disk = orderOnDisk(t);
+    disk.ready(['Keep the mail']);
+    disk.cut();
+    disk.archive('keep-the-mail');
+    // In README.md only, then in the record, then cut: the part is there from the first, and no number changes.
+    const stages = [
+      [() => disk.order(['Keep the mail', 'Find it']), ['   2  ○ Find it', '   3  ○ Documentation'], 'uncut'],
+      [() => disk.ready(['Keep the mail', 'Find it']), ['   2  ○ Find it', '   3  ○ Documentation   after 2'], 'uncut'],
+      [() => disk.cut(), ['   2  ○ Find it', '   3  ○ Documentation   after 2'], 'find-it'],
+    ];
+    for (const [change, rows, second] of stages) {
+      change();
+      const lines = view(disk.collect());
+      assert.match(drawn(lines)[0], / 1 of 3$/u);
+      assert.deepEqual(drawn(lines).slice(3), ['   ✓ part 1 done', ...rows]);
+      assert.deepEqual(opens(lines), [[2, second], [3, 'mail-documentation']]);
     }
+    // A draft with goals misses no part either; its part with no goal has no number.
+    disk.ready(['Keep the mail', 'Find it', 'Send it'], 'draft');
+    const draft = view(disk.collect());
+    assert.deepEqual(drawn(draft).slice(-3), ['   2  ○ Find it', '      ○ Send it', '   4  ○ Documentation   after 3']);
+    assert.deepEqual(opens(draft), [[2, 'find-it'], [4, 'mail-documentation']]);
   });
 });
 
@@ -257,26 +371,6 @@ describe('a goal\'s stage and status on the page, and one waiting on a person', 
     assert.deepEqual([blocked.person, blocked.question, blocked.runnable], [false, null, false]);
   });
 
-  it('uses quiet stage labels, canonical ready status and red blockers', () => {
-    const rows = [
-      { name: 'judged', programme: 'mc', repos: ['memoro-cli'], stage: 'review', status: 'ready', sessions: 2, last: { next: null, comment: null }, running: false, problems: [] },
-      { name: 'landing', programme: 'mc', repos: ['memoro-cli'], stage: 'merge', status: 'ready', sessions: 2, last: { next: null, comment: null }, running: false, problems: [] },
-      { name: 'deciding', programme: 'mc', stage: 'review', status: 'Martin', person: false, question: 'repair limit reached', problems: [] },
-      { name: 'stuck', programme: 'mc', repos: ['memoro-cli'], stage: 'finish', status: 'Martin', sessions: 2, last: { next: null, comment: 'split it?' }, running: false, person: true, question: 'split the goal in two?', problems: [] },
-    ];
-    const data = pageData({ programmes: programmesSection({ goalRows: rows.map(goalRow), programmes: PROGRAMMES }) });
-    const lines = programmeViews(data, { columns: 140, now: NOW, colour: true });
-    const line = (name) => lines[lines.indexOf(goalLineOf(lines, name)) + 1];
-    assert.match(plain(line('judged')), /stage review · status ready/u);
-    assert.match(plain(line('landing')), /stage merge · status ready/u);
-    assert.match(line('landing'), /\u001b\[37mready/u);
-    assert.match(plain(line('stuck')), /stage finish · status Martin/u);
-    assert.match(plain(line('deciding')), /stage review · status decision/u);
-    assert.doesNotMatch(line('deciding'), /\u001b\[31m/u);
-    assert.ok(lines.some((row) => plain(row).includes('split the goal in two?')));
-    assert.match(line('stuck'), /\u001b\[31mMartin/u);
-    assert.ok(lines.some((row) => /\u001b\[31msplit the goal in two\?/u.test(row)), 'the question is red');
-  });
 });
 
 describe('a goal in a phase its programme has not reached', () => {
@@ -302,12 +396,6 @@ describe('a goal in a phase its programme has not reached', () => {
     assert.deepEqual([listed.stage, listed.status], ['draft', 'ready'], 'mc --json carries stage and status');
   });
 
-  it('the page labels future phases without replacing the goal status', () => {
-    const data = pageData({ programmes: programmesSection({ goalRows: goalsOf({ goals }), programmes: PROGRAMMES }) });
-    const lines = programmeViews(data, { columns: 160, now: NOW, colour: true, expand: true });
-    assert.ok(lines.some((line) => /stage draft · status ready/u.test(plain(line))));
-    assert.ok(lines.some((line) => /Phase 3 · after phase 2/u.test(line)), 'phase eligibility is separate from goal status');
-  });
 });
 
 describe('programme pull requests', () => {
@@ -369,7 +457,7 @@ describe('programme pull requests', () => {
     for (const columns of [60, 80, 120]) {
       const lines = programmeViews(pageData({ programmes }), { columns, now: NOW });
       for (const number of [3, 4, 5, 6]) assert.equal(lines.filter((line) => line.includes(`#${number}`)).length, 1);
-      assert.ok(lines.some((line) => /memoro-cli#5 · open +Change 5/u.test(line)), 'standalone PR has its own row');
+      assert.ok(lines.some((line) => /memoro-cli#5 open · Change 5/u.test(line)), 'standalone PR has its own row');
       assert.ok(lines.every((line) => width(line) <= columns));
     }
   });
@@ -396,11 +484,11 @@ describe('a programme whose record states its phases', () => {
     assert.deepEqual(json.programmes[0].phases.map((phase) => phase.after), [[], [], [1, 2], [], [4]]);
   });
 
-  it('draws one heading for the waiting phase, with what it waits for, and none for the others', () => {
-    const lines = programmeViews(pageData({ programmes: sectionOf(STATED) }), { columns: 160, now: NOW, expand: true });
-    const headings = lines.map(plain).filter((line) => /Phase \d/u.test(line));
-    assert.ok(headings.some((line) => line.includes('Phase 3 · after phase 1, 2')), headings.join('\n'));
-    assert.equal(lines.map(plain).filter((line) => line.includes('after phase')).length, 1);
+  it('says on a waiting part\'s row what it waits for, and on no other row', () => {
+    const lines = programmeViews(pageData({ programmes: sectionOf(STATED) }), { columns: 160, now: NOW }).map(plain);
+    const waits = lines.filter((line) => /\bafter\b/u.test(line));
+    assert.equal(waits.length, 1, waits.join('\n'));
+    assert.match(waits[0], /^ {3}3 {2}○ three +after 1, 2$/u);
   });
 
   it('marks every goal held exactly when phaseOpen says its phase is not open', () => {

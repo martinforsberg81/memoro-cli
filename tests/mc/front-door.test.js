@@ -387,13 +387,13 @@ describe('the menu under the page', () => {
     const screens = frames.map((frame) => (/^MC {3}runner /mu.test(frame) ? 'home'
       : /^ {2}MODEL PRIORITY/u.test(frame) ? 'operations'
         : /MAINTENANCE/u.test(frame) ? 'maintenance'
-          : /^\d+ {2}(.+?) {3,}/mu.exec(frame)?.[1] ?? /^([\w-]+) {2}phase /mu.exec(frame)?.[1] ?? frame));
+          : /^\d+ {2}(.+?) {3,}/mu.exec(frame)?.[1] ?? /^([\w-]+)(?: {2,}\d+ of \d+)?$/mu.exec(frame)?.[1] ?? frame));
     return { frames, screens, collected, opened };
   }
 
-  const open = (name, programme) => ({ name, programme, repos: ['memoro-cli'], status: 'open', sessions: 0, last: null, running: false, problems: [] });
+  const open = (name, programme, phase) => ({ name, programme, phase, repos: ['memoro-cli'], status: 'open', sessions: 0, last: null, running: false, problems: [] });
   const WORLD = {
-    programmes: programmesSection({ goalRows: [open('outbox', 'mail'), open('mc-ui', 'mc')] }),
+    programmes: programmesSection({ goalRows: [open('outbox', 'mail', 1), open('mc-ui', 'mc', 2)] }),
     horizons: {
       open: [
         { slug: 'post', title: 'All mail in one place', position: 1, programmes: ['mail'] },
