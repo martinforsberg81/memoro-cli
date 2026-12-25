@@ -29,8 +29,12 @@ export const NEED_SECTIONS = Object.freeze([
 ]);
 
 export function slug(title) {
-  return String(title).toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/gu, '')
-    .replace(/[^a-z0-9]+/gu, '-').replace(/^-+|-+$/gu, '').slice(0, 48).replace(/-+$/u, '');
+  const full = String(title).toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/gu, '')
+    .replace(/[^a-z0-9]+/gu, '-').replace(/^-+|-+$/gu, '');
+  if (full.length <= 48) return full;
+  // A long title is cut between two words: the name is read in `mc legal list` and typed after `mc legal`.
+  const cut = full.slice(0, 49);
+  return cut.slice(0, cut.lastIndexOf('-') > 0 ? cut.lastIndexOf('-') : 48);
 }
 
 /** `{ name, title, benefit, data, where }`, or `{ error }` naming the first thing the need lacks. */
