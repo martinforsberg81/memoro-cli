@@ -9,6 +9,7 @@ import { devSection } from '../../src/mc/dev-pool.js';
 import { clipCell } from '../../src/mc/page-grid.js';
 import { renderPageLines } from '../../src/mc/page-render.js';
 import { width } from '../../src/mc/status-render.js';
+import { programmeViews } from './_helpers/programme-views.js';
 
 const NOW = new Date('2026-11-03T12:00:00Z');
 const plain = (line) => line.replace(/\u001b\[[0-9;]*m/gu, '');
@@ -79,38 +80,42 @@ function threeRows({ long = false } = {}) {
 }
 
 describe('page layouts', () => {
-  it('keeps goal PRs, unassigned activity and environment addresses visible at every width', () => {
+  it('keeps goal PRs, unassigned activity and environment addresses in their views at every width', () => {
     for (const columns of [60, 80, 100, 120, 160]) {
-      const lines = renderPageLines(threeRows(), { columns, now: NOW }).map(plain);
+      const programmes = programmeViews(threeRows(), { columns, now: NOW }).map(plain);
       const operations = renderPageLines(threeRows(), { columns, now: NOW, operations: true }).map(plain);
-      // The goal's PR and the unassigned activity are the overview's; the queue and the environment addresses are the
-      // operations view's, where the merge is told by its pull request.
+      const maintenance = renderPageLines(threeRows(), { columns, now: NOW, maintenance: true }).map(plain);
+      // The goal's PR is its programme's, the unassigned activity's is `m`'s, and the queue and the environment
+      // addresses are the operations view's, where the merge is told by its pull request.
       const one = (rows, number) => {
         const found = rows.filter((line) => line.includes(`#${number}`));
         assert.equal(found.length, 1, `one row with #${number}:\n${rows.join('\n')}`);
         return found[0];
       };
-      assert.match(one(lines, 1102), /↳ memoro-cli#1102/u);
-      assert.match(one(lines, 1103), /memoro-cli#1103/u, 'unassigned activity retains its PR');
+      assert.match(one(programmes, 1102), /↳ memoro-cli#1102/u);
+      assert.match(one(maintenance, 1103), /memoro-cli#1103/u, 'unassigned activity retains its PR');
       assert.match(one(operations, 1104), /Queue: #1104/u);
-      assert.ok(lines.some((line) => /MERGE +memoro-cli · 1 queued/u.test(line)), 'the overview says a merge is queued');
       assert.ok(operations.some((line) => /SLOT +:8920 +leased/u.test(line)));
-      assert.ok(lines.every((line) => width(line) <= columns) && operations.every((line) => width(line) <= columns));
-      assert.ok(!lines.some((line) => /^  SESSIONS/u.test(line)));
+      for (const lines of [programmes, operations, maintenance]) assert.ok(lines.every((line) => width(line) <= columns));
+      assert.ok(!programmes.some((line) => /^  SESSIONS/u.test(line)));
     }
   });
 
   it('draws no line of the page wider than 80 columns, with long names, four PRs and a long tail', () => {
     for (const columns of [60, 80, 120, 160]) for (const colour of [false, true]) {
-      const lines = renderPageLines(threeRows({ long: true }), { columns, now: NOW, colour });
+      const data = threeRows({ long: true });
+      const maintenance = renderPageLines(data, { columns, now: NOW, colour, maintenance: true });
+      const lines = [...renderPageLines(data, { columns, now: NOW, colour }), ...programmeViews(data, { columns, now: NOW, colour }),
+        ...maintenance];
       assert.deepEqual(lines.filter((line) => width(line) > columns), []);
-      for (const number of [1103, 1105, 1106, 1107]) assert.ok(lines.some((line) => line.includes(`#${number}`)));
-      assert.ok(lines.some((line) => line.includes('40 min')));
+      for (const number of [1103, 1105, 1106, 1107]) assert.ok(maintenance.some((line) => line.includes(`#${number}`)));
+      // Under 120 columns a long name pushes the age of a session on no goal out of `m`'s row.
+      if (columns >= 120) assert.ok(maintenance.some((line) => line.includes('40 min')));
     }
   });
 
   it('draws a numbered goal with its own layout and its PR as a child', () => {
-    const lines = renderPageLines(threeRows(), { columns: 120, now: NOW }).map(plain);
+    const lines = programmeViews(threeRows(), { columns: 120, now: NOW }).map(plain);
     const index = lines.findIndex((line) => /^ +1 grid-goal$/u.test(line));
     assert.ok(index >= 0, lines.join('\n'));
     assert.match(lines[index + 2], /↳ memoro-cli#1102/u);
@@ -144,7 +149,7 @@ describe('page layouts', () => {
     assert.deepEqual(numbers, [1104], 'only the item with a number has a PR');
     assert.ok(repo.waiting.some((item) => item.prs.length === 0), 'an item without a number is still in the queue');
     assert.deepEqual(repo.prs.map((pr) => pr.number), [1104]);
-    const text = renderPageLines(pageData({ merges }), { columns: 120, now: NOW }).map(plain).join('\n');
+    const text = renderPageLines(pageData({ merges }), { columns: 120, now: NOW, operations: true }).map(plain).join('\n');
     assert.doesNotMatch(text, /#0\b|#NaN/u, text);
   });
 

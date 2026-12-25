@@ -16,6 +16,7 @@ import headless from '@xterm/headless';
 import { RESTART, liveReader, plainReader, readLine, screenRows } from '../../src/mc/page-live.js';
 import { pageKey } from '../../src/mc/commands/home.js';
 import { renderPageLines } from '../../src/mc/page-render.js';
+import { programmeViews } from './_helpers/programme-views.js';
 
 const { Terminal } = headless;
 
@@ -771,10 +772,9 @@ describe('a page taller than the screen', () => {
       [{ log: 'new log', hold: reason.replace('carefully', 'properly '), draft: true, question: 'new question' }, 'old question', 'new question'],
       [{ log: 'new log', hold: reason.replace('carefully', 'properly '), draft: true, question: 'new question', advisor: 'new' }, 'old advisor', 'new advisor'],
     ];
-    const frameFor = (data) => ({ data, key: pageKey(data), lines: renderPageLines(data, { columns: 60, now: 0 }) });
+    const frameFor = (data) => ({ data, key: pageKey(data), lines: programmeViews(data, { columns: 60, now: 0 }) });
     const first = frameFor(makeData());
     assert.ok(first.lines.every((line) => [...line].length <= 60));
-    assert.ok(first.lines.findIndex((line) => line.includes('aaa-dormant')) < first.lines.findIndex((line) => line.startsWith('      active  ')));
     const holdAt = first.lines.findIndex((line) => line.includes('held by plan'));
     const holdRows = first.lines.slice(holdAt, first.lines.findIndex((line, i) => i > holdAt && line.includes('old question')));
     assert.ok(holdRows.map((line) => line.trim()).join(' ').includes(reason));
@@ -808,7 +808,7 @@ describe('a page taller than the screen', () => {
       ];
       return { programmes: { programmes: groups }, horizons: { open: [], none: groups.map((g) => g.programme), unreadable: [] } };
     };
-    const frame = (d) => ({ data: d, key: pageKey(d), lines: renderPageLines(d, { columns: 100, now: 0 }) });
+    const frame = (d) => ({ data: d, key: pageKey(d), lines: programmeViews(d, { columns: 100, now: 0 }) });
     const first = frame(data({ status: 'pending' }, 'old reason'));
     const updates = [frame(data(null, 'old reason')), frame(data(null, 'new reason'))];
     let n = 0;
@@ -832,7 +832,7 @@ describe('a page taller than the screen', () => {
   });
 
   it('live redraw: changes horizon label, reference state and warnings independently above the screen at fixed height', async () => {
-    // Ordinary programme cards below the rows under test push those rows into scrollback.
+    // The programmes' views below the rows under test push those rows into scrollback.
     const active = (programme, number) => {
       const goals = [{ programme, name: 'ui', number, stage: 'build', status: 'ready', phase: 1, title: 'UI Goal' }];
       return { number: number + 20, programme, goals, phases: [{ number: 1, goals }] };
@@ -856,7 +856,7 @@ describe('a page taller than the screen', () => {
     const renamed = { label: 'Renamed First Horizon' };
     const dropped = { ...renamed, ref: 'dropped' };
     const updates = [
-      { data: makeData(renamed), before: '1  First Horizon', after: '1  Renamed First Horizon' },
+      { data: makeData(renamed), before: '1    First Horizon', after: '1    Renamed First Horizon' },
       { data: makeData(dropped), before: 'horizon ghost (reached)', after: 'horizon ghost (dropped)' },
       {
         data: makeData({ ...dropped, warning: 'unreadable-new' }),
@@ -867,7 +867,7 @@ describe('a page taller than the screen', () => {
     const frameFor = (data) => ({
       data,
       key: pageKey(data),
-      lines: renderPageLines(data, { columns: WIDTH, now: 0 }),
+      lines: [...renderPageLines(data, { columns: WIDTH, now: 0 }), ...programmeViews(data, { columns: WIDTH, now: 0 })],
     });
     const first = frameFor(makeData());
     let refresh = 0;

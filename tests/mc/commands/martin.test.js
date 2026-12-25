@@ -22,7 +22,8 @@ import { lessonsDir, renderLesson } from '../../../src/mc/desk-lessons.js';
 import { goalJson, goalJsonV2 } from '../_helpers/goal-file.js';
 import { DEPLOYS_HEADER, tsvRow as deployRow } from '../../../src/mc/deploys.js';
 import { endDesk } from '../../../src/mc/take-back-run.js';
-import { deskLines, readPageDesk } from '../../../src/mc/page-desk.js';
+import { readPageDesk } from '../../../src/mc/page-desk.js';
+import { frontPage } from '../../../src/mc/page-front.js';
 
 const roots = [];
 after(() => roots.forEach((root) => rmSync(root, { recursive: true, force: true })));
@@ -1447,9 +1448,11 @@ describe('follow-ups that are due, at the desk', () => {
 
     const desk = readPageDesk({ env: d.env, home: d.home, now: new Date(NOW) });
     assert.deepEqual([desk.error, desk.waiting, desk.not_ready.stuck, desk.follow_ups.map((item) => item.line)], [null, 7, 0, lines]);
-    const drawn = [];
-    deskLines(drawn, (value) => value, 160, desk);
-    for (const line of lines) assert.ok(drawn.some((row) => row.trim() === line), drawn.join('\n'));
+    // Each due follow-up is a row under FOR YOU on the first page, with its programme and its act.
+    const drawn = frontPage((value) => value, 158, { desk: { ...desk, texts: [], acts: [] } }, { now: new Date(NOW) }).lines;
+    for (const item of desk.follow_ups) {
+      assert.ok(drawn.some((row) => row.includes(item.programme) && row.includes(`Read the log of ${item.programme}`)), drawn.join('\n'));
+    }
   });
 
   it('cannot be closed as an item: the refusal names the verb, and closing the act closes it', async () => {

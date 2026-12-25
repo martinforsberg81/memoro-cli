@@ -135,7 +135,8 @@ export async function run(argv, deps = {}) {
       kept = call;
       latest = data;
     }
-    return draw(data);
+    // A collect a later one overtook draws the later one's data: what the numbers mean never goes back.
+    return draw(latest);
   };
   if (opts.json) {
     stdout.write(`${JSON.stringify(await collect({ fresh: opts.fresh, offline: opts.offline }), null, 2)}\n`);
@@ -314,7 +315,7 @@ export function parsePageArgs(argv) {
 const HOME = { operations: false, maintenance: false, view: null };
 
 /** The keys under the page: one row, or two where the terminal is narrower than the row. */
-function keyRows(columns) {
+export function keyRows(columns) {
   const open = '  <n> open   b back   h home   d desk';
   const rest = 'o operations   m maintenance   ? keys   q quit';
   const row = `${open}   ${rest}`;

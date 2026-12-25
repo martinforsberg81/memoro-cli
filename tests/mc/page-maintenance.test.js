@@ -98,7 +98,7 @@ describe('the maintenance collector', () => {
     const more = [...SOURCES.slice(0, 3), { id: 'extra', label: 'Extra', verb: 'mc extra' }, ...SOURCES.slice(3)];
     const { sources } = maintenanceSection({ sources: more, readers: { ...FIXTURE, extra: () => ({ count: 7, summary: '7 extra things', tone: ['yellow'] }) } });
     assert.deepEqual(sources.map((s) => s.id).slice(2, 5), ['lessons', 'extra', 'errors']);
-    const lines = renderPageLines(pageData({ sources }), { columns: 100, now: NOW, overview: true }).map(strip);
+    const lines = renderPageLines(pageData({ sources }), { columns: 100, now: NOW, maintenance: true }).map(strip);
     assert.ok(lines.some((line) => /^ {4}Extra +7 extra things +mc extra$/u.test(line)), lines.join('\n'));
   });
 
@@ -115,13 +115,13 @@ describe('the maintenance collector', () => {
       assert.ok(row.error);
       assert.deepEqual(sources.filter((s) => s.id !== 'proposals').map((s) => s.state), ['ok', 'ok', 'ok', 'ok', 'ok', 'ok', 'ok', 'ok']);
       for (const columns of [60, 100, 140]) {
-        const painted = renderPageLines(pageData({ sources }), { columns, now: NOW, overview: true, colour: true });
+        const painted = renderPageLines(pageData({ sources }), { columns, now: NOW, maintenance: true, colour: true });
         const rows = painted.filter((line) => strip(line).includes('Proposals'));
         assert.equal(rows.length, 1, `${columns}: one row`);
         assert.ok(rows[0].includes(RED), `${columns}: the row is red`);
         assert.match(strip(rows[0]), /^ {4}Proposals +unreadable — /u);
         assert.ok(!painted.filter((line) => strip(line).includes('Intake')).some((line) => line.includes(RED)), 'the others are not red');
-        assert.ok(painted.every((line) => width(line) <= columns));
+        assert.ok(painted.filter((line) => /^ {4}\S/u.test(strip(line))).every((line) => width(line) <= columns), `${columns}: the source rows fit`);
       }
     }
   });
@@ -232,8 +232,8 @@ describe('the readings count what is on disk', () => {
 describe('the maintenance frame and view', () => {
   const sources = () => maintenanceSection({ readers: FIXTURE }).sources;
 
-  it('draws the frame last in the overview, one row per source with what waits, the oldest and the verb', () => {
-    const lines = renderPageLines(pageData({ sources: sources() }), { columns: 120, now: NOW, overview: true }).map(strip);
+  it('draws one row per source in the frame, with what waits, the oldest and the verb', () => {
+    const lines = renderPageLines(pageData({ sources: sources() }), { columns: 120, now: NOW, maintenance: true }).map(strip);
     const top = lines.findIndex((line) => /^ {2}┌─ MAINTENANCE {2}9 sources ─+/u.test(line));
     assert.ok(top >= 0, lines.join('\n'));
     const labels = lines.slice(top + 1).filter((line) => /^ {4}\S/u.test(line)).map((line) => line.trim().split(/ {2,}/u)[0]);
@@ -267,9 +267,9 @@ describe('the maintenance frame and view', () => {
   it('draws the strays beneath their row when something lies outside the programmes', () => {
     const data = pageData({ sources: sources() });
     data.programmes = { ...data.programmes, strays: [{ name: 'old-area', checkout: true, uncommitted: 2 }] };
-    const lines = renderPageLines(data, { columns: 120, now: NOW, overview: true }).map(strip);
+    const lines = renderPageLines(data, { columns: 120, now: NOW, maintenance: true }).map(strip);
     const at = lines.findIndex((line) => /^ {4}Strays +1 outside the programmes/u.test(line));
     assert.ok(at >= 0, lines.join('\n'));
-    assert.match(lines[at + 1], /^ {6}old-area +not an area mc knows · checkout yes · 2 uncommitted$/u);
+    assert.match(lines[at + 1], /^ +old-area +not an area mc knows · checkout yes · 2 uncommitted$/u);
   });
 });

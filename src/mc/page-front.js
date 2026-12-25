@@ -88,7 +88,7 @@ export function stuckEntries(data, now = new Date()) {
       const row = (words) => add(key, { programme, text: `${goalWords(goal)} — ${words}`, at: goalAt(goal) });
       if (goal.problems?.length) add(key, { programme, text: `${goal.name} is malformed — ${goal.problems[0]}`, at: goalAt(goal) });
       else if (goal.archive_refused && !waitsForAct(programme, goal.archive_refused)) row('not archived');
-      else if (goal.status === 'blocked' && group.record_state !== 'draft' && !goal.runnable && !goal.running && !goal.sessions
+      else if (goal.status === 'blocked' && group.record_state !== 'draft' && !goal.runnable && !goal.running
         && !(goal.prs || []).some((pr) => pr.merging) && !asked.has(`${programme}/${goal.name}`)) row('blocked');
     }
     if (group.record_invalid) add(`record:${programme}`, { programme, text: 'its record cannot be read' });
@@ -373,7 +373,9 @@ export function horizonView(c, wide, data, slug, { now = new Date() } = {}) {
   const title = clip(horizon.title, Math.max(1, wide - width(lead) - width(figure) - 3));
   const lines = [`${c(`${lead}${title}`, 'bold')}${' '.repeat(Math.max(3, wide - width(lead) - width(title) - width(figure)))}${figure}`, ''];
   if (!horizon.programmes.length) lines.push('  No programme yet.');
-  const rows = horizon.programmes.filter((item) => !item.draft)
+  // A draft with something stuck gets a row of its own: the `!` on the first page has to be somewhere to see.
+  const drafted = (item) => item.draft && !item.stuck.length;
+  const rows = horizon.programmes.filter((item) => !drafted(item))
     .map((item) => ({ item, ...rowOf(item) }))
     .sort((a, b) => a.rank - b.rank || byPriority(a.item, b.item));
   const size = columns(wide, rows.map((row) => ({ name: row.item.name, now: row.text })), { nameLeast: 28 });
@@ -381,7 +383,7 @@ export function horizonView(c, wide, data, slug, { now = new Date() } = {}) {
     targets.set(index + 1, { kind: 'programme', name: item.name });
     lines.push(numbered(index + 1, tone ? c(mark, tone) : mark, item.name, size.name, partsCell(item), clip(text, size.now)));
   });
-  const drafts = horizon.programmes.filter((item) => item.draft).map((item) => item.name).sort();
+  const drafts = horizon.programmes.filter(drafted).map((item) => item.name).sort();
   if (drafts.length) {
     let row = '      – drafts:';
     for (const [index, name] of drafts.entries()) {
