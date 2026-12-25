@@ -191,7 +191,7 @@ export function page(found) {
     section('Var den står', written.where_sv),
     section('Vad ett tryck betyder', written.press_sv || 'Inget att trycka på: texten bara visas.'),
     ...(written.removes.length ? [section('Tas bort ur appen', written.removes.map((one) => `- ${one.sv}`).join('\n'))] : []),
-    ...(written.decided.length ? [section('Det här har du redan bestämt', written.decided.map((one) => `- ${one.question} — ${one.decision}`).join('\n'))] : []),
+    ...(written.decided.length ? [section('Det här har du redan bestämt', written.decided.map((one) => `- ”${one.words}”${one.at ? ` (${one.at})` : ''}`).join('\n'))] : []),
     ...(standing.length ? [section('Invändningar som står kvar', standing.map((one) => `- ${one.summary_sv || one.misled || one.requirement}${one.means_sv ? ` ${one.means_sv}` : ''}\n  Skrivbordet tog inte in den: ${one.reason}`).join('\n'))] : []),
     ...(written.risks_sv.length ? [section('Risker', written.risks_sv.map((one) => `- ${one}`).join('\n'))] : []),
     reader ? `Läst av ${reader.tool} ${reader.model}${reader.other === false ? ' (samma verktyg som skrev den, i en egen session)' : ''}; översatt till svenska och danska.` : '',

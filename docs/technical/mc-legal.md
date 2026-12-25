@@ -139,7 +139,7 @@ verb says so and nothing changes.
 
 `mc legal page` prints, in Swedish: what the user gets; what happens to their
 data; each unit in English and Swedish; where it stands; what a press means;
-texts that leave the app; what he has already decided; objections that stand,
+texts that leave the app; what he has already decided, in his own words; objections that stand,
 with the desk's reason; risks; and who read it. The desk shows it in the
 conversation.
 
