@@ -4,6 +4,8 @@
 until stopped.
 It reads goal files and main-mend requests, chooses work, launches a coding tool through the shared
 adapter, and records the outcome. The runner itself makes no model turn.
+It also moves memoro's main to `production` and carries that move to its end
+(*memoro's production*, below).
 `src/mc/run.js` owns processes and file boundaries; `src/mc/run-plan.js`
 holds prompts, argument lists, output parsing and chore cadence rules.
 
@@ -196,7 +198,7 @@ order without a model call:
    waits for the desk decision pass, not a delivery session: this includes a
    goal reported by `mc goal defect` and one stopped after three build sessions
    without progress, after five build sessions or after every build candidate declined (`no progress:`; *What a build session does* in
-   [mc-goals.md](mc-goals.md)), which start no session until `mc goal ready`. A `build · ready` goal whose last entry is the runner's main-red wait (*What a build session does* in [mc-goals.md](mc-goals.md)) is held while a main-red repair of one of its repositories is queued, running or published. `draft · ready`, `done` and `dropped` start no
+   [mc-goals.md](mc-goals.md)), which start no session until `mc goal ready`. A `build · ready` goal whose last entry is the runner's main-red wait (*What a build session does* in [mc-goals.md](mc-goals.md)) is held while a main-red repair of one of its repositories is queued, running or published; nothing of memoro's holds it, since memoro's main is not repaired. `draft · ready`, `done` and `dropped` start no
    session: nothing is ever started on a draft (Martin, 2026-11-21). A recorded ready programme whose README.md has a part no goal names is cut by the runner itself before the goals are read, with no session: one goal in `build · ready` per such part, and one more for the documentation (*The cut of a ready order*). A goal that is a part whose part is no longer a heading of README.md is held, and the runner says so once: `<goal>: its part has left the order — restore Part <n> in README.md or drop the goal — no session is started`.
 3. Hold any goal whose phase is not open in its programme. The runner reads
    each programme's record at every pick (`programmeOrder`), as it reads
@@ -1104,31 +1106,35 @@ it lasts and read again next round; a failure of the whole step is one
 `follow-ups: not worked out — …` line and never fails the pass. The round runs no
 follow-up.
 
-**memoro's production and its round** (`runRound`, `runProduction`,
-`runStanding`) stand in the chore pass before the standing full runs, in that
-order, and are also asked every 15 seconds between passes (`ROUND_POLL_MS`);
-none runs under `--once`, and none starts under STOP or UPDATE. `runRound` asks
-`loggedRound` whether a round of memoro's whole test is due
-([rounds](mc-merge.md#rounds-of-memoros-whole-test)). The round's test is held
-with the other full runs, so STOP ends it and an UPDATE finishes it, and what
-the round says is in `nightly.log` and, prefixed `round: `, in the runner's log.
-`runProduction` moves memoro's `production` to the newest green version
-([the branch](mc-deploy.md#production)), held while a deploy is preparing:
-`production: moved to <sha>`, or `production: not moved to <sha> — <why>; tried
-again at the next pass`. `runStanding` steps the deploy that stands on a round
-([the standing deploy](mc-deploy.md#a-deploy-that-stands-on-a-round)), its lines
-prefixed `deploy: `.
+**memoro's production** (`runMove`, `runStanding`). The runner carries the move
+of memoro's main to `production` ([mc-deploy.md](mc-deploy.md#production)).
+Both stand in the chore pass before the standing full runs, in that order, and
+are also asked every 15 seconds between passes (`MOVE_POLL_MS`); neither runs
+under `--once`, and neither starts anything under STOP or UPDATE. `runMove`
+starts the scheduled move in the first ten minutes of 02, 08, 14 and 20 Swedish
+time and takes the open move's next step. A scheduled time is skipped, not made
+up, when the runner is not running, a move is open, a deploy is preparing or
+shipping, or the repairs made before have not reached main; a time when
+`production` already holds main's content, tested, starts no move. No move takes
+main to `production` while a deploy ships. The move's test is held with the
+other full runs, so STOP ends it and an UPDATE finishes it. The move's lines are
+in `nightly.log` and the runner's log. `runStanding` steps the deploy that stands
+on a move ([the standing deploy](mc-deploy.md#a-deploy-that-stands-on-a-move)),
+its lines prefixed `deploy: `. Every `SETTLE_EVERY_MS` the runner also settles
+the repairs on `production` (`production-return.js`): it stops what an ended move
+or deploy left unfinished and takes the landed repairs back to main
+(*Goal-less main-red mend*, below).
 
 **The standing full runs** (Martin, 2026-11-13; they follow main since
 2026-11-15, with no once-a-day gate): every pass, `runNightly` asks `fullRunDue`
-of each eligible repository except memoro, whose whole test runs in rounds, and
+of each eligible repository except memoro, whose whole test is a move's, and
 starts `mc test <repo> --full`, without
 waiting for it, for each repository whose origin/main moved since its last
 measured full run and that has no full run in
 flight, as a meter beside the sessions and the merge rounds. One run per
 repository at a time across chore passes (the runner keeps the map). It takes no round lock and no lease and measures in its
 own checkout, so no merge round waits for it, at 2 test lanes
-(`MC_FULL_RUN_LANES`; a round's runs at 8). A `kind: nightly` row goes in `runs.tsv` only for a pass
+(`MC_FULL_RUN_LANES`; a move's runs at 8). A `kind: nightly` row goes in `runs.tsv` only for a pass
 that started a run. A chore pass with STOP or UPDATE present starts none. STOP
 ends the runs in flight before the runner leaves; an UPDATE does not end a run
 the runner is measuring — the runner that handed over finishes it like a
@@ -1141,7 +1147,8 @@ run nobody asks for*.
 
 **The sweep** is a second meter of the same chore pass (`runSweep`,
 `sweepTick` in `nightly-loop.js`), started beside `runNightly` and not instead
-of it. For each repository that declares a sweep it reads origin/main's tip and,
+of it. For each repository that declares a sweep, memoro excepted (its main is
+not repaired; its declaration is the rule check of a move), it reads origin/main's tip and,
 when that differs from the last delivered sweep's tip, starts the declared part
 of the suite on it without waiting, so a red a landing introduces is handed to
 the main-red mend within minutes instead of after the whole run. It takes no
@@ -1191,12 +1198,12 @@ nothing about it.
 
 ## Sessions run behind the whole test
 
-A round of memoro's whole test runs while sessions work, and gets the machine
+A move's whole test of memoro runs while sessions work, and gets the machine
 first (`src/mc/session-priority.js`).
 
 - **Processes.** A runner session, with every process and thread it starts, runs
   at nice 10. The runner itself and what it starts for itself — the merger, the
-  rounds, deploys — keep their priority. The runner also starts a merger that a
+  moves, deploys — keep their priority. The runner also starts a merger that a
   session left queued, asked every 10 seconds (`SESSION_CARE_MS`), so it does
   not run at the session's priority.
 - **Containers.** A session's `PATH` holds `<mc home>/shims/docker`, which adds
@@ -1591,8 +1598,32 @@ curation turn is said in `runner.log` and opens no desk item.
 Queued `runner/main-mend/<repo>.json` requests share merge-failure mend's
 earliest rank, ahead of a repair build, review and build, within the unchanged
 machine-wide lane total. A newly queued request wakes idle lanes at the existing
-30-second control poll instead of waiting the ten-minute idle delay. `mainMendWork` groups files by repository and finder,
-preserving a used batch on retries. Before launch fetch origin and use the
+30-second control poll instead of waiting the ten-minute idle delay. `mainMendWork` groups files by repository and finder
+(a repair on `production` by its move or deploy and the run that found it),
+preserving a used batch on retries.
+
+memoro's main is not repaired: no test queues a repair of it, and a runner drops
+one still queued, saying `memoro: main-red <id> (<file>) dropped — memoro's main
+is no longer repaired — the next move finds what is still red`; one already
+running or published finishes. What is queued for memoro is one of two things
+([merge contract](mc-merge.md#repairs-on-production)):
+
+- **A repair on `production`**, of a red a move or a deploy found there. Its
+  worktree is `runner/work/mend-production-memoro-<digest>/memoro` on
+  `mend/production-memoro-<digest>`, from `origin/production`. The prompt says so:
+  never merge main into it, run `mc gate --base origin/production`, publish with
+  `--base production`. It has two attempts; the second failure drops it, naming
+  the last session's log, and the move ends untested. One still unfinished when
+  its move or deploy ends is stopped and its pull request closed.
+- **The mend of the way back.** The landed repairs go back to main through a
+  branch cut at `production`'s head (`mend/back-<head>`) and one pull request,
+  merged with a merge commit. When that does not land, the mend session works on
+  that branch from its `origin` head, merges main into it and never rewrites
+  `production`'s commits. After three failed attempts it waits on Martin, and
+  `mc repo mend … drop` refuses it. It has landed only once `production`'s head is
+  in main's history.
+
+For another repository, a repair of main is as follows. Before launch fetch origin and use the
 same branch-worktree helper as goals to make
 `runner/work/mend-main-<repo>-<digest>/<repo>` on
 `mend/main-<repo>-<digest>` from origin/main. Keep that branch and tree on retry.
@@ -1638,8 +1669,8 @@ cut short by its provider with no PR and its row still `running` is none (*Cut-s
 marks the request repaired, and runs the **one retry** in the runner's own process through `run` of `commands/deploy.js`
 (holder `runner for …`, `retry: true`, no `MC_HEADLESS`), only when the runner's code (`runner.json` `commit`) holds the
 landed memoro-cli merge commits and memoro's origin/main the landed memoro ones. A repair in memoro also waits while a typed
-deploy stands, and while the round in progress does not hold it. The retry's stop is reported by `onStop`, never queued. A
-retry that [stands on a round](mc-deploy.md#a-deploy-that-stands-on-a-round) is settled by how the standing deploy ends.
+deploy stands, and while the move in progress does not hold it. The retry's stop is reported by `onStop`, never queued. A
+retry that [stands on a move](mc-deploy.md#a-deploy-that-stands-on-a-move) is settled by how the standing deploy ends.
 The retry is marked `retried` when it starts and is never made twice: its technical stop is `retryFailed`, the request on
 Martin. A request whose retry owner is
 gone is settled from `deploys.tsv` first: deployed ends it, still running waits, anything else is `retryFailed`, never started

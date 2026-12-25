@@ -218,13 +218,15 @@ behaviour; the existing goal-only runner is not evidence of implementation.
 ## The measurement checkout
 
 Every repository round — an ordinary or goal PR, batch, documents-only
-measurement, branch freshening and a person's whole-suite run (`--full`) — uses
+measurement and branch freshening — uses
 mc's standing checkout at `<work root>/gate/<slug>/candidate` (`~/mc/gate/…`), implemented by
-[`measurement-checkout.js`](../../src/mc/measurement-checkout.js). The
-runner's scheduled full run uses a sibling standing checkout,
+[`measurement-checkout.js`](../../src/mc/measurement-checkout.js). A whole-suite
+run of a branch — the runner's full run, a move's whole test of memoro and a
+person's `--full` — uses a sibling standing checkout,
 `<work root>/gate/<slug>/full`, made and healed the same way, because it runs
 beside the merge lane rather than in it (Martin, 2026-11-13; *The full run
-nobody asks for*). First use
+nobody asks for*); a sweep, and a move's runs after repairs, use
+`<work root>/gate/<slug>/sweep`. First use
 creates it from the repository with `git worktree add --detach <dir> <sha>`;
 subsequent rounds keep it. No round borrows a session or planning checkout or
 creates a per-round worktree. No branch needs to be held by another checkout.
@@ -352,7 +354,8 @@ does not establish that the judged tree contains its required dependencies.
 
 After a gate-round landing, `deployPull` updates a source-linked installation
 of that repository, if there is one on this machine. This is how a checkout
-that runs mc gets the landed code; it is not a production deploy. A landing off
+that runs mc gets the landed code; it is not a production deploy. A landing on
+`production` runs no pull. A landing off
 the default branch runs no Git command in the installation and is reported as
 `No deploy pull: landed on <branch>, not <default>.`
 
@@ -374,14 +377,39 @@ resets. A wrong-branch or dirty checkout is left alone; a failed ancestry
 check is reported after the attempted fast-forward, not repaired by resetting
 the checkout.
 
-### `production` takes no pull requests
+### `production` takes only the repairs mc asked for
 
-memoro's `production` branch [moves by itself](mc-deploy.md#production) to the
-newest green version, so nothing is landed on it. `mc publish` (with `--base
-production`), `mc merge`, its documentation form and the gate round refuse a
-pull request on that base with `mc: production takes no pull requests; it moves
-by itself to the newest green version — base this on main`
-([`production-name.js`](../../src/mc/production-name.js)).
+mc [moves main to memoro's `production` branch](mc-deploy.md#production), tests
+it there and repairs its reds there. The only pull request that branch takes is
+such a repair: its branch is `mend/production-memoro-<digest>`, and the move or
+deploy that asked for it has not ended. Every other pull request on that base is
+refused with `mc: production takes only the repairs mc asked for there — base
+this on main` ([`production-name.js`](../../src/mc/production-name.js)).
+
+- `mc publish` on a repair's branch publishes it with base `production`. It
+  refuses, with exit 2, a repair whose move or deploy has ended or one given
+  another `--base`, and any other branch given `--base production`.
+- The gate round lands an admitted repair as a squash, measured by the merge
+  check like any pull request. It asks again before the merge: a repair whose
+  move or deploy ended during the round is not merged, and its queue entry is
+  dropped.
+- `mc merge --docs` and `mc merge --admin` refuse every pull request on
+  `production`, a repair included.
+- A pull request merged into `production` outside the queue counts as landed
+  only when it is an admitted repair; otherwise the merger reports `merged on
+  GitHub into <branch>, not the authorized base`.
+- The merger records a landed repair's commit and pull request on the move's or
+  deploy's record and says `mc: repair landed on production: memoro#<n>
+  (<files>) — <k> left`. The landing writes no main-red evidence and pulls no
+  installation.
+
+**The way back.** The repairs return to main as one pull request from
+`mend/back-<first 12 characters of production's head>`. The gate round and
+`mc merge --admin` merge it with a merge commit, never a squash, so that
+`production`'s head is in main's history. `mc publish` and the round refuse it
+when the branch no longer holds that commit: the way back merges main in and
+rewrites nothing. `mc merge --docs` squashes whatever it lands, a way back
+included.
 
 ### Watching a merge
 
@@ -663,14 +691,13 @@ ratchets, every CI binding command and all three contract suites, including
 `mc gate --whole-selection`; named gates and `mc test <repo> --full` remain
 optional tools, never landing requirements. Wide regression protection belongs
 to the full run and before a deploy, not to a merge. Main may carry a
-red this merge did not look for: the full run finds it (memoro-cli's starts when
-main moves, memoro's in the next [round](#rounds-of-memoros-whole-test)) and
-sends it to a main-red mend; the deploy gate keeps it from production: `mc deploy`
-ships a commit only when a completed full run of exactly that commit is green
-(with none to ship it stands on a round) and the app's declared suites have been run
-against a local server of it, and a headless session cannot deploy
-([`mc-deploy.md`](mc-deploy.md), *The gate*). Neither is a merge's duty, and
-neither refuses or delays a merge.
+red this merge did not look for. memoro-cli's full run starts when main moves
+and sends it to a main-red mend. memoro's main is neither tested whole nor
+repaired: the next [move](mc-deploy.md#production) tests main whole on
+`production` and repairs its reds there, and `mc deploy` ships only a tested
+version, after the app's declared suites and the rehearsal
+([`mc-deploy.md`](mc-deploy.md), *The gate*); a headless session cannot deploy.
+Neither is a merge's duty, and neither refuses or delays a merge.
 
 The shipped declarations' `select` commands serve the change scope;
 `select_whole` serves the optional wide diff scope and `select_full` the
@@ -795,6 +822,17 @@ main-red mend (`requestMainRepair` in
 The full run uses the same entry point, and so does `mc test <repo> --full` typed by hand.
 No red test becomes a goal; repair goals already in flight finish as goals.
 
+**memoro's main is not repaired.** A round goes past main's red in memoro as
+above, queues no main-red mend and says `<label>: main is red in <files> at
+<sha> — not this change's; memoro's main is not repaired`. No goal waits for a
+repair of memoro's main, and the runner drops one that is still queued; one
+already running or published finishes. A round of a repair on `production` asks
+for nothing either: a red left there is that move's to repair. A move's test and
+a deploy's red suite or rehearsal use the same entry point, for [repairs on
+`production`](#repairs-on-production). `mc test memoro --full` and `--sweep`
+measure main and repair nothing. memoro-cli's main red is queued as described
+here.
+
 The atomic runner state `~/mc/runner/main-mend/<repo>.json` has version 1 and
 one entry per red file, preserving each test's name, place, error and the first
 lines of its stack, base, finder (round of `<repo>#<pr>`, the full run, or the
@@ -860,6 +898,28 @@ that reaches Martin again is a new question to the desk
 Transient merge requeues do not consume an attempt. The runner settlement pass
 restores missing published queue handoffs and reconciles merged/closed PRs,
 using ordinary idempotent queueing, and retries safe finished (landed or dropped) worktree cleanup.
+
+### Repairs on production
+
+A red of a move or a deploy is queued in the same file and mended by the same
+role, with these differences:
+
+- The entry names its move or deploy (`production`) and the run that found it.
+  A member is asked for once per run, never joins or repeats an entry of main's,
+  and is refused once the move or deploy has ended. It says `mc: <file> red on
+  production (<the move or deploy>) — repair queued`.
+- The branch is `mend/production-memoro-<digest>`, made from
+  `origin/production`'s head. The session never merges main into it, runs its
+  bare gate as `mc gate --base origin/production` and publishes with base
+  `production` ([`production` takes only the repairs mc asked
+  for](#production-takes-only-the-repairs-mc-asked-for)).
+- A second failure drops the entry instead of holding it for Martin, with the
+  last session log in its reason, and the move ends untested.
+
+The mend of a way back that did not land is held for Martin after three failures
+and cannot be dropped: `mc repo mend … drop` answers `main-red <label> is the
+way back from production and is not dropped: merge <repo>#<pr> with a merge
+commit, or requeue it` and exits 2.
 
 A red test green at the base, absent there, or a base run that
 could not be made or did not finish is the change's red, as before. Touched
@@ -1029,9 +1089,10 @@ without `select_full` use the declared `suite` (`suite_why`), never an assumed
 command gates. A merge round and a bare gate ask for the change scope and run
 none of those commands. The generic execution and command-failure paragraphs
 on this page describe full/wide runs where commands actually occur, not a
-requirement to run them on a merge. The runner's full run and the deploy retain
-wide regression protection; main is not production. The deploy requires a green
-full run of the exact commit and the exercised app before it ships
+requirement to run them on a merge. The runner's full run, a move's whole test
+and the deploy retain
+wide regression protection; main is not production. The deploy ships only a
+tested version and exercises the app before it ships
 (`mc-deploy.md`, *The gate*).
 
 ### What the second side cost, while it existed
@@ -1620,73 +1681,35 @@ measured full run, or when the runner itself cut the last run short, with nobody
 typing anything, **beside all other work** (Martin, 2026-11-13). On mc-server
 (12 cores, 31 GB) Martin ruled that the whole suite runs in parallel with all
 sessions and merges; there is no clock between runs. The same holds for every
-repository mc knows except memoro, whose whole test runs in
-[rounds](#rounds-of-memoros-whole-test). A run started by hand is an exception,
-and hands its reds to the main-red repair like the runner's run.
+repository mc knows except memoro. A run started by hand is an exception, and
+hands its reds to the main-red repair like the runner's run.
 
-### Rounds of memoro's whole test
+### memoro's whole test
 
-A **round** is at most three whole tests of memoro, carried by the runner so
-that a closed terminal does not end it
-([`full-round.js`](../../src/mc/full-round.js)). There is one open round at a
-time, and `main` stays open while it runs. A round starts in three ways, and a
-start while one is open is that round:
+The runner's full run does not follow memoro's main. memoro's whole test is made
+by a [move of main to `production`](mc-deploy.md#production), at 02:00, 08:00,
+14:00 and 20:00 Swedish time (`Europe/Stockholm`) or for a typed `mc deploy`. It
+is a full run of the commit `production` was moved to, at **eight lanes**
+(`MOVE_LANES`; `MC_FULL_RUN_LANES` wins), and `main` stays open while it runs.
+[Agent sessions stand back for it](mc-run.md#sessions-run-behind-the-whole-test).
+Its reds are [repaired on `production`](#repairs-on-production). After the
+repairs it runs again what was red or gave no verdict, what the repairs changed
+and the rule check (memoro's [sweep declaration](#the-sweep-after-every-landing)),
+at most three such runs.
 
-- **at night**: decided once a night, at 02:00 Swedish time (`Europe/Stockholm`)
-  or by the first runner that looks before 06:00. A round already under way is
-  the night's. Otherwise one starts when main's tip is not the commit of main's
-  last green test (`night: main has moved since its last green test — round
-  started at <sha>`). A main that cannot be read decides nothing and is read
-  again;
-- **by hand**: `mc test memoro --full` starts a round, or follows the open one,
-  printing it until it ends; it exits 0 when the round ends green, and `--json`
-  prints the round at the end. A person starts one: an unattended session is
-  refused with exit 2 (`mc: a whole test of memoro is started by a person, not by
-  an unattended session`). With no runner it says `mc: no runner is running —
-  the round goes on when \`mc run\` does`;
-- **for a deploy**: a typed `mc deploy` with nothing green to ship
-  [stands on a round](mc-deploy.md#a-deploy-that-stands-on-a-round).
-
-**The tests.** Test 1 is main's commit when the round started. A red goes to the
-ordinary main-red repair. When every repair the test asked for has landed, the
-next test is made of main as it stood when the last of them landed. A test that
-could not be measured is made again on the same commit. A test cut by a stop of
-the runner is made again with the same number. A live whole test of memoro
-already running is waited for, never followed. The round's tests run at
-**eight lanes** (`ROUND_LANES`; `MC_FULL_RUN_LANES` wins), and
-[agent sessions stand back for them](mc-run.md#sessions-run-behind-the-whole-test).
-
-**The end.** Green ends the round. So do a third test, a repair that was dropped
-or waits on a person, a red that asks for no repair (including one that names no
-file or command), and two unmeasured tests in a row. The repair asked for by the
-third test is made on main as usual and not tested by this round; `mc test
-memoro --full` starts a new one. A round that
-[a deploy stands on](mc-deploy.md#a-deploy-that-stands-on-a-round) does not end
-at a green: it ends when that version has shipped or its three tests are used,
-and a version the suites or the rehearsal refuse counts as a test used and is
-repaired and tested again.
-
-**The record** is `<mc home>/full-rounds.json` (schema `mc-full-rounds`, the
-last 50 rounds and the date of the last night decided). The runner takes each
-step from it, and continues from it after a restart. A follower prints it, one
-line per thing that happened, and the runner prints the same lines with `round:`:
-
-```
-round started for memoro at <sha> — at most 3 whole tests; main stays open
-test 1 of 3: <sha> — measuring
-test 1 of 3: <sha> RED (<k>): <members> — repairs are on their way
-test 2 of 3: <sha>, main as it stood when the last repair landed — measuring
-round green at <sha> after 2 tests, <m> min
-```
-
-Every run of a round is a full run like any other: it is recorded in the
-full-run history, and what follows holds for it.
+`mc test memoro --full` and `mc test memoro --sweep` typed by a person measure
+`origin/main` (or the sweep's named commit) and say `measured main at <sha7>:
+GREEN` (or `RED (<k>): <members>`, or `could not be measured (<reason>)`) `— a
+measurement; nothing is repaired or moved`. An unattended session's `--full` is
+refused with exit 2 (`mc: a whole test of memoro is started by a person, not by
+an unattended session`).
 
 ### The full run
 
 The standing main run is a **chore of the runner** (`runNightly` in
-`src/mc/run.js`, and `runRound` for memoro's rounds), implemented in
-[`nightly-loop.js`](../../src/mc/nightly-loop.js). Until 2026-09-19 it was a
+`src/mc/run.js`), implemented in
+[`nightly-loop.js`](../../src/mc/nightly-loop.js). A move's whole test of memoro
+is the same run. Until 2026-09-19 it was a
 detached process of its own, started with `mc test nightly start`, with a pid
 file and a `stop`. There is no separate scheduler now. The verb that is left is
 `mc test nightly status`; it is under `mc test` because that is the round a
@@ -1714,7 +1737,8 @@ red test file. The mend checks that member with `mc gate --fresh --command
 finished on 2026-11-14: memoro 1,444 s, memoro-cli 111 s; earlier reports that
 nightly never finishes are no longer current.
 
-It is a **meter**, and the word is load-bearing (ruled by Martin, 2026-09-02):
+The runner's full run is a **meter**, and the word is load-bearing (ruled by
+Martin, 2026-09-02):
 nothing it finds refuses a merge, delays a round or changes a verdict. It never
 commits, never pushes, never writes inside a repository and never takes a
 branch. Everything it writes is under mc's home —
@@ -1758,9 +1782,8 @@ the one way the runner is: no runner, no full run.
   standing checkout, `<work root>/gate/<slug>/full` (`FULL_RUN_CHECKOUT`,
   `measurementCheckout({ name })`), never in the merger's `candidate`. Merges,
   sessions and full runs of the same repository therefore proceed at once
-  (`runGate({ isolated: true })`). A person's `mc test <repo> --full` of a
-  repository other than memoro is a round in the lane, in `candidate`; of memoro
-  it is a [round](#rounds-of-memoros-whole-test).
+  (`runGate({ isolated: true })`). A person's `mc test <repo> --full` runs the
+  same way, in the same checkout.
 - **The fetch shares refs, not the measurement checkout.** A named full run
   fetches only its `origin/<branch>` tracking ref, without tag updates or
   pruning unrelated refs, then checks the exact expected head as before. If
@@ -1768,12 +1791,12 @@ the one way the runner is: no runner, no full run.
   value of an origin tracking ref, the round reports the collision and retries
   its fetch once. A failed retry or any other fetch failure stops unmeasured.
 - **Two test lanes** (`FULL_RUN_LANES`, `MC_FULL_RUN_LANES` overrides), and
-  eight for a test of memoro's [rounds](#rounds-of-memoros-whole-test). Fixed
+  eight for [a move's test of memoro](#memoros-whole-test). Fixed
   rather than answered from the load, so a run's length does not depend on when
   it started. Two is the floor `testLanes` keeps for a session's gate at any
   load, and half `MERGE_LANES_MIN` (4), which a merge round is guaranteed. A
   full run that follows main is a meter nobody waits for, so it is the one that
-  is slower; a round is waited for, so its test takes eight. The
+  is slower; a move and a deploy are waited for, so a move's test takes eight. The
   lanes reach the suite as `MC_TEST_LANES`: memoro's runner reads it, and
   memoro-cli's `npm test` passes it as `--test-concurrency` when it is set
   (node refuses `--test-concurrency` in `NODE_OPTIONS`).
@@ -1787,7 +1810,9 @@ the one way the runner is: no runner, no full run.
   2026-11-13). A test that never ends is red too (Martin, 2026-11-14): a run
   stopped as stalled hands the files it names as in flight to the same door,
   with the stall as their failure; a stall that names no file asks for nothing
-  and the next run, when main has moved, measures again.
+  and the next run, when main has moved, measures again. The reds of a move's
+  whole test of memoro are [repaired on `production`](#repairs-on-production)
+  instead.
 - **STOP ends it; an update does not.** A chore pass that finds
   `~/mc/runner/STOP` or `UPDATE` starts no run. The runner has two signals
   (`mc-tests/full-run-survives-handover`). The *stop* signal reaches the
@@ -1806,8 +1831,8 @@ the one way the runner is: no runner, no full run.
   measures the newer main when the first has ended. The
   [full-run claim](mc-deploy.md#the-gate) also protects the checkout while a
   recorded group outlives its starter. A STOP during that drain
-  ends the run and exits with `runner exit on STOP`. A round's test is held with
-  the other full runs, so both signals treat it the same way; the round itself
+  ends the run and exits with `runner exit on STOP`. A move's test is held with
+  the other full runs, so both signals treat it the same way; the move itself
   stays open in its record and the next runner continues it. The runner's own `--once`
   runs no chores and so no full run. `runs.tsv` gets a `kind: nightly` row only
   for a chore pass that started a run.
@@ -1856,7 +1881,10 @@ at once, through the same door the end of the run uses (`earlyHandoffs` in
   requested: <id8>`; when the hand-over is skipped (a lock or write error) it
   ends `… mend not queued; the end hands it over again`, and the end of the run
   delivers it. A failed hand-over says `early handoff failed — …` and changes
-  nothing.
+  nothing. In a move's whole test of memoro the file is queued as a
+  [repair on `production`](#repairs-on-production), and the line says `repair on
+  production` in place of `main-red mend`. A person's `--full` of memoro hands
+  nothing over.
 - **The end of the run still asks for every red.** The report's hand-over names
   all reds; the file handed over early is answered `open` by the dedup of
   *Its reds go to a main-red mend*. A red the run observed early and the final
@@ -1868,11 +1896,13 @@ at once, through the same door the end of the run uses (`earlyHandoffs` in
 
 ### The sweep after every landing
 
-A whole-suite run of memoro takes about half an hour, so a red that main's move
-introduces is found late. A repository may therefore declare a **sweep**: the
-small, fast part of its suite that has found main's reds, measured on every new
-tip of main, beside the full run. It is a meter like the full run: it
-refuses nothing and changes no verdict, merge round, lane or deploy gate.
+A repository may declare a **sweep**: the small, fast part of its suite that has
+found main's reds. memoro declares one, and it is the rule check of a move of
+main to `production`: every run after a move's repairs runs it
+([memoro's whole test](#memoros-whole-test)). memoro's main is not swept after a
+landing. Any other repository that declares one has it measured on every new tip
+of main, beside the full run, as a meter: it refuses nothing and changes no
+verdict, merge round, lane or deploy gate.
 
 **The declaration** is `sweep: { files: [<glob>], gates: [<command gate id>] }`
 with a non-empty `sweep_why`, in
@@ -1905,7 +1935,7 @@ at `min(FULL_RUN_LANES, cores − 1)` lanes, in the standing checkout
 
 **What it writes.** It is a partial measurement and says so: it never writes
 full-run history, the main-red standing evidence (`main-red/<repo>/<commit>.json`)
-or `gate-greens.jsonl`, and `fullRunDue`, the deploy pick and a merge round's
+or `gate-greens.jsonl`, and `fullRunDue`, `mc deploy` and a merge round's
 evidence read nothing it writes. Its own history is
 `~/.memoro/mc/nightly/<repo>-sweep.json`, rows `{ commit, at, seconds, members,
 red, outcome: red | green | not run, delivered, pending_delivery? }`, bounded to
@@ -1914,7 +1944,7 @@ each member.
 
 **When.** `sweepTick` runs in every chore pass beside `runNightly`
 (`runSweep` in `src/mc/run.js`; none under STOP or UPDATE). For each known
-repository that declares a sweep, or has a pending delivery, it reads
+repository but memoro that declares a sweep, or has a pending delivery, it reads
 `git ls-remote origin refs/heads/main`. An unreadable main says `not run —
 origin/main could not be read (<reason>); trying again at the next pass`. A
 repository with a sweep running, or a live claim on its sweep checkout, is
@@ -1932,7 +1962,8 @@ recorded. A successor follows or waits (`waiting for <sha> (<holder>) — its
 sweep holds the checkout`) and never resets the checkout under it. STOP ends a
 sweep in flight, which then delivers nothing; an update lets it finish.
 
-**Delivery.** A measured red is first written to the sweep history as
+**Delivery.** memoro's sweep delivers nothing. In another repository a measured
+red is first written to the sweep history as
 `pending_delivery` (the test and command facts, the evidence that the
 measurement was complete, and each member's preceding green anchor) and only
 then handed to `requestMainRepair`, once, as one request with `finder: 'the
@@ -1964,6 +1995,7 @@ line `<ISO>  <repo>  sweep  <message>` for each of:
 ```
 green  main <sha7> — <n> files and <m> command gates in <x> min <y> s
 red  main <sha7> — <n> red: <members> — main-red mend queued: <id8,…>; <counts>
+measured main at <sha7>: <answer> — a measurement; nothing is repaired or moved; <counts>   (memoro)
   <member> — <message>
   <member> first red at <sha7> (<repo>#<pr>)  |  first red between <A> and <B> (<reason>)  |  first seen at <sha7> (<reason>)
 not run  main <sha7> — <reason>
@@ -1972,7 +2004,7 @@ not delivered  main <sha7> — main-red queue could not be written (…); sweepi
 
 **Asking for one.** `mc test <repo> --sweep [<sha>]` runs the same round in the
 foreground on origin/main or the named commit and delivers its reds as the
-chore does. It exits 0 only when the outcome is green and delivered, 1
+chore does; of memoro it only [measures](#memoros-whole-test). It exits 0 only when the outcome is green and delivered, 1
 otherwise and 2 for a usage error. A repository with no declaration prints
 `mc: <repo> declares no sweep — mc test <repo> --full measures the whole suite`
 and exits 1. `mc test nightly status` adds a line for each declaring

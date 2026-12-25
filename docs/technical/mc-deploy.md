@@ -1,13 +1,13 @@
 # mc deploy — one door to production, and a record of every time it opened
 
 `mc deploy` is the verb a person types to ship memoro. What ships is a
-**green** version of `main`: the newest commit after the live one whose full run
-is green, the one the branch [`production`](#production) holds. With no green
-version newer than the live one, the verb
-[stands on a round](#a-deploy-that-stands-on-a-round) of full runs, and the
-runner ships the version that round makes green. The runner starts no deploy of
-its own: it carries the one a typed `mc deploy` left standing, and makes a
-deploy's one retry. The verb is not a deploy tool. memoro's own
+**tested** version: a commit of the branch [`production`](#production) that
+[a move](#the-move) has tested whole and, where it was red, repaired there. With
+no tested version newer than the live one, the verb
+[stands on a move](#a-deploy-that-stands-on-a-move), and the runner ships what
+the move tests. The runner starts no deploy of its own: it carries the one a
+typed `mc deploy` left standing, and makes a deploy's one retry. The verb is not
+a deploy tool. memoro's own
 `npm run deploy` — `scripts/deploy.mjs`, ending in
 *Verify live version* — is the deploy, and this verb
 reimplements no part of it, passes it no flag it does not already take, and does
@@ -21,8 +21,8 @@ What the verb adds is everything around the script:
 - **a worktree to run it in**, always mc's own deploy worktree, on branch
   `production`;
 - **the gate**, so the commit that ships is one that was measured whole and
-  exercised: a completed full run of exactly that commit, and the app's own
-  suites run against a local server of it (below);
+  exercised: a tested version, and the app's own suites run against a local
+  server of exactly that commit (below);
 - **the rehearsal**, so the commit that ships has first been deployed whole to
   staging and checked there ([The rehearsal](#the-rehearsal));
 - **no question, and no terminal needed** — typing `mc deploy` is the decision
@@ -49,7 +49,7 @@ since removed ([`mc-helper.md`](mc-helper.md) § *the deploy section*).
 ## The sequence
 
 ```
-mc deploy [--dry-run] [--json]
+mc deploy [--dry-run] [--json] [--newest]
 mc deploy --rehearse
 mc deploy --without-rehearsal "<reason>"
 mc deploy --known-schedule-error "<schedule>: <task>" --reason "<why>"
@@ -64,21 +64,19 @@ deployed. `REPO` is `memoro` in
 [`src/mc/commands/deploy.js`](../../src/mc/commands/deploy.js), resolved to a
 path through `defaultRepos(env)`, the same reading the page uses.
 
-1. **Fetch and read.** `git fetch origin main` in `~/memoro`, then
-   `rev-parse origin/main` — main's tip — and the first-parent chain of
-   `origin/main` after the live commit (step 3). The sha that would ship is the
-   **newest commit of that chain whose full run is green** (`pickCommit`): the
-   tip when the tip is green, an older commit when it is not. The reading says
-   what `production` holds and how many newer commits on `main` are not in it,
-   and, when the tip was measured and passed over, why (red, stalled, stopped),
-   listing every red name. Refs are shared by every worktree of a repository, so
-   these reads stay here whatever branch this checkout is on.
+1. **Fetch and read.** `git fetch` of `origin/main` and `origin/production`. The
+   sha that would ship is the **tested version** (`deployPlan`): the head of
+   `production` when it is tested, else the head of the newest move that ended
+   tested ([The move](#the-move)). Main's tip is never picked for being newer. The
+   pick descends from the live commit, differs from it in content and was not
+   taken back. The reading says what `production` holds, when it was tested and
+   how many changes on `main` are not in it. Refs are shared by every worktree of
+   a repository, so these reads stay here whatever branch this checkout is on.
 2. **Where the script will run.** Always mc's own deploy worktree,
    **`~/.memoro/mc/deploy/memoro`**, made detached when it is absent
-   (`git worktree add --detach … origin/main`). Then, in that worktree:
-   `status --porcelain`, `rev-list --count origin/main..HEAD` and
-   `rev-list --count HEAD..origin/main` — uncommitted files and commits
-   `origin/main` lacks are refusals (below). `--dry-run` names the worktree it
+   (`git worktree add --detach … origin/main`). Then, in that worktree,
+   uncommitted files and commits that neither `origin/main` nor
+   `origin/production` has are refusals (below). `--dry-run` names the worktree it
    would make in its reading and then makes it: the suites of step 6 are served
    in that tree.
 3. **What is live.** The last `deployed` row of `~/mc/runner/log/deploys.tsv`
@@ -87,10 +85,11 @@ path through `defaultRepos(env)`, the same reading the page uses.
    The row is preferred because it is mc's own record of what mc shipped. Of the
    row, `live_commit` (what the script verified live) is read first, then `sha`;
    `/api/version` is the last resort. A live commit verified as `<sha>-dirty`
-   (a tree with stamped pins) is read as `<sha>`, the commit it was built from. With the live commit unknown, only the tip
-   is a candidate. **Production never moves backwards:** a pick that is the live
-   commit, or has it not as an ancestor, is refused, and again under the
-   register's lock at final admission.
+   (a tree with stamped pins) is read as `<sha>`, the commit it was built from. With nothing known to be live, any tested
+   version can ship; a live commit the checkout does not have ships nothing.
+   **Production never moves backwards:** a pick that is the live commit, holds
+   the same content, or has it not as an ancestor, is refused, and again under
+   the register's lock at final admission.
 4. **The gap.** `git rev-list --count <live>..<sha>`. A sha the checkout does not
    have is *"the gap is unknown"*, never a number.
    **The reading.** With the live commit, the pick and the gap known, and the
@@ -104,14 +103,15 @@ path through `defaultRepos(env)`, the same reading the page uses.
    commit is not the one about to ship, the line says so plainly — it is a
    reading a person weighs, and the gate (step 6) is what decides.
 
-   With no green version to ship, the sequence ends here: the deploy
-   [stands on a round](#a-deploy-that-stands-on-a-round), and the runner runs
-   the sequence again for the version the round makes green.
+   With no tested version to ship, with a move in progress, or with `--newest`,
+   the sequence ends here: the deploy
+   [stands on a move](#a-deploy-that-stands-on-a-move), and the runner runs the
+   sequence again for the version the move tests.
 6. **The gate**, on the pick, ([`src/mc/deploy-gate.js`](../../src/mc/deploy-gate.js)), after
    every refusal that costs nothing — a deploy running, a dirty or diverged
    deploy worktree — so none of them is found out after the gate's work. The
-   verb first moves `production` to the pick, where it stays while the version
-   is prepared and deployed. See *The gate* below. It prints its two readings
+   verb first moves `production` to the pick, unless `production` is already past
+   it. See *The gate* below. It prints its two readings
    beside the nightly line, and refuses when either is red.
 7. **Nothing is asked.** A passed gate goes straight to the deployer; the one
    line that says so is printed under the register's lock once the deployer has
@@ -134,8 +134,9 @@ path through `defaultRepos(env)`, the same reading the page uses.
    sha the gate measured, never at `origin/main` as it is by then. The deployer
    first takes the worktree's **holder** (§ *No lease*) — before the tree is
    placed or read, and it keeps it until the script has exited — and then places
-   the tree with `placeWorktree`: what stands there and the pick are both on
-   `origin/main`, as is the local `production` when there is one; tracked files
+   the tree with `placeWorktree`: what stands there and the pick are each on
+   `origin/main` or `origin/production`, as is the local `production` when there
+   is one; tracked files
    are unmodified, except the stamps a stopped deploy left, which are restored;
    then `git switch -C production <sha>`, and untracked strays are removed
    (`git clean -fd`, said in a line). A tree that does not meet this, or that git
@@ -196,121 +197,128 @@ mc: would deploy memoro 5b2d0000a1b2c3d4e5f60718293a4b5c6d7e8f90 — the change 
 mc: from /home/…/.memoro/mc/deploy/memoro — mc's own deploy worktree, on branch production
 mc: live now 9f8e7d6 (build 812) — api/version, 2026-09-01 10:00
 mc: 2 commits would ship
-mc: production holds 5b2d000, green 04:12 — 1 newer commit on main is not in it
-mc: 1 commit behind main's tip 1a2b3c4 — its full run is RED (2): tests/lib/money.test.js, command:lint
+mc: production holds 5b2d000, tested 04:12 — 1 change on main is not in it
 mc: the nightly has measured nothing here — this tree was not measured whole
 ```
 
-The time is Swedish time, with the date before it when it was not today. Under a
-red tip each red has a row saying why (`redDetailLines` in
-[`red-explanation.js`](../../src/mc/red-explanation.js), in the words of
-[the cause of a red](mc-merge.md#the-cause-of-a-red)):
-
-```
-mc:   command:sql:budgets:check (exit 1) — budget exceeded: tables.users 41 > 40 — first red at 5d6e7f8 (memoro#15790) — output /home/…/gate-output/file-ab12…
-mc:   tests/lib/money.test.js:42 — rounds half up — expected 1.01, actual 1.00 (+2 more failing) — measured at 5d6e7f8 — output /home/…/gate-output/file-cd34…
-```
+The time is Swedish time, with the date before it when it was not today.
 
 `--json` carries the reading, with `on: "production"`, `worktree`, `behind`,
 `ahead` and `dirty`.
 
 ## `production`
 
-memoro's branch `production` holds the newest commit of `origin/main`'s
-first-parent line whose full run is recorded green
-([`production-branch.js`](../../src/mc/production-branch.js)). It only moves
-forward: the push is `git push origin <sha>:refs/heads/production`, never
-forced. No pull request goes against it
-([mc-merge](mc-merge.md#production-takes-no-pull-requests)).
+memoro's branch `production` holds the version being tested or shipped. It only
+moves forward: mc's push is `git push origin <sha>:refs/heads/production`, never
+forced. Three things move it:
 
-- **The runner moves it** when the history holds a newer green, at each pass and
-  every 15 seconds. It does not move while a preparation runs, a deploy runs or
-  a standing deploy is preparing, so the version being worked on stays the one
-  the branch holds. The nightly log says `production: moved to <sha7>`, or
-  `production: not moved to <sha7> — <why>; tried again at the next pass`.
-- **`mc deploy` moves it** to the pick before preparing it. A push that fails is
-  one line — `mc: production could not be moved to <sha> (<why>) — the deploy
-  goes on with that commit` — and stops nothing.
-- **Only a recorded green ships.** `mc deploy` trusts the run history, not the
-  branch: a commit pushed there by hand ships nothing. `--rehearse` takes the
-  version `production` holds, and refuses one with no recorded green.
+- **a move** puts `origin/main`'s tip on it, on schedule or because a deploy or
+  the check after one asked ([The move](#the-move));
+- **a repair** of a red lands on it
+  ([mc-merge](mc-merge.md#repairs-on-production)). No other pull request is taken
+  against it
+  ([mc-merge](mc-merge.md#production-takes-only-the-repairs-mc-asked-for));
+- **`mc deploy`** moves it to the pick before preparing it, when `production` is
+  not already past the pick. A push that fails is one line — `mc: production
+  could not be moved to <sha> (<why>) — the deploy goes on with that commit` —
+  and stops nothing.
 
-The runner's record is `<work root>/runner/production-branch.json`
-(`{ schema: "mc-production-branch", sha, seen }`, `seen` naming the green it was
-read from).
+What the repairs add goes back to `main` through one pull request, merged with a
+merge commit, and the next move waits for it.
 
-## A deploy that stands on a round
+**Only a tested version ships.** `mc deploy` trusts the move's record and the
+run history, not the branch: a commit pushed there by hand ships nothing.
+`--rehearse` takes the version `production` holds, and only when it is tested.
 
-A round is at most three full runs of memoro, each red repaired on `main`
-before the next
-([mc-merge](mc-merge.md#rounds-of-memoros-whole-test)). When `main` has
-something newer than what is live, and no green version of it can ship — none is
-green, the green one was [refused](#refused-versions), or a retry's version does
-not hold its repair — `mc deploy` **stands**: it joins the round in progress or
-starts one, records the standing deploy, wakes the runner and follows it
-([`deploy-standing.js`](../../src/mc/deploy-standing.js)):
+## The move
+
+memoro's `main` is not tested whole and its reds are not repaired there. It is
+moved to `production`, tested whole once, and repaired there
+([`move.js`](../../src/mc/move.js); the record is
+[`move-record.js`](../../src/mc/move-record.js), `~/.memoro/mc/moves.json`). The
+runner carries every move.
+
+**When.** At 02, 08, 14 and 20 Swedish time, when `main` holds something
+`production` lacks by content, or `production` is not tested; and when a deploy
+or the check after one asks. A scheduled time is taken once, within its first
+ten minutes, and is passed over while the runner is down, a move is in progress,
+a deploy ships or the repairs of the move before are not back on `main`. A move
+deploys nothing by itself. When `main`'s content equals a tested `production`,
+`production` is moved to `main`'s commit without a test and keeps the verdict.
+
+**What it does.**
+
+1. Waits until the repairs of the move before are on `main`, then pushes
+   `origin/main`'s tip to `production` (`mc: main moved to production at <sha7>
+   (N changes) — one whole test of it; main stays open`).
+2. Runs one whole test of it, in eight lanes (`MC_FULL_RUN_LANES`).
+3. Has each red repaired on `production`.
+4. Runs again, at the new head: the reds, the tests that gave no verdict, the
+   tests the repairs' changes select and the rule check (the tests declared as
+   members of the sweep). At most three runs.
+5. Green: the version is tested, and the repairs go back to `main`.
+
+A move is `waiting`, `testing`, `repairing`, `running`, and ends `tested` or
+`untested`. It ends untested when something is still red after the third run,
+when a repair fails twice or is dropped, or when a run cannot be measured twice
+in a row. The repairs it made still go back to `main`, and one desk item says
+since when there is no tested version; the next tested move closes it. A move
+waits while another full run of the repository is claimed. A whole test that
+cannot start by mc's own fault also queues a deploy mend
+([A stop that is repaired](#a-stop-that-is-repaired)).
+
+`mc test memoro --full` and `--sweep`, typed by a person, measure and report
+only ([mc-merge](mc-merge.md#memoros-whole-test)).
+
+## A deploy that stands on a move
+
+When there is no tested version newer than what is live, when a move is in
+progress, or with `--newest`, `mc deploy` **stands**: it joins the move in
+progress — or the one made after it, when the one in progress lacks what is
+needed — or asks for one, records the standing deploy, wakes the runner and
+follows it ([`deploy-standing.js`](../../src/mc/deploy-standing.js)):
 
 ```
-mc: nothing green is newer than live 9f8e7d6 — joining the round at 1a2b3c4, test 1 of 3; it ships by itself if it turns green
+mc: nothing tested is newer than live 9f8e7d6 — moving main to production now; the deploy ships it when it is tested
 ```
 
 **The runner carries it**, so a closed terminal does not end it and ^C stops
-only the watching. When the round's latest test is green, the runner runs the
-`mc deploy` verb for that version — the gate, the rehearsal and the deployer as
-above — under the holder `runner for <holder>, <time it was typed>`, with a
-typed `--without-rehearsal` carried along. **One typed command ships at most one
+only the watching. When the move is tested, the runner runs the `mc deploy` verb
+for its version — the gate, the rehearsal and the deployer as above — under the
+holder `runner for <holder>, <time it was typed>`, with a typed
+`--without-rehearsal` carried along. **One typed command ships at most one
 version**: a deploys row with that holder that is no refusal means the deployer
 was started, and no second one is. A refusal saying another run holds
-production (a deploy, a language run) is tried again.
+production (a deploy, a language run) is tried again. A red suite or rehearsal of
+the version is repaired on `production`
+([A red is repaired on production](#a-red-is-repaired-on-production)), and the
+deploy waits again.
 
-A second `mc deploy` while one stands reports it and exits 0:
-
-```
-mc: nothing green is newer than live 9f8e7d6 — joining the round at 1a2b3c4, test 1 of 3; it ships by itself if it turns green
-mc: it ships by itself when it is green; mc deploy --follow watches it, --stop-preparation "<reason>" withdraws it
-```
-
-`--follow` prints the round's lines and the deploy's as they come, and exits 0
-when the version shipped and 1 otherwise; while the standing deploy's own
-preparation or deployer runs, it follows that instead. `--dry-run` starts
-nothing: it says `mc deploy would join the round in progress` or `would start a
-round at <tip>`, or, with a deploy standing, `mc: a deploy stands: <line>`.
-`--json` prints `{ standing: … }`.
+A second `mc deploy` while one stands reports it, exits 0 and says `mc: it ships
+by itself when it is tested; mc deploy --follow watches it, --stop-preparation
+"<reason>" withdraws it`. `--follow` prints the move's lines and the deploy's as
+they come, and exits 0 when the version shipped and 1 otherwise; while the
+standing deploy's own preparation or deployer runs, it follows that instead.
+`--dry-run` starts nothing: it says `mc: mc deploy would <what> and ship what it
+makes when it is tested`, or, with a deploy standing, `mc: a deploy stands:
+<line>`. `--json` prints `{ standing: … }`.
 
 It ends with one of:
 
 | line (after `mc: `) | why |
 |---|---|
-| `deployed <sha> as build <n>` | the round's green version shipped |
-| `nothing shipped: the round ended without green after <k> tests — <reason>` | the round ended red |
-| `nothing shipped: <sha> was green in test <n> of 3 and refused by the <suites\|rehearsal> (<why>)` | the third test's version was refused, or its repair could not be had |
+| `deployed <sha> as build <n> — main as of HH:MM and N repairs` | the tested version shipped |
+| `nothing shipped: the move of HH:MM ended untested — <reason>` | the move ended without a tested version |
 | `nothing shipped: the deploy of <sha> failed — <note>` | the deployer ran and failed |
 | `nothing shipped: the deploy of <sha> was interrupted — a repair and one retry are queued` | the deployer died ([A stop that is repaired](#a-stop-that-is-repaired)) |
+| `nothing shipped: the move this deploy stood on is no longer recorded` | the record was lost |
 | `nothing shipped: <note>` | another refusal of the version |
-| `the deploy of <sha> is withdrawn — <reason>; the round goes on` | `--stop-preparation` |
+| `the deploy is withdrawn — <reason>; the move goes on`, or `… its repairs go back to main` | `--stop-preparation` |
 
 The record, `<work root>/runner/deploy-standing.json` (schema
-`mc-deploy-standing`), holds the one standing deploy — its holder, round,
-version, state (`waiting`, `preparing`, `shipped`, `nothing` or `withdrawn`)
-and the lines said — and the refused versions.
-
-### Refused versions
-
-A version the suites or the rehearsal turned red is **refused**: recorded (the
-latest 50) with what refused it, and never picked again, even though its full
-run is green. When a repair is queued or a round is open, the deploy stands: the
-refused version counts as one of the round's three tests, and the next test is
-made of `main` with the repair:
-
-```
-mc: suites of 1a2b3c4 red: <names> — production unchanged; repaired on main and tested again, test 2 of 3
-```
-
-With no repair to come and no round open, the deploy ends refused; a later `mc
-deploy` of the same tip says `mc: nothing shipped: <sha> was refused by the
-<by> (<why>) and main has nothing newer`. `--known-schedule-error` lifts the
-refusals the rehearsal made on the named error (`mc: <sha> is no longer
-refused`).
+`mc-deploy-standing`), holds the one standing deploy: its holder, move, version,
+state (`waiting`, `preparing`, `shipped`, `nothing` or `withdrawn`) and the
+lines said.
 
 ## The reading: whether the release can be taken back
 
@@ -385,6 +393,9 @@ plans a full container rollout — *"no local record of a successful full
 container deploy"* (`determineContainerPlan`, `deploy.mjs:719`) — which is
 slower, never less than the deploy asked for.
 
+The worktree may stand on a commit of `origin/production` that `main` does not
+have yet. `mc language` refuses while it does.
+
 ## What it refuses, and with what code
 
 Typing `mc deploy` is the decision (Martin, 2026-11-15), so the verb asks nothing: every refusal below is made before the
@@ -395,32 +406,33 @@ the deploy, so it is refused.
 |---|---|---|
 | a positional argument, or a bad flag | 2 | usage; nothing read |
 | `--without-rehearsal` with a blank reason or with `--rehearse`; either of the two with `--dry-run`, `--follow` or `--stop-preparation`; `--known-schedule-error` without `--reason` or with any other flag; `--rehearsal` with anything but `on`, or `off` and a `--reason`, or with any other flag | 2 | usage; nothing read |
-| **the rehearsal is red** | 1 | names the step and the reason; refused row with the rehearsal's cells; a red that is not a migration queues the main-red member `suite:rehearsal`, a migration queues `rehearsal:<migration>`; the version is refused for good, and with a repair to come the deploy stands on a round ([The rehearsal](#the-rehearsal)) |
+| **the rehearsal is red** | 1 | names the step and the reason; refused row with the rehearsal's cells; the red is repaired on `production` and the deploy stands on it ([The rehearsal](#the-rehearsal)) |
 | **the rehearsal could not run** | 1 | names why and the two ways on; code `rehearsal`, not technical; refused row |
 | `--without-rehearsal` where no rehearsal has been could-not-run, the last was red, or that one was of a commit this one does not come after | 1 | says which; code `rehearsal`; nothing is deployed |
-| the repair of a migration that failed in a rehearsal has not landed | 1 | *"the next deploy waits until the repair of migration `<m>` (rehearsal:`<m>`) has landed"*; code `rehearsal` |
-| `--rehearse` when `production` holds no version with a recorded green | 1 | `production holds no green version — nothing was rehearsed` |
+| `--rehearse` while a move or the repair of a deploy's red is in progress, or `production` holds no tested version | 1 | says which, then `— nothing was rehearsed` |
 | `--dry-run` | 0 | the reading, and it stops there — no row, no deployer |
 | no checkout of `memoro` on this machine | 1 | says so; this verb deploys that repository and no other |
 | the checkout has no `origin/main` | 1 | says so |
 | **mc's deploy worktree has uncommitted files** | 1 | `the deploy worktree <path> has N uncommitted file(s), and the deploy would ship that tree … — nothing was deployed`; refused row; code `own-dirty`, technical. Nothing is stashed, reset or discarded |
-| **mc's deploy worktree has commits `origin/main` does not** | 1 | refused row naming the path and the count; code `own-ahead`, technical |
+| **mc's deploy worktree has commits neither `origin/main` nor `origin/production` has** | 1 | refused row naming the path and the count; code `own-ahead`, technical |
 | `git worktree add` for the deploy worktree failed | 1 | says so; refused row |
 | **the pick is the live commit, or live is not its ancestor** | 1 | production never moves backwards; refused row naming both, and again at final admission |
 | **the pick, or main's tip, is a taken-back commit or before one** | 1 | refused row, code `taken-back`, naming the take-back; again at final admission (*The gate*, the floor) |
 | the worktree cannot be placed at the pick, or stands on another commit after the placing | 1 | the deployer's row completed `failed`, stopped at `moved`, naming what stood; nothing spawned. Run it again |
 | mc's own worktree is held by another process for 90 minutes (a deployer, `mc language`) | 1 | the deployer's row completed `failed`, stopped at `held`, naming the holder; nothing placed or spawned. `mc deploy` again waits for it once more. The exercise of the suites has no such bound: it waits while the holder lives, saying so each minute, and refuses only a holder whose pid is gone and never released it (stale state, technical) |
 | **an unattended session** (`MC_HEADLESS=1`) | 1 | *"an unattended session does not deploy — a deploy is made by whoever types it, and no one typed this (headless, MC_HEADLESS=1); nothing was deployed. mc deploy --dry-run is the reading."* — before any fetch, history read, full run or suite, and no row: nothing was read. `--dry-run` and `--follow` are allowed |
-| `--accept-red` or `--drop-release` | 2 | usage, saying what replaced it: only a green version ships and `mc deploy` starts a round when there is none; there is no release branch to drop, and `--stop-preparation` withdraws a standing deploy |
+| `--accept-red` or `--drop-release` | 2 | usage, saying what replaced it: only a tested version ships and `mc deploy` makes a move when there is none; there is no release branch to drop, and `--stop-preparation` withdraws a standing deploy |
 | `--stop-preparation` with a missing or blank reason, or with any other flag | 2 | usage; nothing stopped |
 | `--stop-preparation` under `MC_HEADLESS=1`, with nothing to withdraw or stop, or if the stop could not be recorded or confirmed | 1 | says why; see [Stopping a preparation](#stopping-a-preparation) |
 | `take-back` under `MC_HEADLESS=1` without `--dry-run` | 2 | says so ([The take-back](#the-take-back)) |
-| **nothing newer than live has a green full run** | 0 / 1 | no refusal: the deploy [stands on a round](#a-deploy-that-stands-on-a-round); 0 when the round's version shipped |
-| the newest green version is refused, with no repair to come and no round open | 1 | `nothing shipped: <sha> was refused by the <by> (<why>) and main has nothing newer` |
+| **nothing tested is newer than live, a move is in progress, or `--newest`** | 0 / 1 | no refusal: the deploy [stands on a move](#a-deploy-that-stands-on-a-move); 0 when its version shipped |
+| `main`'s content is live, or was taken back | 1 | `nothing to deploy: …` |
+| the repairs of the move before are not back on `main` and wait at the desk | 1 | `nothing moved: the repairs before are not back on main (memoro#<n>, at the desk)` |
+| `--newest` with `--rehearse`, `--follow` or `--stop-preparation` | 2 | usage; nothing read |
 | a deploy already stands | 0 | reports it; `--follow` watches it |
 | the standing deploy's version is no longer one it can ship | 1 | `<sha> is not a version this deploy can ship`; code `standing`, not technical |
-| **the pick's recorded full run is no longer green when the preparation reads it** (a newer run of the same commit was recorded since the pick) | 1 | names what the history says now; refused row, the gate's cells filled |
-| **a gate suite is red** | 1 | names the suite and what it states: its closing `verdict: ` lines, at most ten, verbatim and without the prefix, then `whole output: <path>`; a red suite that closes with none is *"suite `<name>` failed (exit N) and states no verdict; whole output: `<path>`"*. Says that a repair is queued and which (the main-red mend's member `suite:<name>`); code `red`; refused row |
+| **the pick is no longer green when the preparation reads it** (a newer run of the same commit was recorded since the pick) | 1 | names what the history says now; refused row, the gate's cells filled |
+| **a gate suite is red** | 1 | names the suite and what it states: its closing `verdict: ` lines, at most ten, verbatim and without the prefix, then `whole output: <path>`; a red suite that closes with none is *"suite `<name>` failed (exit N) and states no verdict; whole output: `<path>`"*. The red is repaired on `production` (`suite:<name>`) and the deploy stands on it; code `red`; refused row |
 | **a suite could not run** (the server never came up, a suite never started, a holder's pid gone and never released) | 1 | names the suite and why, with `whole output: <path>` where there is one; code `suites`, technical: queues the deploy mend; refused row |
 | another deploy is running | 1 | names its sha, start and pid; refused row. There is no queue |
 | **a language run is running** | 1 | names its manifest, start and pid; refused row *"a language run of `<manifest>` is running"*. A language run writes to the same production ([`mc-language.md`](mc-language.md)) |
@@ -440,17 +452,17 @@ them if they exist.
 Which of these stops is **technical** is one function (`classifyStop`, `src/mc/deploy-repair.js`), and it is read from the
 stop, not from a list of notes: a row `failed` at any `stopped_at`, and a refusal because mc's machinery could not do its part
 (the deploy worktree could not be made or placed, `git status` failed in it, mc's own deploy worktree is dirty or
-ahead of `origin/main` — state mc owns, which a repair may mend — the preparation could not run, a gate suite *cannot run*, or the suites
+ahead of both `origin/main` and `origin/production` — state mc owns, which a repair may mend — the preparation could not run, a gate suite *cannot run*, or the suites
 could not start). These are not: a usage error, `--dry-run`, the headless refusal, another deploy or a language run
 in progress, a pick that would move production backwards, an unmeasured pick, a red gate suite or a red or stalled full run (a run that names `cut_files`, files it never finished, is read as stalled) (code `red`: a measured red is
-memoro's and goes to the main-red mend, below; `red` stays outside the classification so a refusal on it starts no deploy retry), a
+memoro's and is repaired on `production`, below; `red` stays outside the classification so a refusal on it starts no deploy retry), a
 replaced or deliberately stopped preparation, and a standing deploy's version that can no longer ship. A
-stop nobody has classified is technical. The code `rehearsal` (a rehearsal that could not run, a migration's repair that has
-not landed, a refused `--without-rehearsal`) is not technical either: the fault is at the provider or already with a repair,
-and the next typed deploy tries again. Only a technical stop queues a deploy repair ([A stop that is repaired](#a-stop-that-is-repaired)); a `red` stop queues
-the main-red mend's members instead ([A red is queued, once per stop](#a-red-is-queued-once-per-stop)), and a deploy refused on a red is
-not repaired by a deploy mend: a standing deploy ships the repaired version from its round
-([A deploy that stands on a round](#a-deploy-that-stands-on-a-round)).
+stop nobody has classified is technical. The code `rehearsal` (a rehearsal that could not run, a red one, a refused
+`--without-rehearsal`) is not technical either: the fault is at the provider or goes to a repair on `production`.
+Only a technical stop queues a deploy repair ([A stop that is repaired](#a-stop-that-is-repaired)); a `red` stop is
+repaired on `production` ([A red is repaired on production](#a-red-is-repaired-on-production)), and a standing deploy
+ships the repaired version
+([A deploy that stands on a move](#a-deploy-that-stands-on-a-move)).
 
 A refusal is exit **1** rather than 0 on purpose, so `mc deploy && …`
 does not carry on as though it had shipped. There is no exit for a missing
@@ -464,7 +476,8 @@ checking what would ship would drown the ones that matter.
 `mc deploy --stop-preparation "<reason>"` takes a non-blank reason and no other
 flag. It is a typed action, refused under `MC_HEADLESS=1`, and never stops the
 deployer. It first withdraws the standing deploy, when there is one
-(`the deploy of <sha> is withdrawn — <reason>; the round goes on`); once the
+(`the deploy of <sha> is withdrawn — <reason>; the move goes on`, or
+`…; its repairs go back to main`); once the
 standing deploy's deployer has started it cannot be withdrawn
 (`<sha> is being deployed to production — it cannot be withdrawn`). Then it
 stops a running preparation. Under the preparation register's lock, mc checks that the live pid
@@ -499,47 +512,43 @@ daily run. A merge no longer carries a whole-suite measure
 `gateStage` in `commands/deploy.js`, and it measures the commit that would ship
 and no other.
 
-**Which commit.** `pickCommit` walks the first-parent chain of `origin/main`
-newest first, stops at the live commit, and takes the first commit whose full run
-is `green`; a commit that is not a descendant of the live one is never a
-candidate. It may be behind the tip, and the reading says how far and why
-(*"1 commit behind main's tip 1a2b3c4 — its full run is RED (2): …"*, or *"not
-measured: no full run of it"*). The history is read as it stands: a
-deploy starts no full run of its own, and only a green pick is prepared. With no
-green candidate the deploy [stands on a round](#a-deploy-that-stands-on-a-round);
-`--dry-run` then says which round the deploy would join or start, and starts and
-prepares nothing (`--dry-run — nothing was started`).
+**Which commit.** The pick is the tested version of step 1 (`deployPlan`). The
+history is read as it stands: a deploy starts no full run of its own, and only a
+tested pick is prepared. With none the deploy
+[stands on a move](#a-deploy-that-stands-on-a-move); `--dry-run` then says what
+the deploy would do, and starts and prepares nothing (`--dry-run — nothing was
+started`).
 
 **The floor: a taken-back commit is no pick.** A commit that is the
-`takes_back_sha` of a take-back row, in any outcome, and every commit before it on
-the first-parent chain, is no candidate: `pickCommit` passes it over with state
-`taken-back` and the refusal code is `taken-back`, and again at the final admission. A green full run does not bring back a commit
-that production's check found red; a later commit that is green does ship, and
-a later deployed row also ends the desk entry of *The take-back*. When main's
-tip is under the floor the reading says so (*"main's tip `<sha>` is a commit
-that was taken back from production after its check was red; nothing after it
-is green yet, so nothing ships"*), and the plan line
-names a take-back of the live row and an open desk entry. A commit the checkout
-does not have is no floor it can apply.
+`takes_back_sha` of a take-back row, in any outcome, every commit before it, and
+the same content under another commit, is no candidate (`takenBackFloor`), and
+the final admission asks again (refusal code `taken-back`). A green test does not
+bring back a commit that production's check found red; a later commit that is
+tested does ship, and a later deployed row also ends the desk entry of *The
+take-back*. When `main`'s tip is under the floor and nothing else can ship, the
+deploy says `nothing to deploy: <tip> was taken back and main has nothing
+newer`, and the plan line names a take-back of the live row and an open desk
+entry. A commit the checkout does not have is no floor it can apply.
 
 **The whole suite.** `fullRunVerdict` reads the history the full run writes
-(`readNightlyHistory`) for a completed full run of *exactly* that sha. A green
-run of an older commit is no run of this one. A run that stopped because of the
-machine or the runner (`fetch`, `lease`, `busy`, …) measured nothing and is
-passed over. What is left says:
+(`readNightlyHistory`), with the moves' verdicts in it (`withMoveVerdicts`: a
+head a move made tested counts as green), for *exactly* that sha. A green run of
+an older commit is no run of this one. A run that stopped because of the machine
+or the runner (`fetch`, `lease`, `busy`, …) measured nothing and is passed over.
+What is left says:
 
 | state | what it means for the commit |
 |---|---|
 | `green` | it can be the pick; the gate says so, with the run's time, duration and counts, and goes on |
-| none | not measured: passed over |
-| `red` | passed over; the reading names the red files and commands |
-| `stalled` | a run that began and never finished its suite: passed over like a red |
-| `unmeasured` | the run stopped for a reason that is not the machine's and measured nothing: passed over, never green. What measures `main` again is a round — a deploy's own, or `mc test memoro --full` |
+| none | not measured: the gate refuses |
+| `red` | the gate refuses, naming the red files and commands |
+| `stalled` | a run that began and never finished its suite: refused like a red |
+| `unmeasured` | the run stopped for a reason that is not the machine's and measured nothing: refused, never green. A move, or `mc test memoro --full`, measures again |
 
 The preparation reads the pick's run once more. If a newer run of the same
 commit was recorded since the pick and is not green, the gate refuses before the
 suites, naming the commit, what the run says and, for a red, `whole output:
-<path>` and the main-red mend that holds it.
+<path>` and the repair that holds it, when one does.
 
 **The preparation, in a process of its own (2026-11-14).** The suites and the
 rehearsal take many minutes, and must survive the terminal or the page's SSH
@@ -550,7 +559,7 @@ therefore a *preparation*, run by a detached process ([`src/mc/deploy-prepare-ru
 `startDetached` like the deployer) and recorded in
 `~/mc/runner/deploy-prepare.json` (`{ sha, pid, started, stage, log,
 ended, result, reason, error, output_dir }`, with `holds` (the `production
-holds …` line) when the pick is green, `rehearse` and
+holds …` line) when the pick is tested, `rehearse` and
 `live` when the preparation rehearses and `rehearse_only` for `--rehearse`;
 `output_dir` names the directory for whole suite and command output when
 present). `stage` is `starting`, `full-run` (the recorded run is being read;
@@ -589,7 +598,7 @@ grows, as the page's deploy panel shows its last line and when it was said. A
 minute with no line from the stage itself gets the preparation's own beat
 (`prepare`, `PREPARE_BEAT_MS`): `mc: still preparing — <stage>, <n> min so far`.
 
-`--dry-run` starts no preparation: with a green pick it reads the full run and
+`--dry-run` starts no preparation: with a tested pick it reads the full run and
 runs the suites in its own process. `--follow` follows a preparation as it
 follows a deploy.
 
@@ -606,9 +615,10 @@ that follows another full run (`awaitClaim`) says once a minute `still following
 the full run of <sha> (<holder>), <n> min so far`; the holder is named as below.
 
 **One full run of a sha at a time, whoever starts it.** Two doors start a full
-run: `mc test <repo> --full` and the runner. For memoro both are a
-[round](mc-merge.md#rounds-of-memoros-whole-test), which the runner carries. A
-deploy starts none.
+run: `mc test <repo> --full` and the runner. For memoro the runner's is a
+[move's](#the-move), and the typed one
+[measures and reports only](mc-merge.md#memoros-whole-test). A deploy starts
+none.
 Each claims the run first in `<mc home>/full-runs.json`
 ([`src/mc/full-run-claim.js`](../../src/mc/full-run-claim.js)): `{ repo, sha,
 pid, started, verb, groups }`, decided under a lock of the history's own root.
@@ -638,8 +648,7 @@ appended under the round's own run id, and the page shows it for a day beside
 the deploy panel — never a round that is "running" forever.
 
 **The app, used — against exactly the pick.** `exerciseApp` reads the suites
-declared in memoro's `.mc/test.json` — the pick's tree for how each runs, main's
-tip for which of them gate (below) — and runs them against local servers of
+declared in memoro's `.mc/test.json` from the pick's tree (below) and runs them against local servers of
 *exactly* the pick, started the way `mc test dev` starts one (`ensureAppServer`).
 The servers are the **deploy worktree's own** (`~/.memoro/mc/deploy/memoro`),
 placed at the pick, so the suites measure the tree the script then builds in;
@@ -671,45 +680,17 @@ uncommitted changes (`git status --porcelain`), when the server was started on
 uncommitted changes (`built_from.dirty`), or when the server serves another
 commit. The tests assert the commit the server was started on.
 
-**Which suites gate: main's tip says it (Martin, 2026-11-15).** A deploy exists
-to get main into production, so the set of suites that gate it is read from
-**origin/main's tip**, `git show origin/main:.mc/test.json` in the tree the suites
-run in (it shares its refs with the checkout the deploy fetched in), never from
-the commit being shipped. The suites themselves — argv, tier, order — still come
-from the shipped commit's tree and run against its local server; only the gate
-set (`gate`, `gate_why`, and which names gate) is the tip's. This matters when
-the pick is an older green commit: on 2026-11-15 the tip had declared
-`msr-performance` and `msr-reliability-closure` `gate: false` (memoro #15421),
-the tip had no green full run yet, and the older pick's own `.mc/test.json` still
-made them gates, so they ran under load, went red and refused the deploy. Now
-(`gateSet` in `deploy-gate.js`):
+**Which suites gate: the shipped commit says it.** The suites, how each runs and
+which of them gate are read from the `.mc/test.json` of the commit being shipped
+(`gateSet` in `deploy-gate.js`). A missing or invalid declaration makes the
+suites *cannot run*, which refuses. The check after a deploy reads the deployed
+commit's the same way.
 
-- a suite the tip declares as a gate, and the shipped commit has, is run — the
-  shipped commit's version of it, whatever that commit says of its `gate`;
-- a suite the tip declares `gate: false` is not run and is named with the
-  **tip's** `gate_why`, even where the shipped commit still makes it a gate;
-- a suite the tip declares as a gate and the shipped commit does not have is
-  named *not in this commit* and does not refuse;
-- a suite of the shipped commit that the tip does not declare at all is not run,
-  and is named *not on main's tip* (a suite removed on main is a decision already
-  on main, like a `gate: false`);
-- a tip whose `.mc/test.json` is missing or invalid makes every suite *cannot
-  run*, which refuses: nothing then says which suites gate, and the shipped
-  commit's declaration is not asked in its place. The shipped commit's own
-  declaration must still be valid — it is what the suites run from.
-
-The tip is `origin/main` as it stands when the suites start,
-after the deploy's fetch; a tip fetched since is still main's word. The check after a deploy
-(`deploy-check.js`) uses the same rule: `gatedByTip` keeps the deployed commit's
-suites and how they run, and lets main's tip say which of them gate. A suite
-the tip does not declare does not gate. When the tip's declaration cannot be
-read, the suites part is could-not-run.
-
-**A suite that does not gate a deploy.** A suite in main's tip `.mc/test.json`
-declared `"gate": false` with a required, non-empty `"gate_why"` is not run
-by `mc deploy`, is never a refusal, and is named once with its reason in the
-reading. `mc test dev` and `mc test prod` run it as before. A declaration with
-`gate: false` and no `gate_why` is invalid.
+**A suite that does not gate a deploy.** A suite declared `"gate": false` with a
+required, non-empty `"gate_why"` is not run by `mc deploy`, is never a refusal,
+and is named once with its reason in the reading (`not run: they do not gate a
+deploy (gate: false in this commit)`). `mc test dev` and `mc test prod` run it as
+before. A declaration with `gate: false` and no `gate_why` is invalid.
 
 **A suite that only measures time is never a gate** (Martin, 2026-11-15). A
 suite whose verdict is wall-clock time — a latency budget, a timeout under
@@ -753,23 +734,24 @@ that cannot run (the server never came up, a suite never started) refuses with
 code `suites` and says why. A suite that exits with the declared skip
 code (78) is named as skipped with its reason and does not refuse.
 
-### A red is queued, once per stop
+### A red is repaired on production
 
-A red is memoro's and is repaired by the main-red mend. The preparation that
-meets a red gate suite queues it (`queueMainRed`, `commands/deploy.js`), once per
-stop — a stop already held by an unfinished member is said, not queued again —
-with the path of the whole output, which the request holds while it is
-unfinished. The member is `suite:<name>`
-(`{ name, exit, verdict, output_path, sha }`), deduplicated by that key;
-`mainMendPrompt` gives its verdict lines and the path, and no `mc gate` of a
-file by that name.
-
-A full run's reds are queued by the full run that measured them
-(`repairFromRun`, [`mc-merge.md`](mc-merge.md#rounds-of-memoros-whole-test)), so
-a deploy that passes over a red commit finds its repair already queued.
+A red is memoro's. A red gate suite or a red rehearsal of the version is repaired
+on `production`, once per stop, with the path of the whole output, which the
+repair's record holds while it is unfinished
+([mc-merge](mc-merge.md#repairs-on-production)). The member is `suite:<name>`
+(`{ name, exit, verdict, output_path, sha }`); the mend's prompt gives its
+verdict lines and the path, and no `mc gate` of a file by that name. The
+preparation says `… — production unchanged; repaired on production, run n of 3`
+and a standing deploy waits for the repaired version. After three runs that are
+still red it says `nothing shipped: <why> is still red after 3 runs`. When
+`production` is already past the version, a move is made instead and the deploy
+ships what it tests. The repairs go back to `main` when the deploy ends. A red
+rehearsal under `--rehearse` alone is reported and repaired by nobody. A whole
+test's reds are the move's ([The move](#the-move)).
 
 A stop that is mc's own — a suite that could not run, a server that never came
-up — is the deploy mend's, never the main-red mend's (*A stop that is repaired*).
+up — is the deploy mend's, never a repair of memoro (*A stop that is repaired*).
 
 **The reading** shows both results beside the nightly line, and each suite on
 a line of its own; then, with no refusal, the admission and the deployer.
@@ -777,8 +759,8 @@ a line of its own; then, with no refusal, the admission and the deployer.
 **Nothing goes past a red.** No flag ships a commit whose full run or gate suite
 is red: it is repaired and the repaired commit is measured, and the refusal
 says so (`nothing goes past a red — it is repaired and the repaired commit is
-measured`). A commit whose full run is not green is never the pick. With a green
-pick `--dry-run` runs the suites too, so that the whole reading is in front of
+measured`). A commit that is not tested is never the pick. With a tested pick
+`--dry-run` runs the suites too, so that the whole reading is in front of
 whoever reads it.
 
 **Headless.** `MC_HEADLESS=1` refuses a deploy before any fetch, full run or
@@ -789,7 +771,7 @@ first line; the verb's own refusal is the second, and the only one under Codex,
 whose hook has no such rule.
 
 **What it never does.** It never refuses or delays a merge — it runs in this
-verb and in the runner's full run only — and it reimplements nothing of `deploy.mjs`;
+verb and in a move only — and it reimplements nothing of `deploy.mjs`;
 what it hands the script is environment variables, never a new flag:
 `MEMORO_DEPLOY_SKIP_REMOTE_PREFLIGHT=1` and `MEMORO_DEPLOY_BRANCH=production`
 (step 10) and the ones named under
@@ -810,7 +792,7 @@ mc's deploy worktree).
 rehearses it and ships nothing. The first green one puts the rehearsal in use, and
 from then on every deploy rehearses first. Until then a deploy says
 `mc: staging is not in use yet — mc deploy --rehearse makes the first one` and
-ships as before. `--rehearse` takes the version `production` holds.
+ships as before. `--rehearse` takes the tested version `production` holds.
 
 **When it stands down.** Two things keep a rehearsal that is in use from being run,
 and neither stops a deploy: production ships on the full run and the suites, and the
@@ -824,8 +806,7 @@ deploy says in one line why it was not rehearsed.
   `STAGING_GOOGLE_AI_API_KEY`), nothing is rehearsed; once all three are there it
   binds again.
 
-In both, a migration whose repair is waited for holds no deploy either, and
-`--rehearse` is refused with the reason. A preparation already running keeps the
+In both, `--rehearse` is refused with the reason. A preparation already running keeps the
 rehearsal it started with.
 
 ```
@@ -864,18 +845,15 @@ fault inside the dependency install or a `docker build` reads as red.
 ```
 mc: rehearsal of 1a2b3c4 green in 14 min — deploying to production
 mc: rehearsal of 1a2b3c4 could not run: <reason> — production unchanged; mc deploy tries again, mc deploy --without-rehearsal "<reason>" goes past it
-mc: rehearsal of 1a2b3c4 red: <check or step> — production unchanged, a repair is on its way
-mc: rehearsal of 1a2b3c4 red: migration <m> (<reason>) — production unchanged, a repair is queued on main
+mc: rehearsal of 1a2b3c4 red: <check or step> — production unchanged; repaired on production
+mc: rehearsal of 1a2b3c4 red: migration <m> (<reason>) — production unchanged; repaired on production
 ```
 
 **Red** ships nothing and no flag of a deploy goes past it; the switch turns the
-rehearsal off as a whole. It is repaired as a red suite named `rehearsal`: the
-main-red mend's member `suite:rehearsal`. A **migration** that failed queues the
-main-red repair `rehearsal:<migration>`, and the next deploy waits until that
-repair has landed or been dropped; a repair that could not be queued holds the
-deploy too. Either way the version is [refused](#refused-versions) and never
-picked again, and with a repair to come the deploy stands on the round that
-measures the repaired one.
+rehearsal off as a whole. It is repaired on `production`
+([A red is repaired on production](#a-red-is-repaired-on-production)), as the
+member `suite:rehearsal`, or `rehearsal:<migration>` for a migration that failed,
+and the repaired commit is rehearsed.
 
 **Could not run** ships nothing. A typed `mc deploy` tries again. `mc deploy --without-rehearsal "<reason>"` goes past it, only after a
 rehearsal of that commit (or one it comes after) was recorded could-not-run; the
@@ -883,8 +861,7 @@ reason goes on the record.
 
 **Known schedule errors.** `mc deploy --known-schedule-error "<schedule>: <task>"
 --reason "<why>"` puts one scheduled task on the desk's list; the rehearsal no
-longer goes red on it, and a version refused for that error alone is no longer
-refused. An unattended session is refused this, `--rehearse` and
+longer goes red on it. An unattended session is refused this, `--rehearse` and
 `--without-rehearsal` as it is refused a deploy.
 
 **The images.** When a rehearsed commit ships, the deployer hands the pins file to
@@ -905,8 +882,8 @@ removal changes neither the deploy's outcome nor its exit code; one that could n
 be opened is opened by the next release that ships.
 
 **The record.** `<mc work root>/runner/rehearsal.json` holds whether the rehearsal
-is in use, whether it is switched off, the known schedule errors, staging's bookmarks, the last rehearsal, a
-migration's block, the one running, and the release checks already green. A file
+is in use, whether it is switched off, the known schedule errors, staging's bookmarks, the last rehearsal, the
+one running, and the release checks already green. A file
 that cannot be read is not overwritten. The row in `deploys.tsv` carries the
 verdict ([The record](#the-record)), and the deploy panel shows the same words as
 the terminal.
@@ -925,7 +902,7 @@ is a deploy in progress (`runningDeploy`,
 — nobody prepares for a deploy that cannot start — and again under the register's lock,
 where the new row is written. There is no queue (Martin, 2026-10-09: *"Vi skulle
 kunna låta deploy vara utan kö."*): a second deploy is refused and run again
-when the first is done. While a deploy stands on a round, a second typed
+when the first is done. While a deploy stands on a move, a second typed
 `mc deploy` reports it and starts nothing.
 
 ### Memoro's lane is the deploy's while it builds (2026-10-18)
@@ -1011,12 +988,12 @@ closed or red pull request; a session [cut short by its provider](mc-run.md#the-
 row still `running` is none, and the request goes back to the queue. The request is **repaired** when every recorded pull request landed, or the session said so.
 
 **A full run that cannot start (2026-11-16).** A full run has no deploy row, and one that
-stops at `worktree` (held by a process), `threw`, `lease`, `reservation` or `base` is mc's own fault, not a red. The nightly loop queues a request of its own for every
-run of its own that stopped at one of those steps (`FULL_RUN_FAULTS`: `worktree`, `threw`, `lease`, `reservation`, `base`;
+stops at `worktree` (held by a process), `threw`, `lease`, `reservation` or `base` is mc's own fault, not a red. The nightly loop and a move each queue a request for every
+run of theirs that stopped at one of those steps (`FULL_RUN_FAULTS`: `worktree`, `threw`, `lease`, `reservation`, `base`;
 `requestDeployRepair`, origin `full-run`): the note names the repository, the stop and what held it — the pids, their
 command lines and working directory; the request joins the open one when a full-run row of that repository is already in
-it, is repaired by the same mend session, and a request of only such rows is **never retried as a deploy** (the nightly's
-run is no deploy; nothing was typed): it ends when its repair has landed. The page says it in one line for as long as the
+it, is repaired by the same mend session, and a request of only such rows is **never retried as a deploy** (such a
+run is no deploy): it ends when its repair has landed. The page says it in one line for as long as the
 request is unfinished: *full run of `<repo>` cannot start: `<what held it>`; repair queued*. The full run itself ends, in
 a `finally` of its own round and before it reports a hold, the processes its round started in its own worktree: the
 process group of every spawn of the round — the suite, the test batches, a declared command gate, the preparation and the
@@ -1028,10 +1005,10 @@ Every suite of a round runs with `MC_TEST_MODE=1`, so a test of mc never reaches
 **The retry.** Once. It follows the normal pick, gate and admission, with the holder
 `runner for <holder>, <newest row's started>`, keeps the backwards guard, and the headless refusal does not apply to it:
 it is not a session, the runner is. It starts only when the runner's own code has every landed memoro-cli merge commit as
-an ancestor, and, for a repair in memoro, a green version holds every landed memoro merge commit: the retry ships it
-directly, or, with none green yet, starts a round with the repaired version as its first test and stands on it. It waits
-while a typed deploy stands, or while a round in progress lacks the repair. A repair outside memoro retries the same
-version. Until then the request stays `repaired` and the reading says what it waits for. It is not made ("repaired, not
+an ancestor, and, for a repair in memoro, `origin/main` holds every landed memoro merge commit. It then ships a tested
+version that holds them, or stands on a move under the retry's holder, which the runner does not wait on. It waits
+while a typed deploy stands, or while the move in progress lacks the repair. A repair outside memoro retries the same
+version, while `production` holds it. Until then the request stays `repaired` and the reading says what it waits for. It is not made ("repaired, not
 retried", with its reason) when the request is older than 24 hours — also after waiting — or when a deploy has shipped
 since its newest row. A retry that ships ends the request `deployed`; a stop that is not technical ends it `stopped` with
 the reason, and so does a standing retry that ends without shipping unless its fault is technical. The one retry is then
@@ -1245,7 +1222,7 @@ pass starts it detached (`deploy-check-run.js`, its own process group, output in
 `check_at` and `check_why`. **A red is acted on** (*The take-back*): a release
 whose reading said it can be taken back is taken back by the runner at once;
 any other red comes to the desk with the steps that can act in its case; and
-every red opens a main-red repair, one member per red part. A red does not stop
+every red asks for a move, whose repairs are one member per red part. A red does not stop
 the runner, hold a merge or refuse the next deploy, except that the commit
 taken back is no pick until a later one is green; it is also a word on the
 page, in `mc deploy` and in the digest.
@@ -1367,14 +1344,12 @@ reading is `yes`, and `R` is still the last release; otherwise it records why no
 and acts on the desk path. It always asks for the repair. Under `MC_HEADLESS=1` it
 exits 2.
 
-**The repair.** One main-red member per red part, `check:<part>@<started>`, each
-with the part's reason, the verdict file's path and whether the release was taken
-back; once-only in any state, so two reds of different releases are two members
-and a repeat never asks again (`requestMainRepair`). The ledger records the
-member ids and the reaction asks only while that record is empty. The repair does
-not deploy: the next deploy of a later green commit ships it. `mainMendPrompt`
-words these members in the mend role's own terms
-(`canon/roles/mend-session.md`).
+**The repair.** The reaction asks once for a move ([The move](#the-move)), made at
+once or after the one in progress, with one member per red part,
+`check:<part>@<started>`, to be repaired on `production`: the part's reason, the
+verdict file's path and whether the release was taken back. The ledger records
+the members and the reaction asks only while that record is empty. The repair
+does not deploy: `mc deploy`, once the move is tested, ships it.
 
 **The red ledger,** `~/mc/runner/check-red.json` (`check-red-ledger.js`): `{
 version: 1, from, entries: { "<started>": { sha, parts, pid, repair, take_back,
@@ -1386,12 +1361,12 @@ reaction's to make, and the first chore pass only begins the ledger.
 **What reaches the desk.** A red that was not taken back (the reading is `no` or
 empty, `R` fails the gate, the take-back failed or was partial, the red row is
 itself a take-back, or the holder stayed busy) has `desk: Martin` and `steps`:
-what was red, what serves now, the main-red mend, and the one path that acts —
+what was red, what serves now, the move that repairs it, and the one path that acts —
 `mc deploy take-back --despite "<reason>"` with what the reading says would not
 be undone; or `mc deploy take-back`, which finishes a partial one, with the
 `npx wrangler rollback <id> --name <worker> --message "…"` lines still needed, run
 in the deploy worktree; or, for a take-back that is itself red, to ship the
-repair. `mc martin get` lists it as a `take-back` item (`take-back:<started>`,
+repair once the move that repairs it is tested. `mc martin get` lists it as a `take-back` item (`take-back:<started>`,
 read from the ledger, not synced as a desk item). It ends when a later
 `deployed` row ships after it, or when a person ends it with `mc deploy
 take-back --end <started> --reason "…"`.
@@ -1528,21 +1503,20 @@ The rehearsal and the release checks' removal are tested there too, with
 staging's operations faked (`stagingOps`), so no test reaches a deployed staging.
 The gate has one test per case in the same file, its boundaries — the history,
 the full run, the mends, the servers and the suites — on `deps` too: a green run
-reaches the deployer, asked nothing; with no run, only an older commit green, a
-red, a stalled or an unmeasured run the deploy stands on a round, and no full
-run, suite or deployer is started; `--dry-run` with nothing green starts no
-round; every refused case asserts that `deploy.mjs` was not started. The suites have a modelled runner (all pass, one
+reaches the deployer, asked nothing; with nothing tested the deploy makes a move
+and stands on it, and no suite or deployer is started; `--dry-run` then says so
+and moves nothing; every refused case asserts that `deploy.mjs` was not started. The suites have a modelled runner (all pass, one
 fails, one cannot start, one exits with the skip code) and assert the commit the
-server was started on. The pick has a case per decision (newest green after the live
-commit, red and stalled and unmeasured tips passed over, nothing green, live
-unknown, never backwards), the reading has the exact lines for four situations,
+server was started on. The pick has a case per decision (the tested version
+`production` holds, the newest tested one under an untested head, nothing tested,
+equal content, never backwards), the reading has the exact lines for four situations,
 and the exact-commit suites have cases for the hold order, a server that leaves
 mid-run and a revive at another commit. A non-gate suite and a stale preparation
 have one case each. The whole output has cases of its own: a suite that prints
 5000 lines keeps all of them in its file and gives the closing `verdict: ` lines
 (and one that states none is refused as stating none, with the path); the
 settled stop removes the earlier preparations' directories and keeps one a queued
-repair names; a red suite is queued as a member, once per stop; a nightly full run stopped at any of
+repair names; a red suite is repaired on `production` as a member, once per stop; a nightly full run stopped at any of
 `FULL_RUN_FAULTS` is queued as the deploy mend's and never retried as a deploy
 (`tests/mc/nightly.test.js`); a refusal on the code `red` is not technical and starts no
 retry; and a live holder is waited for without a refusal while a dead one is
@@ -1563,7 +1537,7 @@ placed at the pick before any ensure and every ensure and revive is given it and
 never the shared checkout (also when that is dirty, on another branch or held,
 and no git call is made on it); a server serving another commit makes the rest
 cannot-run; each way `placeWorktree` refuses (modified tracked files, commits
-`origin/main` lacks, off the line, a failed reading) is cannot-run naming what
+neither line has, off the line, a failed reading) is cannot-run naming what
 stood, and untracked strays are removed; a saturated pool that frees a slot
 after the interactive deadline still runs the suites at the pick; the servers
 the exercise started are stopped after a pass and a refusal, and one already
@@ -1575,10 +1549,14 @@ pid is gone is taken over, a deployer waits the same way and ends `failed`
 stopped at `held`, and a dry run without mc's own worktree makes it. `mc
 language`'s holder is tested in `tests/mc/commands/language.test.js`.
 
-That the script runs on `production` in mc's own worktree, and that a standing
-deploy ships at most once, have their own cases in the same file. The rounds and
-the `production` branch are tested in
-[`tests/mc/nightly.test.js`](../../tests/mc/nightly.test.js). The lookup of
+That the script runs on `production` in mc's own worktree, that a standing
+deploy ships at most once and that a deploy with nothing tested makes a move
+have their own cases in the same file. The moves — the schedule, the
+forward-only push, the repairs on `production`, at most three runs — are tested
+in [`tests/mc/nightly.test.js`](../../tests/mc/nightly.test.js), the standing
+deploy's end and the retry in `tests/mc/run.test.js`, and the repairs and their
+way back also in `main-repair.test.js`, `merger.test.js`, `publish.test.js` and
+`repo-merge.test.js`. The lookup of
 where `main` is checked out (`worktreeOnBranch` in
 [`src/mc/git.js`](../../src/mc/git.js), a pure function over the porcelain text)
 serves `mc language` and keeps its tests.
