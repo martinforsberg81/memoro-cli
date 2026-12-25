@@ -9,7 +9,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
-import { caseDir, changeCase, readCase, restart } from './legal-case.js';
+import { caseDir, changeCase, readCase, reopen } from './legal-case.js';
 import { REGISTER, approvalPath, fileHash, readStatements, runGate, writeReceipt } from './legal-check.js';
 import { PLACE_RULE, PLACE_SHAPE, placeProblem, putWording } from './legal-place.js';
 import { askModel, gitIn, memoroRepo, memoroSnapshot } from './legal-session.js';
@@ -57,7 +57,7 @@ export function approvalRecord(name, approval) {
     `# ${approval.title}`,
     '',
     `Approval: ${approval.id}`,
-    `Approved: ${approval.at.slice(0, 10)} by Martin, in \`mc legal\``,
+    `Approved: ${approval.at.slice(0, 10)} by Martin${approval.words ? `, in his words: “${approval.words}”` : ''}`,
     `Kind: ${approval.kind}`,
     `Written by: ${approval.written_by?.tool ?? '-'} ${approval.written_by?.model ?? '-'}`,
     '',
@@ -68,6 +68,7 @@ export function approvalRecord(name, approval) {
     '## The text', '', units, '',
     ...(statements.length ? ['## What the text states about the app', '', statements.map((one) => `- ${one.id}: ${one.statement} — ${one.built ? one.files.map((file) => `\`${file}\``).join(', ') : 'not built when approved'}`).join('\n'), ''] : []),
     ...(removes.length ? ['## Texts the app no longer shows once built', '', removes.map((one) => `- \`${one.key}\``).join('\n'), ''] : []),
+    ...(approval.standing?.length ? ['## Objections Martin approved over', '', approval.standing.map((one) => `- ${one.unit}: ${one.misled || one.requirement || one.about} — declined because: ${one.declined_because}`).join('\n'), ''] : []),
     '## Positions', '', approval.positions.length ? approval.positions.map((one) => `- [${one.slug}](../positions/${one.slug}.md)`).join('\n') : 'No new position: the case is covered by what was approved before.', '',
     '## The need', '', approval.need.map((one) => quoted(one.trim())).join('\n\n'), '',
     '## As data', '', '```json', JSON.stringify(data, null, 2), '```', '',
@@ -177,7 +178,7 @@ async function buildBranch({ name, approval, env, repo, branch, openPr, git, gh,
     const words = release || !approval.units.some((unit) => unit.replaces)
       ? 'and, where the app already shows the text, the new wording.'
       : `The new wording is not placed: the code does not yet do all the text states. The build places it and runs \`mc legal check ${name}\`.`;
-    const body = `Martin approved the text \`${name}\` in \`mc legal\` on ${approval.at.slice(0, 10)} (approval ${approval.id}).\n\nThis pull request is made from the stored approval: the record in \`${approvalPath(name)}\`, the positions it rests on ${words}\n`;
+    const body = `Martin approved the text \`${name}\` on ${approval.at.slice(0, 10)} (approval ${approval.id}), recorded by the desk with \`mc legal approve\`.\n\nThis pull request is made from the stored approval: the record in \`${approvalPath(name)}\`, the positions it rests on ${words}\n`;
     const url = must(gh(['pr', 'create', '--head', branch, '--base', 'main', '--title', `Legal: approved text ${name}`, '--body', body], tree), 'gh pr create').split('\n').at(-1);
     const number = Number(/\/pull\/(\d+)/u.exec(url)?.[1]);
     if (!number) throw new Error(`gh pr create named no pull request: ${url}`);
@@ -241,7 +242,7 @@ export async function publishApproval(name, { env, now = () => new Date(), deps 
     if (main.record?.includes(`Approval: ${found.approval.id}`)) {
       save({ ...found.publication, state: 'landed', next_check: null, retry_after: null, last_error: null }, (current) => {
         current.stage = 'published';
-        if (current.reopen) { delete current.reopen; restart(current); }
+        if (current.reopen) { delete current.reopen; reopen(current); }
       });
       return { state: 'landed' };
     }

@@ -2228,7 +2228,7 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
   }
   /* ------------------------------------------------------------- legal cases */
 
-  /** One step of one legal case (legal-runner.js) in a lane: a reading, the translation or the pull request. */
+  /** One step of one approved legal case (legal-runner.js) in a lane: its pull request towards memoro's main. */
   async function legalPass(item, { lane }) {
     const { name, repo: repoName } = item;
     const claimed = lock(root, () => {
@@ -4013,7 +4013,7 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
     // A ready order is cut before the goals are read, so a goal the cut makes is a candidate of this same pick.
     cutOrders();
     const items = [...goalWork({ repos: names, passed }), ...mainMendWork(names, passed), ...deployMendWork(names, passed), ...decisionWork(names, passed), ...archiveWork(names, passed), ...managerWork(names, passed),
-      ...legalWork({ repos: names, taken: new Set([...passed, ...claims, ...stepsHeld().map((x) => x.name)]), env: deps.env, now: deps.now(), read: deps.read })];
+      ...legalWork({ repos: names, taken: new Set([...passed, ...claims, ...stepsHeld().map((x) => x.name)]), env: deps.env, now: deps.now() })];
     const held = [...claimRepos.values(), ...others.map((item) => item.repo)].filter(Boolean);
     const priorities = new Map();
     for (const item of items) {

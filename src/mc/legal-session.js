@@ -123,16 +123,23 @@ export function jsonAnswer(text) {
 }
 
 /**
- * One headless reading in the role `legal`. `cls` is the model list it is chosen from; `independent` keeps the
- * author's model out, so a text is never read back by the model that wrote it. Returns `{ answer, tool, model }`
- * and throws when no model can run or the session did not finish with an answer.
+ * One headless reading in the role `legal`: a separate session, so a text is never read back in the conversation
+ * that wrote it. `cls` is the model list it is chosen from. `avoid` names the tool the text was written in: a
+ * reader on another tool is taken first, and one on the same tool only when no other can run. `independent`
+ * keeps the `author` model out altogether. Returns `{ answer, tool, model, other }`, `other` saying whether the
+ * reader ran on another tool than `avoid`, and throws when no model can run or the session gave no answer.
  */
-export async function askModel({ name, step, cls, prompt, author = null, independent = false, env, deps = {} }) {
+export async function askModel({ name, step, cls, prompt, author = null, independent = false, avoid = null, env, deps = {} }) {
   const now = deps.now ?? (() => new Date());
-  const walked = readerWalk({
-    cls, catalog: deps.catalog ?? readModels(env), capacity: deps.capacity ?? readCapacity({ root: runnerDir(env) }), now: now(), author, env, independent,
+  const catalog = deps.catalog ?? readModels(env);
+  const walk = (candidates) => readerWalk({
+    cls, catalog: { ...catalog, [cls]: candidates }, capacity: deps.capacity ?? readCapacity({ root: runnerDir(env) }), now: now(), author, env, independent,
     choose: deps.choose ?? chooseCandidate, launch: deps.launch ?? resolveLaunch, billing: deps.billingRoute ?? billingRouteNow,
   });
+  const all = catalog[cls] ?? [];
+  const others = avoid ? all.filter((one) => one.tool !== avoid) : [];
+  let walked = others.length ? walk(others) : null;
+  if (!walked?.ok) walked = walk(all);
   if (!walked.ok) throw new Error(`no model can run: ${walkStop(walked)}`);
   const { candidate, launched, billing } = walked;
   const role = (deps.role ?? readCanonRole)(LEGAL_ROLE);
@@ -161,7 +168,7 @@ export async function askModel({ name, step, cls, prompt, author = null, indepen
     pr: '-', note: problem ?? step, model: candidate.model, cls, tool: candidate.tool, effort: candidate.effort, billing: billing.billing };
   try { (deps.logRun ?? ((one) => appendRun(one, env)))(row); } catch { /* the reading stands; the ledger row is lost */ }
   if (problem) throw new Error(problem);
-  return { answer, tool: candidate.tool, model: candidate.model };
+  return { answer, tool: candidate.tool, model: candidate.model, other: avoid ? candidate.tool !== avoid : null };
 }
 
 /** memoro's translation runtime on a case's text: the result it wrote, or an error when the run did not end. */

@@ -1,7 +1,8 @@
 /**
- * `mc legal`: a need becomes a case that models prepare, that only Martin approves at a terminal, and whose
- * approval reaches memoro as one pull request. Models, the translation runtime, `gh` and the merge queue are
- * fixed answers; every case runs under a temporary mc home.
+ * `mc legal`: a need waits for the desk; the desk writes the text with its ground, one separate reading holds the
+ * text against it, and only Martin's word, recorded at the desk, approves it. The approval reaches memoro as one
+ * pull request. The reading, the translation runtime, `gh` and the merge queue are fixed answers; every case runs
+ * under a temporary mc home.
  */
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
@@ -11,194 +12,203 @@ import { join } from 'node:path';
 import { describe, it } from 'node:test';
 
 import { run } from '../../../src/mc/commands/legal.js';
-import { setDeskCeiling } from '../../../src/mc/desk-budget.js';
-import { openCase, parseNeed, readCase } from '../../../src/mc/legal-case.js';
-import { prepareStep } from '../../../src/mc/legal-prepare.js';
+import { listCases, openCase, parseNeed, readCase } from '../../../src/mc/legal-case.js';
 import { approvalRecord, publishApproval, replaceWording } from '../../../src/mc/legal-publish.js';
-import { legalStep, legalWork } from '../../../src/mc/legal-runner.js';
+import { legalWork } from '../../../src/mc/legal-runner.js';
 import { git, makeTempRepo } from '../_helpers/git-fixture.js';
 
 const NOW = new Date('2026-11-14T10:00:00Z');
 const later = (hours) => () => new Date(NOW.getTime() + hours * 3_600_000);
 const NEED = '# Calendar connect\n\n## Benefit\n\nMeetings show up.\n\n## What the app does with the data\n\nReads event titles.\n\n## Where it is shown\n\nThe connect screen.\n';
+const CASE = 'calendar-connect';
 
 function home() {
   const root = mkdtempSync(join(tmpdir(), 'mc-legal-'));
   return { root, env: { MC_WORK_ROOT: root, MC_HOME: join(root, 'mc-home') }, done: () => rmSync(root, { recursive: true, force: true }) };
 }
 
-async function mc(argv, env, deps = {}) {
+const TEXT = {
+  title: 'Calendar connect', kind: 'permission', benefit: 'b', data: 'd', where: 'w', benefit_sv: 'Möten syns.', data_sv: 'Rubriker läses.', where_sv: '[Anslut]',
+  covered: [{ id: 'C1', doc: 'privacy', quote: 'calendar data you connect', covers: 'reading event titles' }],
+  facts: [{ id: 'F1', statement: 'Only event titles are read.', built: true, files: ['src/calendar.js'] }],
+  units: [{ id: 'body', en: 'Memoro reads your event titles. Nothing is stored.', rests_on: ['C1', 'F1'] }],
+};
+const CHECKS = Object.fromEntries(['terminology', 'writing', 'commitments', 'providers', 'outside', 'reader', 'true', 'covered', 'needed', 'benefit'].map((key) => [key, { ok: true }]));
+const objection = (extra = {}) => ({ unit: 'body', about: 'the second sentence', misled: 'that nothing is stored', find: 'Nothing is stored.', replace: 'The titles are stored.', returns: null,
+  summary_sv: 'Meningen om lagring vilseleder.', means_sv: 'Användaren tror att inget sparas.', recommendation_sv: 'Säg att det sparas.', ...extra });
+
+/** The fixed answers: `say(before, text)` answers a reading, given how often it was asked before. */
+function fixed(say = () => ({})) {
+  const tools = {
+    readings: 0,
+    context: () => ({ dir: null, privacy: { use: 'Memoro processes <b>calendar data</b> you connect.' }, terms: {}, positions: [] }),
+    ask: async () => {
+      const before = tools.readings;
+      tools.readings += 1;
+      return { answer: { checks: CHECKS, facts: [{ id: 'F1', holds: true }], covered: [{ id: 'C1', holds: true }], positions: [], objections: [], beside: [], ...say(before) }, tool: 'fixed', model: 'fixed', other: true };
+    },
+    translate: async ({ units }) => ({ status: 'model-clean', translationModel: 'fixed',
+      translations: { 'sv-SE': Object.fromEntries(units.map((one) => [one.id, `sv: ${one.en}`])), 'da-DK': Object.fromEntries(units.map((one) => [one.id, `da: ${one.en}`])) } }),
+  };
+  return tools;
+}
+
+/** One `mc legal` call; `file` is what `--file -` reads. */
+async function mc(argv, env, { file = NEED, ...deps } = {}) {
   let out = '';
   let err = '';
-  const code = await run(argv, { env, cwd: env.MC_WORK_ROOT, now: () => NOW, readStdin: () => NEED, interactive: () => true,
-    stdout: { write: (text) => { out += text; } }, stderr: { write: (text) => { err += text; } }, ...deps });
+  const code = await run(argv, { env, cwd: env.MC_WORK_ROOT, now: () => NOW, readStdin: () => (typeof file === 'string' ? file : JSON.stringify(file)),
+    stdout: { write: (text) => { out += text; } }, stderr: { write: (text) => { err += text; } }, publish: async () => null, ...deps });
   return { code, out, err };
 }
 
-const CLEAN = { true: { ok: true }, covered: { ok: true }, needed: { ok: true }, benefit: { ok: true } };
-const REVIEWED = Object.fromEntries(['terminology', 'writing', 'commitments', 'providers', 'outside', 'reader'].map((key) => [key, { ok: true }]));
-const STATEMENT = { statement: 'Only event titles are read.', built: true, files: ['src/calendar.js'] };
-// What every answer of a reading carries, under what a test says for it.
-const ALWAYS = { counter: { checks: REVIEWED }, whole: { checks: CLEAN, statements: [STATEMENT] } };
-const objection = (extra = {}) => ({ unit: 'body', about: 'the second sentence', misled: 'that nothing is stored', change: 'say it is stored', returns: null,
-  summary_sv: 'Meningen om lagring vilseleder.', means_sv: 'Användaren tror att inget sparas.', recommendation_sv: 'Säg att det sparas.', ...extra });
-
-/** The fixed answers: `say[step]` answers one reading (a function gets how often it was asked before). */
-function models(say = {}) {
-  const asked = {};
-  const usual = {
-    coverage: () => ({ title: 'Calendar connect', kind: 'permission', new: [], covered: 'the Privacy Policy', existing: [] }),
-    research: () => ({ positions: [{ slug: 'events', question: 'May titles be read?', position: 'Yes, on consent.', sources: [{ url: 'https://example.invalid/law', quote: 'consent' }] }] }),
-    refute: () => ({ results: [{ slug: 'events', holds: true }] }),
-    draft: () => ({ units: [{ id: 'body', en: 'Memoro reads your event titles.' }], benefit: 'b', data: 'd', where: 'w', benefit_sv: 'Möten syns.', data_sv: 'Rubriker läses.', where_sv: '[Anslut]' }),
-    counter: () => ({ objections: [] }),
-    whole: () => ({ objections: [] }),
-  };
-  return {
-    asked,
-    context: () => ({ dir: null, privacy: {}, terms: {}, positions: [] }),
-    ask: async ({ step }) => {
-      const before = asked[step] ?? 0;
-      asked[step] = before + 1;
-      return { answer: { ...ALWAYS[step], ...(say[step] ?? usual[step])(before) }, tool: 'fixed', model: 'fixed' };
-    },
-    translate: async ({ units }) => ({ status: 'model-clean', translationModel: 'fixed',
-      translations: { 'sv-SE': Object.fromEntries(units.map((one) => [one.id, 'Memoro läser dina rubriker.'])), 'da-DK': Object.fromEntries(units.map((one) => [one.id, 'Memoro læser dine titler.'])) } }),
-  };
-}
-
-/** Run a case's steps until it has none; a case that never stops is a failure of its own. */
-async function prepare(env, tools, name = 'calendar-connect') {
-  for (let steps = 0; steps < 30; steps += 1) {
-    if (!(await prepareStep(name, { env, now: () => NOW, tools })).ran) return readCase(env, name);
+/** A case taken to ready: need, text, one clean reading, translation. */
+async function ready(env, { text = TEXT, tools = fixed() } = {}) {
+  await mc(['need', '--file', '-'], env);
+  for (const argv of [['write', CASE, '--file', '-'], ['read', CASE], ['translate', CASE]]) {
+    const done = await mc(argv, env, { file: text, tools });
+    assert.equal(done.code, 0, `${argv[0]}: ${done.err}`);
   }
-  throw new Error('the case never stopped');
+  return tools;
 }
 
-describe('a case goes to Martin finished, or not at all', () => {
-  it('counts only an objection that names what misleads or is broken, and never shows a standing one as ready', async () => {
+const approveIt = (env, deps = {}) => mc(['approve', CASE, '--words', 'Godkänns.'], env, deps);
+
+describe('a legal case moves only when the desk moves it', () => {
+  it('lets a need wait: no session is started for it, and only the desk may work it', async () => {
     const a = home();
     try {
-      assert.equal((await mc(['need', '--file', '-'], a.env)).out, 'mc: calendar-connect — case opened\n');
+      assert.equal((await mc(['need', '--file', '-'], a.env)).out, 'mc: calendar-connect — case opened; it waits for the desk\n');
       assert.equal((await mc(['need', '--file', '-'], a.env)).out, 'mc: calendar-connect — joined the open case\n');
-      const tools = models({
-        counter: (before) => ({ objections: before ? [] : [objection({ misled: '', about: 'the tone' })] }),
-        whole: (before) => ({ checks: before ? CLEAN : { ...CLEAN, true: { ok: false, why: 'titles are stored', why_sv: 'Rubrikerna sparas.' } }, objections: [] }),
-      });
-      const found = await prepare(a.env, tools);
-      assert.equal(found.stage, 'ready');
-      // The vague objection sent nothing back; the failed check did, once.
-      assert.deepEqual([tools.asked.draft, tools.asked.whole], [2, 2]);
-      assert.deepEqual(found.objections.map((one) => one.status), ['struck', 'corrected']);
-      assert.equal((await mc(['list'], a.env)).out, 'calendar-connect   ready for Martin\n');
+      assert.equal((await mc(['list'], a.env)).out, 'calendar-connect   needs a text\n');
+      // The runner has nothing to do with a case nobody approved, at any stage and any hour.
+      const tools = fixed();
+      for (const argv of [null, ['write', CASE, '--file', '-'], ['read', CASE], ['translate', CASE]]) {
+        if (argv) assert.equal((await mc(argv, a.env, { file: TEXT, tools })).code, 0, argv[0]);
+        assert.deepEqual(legalWork({ repos: ['memoro'], env: a.env, now: later(48)() }), [], argv?.[0] ?? 'need');
+      }
+      for (const env of [{ MC_ROLE: 'manager' }, { MC_ROLE: 'goal' }, { MC_ROLE: 'martin', MC_HEADLESS: '1' }, { MC_ROLE: 'martin', MC_MARTIN_PASS: 'signals' }]) {
+        for (const verb of ['write', 'read', 'answer', 'translate', 'page', 'approve', 'drop']) {
+          const refused = await mc([verb, CASE, ...(verb === 'approve' ? ['--words', 'Ja.'] : [])], { ...a.env, ...env }, { file: TEXT, tools });
+          assert.deepEqual([refused.code, /is the desk's/u.test(refused.err)], [2, true], `${verb} ${JSON.stringify(env)}`);
+        }
+      }
+      assert.equal(readCase(a.env, CASE).stage, 'ready', 'nothing a refused session ran changed the case');
+      assert.equal((await mc(['need', '--file', '-'], { ...a.env, MC_ROLE: 'goal', MC_HEADLESS: '1' }, { file: NEED.replace('Calendar', 'Mail') })).code, 0, 'any session reports a need');
     } finally { a.done(); }
   });
 
-  it('starts no fourth round of the text or of the research, and stores his decision as a position', async () => {
-    for (const [say, loop] of [
-      [{ counter: () => ({ objections: [objection()] }) }, 'counter'],
-      [{ coverage: () => ({ title: 'Calendar connect', kind: 'permission', new: [{ slug: 'events', kind: 'data', what: 'event titles' }], covered: 'little', existing: [] }),
-        research: () => ({ positions: ['events', 'places'].map((slug) => ({ slug, question: `May ${slug} be read?`, position: 'Yes, without consent.', sources: [{ url: 'https://example.invalid/law', quote: 'q' }] })) }),
-        refute: () => ({ results: [{ slug: 'events', holds: false, ...objection() }, { slug: 'places', holds: true }] }) }, 'refute'],
-    ]) {
-      const a = home();
-      try {
-        await mc(['need', '--file', '-'], a.env);
-        const tools = models(say);
-        const found = await prepare(a.env, tools);
-        assert.deepEqual([found.stage, found.decision.why, tools.asked[loop]], ['decision', 'rounds', 3], loop);
-        assert.equal((await mc(['list'], a.env)).out, 'calendar-connect   does not finish: three rounds without a clean result\n');
-        const shown = await mc([], a.env, { select: () => 'follow' });
-        assert.match(shown.out, /## Oenigheten\n\n- Meningen om lagring vilseleder\./u);
-        assert.doesNotMatch(shown.out, /Godkänn/u);
-        const after = readCase(a.env, 'calendar-connect');
-        assert.equal(after.stage, 'draft', loop);
-        assert.deepEqual(after.positions.filter((one) => one.by === 'Martin').map((one) => one.position), ['say it is stored']);
-        assert.equal(after.objections.some((one) => one.status === 'standing' || one.status === 'open'), false);
-        if (loop !== 'refute') continue;
-        // What is approved holds his decision and the position that held, never the one he decided against.
-        assert.equal((await prepare(a.env, tools)).stage, 'ready');
-        await mc([], a.env, { select: () => 'approve', publish: async () => null });
-        assert.deepEqual(readCase(a.env, 'calendar-connect').approval.positions.map((one) => one.slug), ['places', 'calendar-connect-decision-1']);
-      } finally { a.done(); }
-    }
-  });
-
-  it('rests no text on a position that never held when a new need starts the case over', async () => {
+  it('stores no text whose ground does not stand, and names every fault at once', async () => {
     const a = home();
     try {
       await mc(['need', '--file', '-'], a.env);
-      const tools = models({
-        coverage: (before) => ({ title: 'Calendar connect', kind: 'permission', new: before ? [] : [{ slug: 'events', kind: 'data', what: 'event titles' }], covered: 'little', existing: [] }),
-        refute: () => ({ results: [{ slug: 'events', holds: false, ...objection() }] }),
-      });
-      assert.equal((await prepare(a.env, tools)).stage, 'decision');
-      openCase(a.env, parseNeed(NEED.replace('Meetings show up.', 'Meetings show up in the day.')), { now: NOW });
-      const found = await prepare(a.env, tools);
-      assert.deepEqual([found.stage, found.positions], ['ready', []]);
+      const loose = { ...TEXT,
+        covered: [{ id: 'C1', doc: 'privacy', quote: 'calendar data we sell', covers: 'reading event titles' }],
+        facts: [{ id: 'F1', statement: 'Only event titles are read.', built: true, files: [] }],
+        units: [{ id: 'body', en: 'Memoro reads your event titles.', rests_on: ['C1', 'F9'] }, { id: 'more', en: 'More.', rests_on: [] }] };
+      const refused = await mc(['write', CASE, '--file', '-'], a.env, { file: loose, tools: fixed() });
+      assert.equal(refused.code, 1);
+      assert.deepEqual(refused.err.split('\n').filter(Boolean), [
+        'mc: calendar-connect — C1: the quoted words do not stand in privacy',
+        'mc: calendar-connect — F1 is built and names no file',
+        'mc: calendar-connect — the unit body rests on F9, which is no covering passage or fact here',
+        'mc: calendar-connect — the unit more does not say what it rests on',
+        'mc: nothing is stored — mend these and run it again',
+      ]);
+      assert.deepEqual([readCase(a.env, CASE).stage, readCase(a.env, CASE).text], ['need', undefined]);
+      // The quote is found through the document's markup, as a reader sees the words.
+      assert.equal((await mc(['write', CASE, '--file', '-'], a.env, { file: TEXT, tools: fixed() })).code, 0);
     } finally { a.done(); }
   });
 
-  it('sends the English back when the fixed review fails a check nobody wrote an objection for', async () => {
+  it('applies a taken edit as the reading wrote it, shows Martin a declined one, and passes over nothing found untrue', async () => {
     const a = home();
     try {
       await mc(['need', '--file', '-'], a.env);
-      const tools = models({ counter: (before) => ({ checks: before ? REVIEWED : { ...REVIEWED, commitments: { ok: false, why: 'promises more than we hold' } }, objections: [] }) });
-      const found = await prepare(a.env, tools);
-      assert.deepEqual([found.stage, tools.asked.draft, found.objections.map((one) => one.unit)], ['ready', 2, ['check:commitments']]);
+      const tools = fixed(() => ({
+        facts: [{ id: 'F1', holds: false, why: 'attendees are read too' }],
+        objections: [objection(), objection({ misled: '', about: 'the tone', find: '', replace: '' }), objection({ misled: '', requirement: 'the writing standard', about: 'the first sentence', find: 'Memoro', replace: 'memoro me' })],
+        beside: ['one', 'two', 'three', 'four'],
+      }));
+      await mc(['write', CASE, '--file', '-'], a.env, { file: TEXT, tools });
+      const read = await mc(['read', CASE], a.env, { tools });
+      assert.match(read.out, /O1 {2}body: misleads — that nothing is stored\n {4}about: the second sentence\n {4}edit: “Nothing is stored\.” → “The titles are stored\.”/u);
+      const found = readCase(a.env, CASE);
+      assert.deepEqual(found.objections.map((one) => [one.id, one.unit, one.status]), [['O1', 'body', 'open'], ['O2', 'body', 'struck'], ['O3', 'body', 'open'], ['O4', 'fact:F1', 'open']]);
+      // What a reading saw beside the text is kept as three lines at most and opens nothing.
+      assert.deepEqual([found.reading.beside, listCases(a.env).map((one) => one.name)], [['one', 'two', 'three'], [CASE]]);
+
+      assert.match((await mc(['translate', CASE], a.env, { tools })).err, /3 unanswered objections \(O1, O3, O4\)/u);
+      const declined = await mc(['answer', CASE, '--file', '-'], a.env, { file: [{ objection: 'O1', taken: true }, { objection: 'O3', taken: false, reason: 'Memoro is the company and acts here.' }, { objection: 'O4', taken: false, reason: 'no' }] });
+      assert.match(declined.err, /O4 is about fact:F1 — correct the ground and write the text again; it cannot be declined/u);
+      assert.equal(readCase(a.env, CASE).text.units[0].en, TEXT.units[0].en, 'a refused answer changes nothing');
+
+      // The fact is corrected by writing again; the reading is then asked once more, and its edit is taken.
+      const mended = { ...TEXT, facts: [{ ...TEXT.facts[0], statement: 'Event titles and attendees are read.' }] };
+      assert.equal((await mc(['write', CASE, '--file', '-'], a.env, { file: mended, tools })).code, 0);
+      tools.ask = async () => ({ answer: { checks: CHECKS, facts: [{ id: 'F1', holds: true }], covered: [{ id: 'C1', holds: true }], positions: [], objections: [objection({ returns: 'O1' }), objection({ misled: '', requirement: 'the writing standard', find: 'Memoro', replace: 'memoro me' })] }, tool: 'fixed', model: 'fixed', other: false });
+      await mc(['read', CASE], a.env, { tools });
+      assert.equal((await mc(['page', CASE], a.env)).code, 2, 'no page before the text is translated');
+      assert.equal((await mc(['answer', CASE, '--file', '-'], a.env, { file: [{ objection: 'O5', taken: true }, { objection: 'O6', taken: false, reason: 'Memoro is the company and acts here.' }] })).code, 0);
+      assert.equal(readCase(a.env, CASE).text.units[0].en, 'Memoro reads your event titles. The titles are stored.');
+      assert.equal((await mc(['translate', CASE], a.env, { tools })).code, 0);
+      const page = (await mc(['page', CASE], a.env)).out;
+      assert.match(page, /\*\*Engelska \(original\)\*\*\n\n> Memoro reads your event titles\. The titles are stored\.\n\n\*\*Svenska\*\*\n\n> sv: Memoro reads your event titles\. The titles are stored\./u);
+      assert.match(page, /## Invändningar som står kvar\n\n- Meningen om lagring vilseleder\. Användaren tror att inget sparas\.\n {2}Skrivbordet tog inte in den: Memoro is the company and acts here\./u);
+      assert.match(page, /Läst av fixed fixed \(samma verktyg som skrev den, i en egen session\)/u);
+      await approveIt(a.env);
+      assert.deepEqual(readCase(a.env, CASE).approval.standing.map((one) => [one.id, one.declined_because]), [['O6', 'Memoro is the company and acts here.']]);
     } finally { a.done(); }
   });
 
-  it('brings him an objection that returns after it was corrected, without another round', async () => {
+  it('gives a round three readings and no fourth, and a new round only on a stated reason', async () => {
     const a = home();
     try {
       await mc(['need', '--file', '-'], a.env);
-      const tools = models({ counter: (before) => ({ objections: [objection(before ? { returns: 'O1' } : {})] }) });
-      const found = await prepare(a.env, tools);
-      assert.deepEqual([found.stage, found.decision.why, tools.asked.draft], ['decision', 'returned', 2]);
-    } finally { a.done(); }
-  });
+      const tools = fixed(() => ({ objections: [objection({ find: '', replace: '' })] }));
+      for (let reading = 1; reading <= 3; reading += 1) {
+        assert.equal((await mc(['write', CASE, '--file', '-'], a.env, { file: TEXT, tools })).code, 0, `write ${reading}`);
+        assert.equal((await mc(['read', CASE], a.env, { tools })).code, 0, `read ${reading}`);
+      }
+      const fourth = await mc(['write', CASE, '--file', '-'], a.env, { file: TEXT, tools });
+      assert.deepEqual([fourth.code, /has had its 3 readings this round/u.test(fourth.err), tools.readings], [2, true, 3]);
+      assert.equal((await mc(['write', CASE, '--file', '-', '--round', 'Martin: säg att rubrikerna sparas.'], a.env, { file: TEXT, tools })).code, 0);
+      const found = readCase(a.env, CASE);
+      assert.deepEqual([found.cycle, found.readings, found.stage], [2, 0, 'written']);
 
-  it('tries a broken model again, waits for the daily ceiling, and never asks him about either', async () => {
-    const a = home();
-    try {
-      await mc(['need', '--file', '-'], a.env);
-      const down = models({ coverage: () => { throw new Error('no model can run'); } });
-      for (let attempt = 0; attempt < 5; attempt += 1) await prepareStep('calendar-connect', { env: a.env, now: () => NOW, tools: down });
-      const found = readCase(a.env, 'calendar-connect');
-      assert.deepEqual([found.stage, found.failures, found.decision], ['coverage', 5, undefined]);
-      assert.equal((await mc([], a.env)).out, 'Inget väntar på dig.\n');
-
-      const due = (now) => legalWork({ repos: ['memoro'], env: a.env, now }).map((one) => one.legalCase);
-      assert.deepEqual(due(NOW), [], 'it waits before it is tried again');
-      assert.deepEqual(due(later(12)()), ['calendar-connect']);
-      setDeskCeiling(0, { env: a.env });
-      assert.deepEqual(due(later(12)()), []);
-      assert.equal((await mc(['list'], a.env)).out, 'calendar-connect   waits for the daily ceiling\n');
-      setDeskCeiling(null, { env: a.env });
-      const step = await legalStep('calendar-connect', { env: a.env, now: later(12), tools: models() });
-      assert.deepEqual(step, { ran: true, line: 'coverage done, next is draft' });
+      tools.ask = fixed().ask;
+      await mc(['read', CASE], a.env, { tools });
+      await mc(['translate', CASE], a.env, { tools });
+      assert.match((await mc(['page', CASE], a.env)).out, /^# Calendar connect\n\nVarv 2: Martin: säg att rubrikerna sparas\.\n/u);
+      // What is ready is what was read: changing it afterwards is a new round too.
+      assert.match((await mc(['write', CASE, '--file', '-'], a.env, { file: TEXT, tools })).err, /ready as it was read — a change starts a new round/u);
     } finally { a.done(); }
   });
 });
 
 describe('approval', () => {
-  it('is given by no one but Martin at a terminal', async () => {
+  it('is recorded with Martin\'s words, for a text that is ready and has taken in every need', async () => {
     const a = home();
     try {
       await mc(['need', '--file', '-'], a.env);
-      await prepare(a.env, models());
-      const pressed = { select: () => 'approve', publish: async () => null };
-      for (const [env, deps] of [[{ MC_ROLE: 'manager' }, {}], [{ MC_ROLE: 'goal' }, {}], [{ MC_HEADLESS: '1' }, {}], [{}, { interactive: () => false }]]) {
-        const refused = await mc(['calendar-connect'], { ...a.env, ...env }, { ...pressed, ...deps });
-        assert.equal(refused.code, 2, JSON.stringify(env));
-        assert.match(refused.err, /approved by Martin at a terminal/u);
-        assert.equal(readCase(a.env, 'calendar-connect').stage, 'ready');
-      }
-      const approved = await mc([], a.env, pressed);
-      assert.match(approved.out, /## Texten\n\nEngelska \(original\) .*│ Svenska/u);
-      assert.match(approved.out, /Godkänt och sparat\./u);
-      assert.equal(readCase(a.env, 'calendar-connect').approval.units[0]['sv-SE'], 'Memoro läser dina rubriker.');
+      const tools = fixed();
+      await mc(['write', CASE, '--file', '-'], a.env, { file: TEXT, tools });
+      assert.match((await approveIt(a.env)).err, /is written, not ready/u);
+      await mc(['read', CASE], a.env, { tools });
+      await mc(['translate', CASE], a.env, { tools });
+      assert.match((await mc(['approve', CASE], a.env)).err, /an approval carries Martin's words/u);
+      openCase(a.env, parseNeed(NEED.replace('Meetings show up.', 'Meetings show up in the day.')), { now: NOW });
+      assert.equal((await mc(['list'], a.env)).out, 'calendar-connect   ready to show Martin — a new need to take in\n');
+      assert.match((await approveIt(a.env)).err, /has a new need the text has not taken in/u);
+      assert.equal(readCase(a.env, CASE).approval, undefined);
+
+      await mc(['write', CASE, '--file', '-', '--round', 'A second need was reported.'], a.env, { file: TEXT, tools });
+      await mc(['read', CASE], a.env, { tools });
+      await mc(['translate', CASE], a.env, { tools });
+      assert.equal((await approveIt(a.env)).out, 'mc: calendar-connect — the approval is stored\n');
+      const { approval, stage } = readCase(a.env, CASE);
+      assert.deepEqual([stage, approval.words, approval.units[0]['sv-SE'], approval.need.length], ['approved', 'Godkänns.', `sv: ${TEXT.units[0].en}`, 2]);
+      assert.match(approvalRecord(CASE, approval), /Approved: 2026-11-14 by Martin, in his words: “Godkänns\.”/u);
     } finally { a.done(); }
   });
 
@@ -212,12 +222,8 @@ describe('approval', () => {
       git(memoro.dir, 'commit -q -m seed');
       git(memoro.dir, 'push -q origin main');
       const env = { ...a.env, MC_LEGAL_MEMORO: memoro.dir };
-      await mc(['need', '--file', '-'], env);
-      await prepare(env, models({
-        coverage: () => ({ title: 'Calendar connect', kind: 'permission', new: [], covered: 'the Privacy Policy',
-          existing: [{ ref: 'connect', files: { 'en-US': { file: 'public/lang/en-US.json', key: ['connect'], text: 'Old words.' }, 'sv-SE': null, 'da-DK': null } }] }),
-        draft: () => ({ units: [{ id: 'body', en: 'Memoro reads your event titles.', replaces: 'connect' }], benefit: 'b', data: 'd', where: 'w', benefit_sv: 'b', data_sv: 'd', where_sv: 'w' }),
-      }));
+      await ready(env, { text: { ...TEXT, facts: [], units: [{ id: 'body', en: 'Memoro reads your event titles.', rests_on: ['C1'], replaces: 'connect' }],
+        existing: [{ ref: 'connect', files: { 'en-US': { file: 'public/lang/en-US.json', key: ['connect'], text: 'Old words.' }, 'sv-SE': null, 'da-DK': null } }] } });
 
       let down = true;
       const prs = [];
@@ -233,25 +239,27 @@ describe('approval', () => {
         },
       };
       const publish = (name, options) => publishApproval(name, { ...options, deps });
-      const approved = await mc([], env, { select: () => 'approve', publish });
-      assert.match(approved.out, /kunde inte göras ännu.*du behöver inte göra något/u);
-      const { approval } = readCase(env, 'calendar-connect');
+      const approved = await approveIt(env, { publish });
+      assert.match(approved.out, /could not be made yet.*the runner tries again from the stored approval/u);
+      const { approval } = readCase(env, CASE);
       assert.equal((await mc(['list'], env)).out, 'calendar-connect   approved, on its way to memoro\n');
-      const asked = await mc([], env, { select: () => assert.fail('he is not asked again'), publish });
-      assert.equal(asked.out, 'Inget väntar på dig.\n');
+      assert.match((await approveIt(env, { publish })).err, /is approved, not ready/u);
+      // The approved case, and only it, is the runner's: it retries the pull request when that is due.
+      assert.deepEqual(legalWork({ repos: ['memoro'], env, now: NOW }), []);
+      assert.deepEqual(legalWork({ repos: ['memoro'], env, now: later(1)() }).map((one) => one.legalCase), [CASE]);
 
       down = false;
-      assert.equal((await publishApproval('calendar-connect', { env, now: later(1), deps })).state, 'queued');
+      assert.equal((await publishApproval(CASE, { env, now: later(1), deps })).state, 'queued');
       const branch = `legal/calendar-connect-${approval.id}`;
       assert.match(git(memoro.dir, `show ${branch}:docs/legal/approvals/calendar-connect.md`), new RegExp(`Approval: ${approval.id}`, 'u'));
       assert.match(git(memoro.dir, `show ${branch}:public/lang/en-US.json`), /Memoro reads your event titles\./u);
-      await publishApproval('calendar-connect', { env, now: later(2), deps });
+      await publishApproval(CASE, { env, now: later(2), deps });
       assert.equal(created, 1, 'the open pull request is found, not made again');
 
       git(memoro.dir, `push -q origin ${branch}:main`);
-      assert.equal((await publishApproval('calendar-connect', { env, now: later(3), deps })).state, 'landed');
-      assert.equal(readCase(env, 'calendar-connect').stage, 'published');
-      assert.deepEqual(readCase(env, 'calendar-connect').approval, approval);
+      assert.equal((await publishApproval(CASE, { env, now: later(3), deps })).state, 'landed');
+      assert.equal(readCase(env, CASE).stage, 'published');
+      assert.deepEqual(readCase(env, CASE).approval, approval);
       assert.equal(created, 1);
     } finally { memoro.cleanup(); a.done(); }
   });
@@ -269,25 +277,25 @@ describe('approval', () => {
     // The reading answers from the copy of the build it was given, not from the checkout.
     const reading = async ({ prompt }) => {
       const holds = !readFileSync(join(prompt.dir, 'src/calendar.js'), 'utf8').includes('attendees');
-      return { answer: { statements: [{ id: 'S1', holds, files: ['src/calendar.js'], why: holds ? 'reads titles' : 'it reads attendees too' }, { id: 'S2', holds: true, files: ['src/calendar.js'] }] }, tool: 'fixed', model: 'fixed' };
+      return { answer: { statements: [{ id: 'F1', holds, files: ['src/calendar.js'], why: holds ? 'reads titles' : 'it reads attendees too' }, { id: 'F2', holds: true, files: ['src/calendar.js'] }] }, tool: 'fixed', model: 'fixed' };
     };
-    const check = () => mc(['check', 'calendar-connect'], { ...a.env, MC_HEADLESS: '1' }, { cwd: memoro.dir, reading });
+    const check = () => mc(['check', CASE], { ...a.env, MC_HEADLESS: '1' }, { cwd: memoro.dir, reading });
     try {
-      await mc(['need', '--file', '-'], a.env);
-      await prepare(a.env, models({ whole: () => ({ objections: [], statements: [{ ...STATEMENT, built: false, files: [] }, { statement: 'Nothing is written back.', built: false }] }) }));
-      await mc([], a.env, { select: () => 'approve', publish: async () => null });
+      const unbuilt = [{ id: 'F1', statement: 'Only event titles are read.', built: false, files: [] }, { id: 'F2', statement: 'Nothing is written back.', built: false, files: [] }];
+      await ready(a.env, { text: { ...TEXT, facts: unbuilt }, tools: fixed(() => ({ facts: [{ id: 'F1', holds: true }, { id: 'F2', holds: true }] })) });
+      await approveIt(a.env);
       mkdirSync(join(memoro.dir, 'docs/legal/approvals'), { recursive: true });
       mkdirSync(join(memoro.dir, 'scripts'));
       mkdirSync(join(memoro.dir, 'src'));
       // memoro's gate is memoro's; here it only marks the register it was asked to move.
       writeFileSync(join(memoro.dir, 'scripts/legal-publication-gate.mjs'), "import { appendFileSync } from 'node:fs';\nappendFileSync('docs/legal/register.json', `${process.argv.slice(2).join(' ')}\\n`);\n");
       writeFileSync(register, '');
-      writeFileSync(join(memoro.dir, 'docs/legal/approvals/calendar-connect.md'), approvalRecord('calendar-connect', readCase(a.env, 'calendar-connect').approval));
+      writeFileSync(join(memoro.dir, 'docs/legal/approvals/calendar-connect.md'), approvalRecord(CASE, readCase(a.env, CASE).approval));
       build('export const read = (event) => [event.title, event.attendees];\n');
 
       const refused = await check();
       assert.equal(refused.code, 1);
-      assert.match(refused.err, /S1 does not hold: Only event titles are read\. \(it reads attendees too\)/u);
+      assert.match(refused.err, /F1 does not hold: Only event titles are read\. \(it reads attendees too\)/u);
       assert.deepEqual([existsSync(receipt), readFileSync(register, 'utf8')], [false, '']);
 
       build('export const read = (event) => event.title;\n');
@@ -296,7 +304,7 @@ describe('approval', () => {
       const stored = JSON.parse(readFileSync(receipt, 'utf8'));
       const hash = createHash('sha256').update(readFileSync(join(memoro.dir, 'src/calendar.js'))).digest('hex');
       assert.deepEqual([stored.approval, stored.statements.map((one) => [one.id, one.files['src/calendar.js']])],
-        [readCase(a.env, 'calendar-connect').approval.id, [['S1', hash], ['S2', hash]]]);
+        [readCase(a.env, CASE).approval.id, [['F1', hash], ['F2', hash]]]);
       assert.equal(readFileSync(register, 'utf8'), '--adopt calendar-connect\n');
     } finally { memoro.cleanup(); a.done(); }
   });
@@ -318,19 +326,16 @@ describe('approval', () => {
         git(memoro.dir, 'commit -q -m seed');
         git(memoro.dir, 'push -q origin main');
         const env = { ...a.env, MC_LEGAL_MEMORO: memoro.dir };
-        await mc(['need', '--file', '-'], env);
-        await prepare(env, models({
-          coverage: () => ({ title: 'Calendar connect', kind: 'permission', new: [], covered: 'the Privacy Policy',
-            existing: [{ ref: 'connect', files: { 'en-US': { file: 'public/lang/en-US.json', key: ['connect'], text: 'Old words.' }, 'sv-SE': null, 'da-DK': null } }] }),
-          draft: () => ({ units: [{ id: 'body', en: 'Memoro reads your event titles.', replaces: 'connect' }], benefit: 'b', data: 'd', where: 'w', benefit_sv: 'b', data_sv: 'd', where_sv: 'w' }),
-          whole: () => ({ objections: [], statements: [{ statement: 'Only event titles are read.', built, files: built ? ['scripts/legal-publication-gate.mjs'] : [] }] }),
-        }));
+        await ready(env, { text: { ...TEXT,
+          facts: [{ id: 'F1', statement: 'Only event titles are read.', built, files: built ? ['scripts/legal-publication-gate.mjs'] : [] }],
+          units: [{ id: 'body', en: 'Memoro reads your event titles.', rests_on: ['C1', 'F1'], replaces: 'connect' }],
+          existing: [{ ref: 'connect', files: { 'en-US': { file: 'public/lang/en-US.json', key: ['connect'], text: 'Old words.' }, 'sv-SE': null, 'da-DK': null } }] } });
         // The case's reading saw no copy of memoro, so the publication asks for the code's answer itself.
         const deps = { queue: () => {}, snapshot: () => ({ dir: memoro.dir }),
-          ask: async () => ({ answer: { statements: [{ id: 'S1', holds: true, files: ['scripts/legal-publication-gate.mjs'] }] }, tool: 'fixed', model: 'fixed' }),
+          ask: async () => ({ answer: { statements: [{ id: 'F1', holds: true, files: ['scripts/legal-publication-gate.mjs'] }] }, tool: 'fixed', model: 'fixed' }),
           gh: (args) => ({ ok: true, stdout: args[1] === 'list' ? '[]' : 'https://example.invalid/memoro/pull/7\n', stderr: '' }) };
-        await mc([], env, { select: () => 'approve', publish: (name, options) => publishApproval(name, { ...options, deps }) });
-        const { approval } = readCase(env, 'calendar-connect');
+        await approveIt(env, { publish: (name, options) => publishApproval(name, { ...options, deps }) });
+        const { approval } = readCase(env, CASE);
         const at = (file) => git(memoro.dir, `show legal/calendar-connect-${approval.id}:${file}`);
         assert.equal(JSON.parse(at('public/lang/en-US.json')).connect, words, adopted);
         assert.equal(at('docs/legal/register.json'), `${adopted} calendar-connect`);
@@ -355,18 +360,12 @@ describe('approval', () => {
     try {
       land({ 'public/lang/en-US.json': lang('live.confirm'), 'docs/legal/positions/events.md': '# May titles be read?\n\nPosition: Yes, without consent.\n' });
       const env = { ...a.env, MC_LEGAL_MEMORO: memoro.dir };
-      await mc(['need', '--file', '-'], env);
       const place = (key) => ({ file: 'public/lang/en-US.json', key: [key], text: 'I understand' });
-      const tools = models({
-        coverage: () => ({ title: 'Calendar connect', kind: 'permission', new: [{ slug: 'events', kind: 'data', what: 'event titles', changed: 'the law' }], covered: 'little',
-          existing: [{ ref: 'confirm', files: { 'en-US': place('live.confirm'), 'sv-SE': null, 'da-DK': null } }] }),
-        refute: () => ({ results: [{ slug: 'events', holds: false, ...objection() }] }),
-        draft: () => ({ units: [{ id: 'body', en: 'Memoro reads your event titles.', replaces: 'confirm' }], benefit: 'b', data: 'd', where: 'w', benefit_sv: 'b', data_sv: 'd', where_sv: 'w' }),
-      });
-      await prepare(env, tools);
-      await mc([], env, { select: () => 'follow' });
-      await prepare(env, tools);
-      await mc([], env, { select: () => 'approve', publish: async () => null });
+      await ready(env, { text: { ...TEXT, facts: [],
+        decided: [{ question: 'May titles be read without consent?', decision: 'No, on consent.', words: 'Nej, vi frågar.', at: '2026-11-14', replaces: ['events'] }],
+        units: [{ id: 'body', en: 'Memoro reads your event titles.', rests_on: ['C1'], replaces: 'confirm' }],
+        existing: [{ ref: 'confirm', files: { 'en-US': place('live.confirm'), 'sv-SE': null, 'da-DK': null } }] } });
+      await approveIt(env);
 
       land({ 'public/lang/en-US.json': lang('meeting.confirm') });
       const answers = [{ ...place('meeting.confirm'), key: undefined }, place('meeting.confirm')];
@@ -377,10 +376,10 @@ describe('approval', () => {
         gh: (args) => ({ ok: true, stdout: args[1] === 'list' ? '[]' : 'https://example.invalid/memoro/pull/7\n', stderr: '' }),
       };
       const states = [];
-      for (let hour = 1; hour < 5; hour += 1) states.push((await publishApproval('calendar-connect', { env, now: later(hour), deps })).state);
+      for (let hour = 1; hour < 5; hour += 1) states.push((await publishApproval(CASE, { env, now: later(hour), deps })).state);
       assert.deepEqual(states, ['failed', 'failed', 'relocated', 'queued'], 'moved, answered without its key, found, made');
 
-      const branch = `legal/calendar-connect-${readCase(env, 'calendar-connect').approval.id}`;
+      const branch = `legal/calendar-connect-${readCase(env, CASE).approval.id}`;
       assert.equal(git(memoro.dir, `show ${branch}:public/lang/en-US.json`), lang('meeting.confirm').replace('"I understand"', '"Memoro reads your event titles."').trim());
       // The approved position he decided against no longer stands for later cases to reuse.
       assert.match(git(memoro.dir, `show ${branch}:docs/legal/positions/events.md`), /No longer applies\. Replaced by \[calendar-connect-decision-1\]/u);
