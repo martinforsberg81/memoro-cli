@@ -222,8 +222,14 @@ describe('approval', () => {
       git(memoro.dir, 'commit -q -m seed');
       git(memoro.dir, 'push -q origin main');
       const env = { ...a.env, MC_LEGAL_MEMORO: memoro.dir };
-      await ready(env, { text: { ...TEXT, facts: [], units: [{ id: 'body', en: 'Memoro reads your event titles.', rests_on: ['C1'], replaces: 'connect' }],
+      const tools = fixed();
+      const translate = tools.translate;
+      const handed = [];
+      tools.translate = async (call) => { handed.push(...call.units); return translate(call); };
+      await ready(env, { tools, text: { ...TEXT, facts: [], units: [{ id: 'body', en: 'Memoro reads your event titles.', rests_on: ['C1'], replaces: 'connect' }, { id: 'more', en: 'New words.', rests_on: ['C1'] }],
         existing: [{ ref: 'connect', files: { 'en-US': { file: 'public/lang/en-US.json', key: ['connect'], text: 'Old words.' }, 'sv-SE': null, 'da-DK': null } }] } });
+      // A unit that replaces a shown text is translated as a change to it; a new one from nothing.
+      assert.deepEqual(handed.map((one) => [one.id, one.previous]), [['body', { 'en-US': 'Old words.' }], ['more', undefined]]);
 
       let down = true;
       const prs = [];

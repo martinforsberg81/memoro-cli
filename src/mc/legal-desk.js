@@ -380,6 +380,20 @@ export function answerObjections(env, name, answers, { now = new Date() } = {}) 
 
 // ------------------------------------------------------------------------ translate
 
+/**
+ * The units as the translation runtime takes them. One that replaces a text the app already shows carries that
+ * text's wording in each language, so the translation changes what the English changed and keeps the rest of an
+ * approved translation as it stands.
+ */
+export function unitsToTranslate(written) {
+  const existing = new Map(written.existing.map((one) => [one.ref, one.files]));
+  return written.units.map(({ id, en, context, replaces }) => {
+    const files = replaces ? existing.get(replaces) : null;
+    const previous = files?.['en-US']?.text ? Object.fromEntries(LOCALES.filter((locale) => files[locale]?.text).map((locale) => [locale, files[locale].text])) : null;
+    return { id, en, context, ...(previous ? { previous } : {}) };
+  });
+}
+
 /** The translation to Swedish and Danish. Returns `{ refused }`, `{ failed }`, `{ unclean }` or `{ ready }`. */
 export async function translateText(env, name, { now = () => new Date(), tools = realTools(env) } = {}) {
   const found = readCase(env, name);
@@ -388,7 +402,7 @@ export async function translateText(env, name, { now = () => new Date(), tools =
   const open = openObjections(found);
   if (open.length) return { refused: `${name} has ${open.length} unanswered objection${open.length === 1 ? '' : 's'} (${open.map((one) => one.id).join(', ')}) — mc legal answer ${name} --file <path>` };
   let result;
-  try { result = await tools.translate({ name, units: found.text.units }); } catch (error) { return { failed: error.message || String(error) }; }
+  try { result = await tools.translate({ name, units: unitsToTranslate(found.text) }); } catch (error) { return { failed: error.message || String(error) }; }
   const missing = LOCALES.slice(1).flatMap((locale) => found.text.units.filter((one) => !text(result.translations?.[locale]?.[one.id])).map((one) => `${locale} ${one.id}`));
   if (result.status !== 'model-clean' || missing.length) {
     return { unclean: missing.length ? `no translation of ${missing.join(', ')}` : 'the translation is not clean after the runtime\'s attempts — write the English more simply (mc legal write)' };

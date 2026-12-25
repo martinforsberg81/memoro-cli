@@ -111,7 +111,10 @@ reading's own edits.
 
 ## Martin's page and the approval
 
-`mc legal translate` runs when every objection is answered. A translation that
+`mc legal translate` runs when every objection is answered. A unit that
+replaces a text the app already shows is handed over with that text's wording
+in each language, so the translation changes what the English changed and
+keeps the rest of an approved translation. A translation that
 is not clean after the runtime's attempts leaves the case as it was.
 
 `mc legal page` prints, in Swedish: what the user gets; what happens to their
