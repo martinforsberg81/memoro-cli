@@ -529,7 +529,9 @@ export async function menu(first, {
       await open({ ...HOME, view: { kind: 'horizon', slug: target.slug } });
       continue;
     }
-    const programme = target?.kind === 'programme' ? target.name : groups.find((group) => group.programme === answer)?.programme;
+    // A number the frame holds means its row, also when a programme is called by it.
+    const named = target ? null : groups.find((group) => group.programme === answer)?.programme;
+    const programme = target?.kind === 'programme' ? target.name : named;
     if (programme) {
       await open({ ...HOME, view: { kind: 'programme', name: programme } });
       continue;
