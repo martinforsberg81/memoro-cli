@@ -14,7 +14,7 @@ import { ask, interactive, select } from '../prompt.js';
 import { personCommandRefusal } from '../session-role.js';
 import { scanArgs } from './flags.js';
 
-const ONE_CASE = { check: ({ positional }) => (positional.length ? 'mc legal takes one case at most' : null) };
+const ONE_CASE = { check: ({ positional }) => (positional.length > 1 ? 'mc legal takes one case at most' : null) };
 const NEED = { strictValues: ['--file'] };
 export const ROUTES = { '': {}, list: {}, need: NEED, '*': ONE_CASE };
 

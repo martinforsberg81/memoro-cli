@@ -1,0 +1,222 @@
+/**
+ * `mc legal`: a need becomes a case that models prepare, that only Martin approves at a terminal, and whose
+ * approval reaches memoro as one pull request. Models, the translation runtime, `gh` and the merge queue are
+ * fixed answers; every case runs under a temporary mc home.
+ */
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, it } from 'node:test';
+
+import { run } from '../../../src/mc/commands/legal.js';
+import { setDeskCeiling } from '../../../src/mc/desk-budget.js';
+import { readCase } from '../../../src/mc/legal-case.js';
+import { prepareStep } from '../../../src/mc/legal-prepare.js';
+import { publishApproval } from '../../../src/mc/legal-publish.js';
+import { legalStep, legalWork } from '../../../src/mc/legal-runner.js';
+import { git, makeTempRepo } from '../_helpers/git-fixture.js';
+
+const NOW = new Date('2026-11-14T10:00:00Z');
+const later = (hours) => () => new Date(NOW.getTime() + hours * 3_600_000);
+const NEED = '# Calendar connect\n\n## Benefit\n\nMeetings show up.\n\n## What the app does with the data\n\nReads event titles.\n\n## Where it is shown\n\nThe connect screen.\n';
+
+function home() {
+  const root = mkdtempSync(join(tmpdir(), 'mc-legal-'));
+  return { root, env: { MC_WORK_ROOT: root, MC_HOME: join(root, 'mc-home') }, done: () => rmSync(root, { recursive: true, force: true }) };
+}
+
+async function mc(argv, env, deps = {}) {
+  let out = '';
+  let err = '';
+  const code = await run(argv, { env, cwd: env.MC_WORK_ROOT, now: () => NOW, readStdin: () => NEED, interactive: () => true,
+    stdout: { write: (text) => { out += text; } }, stderr: { write: (text) => { err += text; } }, ...deps });
+  return { code, out, err };
+}
+
+const CLEAN = { true: { ok: true }, covered: { ok: true }, needed: { ok: true }, benefit: { ok: true } };
+const objection = (extra = {}) => ({ unit: 'body', about: 'the second sentence', misled: 'that nothing is stored', change: 'say it is stored', returns: null,
+  summary_sv: 'Meningen om lagring vilseleder.', means_sv: 'Användaren tror att inget sparas.', recommendation_sv: 'Säg att det sparas.', ...extra });
+
+/** The fixed answers: `say[step]` answers one reading (a function gets how often it was asked before). */
+function models(say = {}) {
+  const asked = {};
+  const usual = {
+    coverage: () => ({ title: 'Calendar connect', kind: 'permission', new: [], covered: 'the Privacy Policy', existing: [] }),
+    research: () => ({ positions: [{ slug: 'events', question: 'May titles be read?', position: 'Yes, on consent.', sources: [{ url: 'https://example.invalid/law', quote: 'consent' }] }] }),
+    refute: () => ({ results: [{ slug: 'events', holds: true }] }),
+    draft: () => ({ units: [{ id: 'body', en: 'Memoro reads your event titles.' }], benefit: 'b', data: 'd', where: 'w', benefit_sv: 'Möten syns.', data_sv: 'Rubriker läses.', where_sv: '[Anslut]' }),
+    counter: () => ({ objections: [] }),
+    whole: () => ({ checks: CLEAN, objections: [] }),
+  };
+  return {
+    asked,
+    context: () => ({ dir: null, privacy: {}, terms: {}, positions: [] }),
+    ask: async ({ step }) => {
+      const before = asked[step] ?? 0;
+      asked[step] = before + 1;
+      return { answer: (say[step] ?? usual[step])(before), tool: 'fixed', model: 'fixed' };
+    },
+    translate: async ({ units }) => ({ status: 'model-clean', translationModel: 'fixed',
+      translations: { 'sv-SE': Object.fromEntries(units.map((one) => [one.id, 'Memoro läser dina rubriker.'])), 'da-DK': Object.fromEntries(units.map((one) => [one.id, 'Memoro læser dine titler.'])) } }),
+  };
+}
+
+/** Run a case's steps until it has none; a case that never stops is a failure of its own. */
+async function prepare(env, tools, name = 'calendar-connect') {
+  for (let steps = 0; steps < 30; steps += 1) {
+    if (!(await prepareStep(name, { env, now: () => NOW, tools })).ran) return readCase(env, name);
+  }
+  throw new Error('the case never stopped');
+}
+
+describe('a case goes to Martin finished, or not at all', () => {
+  it('counts only an objection that names what misleads or is broken, and never shows a standing one as ready', async () => {
+    const a = home();
+    try {
+      assert.equal((await mc(['need', '--file', '-'], a.env)).out, 'mc: calendar-connect — case opened\n');
+      assert.equal((await mc(['need', '--file', '-'], a.env)).out, 'mc: calendar-connect — joined the open case\n');
+      const tools = models({
+        counter: (before) => ({ objections: before ? [] : [objection({ misled: '', about: 'the tone' })] }),
+        whole: (before) => ({ checks: before ? CLEAN : { ...CLEAN, true: { ok: false, why: 'titles are stored', why_sv: 'Rubrikerna sparas.' } }, objections: [] }),
+      });
+      const found = await prepare(a.env, tools);
+      assert.equal(found.stage, 'ready');
+      // The vague objection sent nothing back; the failed check did, once.
+      assert.deepEqual([tools.asked.draft, tools.asked.whole], [2, 2]);
+      assert.deepEqual(found.objections.map((one) => one.status), ['struck', 'corrected']);
+      assert.equal((await mc(['list'], a.env)).out, 'calendar-connect   ready for Martin\n');
+    } finally { a.done(); }
+  });
+
+  it('starts no fourth round of the text or of the research, and stores his decision as a position', async () => {
+    for (const [say, loop] of [
+      [{ counter: () => ({ objections: [objection()] }) }, 'counter'],
+      [{ coverage: () => ({ title: 'Calendar connect', kind: 'permission', new: [{ slug: 'events', kind: 'data', what: 'event titles' }], covered: 'little', existing: [] }),
+        refute: () => ({ results: [{ slug: 'events', holds: false, ...objection() }] }) }, 'refute'],
+    ]) {
+      const a = home();
+      try {
+        await mc(['need', '--file', '-'], a.env);
+        const tools = models(say);
+        const found = await prepare(a.env, tools);
+        assert.deepEqual([found.stage, found.decision.why, tools.asked[loop]], ['decision', 'rounds', 3], loop);
+        assert.equal((await mc(['list'], a.env)).out, 'calendar-connect   does not finish: three rounds without a clean result\n');
+        const shown = await mc([], a.env, { select: () => 'follow' });
+        assert.match(shown.out, /## Oenigheten\n\n- Meningen om lagring vilseleder\./u);
+        assert.doesNotMatch(shown.out, /Godkänn/u);
+        const after = readCase(a.env, 'calendar-connect');
+        assert.equal(after.stage, 'draft', loop);
+        assert.deepEqual(after.positions.filter((one) => one.by === 'Martin').map((one) => one.position), ['say it is stored']);
+        assert.equal(after.objections.some((one) => one.status === 'standing' || one.status === 'open'), false);
+      } finally { a.done(); }
+    }
+  });
+
+  it('brings him an objection that returns after it was corrected, without another round', async () => {
+    const a = home();
+    try {
+      await mc(['need', '--file', '-'], a.env);
+      const tools = models({ counter: (before) => ({ objections: [objection(before ? { returns: 'O1' } : {})] }) });
+      const found = await prepare(a.env, tools);
+      assert.deepEqual([found.stage, found.decision.why, tools.asked.draft], ['decision', 'returned', 2]);
+    } finally { a.done(); }
+  });
+
+  it('tries a broken model again, waits for the daily ceiling, and never asks him about either', async () => {
+    const a = home();
+    try {
+      await mc(['need', '--file', '-'], a.env);
+      const down = models({ coverage: () => { throw new Error('no model can run'); } });
+      for (let attempt = 0; attempt < 5; attempt += 1) await prepareStep('calendar-connect', { env: a.env, now: () => NOW, tools: down });
+      const found = readCase(a.env, 'calendar-connect');
+      assert.deepEqual([found.stage, found.failures, found.decision], ['coverage', 5, undefined]);
+      assert.equal((await mc([], a.env)).out, 'Inget väntar på dig.\n');
+
+      const due = (now) => legalWork({ repos: ['memoro'], env: a.env, now }).map((one) => one.legalCase);
+      assert.deepEqual(due(NOW), [], 'it waits before it is tried again');
+      assert.deepEqual(due(later(12)()), ['calendar-connect']);
+      setDeskCeiling(0, { env: a.env });
+      assert.deepEqual(due(later(12)()), []);
+      assert.equal((await mc(['list'], a.env)).out, 'calendar-connect   waits for the daily ceiling\n');
+      setDeskCeiling(null, { env: a.env });
+      const step = await legalStep('calendar-connect', { env: a.env, now: later(12), tools: models() });
+      assert.deepEqual(step, { ran: true, line: 'coverage done, next is draft' });
+    } finally { a.done(); }
+  });
+});
+
+describe('approval', () => {
+  it('is given by no one but Martin at a terminal', async () => {
+    const a = home();
+    try {
+      await mc(['need', '--file', '-'], a.env);
+      await prepare(a.env, models());
+      const pressed = { select: () => 'approve', publish: async () => null };
+      for (const [env, deps] of [[{ MC_ROLE: 'manager' }, {}], [{ MC_ROLE: 'goal' }, {}], [{ MC_HEADLESS: '1' }, {}], [{}, { interactive: () => false }]]) {
+        const refused = await mc(['calendar-connect'], { ...a.env, ...env }, { ...pressed, ...deps });
+        assert.equal(refused.code, 2, JSON.stringify(env));
+        assert.match(refused.err, /approved by Martin at a terminal/u);
+        assert.equal(readCase(a.env, 'calendar-connect').stage, 'ready');
+      }
+      const approved = await mc([], a.env, pressed);
+      assert.match(approved.out, /## Texten\n\nEngelska \(original\) .*│ Svenska/u);
+      assert.match(approved.out, /Godkänt och sparat\./u);
+      assert.equal(readCase(a.env, 'calendar-connect').approval.units[0]['sv-SE'], 'Memoro läser dina rubriker.');
+    } finally { a.done(); }
+  });
+
+  it('survives a failed pull request without asking again, and makes one pull request however often it runs', async () => {
+    const a = home();
+    const memoro = makeTempRepo({ name: 'memoro' });
+    try {
+      mkdirSync(join(memoro.dir, 'public/lang'), { recursive: true });
+      writeFileSync(join(memoro.dir, 'public/lang/en-US.json'), '{ "connect": "Old words." }\n');
+      git(memoro.dir, 'add -A');
+      git(memoro.dir, 'commit -q -m seed');
+      git(memoro.dir, 'push -q origin main');
+      const env = { ...a.env, MC_LEGAL_MEMORO: memoro.dir };
+      await mc(['need', '--file', '-'], env);
+      await prepare(env, models({
+        coverage: () => ({ title: 'Calendar connect', kind: 'permission', new: [], covered: 'the Privacy Policy',
+          existing: [{ ref: 'connect', files: { 'en-US': { file: 'public/lang/en-US.json', text: 'Old words.' } } }] }),
+        draft: () => ({ units: [{ id: 'body', en: 'Memoro reads your event titles.', replaces: 'connect' }], benefit: 'b', data: 'd', where: 'w', benefit_sv: 'b', data_sv: 'd', where_sv: 'w' }),
+      }));
+
+      let down = true;
+      const prs = [];
+      let created = 0;
+      const deps = {
+        queue: () => {},
+        gh: (args) => {
+          if (args[1] === 'list') return { ok: true, stdout: JSON.stringify(prs), stderr: '' };
+          if (down) return { ok: false, stdout: '', stderr: 'HTTP 502' };
+          created += 1;
+          prs.push({ number: 7, url: 'https://example.invalid/memoro/pull/7', state: 'OPEN', mergeable: 'MERGEABLE' });
+          return { ok: true, stdout: 'https://example.invalid/memoro/pull/7\n', stderr: '' };
+        },
+      };
+      const publish = (name, options) => publishApproval(name, { ...options, deps });
+      const approved = await mc([], env, { select: () => 'approve', publish });
+      assert.match(approved.out, /kunde inte göras ännu.*du behöver inte göra något/u);
+      const { approval } = readCase(env, 'calendar-connect');
+      assert.equal((await mc(['list'], env)).out, 'calendar-connect   approved, on its way to memoro\n');
+      const asked = await mc([], env, { select: () => assert.fail('he is not asked again'), publish });
+      assert.equal(asked.out, 'Inget väntar på dig.\n');
+
+      down = false;
+      assert.equal((await publishApproval('calendar-connect', { env, now: later(1), deps })).state, 'queued');
+      const branch = `legal/calendar-connect-${approval.id}`;
+      assert.match(git(memoro.dir, `show ${branch}:docs/legal/approvals/calendar-connect.md`), new RegExp(`Approval: ${approval.id}`, 'u'));
+      assert.match(git(memoro.dir, `show ${branch}:public/lang/en-US.json`), /Memoro reads your event titles\./u);
+      await publishApproval('calendar-connect', { env, now: later(2), deps });
+      assert.equal(created, 1, 'the open pull request is found, not made again');
+
+      git(memoro.dir, `push -q origin ${branch}:main`);
+      assert.equal((await publishApproval('calendar-connect', { env, now: later(3), deps })).state, 'landed');
+      assert.equal(readCase(env, 'calendar-connect').stage, 'published');
+      assert.deepEqual(readCase(env, 'calendar-connect').approval, approval);
+      assert.equal(created, 1);
+    } finally { memoro.cleanup(); a.done(); }
+  });
+});
