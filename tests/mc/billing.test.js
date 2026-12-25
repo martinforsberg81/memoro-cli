@@ -15,7 +15,7 @@ import { join } from 'node:path';
 
 import {
   BILLING_MODES, CREDITS_RETRY_MS, DEFAULT_BILLING, billingFor, billingPath, billingStatePath,
-  patchBillingState, planWindows, readBillingApi, readBillingMode, readBillingState, writeBillingApi, writeBillingMode,
+  patchBillingState, planWindows, readBillingApi, readBillingMode, readBillingState, readCallsApi, writeBillingApi, writeBillingMode, writeCallsApi,
 } from '../../src/mc/billing.js';
 
 const fresh = () => mkdtempSync(join(tmpdir(), 'mc-billing-'));
@@ -159,4 +159,14 @@ test('readBillingApi/writeBillingApi: both on by default, one switched, the mode
   assert.equal(writeBillingApi('gemini', false, { root }).ok, false);
   writeFileSync(billingPath(root), '{broken');
   assert.deepEqual(readBillingApi({ root }), { claude: true, codex: true });
+});
+
+test('the sessions\' API switch and the one for mc\'s own calls leave each other alone', () => {
+  const root = fresh();
+  assert.equal(readCallsApi({ root }), false);
+  writeCallsApi(true, { root });
+  writeBillingApi('codex', false, { root });
+  assert.equal(readCallsApi({ root }), true);
+  writeCallsApi(false, { root });
+  assert.deepEqual([readCallsApi({ root }), readBillingApi({ root }).codex, readBillingApi({ root }).claude], [false, false, true]);
 });

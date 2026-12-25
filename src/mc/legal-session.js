@@ -8,6 +8,7 @@ import { join } from 'node:path';
 
 import { requireCapability, resolveLaunch } from '../adapters/index.js';
 import { writeJsonAtomic } from './atomic-write.js';
+import { readCallsApi } from './billing.js';
 import { billingRouteNow, gatewayLaunch } from './billing-route.js';
 import { runTool } from './child-async.js';
 import { caseDir, legalHome } from './legal-case.js';
@@ -173,6 +174,9 @@ export async function askModel({ name, step, cls, prompt, author = null, indepen
 
 /** memoro's translation runtime on a case's text: the result it wrote, or an error when the run did not end. */
 export async function translateUnits({ name, units, env, deps = {} }) {
+  if (!deps.keys && !readCallsApi({ root: runnerDir(env) })) {
+    throw new Error('API is off for mc\'s own calls, and the translation runtime calls its models with those keys (mc keys api on is Martin\'s)');
+  }
   const { dir, repo } = memoroSnapshot(env);
   const work = join(caseDir(env, name), 'work');
   mkdirSync(work, { recursive: true });

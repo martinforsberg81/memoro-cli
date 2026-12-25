@@ -111,6 +111,19 @@ export function writeBillingApi(provider, enabled, { root = runnerDir() } = {}) 
   return { ok: true, api };
 }
 
+/**
+ * Whether mc's calls outside its sessions (`mc keys run`, `mc keys serve`, `mc legal translate`) get the model
+ * providers' keys: `billing.json`'s `calls`, on only when it says `true`. Apart from `api`, which is the
+ * sessions' own reserve. Never throws.
+ */
+export function readCallsApi({ root = runnerDir() } = {}) {
+  return readJson(billingPath(root))?.calls === true;
+}
+
+export function writeCallsApi(enabled, { root = runnerDir() } = {}) {
+  writeJsonAtomic(billingPath(root), { ...(readJson(billingPath(root)) || {}), calls: enabled === true }, { mode: 0o600 });
+}
+
 /** An ISO time, or null for anything that does not parse as one. */
 function iso(value) {
   if (typeof value !== 'string' || !Number.isFinite(Date.parse(value))) return null;

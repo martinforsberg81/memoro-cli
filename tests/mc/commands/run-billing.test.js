@@ -24,6 +24,7 @@ function cli() {
     readCapacity: () => normaliseCapacity(null),
     readBillingState: () => ({}),
     readBillingApi: () => ({ ...api }),
+    readCallsApi: () => false,
     writeBillingApi: (provider, enabled) => {
       if (!['claude', 'codex'].includes(provider)) return { ok: false, reason: `API is switched per provider — claude or codex, not "${provider}"` };
       api[provider] = enabled;
@@ -50,6 +51,7 @@ test('billing command reads both providers in one status line', async () => {
     'next claude session: plan — plan status unknown',
     'next codex session: plan — plan status unknown',
     'next agy session: plan — plan status unknown',
+    'mc\'s own calls: API off — mc keys api <on|off>',
   ]);
 });
 
@@ -84,6 +86,7 @@ test('billing switches one provider\'s API off and on, and says what the next se
     'next claude session: plan — plan status unknown',
     'next codex session: plan — plan reached 100 %; API off',
     'next agy session: plan — plan status unknown',
+    'mc\'s own calls: API off — mc keys api <on|off>',
   ]);
   const on = await mc.billing('codex', 'on');
   assert.equal(on.out[1], 'billing claude ? plan · codex 100% API · agy ? plan');

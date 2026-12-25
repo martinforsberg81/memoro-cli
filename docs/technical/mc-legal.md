@@ -134,7 +134,8 @@ is not clean after the runtime's attempts, or that rewrites more of an existing
 text than the English edit did, leaves the case as it was. The runtime calls
 its two models through the API keys of memoro's dev environment
 (`OPENAI_API_KEY` and `ANTHROPIC_API_KEY` in `~/mc/self/memoro/.dev.vars`),
-not through a plan session; when one of those accounts is out of quota the
+not through a plan session, so it is refused while `mc keys api` is off
+([mc-keys.md](mc-keys.md), *The API switch*); when one of those accounts is out of quota the
 verb says so and nothing changes.
 
 `mc legal page` prints, in Swedish: what the user gets; what happens to their

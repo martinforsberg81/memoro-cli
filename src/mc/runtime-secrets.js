@@ -57,6 +57,12 @@ export const PROVIDER_API_ENV_NAMES = Object.freeze([
   'GEMINI_API_KEY', 'GOOGLE_API_KEY',
 ]);
 
+/**
+ * The model providers' keys in the shared dotenv source, which `mc keys api off` withholds from every script,
+ * server and translation (docs/technical/mc-keys.md, *The API switch*). Staging's own keys are not among them.
+ */
+export const MODEL_API_KEY_NAMES = Object.freeze([...PROVIDER_API_ENV_NAMES, 'GOOGLE_AI_API_KEY']);
+
 export function scrubProviderApiKeysFromEnv(env = process.env) {
   const next = { ...(env || {}) };
   for (const name of [...PROVIDER_API_ENV_NAMES, ...registeredRuntimeSecretNames(env)]) delete next[name];

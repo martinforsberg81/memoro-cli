@@ -12,6 +12,12 @@ the machine, including static servers (`mc dev admit`).
 entrypoints use `mc keys run`. Measuring is an activity against a dev server,
 not a separate server service.
 
+While `mc keys api` says off, servers and scripts start without the model
+providers' keys: the app runs, but its AI functions do not answer and a probe
+against a real model stops. Turning it on is Martin's. Do not read the keys
+another way; prove what can be proved without a model, and say in the goal's
+log what waits for the switch.
+
 - A URL for this worktree: `mc test dev --here --url`.
 - How the app is now, on main: `mc shot dev --main <target>`. That server is the
   shared checkout's: always up, not a slot, never stopped as a stale holder, and

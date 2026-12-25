@@ -11,6 +11,7 @@ import { runScriptWithKeys, listScriptKeys } from '../../src/mc/keys-run.js';
 import { keysDotenvPath, parseKeysDotenv } from '../../src/mc/keys-dotenv.js';
 import { keyOutputFilter } from '../../src/mc/keys-filter.js';
 import { rememberRuntimeSecretNames, scrubProviderApiKeysFromEnv, scrubRuntimeSecretsFromEnv } from '../../src/mc/runtime-secrets.js';
+import { translateUnits } from '../../src/mc/legal-session.js';
 import { invocationShape } from '../../src/mc/logger.js';
 
 const SECRET = 'fixture-only-å-shared-secret-0123456789';
@@ -234,4 +235,39 @@ test('the byte filter redacts base64 across every chunk edge and keeps nonmatchi
     await pipeline(Readable.from([input.subarray(0, split), input.subarray(split)]), keyOutputFilter({ TOKEN: value, EMPTY: '' }), out.stream);
     assert.equal(out.text(), expected, `split ${split}`);
   }
+});
+
+test('the API switch withholds the model providers\' keys from scripts and servers until Martin turns it on', async t => {
+  const f = await fixture(t, `OPENAI_API_KEY=${SECRET}\nGOOGLE_AI_API_KEY=google-${SECRET}\nADMIN_TOKEN=admin-fixture\n`);
+  f.env.MC_WORK_ROOT = join(f.directory, 'work');
+  f.env.OPENAI_API_KEY = 'inherited-key-fixture';
+  const script = write(f.cwd, 'keys.mjs', "process.stdout.write(JSON.stringify([process.env.OPENAI_API_KEY !== undefined, process.env.GOOGLE_AI_API_KEY !== undefined, process.env.ADMIN_TOKEN !== undefined, JSON.parse(process.env.MC_KEYS_NAMES)]));");
+  const set = async (word, env = f.env) => {
+    const stdout = capture(); const stderr = capture();
+    const exit = await keysCommand(['api', ...(word ? [word] : [])], { env, stdout: stdout.stream, stderr: stderr.stream });
+    return { exit, text: stdout.text() + stderr.text() };
+  };
+  const off = [false, false, true, ['ADMIN_TOKEN']];
+  const on = [true, true, true, ['ADMIN_TOKEN', 'GOOGLE_AI_API_KEY', 'OPENAI_API_KEY']];
+
+  const first = await f.run(script);
+  assert.deepEqual(JSON.parse(first.stdout), off, 'off when nothing is set, and an inherited key does not pass either');
+  assert.match(first.stderr, /API is off.*OPENAI_API_KEY, GOOGLE_AI_API_KEY not given/u);
+  assert.deepEqual(f.records()[0].withheld, ['OPENAI_API_KEY', 'GOOGLE_AI_API_KEY']);
+  const served = capture();
+  await keysCommand(['serve', process.execPath, script], { cwd: f.cwd, env: f.env, stdout: served.stream, stderr: capture().stream });
+  assert.deepEqual(JSON.parse(served.text()), off);
+
+  const refused = await set('on', { ...f.env, MC_HEADLESS: '1' });
+  assert.equal(refused.exit, 2);
+  assert.match((await set()).text, /: off\n$/u, 'a headless session changed nothing');
+
+  await assert.rejects(translateUnits({ name: 'case', units: [], env: f.env }), /API is off/u, 'the legal translation is held by the same switch');
+
+  assert.equal((await set('on')).exit, 0);
+  const second = await f.run(script);
+  assert.deepEqual(JSON.parse(second.stdout), on);
+  assert.equal(second.stderr, '');
+  await set('off');
+  assert.deepEqual(JSON.parse((await f.run(script)).stdout), off);
 });
