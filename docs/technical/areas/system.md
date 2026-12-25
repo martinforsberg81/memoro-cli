@@ -74,11 +74,11 @@ On main now:
 - Every session is told that code, comments, tests and live production never
   reference archived programmes or `docs/project/`; they reference
   `docs/technical/` ([archiving a programme](../mc-plan.md#archiving-a-programme)).
-- [Deploy](../mc-deploy.md#the-gate) ships only the newest green version of memoro's main. The runner keeps memoro's [`production`](../mc-deploy.md#production) branch at it, and no pull request goes against that branch. With no green newer than what is live, a typed deploy [stands on a round](../mc-deploy.md#a-deploy-that-stands-on-a-round) of whole tests and the runner ships what the round makes green, also when the terminal has closed. A version the suites or the rehearsal turned red is [never picked again](../mc-deploy.md#refused-versions).
+- [Deploy](../mc-deploy.md#the-gate) ships only a tested version of memoro. memoro's main fills up and is neither tested whole nor repaired: at 02, 08, 14 and 20 Swedish time, and when a deploy needs it, main is [moved to `production`](../mc-deploy.md#production), tested whole there once and repaired there; only those repairs are accepted as pull requests on `production`, and they go back to main with a merge commit. A typed deploy with nothing tested to ship [stands on a move](../mc-deploy.md#a-deploy-that-stands-on-a-move) and the runner ships what the move tested, also when the terminal has closed.
 - A deploy preparation's servers wait in the dev pool's queue until a slot is free or the preparation is stopped; they do not take the interactive 15-minute admission deadline. A preparation of an older sha that is still running is not replaced when main moves ([mc-deploy.md](../mc-deploy.md#the-gate)).
 - Once the rehearsal is in use, a deploy puts the commit the gate admits on staging and checks it there before production is touched; a red rehearsal ships nothing, and only a person, with a reason, goes past one that could not run; a person can switch the rehearsal off, and it is not run while staging lacks its model keys ([mc-deploy.md](../mc-deploy.md#the-rehearsal)).
 - A goal-less mend whose launch argument would exceed 120 KiB has its prompt written to the session's scratch directory and the session is told to read it, rather than passed as a process argument ([goal-less main-red mend](../mc-run.md#goal-less-main-red-mend)).
-- memoro's whole test runs in [rounds](../mc-merge.md#rounds-of-memoros-whole-test) — at night, by hand or for a typed deploy — and runner sessions [run behind it](../mc-run.md#sessions-run-behind-the-whole-test).
+- [memoro's whole test](../mc-merge.md#memoros-whole-test) is a move's — at its times or for a typed deploy — and runner sessions [run behind it](../mc-run.md#sessions-run-behind-the-whole-test).
 - Deploy reads a live commit reported with a `-dirty` suffix from stamped pins as the source commit it was built from; the no-backwards check still applies.
 - [Language cutover](../mc-language.md) can run from the desk on Martin's recorded word without a terminal. An unmet local build step runs without asking; production expectations still stop the run, and a write that already holds is not repeated. If no key is kept, the credentialed child uses Wrangler's existing login.
 - The helper preserves anonymous app suggestions in intake before it acknowledges
@@ -99,12 +99,13 @@ On main now:
   critical signal, files area proposals from those signals. It orders no work
   and changes no code; the runner delivers the faults it marks in existing
   functionality through the repair entrance.
-- A memoro main tip that lands is [swept](../mc-merge.md#the-sweep-after-every-landing):
-  a small, fast part of the suite runs beside the full run and hands its reds to
-  a main-red mend, and so does a test file [as soon as it ends
-  red](../mc-merge.md#a-red-file-is-handed-over-when-it-ends) in a whole-suite
-  run. A red carries [its cause](../mc-merge.md#the-cause-of-a-red), which
-  `mc deploy` shows for a release.
+- A repository that declares a [sweep](../mc-merge.md#the-sweep-after-every-landing)
+  and whose main mc repairs has a small, fast part of the suite run on each main
+  tip that lands, its reds handed to a main-red mend, as is a test file [as soon
+  as it ends red](../mc-merge.md#a-red-file-is-handed-over-when-it-ends) in a
+  whole-suite run of main. memoro's main is neither swept nor repaired; its
+  sweep declaration is the rule check of a move. A red carries
+  [its cause](../mc-merge.md#the-cause-of-a-red).
 - An order whose end needs an act after the build declares a [desk
   act](../mc-plan.md#desk-acts); while one is open the programme is neither
   archived nor marked done, and `state ready` asks for the acts first.
@@ -171,7 +172,8 @@ On main now:
 - A programme is an order of what is to be built: temporary, archived when its work has landed, and of no interest afterwards. What must last is written in its permanent place before then: `docs/technical/`, the area page, or a proposal in its area (Martin, 2026-11-17; the desk).
 - An order is buildable to its end without Martin: no visual or functional check of his (look, listen, try, accept, a step "on Martin's word") between ready and done. Everything he decides is decided in the document before it is set ready, and an act it needs is done before ready or after its end (Martin, 2026-11-17; the desk).
 - Proposals live in the permanent areas, `~/mc/areas/<repo>/<area>/proposals/`, one folder per area page; no programme holds proposals and there is no ownerless folder (Martin, 2026-11-17; the desk).
-- Main's red is to be found and repaired far earlier, not met when it is time to deploy: a deploy exists to get main into production (Martin, 2026-11-15; programme `mc`).
+- A deploy exists to get main into production (Martin, 2026-11-15; programme `mc`).
+- memoro's `main` is not repaired at all: it fills up, is moved to `production`, repaired there and merged back, so the process is always the same and nothing is repaired twice (Martin, 2026-12-24; programme `deploy-on-production`). memoro-cli's red is repaired on `main`.
 - No tmux in the interactive path, not even as a fallback: "Tmux är inte en fallback. Alldeles för dåligt." (Martin, 2026-11-13; programme `mc-server`).
 - Claude sessions are used in the Claude app through Remote Control: every interactive Claude session mc opens carries Remote Control; Codex keeps its local terminal client (Martin, 2026-11-14; programme `mc-server`).
 - The page mc draws stays English, and a waiting desk item is shown as its brief is written (Martin, 2026-11-15; programme `mc-page`).
@@ -193,10 +195,12 @@ On main now:
 - `~/.memoro/mc/nightly/<repo>-sweep.json` — the
   [sweep's history](../mc-merge.md#the-sweep-after-every-landing), separate from
   full-run history.
-- `~/mc/runner/deploy-standing.json` — the [standing deploy and the refused
-  versions](../mc-deploy.md#a-deploy-that-stands-on-a-round), and
-  `~/.memoro/mc/full-rounds.json` — the [rounds of memoro's whole
-  test](../mc-merge.md#rounds-of-memoros-whole-test); both separate from the
+- `~/mc/runner/deploy-standing.json` — the [standing
+  deploy](../mc-deploy.md#a-deploy-that-stands-on-a-move),
+  `~/.memoro/mc/moves.json` — the [moves of main to
+  `production`](../mc-deploy.md#production), and
+  `~/mc/runner/production-repairs.json` — the [repairs made on `production` and
+  their way back](../mc-merge.md#repairs-on-production); all separate from the
   deploy-attempt ledger.
 - `~/mc/runner/rehearsal.json` — the [rehearsal's record](../mc-deploy.md#the-rehearsal): whether it is in use or switched off, known schedule errors, staging's bookmarks and the release checks already green.
 - The [tailnet file server](../mc-server.md#files-on-the-tailnet) exposes the desk's designs,

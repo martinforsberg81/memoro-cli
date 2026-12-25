@@ -61,7 +61,7 @@ has stopped (waiting in status `Martin`, wrong, or stuck).
 
 Launch first syncs the durable desk items (below). New and resumed sessions
 receive a compact snapshot with the queue counts, the first waiting item's
-title and ID, any whole test that has left memoro without a green version, and
+title and ID, that memoro has no tested version when its move has ended untested, and
 counts of decisions, reached horizons and landed lessons since the previous opening, followed by one line per ended signals pass or
 updated repair delivery in that interval. When [follow-ups](#follow-ups) are due
 or stopped, the queue counts name them and the snapshot lists them line by line.
@@ -76,9 +76,9 @@ launch advances the marker. `brief` writes nothing except the sync's own
 store writes. A refused or failed launch leaves `last-open.json` intact.
 
 The opening's data is built in `src/mc/desk-opening.js`, with no sync, lock or
-writer: texts, acts, rounds without green, follow-ups, stuck, not ready, decided, signals and cost,
+writer: texts, acts, the untested item, follow-ups, stuck, not ready, decided, signals and cost,
 and the reading of `last-open.json`. `martin.js` re-exports them. The page's DESK section ([mc-ui.md](mc-ui.md#desk))
-calls the same functions, so it reads the same texts, acts, rounds, due follow-ups,
+calls the same functions, so it reads the same texts, acts, untested item, due follow-ups,
 decided, not ready and cost from the store as the last sync left it. The page runs no sync, takes
 no lock and writes nothing. The module also holds the page's ledger reader,
 `ledgerAsks`, which the opening does not use. The decided row's asks come from
@@ -88,8 +88,8 @@ choice and a `decided` row takes the recommendation.
 
 The full opening printed by `mc martin brief` has these parts, in this order
 (Horizons only when the desk holds one). Ahead of them, only when there is one,
-stands **Whole tests without a green version**: the title and id of each open
-`full-round` item, oldest first ([Durable desk items](#durable-desk-items)).
+stands **No tested version**: the title and id of the open `untested-move` item
+([Durable desk items](#durable-desk-items)).
 
 1. **Horizons** — present only when the horizon store holds a horizon or a
    record that cannot be read (*Horizons*, below); a desk that holds none opens
@@ -121,8 +121,8 @@ stands **Whole tests without a green version**: the title and id of each open
 6. **Not ready** — items still new or prepared: their count, the oldest with
    its age in hours from its source time, and those with a preparation or
    decision failure; then the items the decision pass gave up on (a for-martin
-   item that is neither a text change, an act, a follow-up nor a round without
-   green), as a stuck list
+   item that is neither a text change, an act, a follow-up nor an untested
+   move), as a stuck list
    by reference. They are the runner's, not his, and are not listed above.
 7. **Signals** — ended weekly and critical passes and later repair outcomes
    within the interval, with the same account links and counts as the launch
@@ -229,7 +229,8 @@ the runner did not take back, read from the red ledger
 (`~/mc/runner/check-red.json`, [mc-deploy.md](mc-deploy.md) *The take-back*):
 one `take-back` item per entry whose `desk` is `Martin`, reference
 `take-back:<started>`, status `Martin`, with the release's sha, what was red, the
-main-red repair and the entry's `steps` — the one path that can act in its case.
+repair (a move to `production` makes it) and the entry's `steps` — the one path
+that can act in its case.
 The ledger's top-level `from` is when it began: a red recorded before it is no
 entry. The item is read, never synced: `desk-items.js` stores no `take-back`
 item, a later `deployed` row ends it, and so does `mc deploy take-back --end
@@ -265,7 +266,7 @@ preparation, decisions and the interactive desk. Its schema is
 `source_at`. Kinds are `goal` (`<programme>/<goal>`), `main-red`
 (`main-red:<repo>/<id>`), `decision` (`decision:<at>`), `lesson`
 (`lesson:<name>`, written only by `mc martin lesson brief`, never by sync), `text`
-(`text:<the text>`, written only by `mc martin propose`, never by sync), `follow-up` (`follow-up:<programme>#<n>` or `follow-up:horizon:<slug>#<n>`, written only by the runner when a follow-up is due, its `source_at` the act's `added`; see [Follow-ups](#follow-ups)), `full-round` (`full-round:<repo>/<round id>`, written by sync for a round of memoro's whole test that ended without green; see below) and `programme` (`programme:<programme>`, written only by the runner when the cut of a ready programme into goals has failed twice; see below) and `manager` (`manager:<slug>`, written by the manager's removed horizon turn and never now; an old one closes by source, see below) and `archive` (`archive:<programme>`, written only by the runner when a finished programme's write-back reading found a gap, failed twice or found restricted data; see below). A goal's source time
+(`text:<the text>`, written only by `mc martin propose`, never by sync), `follow-up` (`follow-up:<programme>#<n>` or `follow-up:horizon:<slug>#<n>`, written only by the runner when a follow-up is due, its `source_at` the act's `added`; see [Follow-ups](#follow-ups)), `untested-move` (`untested-move:memoro`, written by sync when a move of memoro's main to `production` ends untested; see below), `full-round` (in old records only, none is made now; see below) and `programme` (`programme:<programme>`, written only by the runner when the cut of a ready programme into goals has failed twice; see below) and `manager` (`manager:<slug>`, written by the manager's removed horizon turn and never now; an old one closes by source, see below) and `archive` (`archive:<programme>`, written only by the runner when a finished programme's write-back reading found a gap, failed twice or found restricted data; see below). A goal's source time
 is the time of its current question: its newest structured ask (`Martin is asked:`), else its newest goal-defect or runner-stop entry (`goal defect:`, `no progress:`), else the entry that set it `Martin`. A later question is a distinct item; a later entry that only carries status `Martin` — an account, a takeover note, a criterion rewrite — is not a question, supersedes nothing and opens nothing. A `decision:<at>` item opens for a new ledger row of `mc ask` whose chosen key differs from the recommendation and for every unread row (`answered_by: "session"`), with the answer's who and why ([mc-jev.md](mc-jev.md), *The ledger*).
 Fields are `schema`, `version`, `id`, `kind`, `reference`, `source_at`,
 `opened_at`, `state`, `sort`, `reversible`, `due_at` and `outcome`; a text item
@@ -276,7 +277,7 @@ written before this change that holds a due time or `default` as the closer stil
 reads, lists and opens.
 
 States are `new` → `prepared` → `for-martin` → `closed`; `new` and `prepared`
-can also brief or close directly, since nothing prepares an item unattended. A follow-up item is written `for-martin` at once, and a closed one opens again when its act is due again. Sort is null or mechanical, technical, text, reserved or, on a follow-up item, `follow-up` and, on a full-round item, `full-round`
+can also brief or close directly, since nothing prepares an item unattended. A follow-up item is written `for-martin` at once, and a closed one opens again when its act is due again. Sort is null or mechanical, technical, text, reserved or, on a follow-up item, `follow-up` and, on an untested-move item, `untested-move` (`full-round` in an old record)
 (`product` and `judgement` are the old names of `text` and are read as such, never
 written); reversible and due time are nullable. Closing records
 `{by, at, summary}` where by is decision, martin or source (`default` only in a
@@ -333,18 +334,22 @@ horizon turn is removed."), and its state file under
 `runner/manager-turn/horizon/` stays as it was, read only for labels. A
 curation turn that fails opens no item.
 
-A `full-round` item is one round of memoro's whole test that ended without
-green ([mc-merge.md](mc-merge.md#rounds-of-memoros-whole-test)); its reference is
-`full-round:<repo>/<round id>` and its source time the round's end. It is written
-`for-martin` at once, with sort `full-round`, and it has a title and no
-`brief.md`: how long memoro has had no green version, and when the round started,
-how many whole tests it ran and why it ended. The title is the brief `mc martin
-item <id>` gives. The opening lists these items first, under **Whole tests
-without a green version**, and counts them in the launch snapshot; they are
-neither stuck nor counted under *What the system changed*. It is for Martin to
-see and there is nothing to answer: `mc martin item <id>` refuses every verb on
-it, and a sync closes it by source at the next green whole test of `main` that
-ended after the round did. `mc test memoro --full` starts a new round.
+An `untested-move` item says that memoro has no tested version since a move of
+main to `production` ended untested ([mc-deploy.md](mc-deploy.md#production)).
+Its reference is `untested-move:memoro` and its source time that of the first of
+the untested moves in a row: there is one item however many end untested. It is
+written `for-martin` at once, with sort `untested-move`, and it has a title and
+no `brief.md` — `memoro has no tested version since <date> <time> — the move of
+<time> ended untested: <reason>`, rewritten as later moves end untested. The
+title is the brief `mc martin item <id>` gives. The opening lists it first, under
+**No tested version**, and counts it in the launch snapshot; it is neither stuck
+nor counted under *What the system changed*. There is nothing to answer: `mc
+martin item <id>` refuses every verb on it, and a sync closes it by source when a
+later move ends tested (`mc deploy` makes one).
+
+A `full-round` item is a record of a whole test that ended without green, from
+before the move. It stays readable (`mc martin items --state closed`, `mc martin
+item <id>`); a sync closes one still open.
 
 A main-red item is answered at its source: `mc repo mend <repo> <id>
 requeue|drop --reason "<text>"` ([`mc-merge.md`](mc-merge.md)). `mc martin item
@@ -354,6 +359,11 @@ names `mc repo mend`; after a requeue or drop the close succeeds, and a sync alo
 closes by source. A main-red item's source time is the entry's `answered.at`, else
 its `created`, so an answered entry that reaches Martin again opens a new item
 with a different id and an unanswered one keeps its own.
+
+The way back from `production` that did not land after three tries is a held
+main-red item too: its question is `the repairs of <move> are not back on main
+after <n> tries — memoro#<pr>`. It is not dropped (`mc repo mend memoro <id> drop`
+is refused): merge the pull request with a merge commit, or requeue it.
 
 **A proposed change to a text he holds.** A text is a file and its section
 (`canon/roles/martin.md#Authority`), a horizon (`horizon:<slug>`), or a place where

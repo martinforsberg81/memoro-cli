@@ -143,9 +143,6 @@ in this order:
   a goal's failed merge is drawn under the goal;
 - a main-red repair that waits on Martin, or a main-red record mc cannot read;
 - a deploy repair that waits on Martin, or a deploy repair record mc cannot read;
-- the latest round of memoro's whole test
-  ([mc-merge.md](mc-merge.md#rounds-of-memoros-whole-test)), with its latest line: yellow
-  while it runs, red when it ended without green, and gone once a whole test is green again;
 - a failed deploy preparation, and a failed deploy attempt with the step it stopped at
   (a preparation that runs is DEPLOY's row, not maintenance);
 - a stray directory, with its checkout and uncommitted count, or a tmux or register
@@ -183,8 +180,8 @@ What waits for Martin, read and not synced. `readPageDesk` (`page-desk.js`) is
 `desk` in `mc --json`; `deskLines` draws the panel from that data alone and
 draws none when the data has no `desk`. The heading reads `DESK`, then
 `<n> waiting for you` (`Nothing waits for you.` with nothing), with `d  mc martin`
-at its right. `<n>` counts the waiting texts, acts, due follow-ups and rounds
-without green.
+at its right. `<n>` counts the waiting texts, acts, due follow-ups and the
+untested item.
 
 The rows are the waiting texts, then the waiting acts, at most 5, then
 `+n more — d opens the desk`. A text row starts `text`, then the text it changes
@@ -197,8 +194,8 @@ waited — minutes under an hour, hours under two days, then days — and
 combining characters are measured as every other row measures them, which is the
 recorded residual risk.
 
-Then each round of memoro's whole test that ended without green and has had no
-green whole test since, its whole title in red, wrapped, outside the five
+Then, while memoro's move to `production` has ended untested, the item that says
+so: its whole title in red, wrapped, outside the five
 ([mc-martin.md](mc-martin.md#durable-desk-items)).
 
 Then every due follow-up, one line each, outside the five: the line and the order
@@ -226,7 +223,7 @@ stuck items in Not ready.
 `id`, `kind`, `reference`, `sort`, `source_at`, `waited_minutes`, `blocks`,
 `brief_line`, and for a text also `text` and `goal`), `follow_ups` (each `id`,
 `programme` for a programme's, `act`, `due_since`, `latest`, `late`, `line`;
-`waiting` includes them), `rounds` (each `id` and `title`;
+`waiting` includes them), `untested` (each `id` and `title`;
 `waiting` includes them), `decided` (`since`,
 `asks`, `against`, `closed_for_you`, `unreadable_lines`, `error`), `not_ready`
 (`count`, `oldest_age_hours`, `failed`, `stuck`), `cost` (`day`, `today`,
@@ -435,9 +432,9 @@ a writer. These semantics describe the current projection, not server health.
 ### MERGE & DEPLOY
 
 One panel groups both repository merge lanes and memoro deployment evidence.
-Above them stands the latest round of memoro's whole test
-([mc-merge.md](mc-merge.md#rounds-of-memoros-whole-test)): every line of it while
-it runs, its last line after, red when it ended without green.
+Above them stands the latest move of memoro's main to `production`
+([mc-deploy.md](mc-deploy.md#production)): every line of it while it runs, its
+last line after, red when it ended untested.
 Repository headings use the phase indentation and orange text, such as
 `memoro-cli · 1 in queue`. A separate `Queue: #1 #2` row shows every waiting
 reference in landing order, wrapping within the available width. Active merges
@@ -473,8 +470,8 @@ for a refusal or missing end record. Expanded details include builds and
 timestamps. The RECORDED line ends with the verdict of the check after the deploy —
 `checked green`, `check red: <why>` (red), `check could not run: <why>` (yellow),
 `checking` or `not checked` (`mc-deploy.md` § *The check after a deploy*); a red is
-that line's colour and nothing else on the page. A deploy that stands on a round
-([mc-deploy.md](mc-deploy.md#a-deploy-that-stands-on-a-round)) has its own frame
+that line's colour and nothing else on the page. A deploy that stands on a move
+([mc-deploy.md](mc-deploy.md#a-deploy-that-stands-on-a-move)) has its own frame
 with its latest line, and one that ended without shipping keeps it until a later
 attempt. Language readings and last runs are omitted from this panel.
 DEV follows as a separate panel.
@@ -513,8 +510,8 @@ A stopped runner has the same nearby warning with its restart command.
 | open PRs | `runner/prs.json` | runner and fresh page reads |
 | digest and proposal counts | intake digests and proposal filenames | helper and sessions |
 | production | `runner/log/deploys.tsv`, `runner/version.json` | deploy, helper |
-| deploy that stands on a round | `runner/deploy-standing.json` | `mc deploy`, the runner |
-| rounds of memoro's whole test | `full-rounds.json` in mc home | the runner, `mc test memoro --full`, `mc deploy` |
+| deploy that stands on a move | `runner/deploy-standing.json` | `mc deploy`, the runner |
+| moves of memoro's main to `production` | `moves.json` in mc home | the runner, `mc deploy` |
 | container runtime | mc home's `docker/state.json` | Docker verbs and runner |
 | DESK: waiting texts, acts, not ready and stuck | the desk item store (`martin/items`, `.store.json`) and each item's `brief.md` | the desk's sync, under the runner lock; the page only reads |
 | DESK: due follow-ups | the desk item store (kind `follow-up`) | the runner's follow-up round and the desk's sync |

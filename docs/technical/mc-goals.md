@@ -1126,10 +1126,10 @@ by code (*A goal that is a part*). Goal delivery recovery stays with two roles:
   clear Martin's hold or reactivate a completed/dropped goal. These are session
   obligations, not a claim that the requeue command enforces every boundary.
   Main's red is never a mend's: the merge round runs untouched red files at
-  its base, goes on past those red there by name and writes a `main-health`
-  repair goal, an ordinary `build · ready` goal the runner takes like any
-  other ([`mc-merge.md`](mc-merge.md) § *The merge judges the pull request
-  against main*, Martin 2026-11-10).
+  its base and goes on past those red there by name. In memoro nothing repairs
+  main; in another repository the red is queued as a goal-less main-red repair
+  ([`mc-merge.md`](mc-merge.md), [`mc-run.md`](mc-run.md) § *Goal-less main-red
+  mend*).
   A queued PR remains the merger's. The failure limit counts merger results:
   failures one and two run mend and retry, failure three waits on Martin.
   Mend's ready handoff does not reset that count. An obstacle outside its
@@ -1213,7 +1213,7 @@ session (n of 3)`, `progress again: …`, `session not counted for progress: …
 are skipped by both counts: they are not a session's word, so a no-progress
 session followed by two silent ones does not set Martin, while three silent
 sessions with nothing between still do. An unreadable head, and a quota, login
-or offline ending, are not counted. A session without progress while a main-red repair of one of the goal's repositories is queued, running or published is not counted either: the runner writes one entry whose comment begins `session not counted for progress: main-red repair unfinished in <repo> (<entry ids>)`, leaves the goal `build · ready`, and starts no build session on it until no such repair remains (the pick, step 2, in [mc-run.md](mc-run.md)). A repair in state `Martin` does not hold a build, and a repair state that cannot be read does not either. The stopped goal loses nothing: its branch,
+or offline ending, are not counted. A session without progress while a main-red repair of one of the goal's repositories is queued, running or published is not counted either: the runner writes one entry whose comment begins `session not counted for progress: main-red repair unfinished in <repo> (<entry ids>)`, leaves the goal `build · ready`, and starts no build session on it until no such repair remains (the pick, step 2, in [mc-run.md](mc-run.md)). A repair in state `Martin` does not hold a build, and a repair state that cannot be read does not either. No goal waits for a repair of memoro's: its main is not repaired, and a repair on `production` or the way back from it holds no build. The stopped goal loses nothing: its branch,
 worktree, pull request and log stay, and `mc goal ready` after the desk has
 amended the text continues it. The count of sessions without progress looks
 only at sessions that did nothing.
