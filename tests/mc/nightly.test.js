@@ -30,7 +30,7 @@ import { preloadVerbs, runVerb } from './_helpers/mc-verb.js';
 import { gateLockPath } from '../../src/mc/gate-lock.js';
 import { nightlyLogPath } from '../../src/mc/nightly.js';
 import { nightlyReading, readNightlyHistory, recordNightlyRun } from '../../src/mc/nightly-history.js';
-import { fullRun, fullRunDue, fullRunTick, loggedTick, repairFromRun, scheduledRound, sweepHistory, sweepRun, sweepRound, sweepStatus, sweepTick } from '../../src/mc/nightly-loop.js';
+import { fullRun, runOfReport, fullRunDue, fullRunTick, loggedTick, repairFromRun, scheduledRound, sweepHistory, sweepRun, sweepRound, sweepStatus, sweepTick } from '../../src/mc/nightly-loop.js';
 import { readDeployMends, requestDeployRepair } from '../../src/mc/deploy-repair.js';
 import { checkMemberKey, landOnProduction, requestMainRepair, readMainMends, updateMainMends } from '../../src/mc/main-repair.js';
 import { advanceMove, closeDeployCycle, deployRed, moveNext, runAfterRepairs, startMove, startScheduledMove } from '../../src/mc/move.js';
@@ -1658,9 +1658,9 @@ function moveFixture(t) {
   const now = () => new Date(clock.at);
   const run = async (measured, { sha, repair }) => {
     whole.push(sha);
-    const { red = [], unanswered = [], stopped_at = null } = outcomes.whole.shift() || {};
-    if (red.length) repair({ repo: measured.name, base: sha, files: red });
-    return { repo: measured.name, commit: sha, red: stopped_at ? null : red, unanswered, stopped_at, tests: 100,
+    const { red = [], files = red, unanswered = [], stopped_at = null } = outcomes.whole.shift() || {};
+    if (red.length) repair({ repo: measured.name, base: sha, files });
+    return { repo: measured.name, commit: sha, red: stopped_at ? null : red, red_members: files, unanswered, stopped_at, tests: 100,
       verdict: stopped_at ? 'stopped' : red.length ? 'red' : 'green' };
   };
   const again = async ({ head, since, members, onPlan }) => {
@@ -1822,6 +1822,39 @@ describe('a move of main to production', () => {
       assert.match(f.said.at(-1), words);
       assert.equal(f.reruns.length, 0);
     }
+  });
+
+  it('names the reds by file in the run after repairs, and in the reading of a report', async (t) => {
+    const f = moveFixture(t);
+    startMove({ root: f.root }, { why: 'schedule', now: f.now });
+    f.outcomes.whole.push({ red: ['adds up › with tax', 'command:css:lint'], files: ['tests/a.test.js', 'command:css:lint'] });
+    await f.tick();
+    f.land();
+    await f.tick();
+    assert.deepEqual(f.reruns.map((entry) => entry.members), [['tests/a.test.js', 'command:css:lint']]);
+    const read = report({ verdict: 'red', red: ['adds up › with tax'], commit: f.second });
+    read.candidate.red_files = ['tests/a.test.js'];
+    assert.deepEqual(runOfReport(f.repo, read, { root: f.root }).red_members, ['tests/a.test.js']);
+  });
+
+  it('goes on from the whole test of a move that ended untested, over what came to main since', async (t) => {
+    const f = moveFixture(t);
+    startMove({ root: f.root }, { why: 'schedule', now: f.now });
+    f.outcomes.whole.push({ red: ['tests/a.test.js'], unanswered: ['tests/b.test.js'] });
+    await f.tick();
+    updateMainMends({ root: f.root, repo: 'memoro' }, (entries) => { Object.assign(entries[0], { state: 'dropped', failures: 2 }); });
+    await f.tick();
+    assert.equal(f.move().state, 'untested');
+    git(f.dir, 'commit -q --allow-empty -m next');
+    git(f.dir, 'push -q origin main');
+    const head = git(f.dir, 'rev-parse HEAD');
+    startMove({ root: f.root }, { why: 'deploy', now: f.now });
+    assert.equal(await f.tick(), 'run');
+    assert.deepEqual([f.holds(), f.whole.length], [head, 1], 'no second whole test');
+    assert.deepEqual(f.reruns, [{ head, since: f.second, members: ['tests/a.test.js', 'tests/b.test.js'] }]);
+    assert.deepEqual([f.move().state, f.move().head], ['tested', head]);
+    startMove({ root: f.root }, { why: 'schedule', now: f.now });
+    assert.equal(await f.tick(), 'test', 'after a tested version the next move is tested whole');
   });
 
   it('carries the reds of a check that came during a move into the next one, which repairs them', async (t) => {

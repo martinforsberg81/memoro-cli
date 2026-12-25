@@ -252,8 +252,14 @@ deploys nothing by itself. When `main`'s content equals a tested `production`,
    `origin/main`'s tip to `production` (`mc: main moved to production at <sha7>
    (N changes) — one whole test of it; main stays open`).
 2. Runs one whole test of it, in eight lanes (`MC_FULL_RUN_LANES`).
+   A move after one that ended untested does not: the whole test that move
+   made, or went on from, stands (`whole` on the record), and this one goes
+   straight to step 4 with that test's reds, the tests that gave no verdict and
+   what changed on `main` since the commit it measured. It says `— only what
+   changed since the whole test of <sha7> is tested, with its reds and the rule
+   check`. Without a measured whole test to go on from, one is made.
 3. Has each red repaired on `production`.
-4. Runs again, at the new head: the reds, the tests that gave no verdict, the
+4. Runs again, at the new head: the reds, by file and command, the tests that gave no verdict, the
    tests the repairs' changes select and the rule check (the tests declared as
    members of the sweep). At most three runs.
 5. Green: the version is tested, and the repairs go back to `main`.

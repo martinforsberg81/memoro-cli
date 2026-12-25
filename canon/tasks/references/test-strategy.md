@@ -97,7 +97,10 @@ The whole test retains every test. For memoro it runs once on the branch
 `production`, each time main is moved there, on a schedule and when a deploy
 needs it. What it finds is repaired on `production` and merged back to main, and
 a deploy ships the tested version. Memoro's main is not tested whole and not
-repaired: it fills up until the next move (Martin, 2026-12-24). A merge goes
+repaired: it fills up until the next move (Martin, 2026-12-24). After a change
+only what changed is tested: a move after one that ended untested keeps the
+whole test already made, and runs its reds, what changed since and the rule
+check (Martin, 2026-12-25). A merge goes
 past a red that is main's. For memoro-cli the whole test follows main, and a red
 that a merge did not look for is repaired on main.
 

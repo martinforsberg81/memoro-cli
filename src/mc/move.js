@@ -1,7 +1,8 @@
 /**
  * The move: main's newest commit goes to memoro's `production`, is tested whole
  * once, is repaired there, and what was not green is run again at the new head,
- * at most three runs. The runner takes one step at a time from the record
+ * at most three runs. A move after one that ended untested goes on from that
+ * whole test: its reds, what changed since and the rule check. The runner takes one step at a time from the record
  * (`move-record.js`), so a move continues after a restart. A deploy whose suites
  * or rehearsal are red reopens the same steps under its own record
  * (`deployRed`).
@@ -53,6 +54,15 @@ const newMove = ({ why, checks = [], now }) => ({
   id: randomUUID(), kind: 'move', at: now().toISOString(), why, state: 'waiting',
   commit: null, head: null, red: [], unanswered: [], runs: [], lines: [], ...(checks.length ? { checks } : {}),
 });
+
+/** What a run after repairs measures again of the reds: files and commands of the plan, never test names. */
+const membersOf = (outcome) => (outcome.red_members?.length ? outcome.red_members : outcome.red || []);
+
+/** The last move, when it ended untested after a whole test that was measured: the next one goes on from that test. */
+const wholeBefore = (moves, id) => {
+  const last = moves.filter((move) => move.id !== id && moveEnded(move)).at(-1);
+  return last?.state === 'untested' && last.whole ? last : null;
+};
 
 const onePerKey = (checks) => [...new Map(checks.map((check) => [check.key, check])).values()];
 
@@ -257,10 +267,18 @@ export function advanceMove(repo, options = {}) {
       return { step: 'wait' };
     }
     openRepairRecord({ id: move.id, kind: 'move', at: move.at, root: mendRoot });
-    change((one) => { one.state = 'testing'; one.commit = state.main; one.head = state.main; delete one.waiting; });
+    // A version already tested whole is not tested whole again for what came after it (Martin, 2026-12-25).
+    const before = wholeBefore(record.moves, move.id);
+    const from = before && git(repo.path, ['merge-base', '--is-ancestor', before.commit, state.main]).status === 0 ? before : null;
+    change((one) => {
+      Object.assign(one, { state: 'testing', commit: state.main, head: state.main });
+      if (from) Object.assign(one, { state: 'repairing', commit: from.commit, whole: true, red: [...from.red], members: [...(from.members || from.red)], unanswered: [...from.unanswered] });
+      delete one.waiting;
+    });
     // The reds of a check after a deploy are this move's from the start.
     if (move.checks?.length) production({ repo: repo.name, base: state.main, checks: move.checks }, 'whole');
-    tell(`mc: main moved to ${PRODUCTION_BRANCH} at ${shortSha(state.main)}${changes ? ` (${changes} change${changes === '1' ? '' : 's'})` : ''} — one whole test of it; main stays open`);
+    tell(`mc: main moved to ${PRODUCTION_BRANCH} at ${shortSha(state.main)}${changes ? ` (${changes} change${changes === '1' ? '' : 's'})` : ''} — ${from
+      ? `only what changed since the whole test of ${shortSha(from.commit)} is tested, with its reds and the rule check` : 'one whole test of it'}; main stays open`);
   }
 
   if (move.state === 'repairing') {
@@ -315,7 +333,7 @@ export function advanceMove(repo, options = {}) {
     if (!red.length && !unanswered.length && !mends().length) {
       return void end('tested', { line: `mc: whole test of ${shortSha(move.commit)}: GREEN, ${minutes()} min — ${PRODUCTION_BRANCH} holds a tested version` });
     }
-    change((one) => { one.state = 'repairing'; one.red = red; one.unanswered = unanswered; delete one.test; delete one.unmeasured; });
+    change((one) => { one.state = 'repairing'; one.whole = true; one.red = red; one.members = membersOf(outcome); one.unanswered = unanswered; delete one.test; delete one.unmeasured; });
     if (red.length) tell(`mc: whole test of ${shortSha(move.commit)}: RED (${red.length}): ${memberList(red)} — repaired on ${PRODUCTION_BRANCH}`);
     if (unanswered.length) tell(`mc: whole test of ${shortSha(move.commit)}: ${testCount(unanswered.length)} gave no verdict — run with the reds after the repairs`);
   }
@@ -332,7 +350,7 @@ export function advanceMove(repo, options = {}) {
     try {
       state.measuring = true;
       change((one) => { one.runs[n - 1] = { n, head, ...started, result: null }; });
-      const named = [...new Set([...move.red, ...move.unanswered])].filter((member) => !NOT_RUN.test(member));
+      const named = [...new Set([...(move.members || move.red), ...move.unanswered])].filter((member) => !NOT_RUN.test(member));
       const repairs = repairsMade();
       report = await again({
         repo, head, since: move.commit, members: named, root, env, say: narrate, signal,
@@ -361,6 +379,7 @@ export function advanceMove(repo, options = {}) {
       : [measured.stopped_at || 'not every member gave a verdict', measured.reason].filter(Boolean).join(': ');
     change((one) => {
       Object.assign(one.runs[n - 1], { ended_at: now().toISOString(), result: green ? 'green' : red.length ? 'red' : 'unmeasured', ...(red.length ? { red } : {}), ...(reason ? { reason } : {}) });
+      one.members = [...new Set([...(one.members || one.red), ...(red.length ? membersOf(measured) : [])])];
       one.red = [...new Set([...one.red, ...red])];
     });
     const label = `mc: run ${n} of ${MOVE_RUNS}`;
@@ -419,7 +438,7 @@ export function deployRed({ deploy, head, suites = [], checks = [] }, {
       const made = record.moves.findLast((one) => one.head === head && moveEnded(one));
       entry = {
         ...newMove({ why: 'red before the deploy', now }), id, kind: 'deploy', commit: made?.commit || head, head,
-        red: [...(made?.red || [])], unanswered: [...(made?.unanswered || [])], deploy,
+        red: [...(made?.red || [])], members: [...(made?.members || made?.red || [])], whole: Boolean(made?.whole), unanswered: [...(made?.unanswered || [])], deploy,
       };
       record.moves.push(entry);
     }
