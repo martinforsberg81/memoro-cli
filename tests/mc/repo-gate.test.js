@@ -4064,8 +4064,12 @@ describe('the selected files run in their resource classes', () => {
         trackProcesses: tracker.trackProcesses, completeProcesses: tracker.completeProcesses };
       const env = { PATH: process.env.PATH, MC_WORK_ROOT: join(dir, 'work') };
       const run = realSuite({ cwd: dir, command: 'node --test --test-concurrency=2 a-slow.test.js b-fast.test.js', env, lanes: 2, times });
-      for (let i = 0; i < 500 && tracker.processes().exited === 0; i += 1) await new Promise((resolve) => setTimeout(resolve, 20));
-      const seen = tracker.processes();
+      // Node starts the two processes side by side: on a loaded host the fast one can exit before the slow one has written its start.
+      let seen = tracker.processes();
+      for (let i = 0; i < 500 && !(seen.exited > 0 && seen.running.length > 0); i += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        seen = tracker.processes();
+      }
       const reported = tracker.read();
       writeFileSync(flag, '');
       const done = await run;
