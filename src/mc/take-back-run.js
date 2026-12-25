@@ -14,7 +14,8 @@
  *     release is the last deployed row, read `yes`, D5 holds, no take-back row
  *     names it, no deploy runs, neither STOP nor UPDATE is asked — the decision
  *     itself is made inside the deploys lock, in the take-back function;
- *  3. asks the repair once: a main-red mend with a member for each red part;
+ *  3. asks the repair once: a move of main to \`production\` with a member for
+ *     each red part, started at once or after the move in progress;
  *  4. records the outcome in the ledger, and for a red the runner did not take
  *     back, the steps a person can act on (`desk: Martin`).
  *
@@ -36,8 +37,8 @@ import {
   DEPLOYED, FAILED, RUNNING, isTakeBackRow, readDeploys, takeBackRowsOf,
 } from './deploys.js';
 import { processAlive } from './lease-owner.js';
-import { checkMemberKey, requestMainRepair } from './main-repair.js';
-import { workRoot } from './paths.js';
+import { checkMemberKey } from './main-repair.js';
+import { mcHome, workRoot } from './paths.js';
 import { WORKER_ORDER, parseVersions, takeBack } from './release-take-back.js';
 
 export const REPO = 'memoro';
@@ -60,7 +61,7 @@ export function redParts(row, file = null) {
   return read.length ? read : [{ part: 'check', why: 'red' }];
 }
 
-/** The desk's steps for a red the runner did not take back: what was red, what serves, the mend, and the one path. */
+/** The desk's steps for a red the runner did not take back: what was red, what serves, the repair, and the one path. */
 export function deskSteps({ row, rows = [], kind, why = '', mends = [], repairWhy = '', env = process.env }) {
   const worktree = deployWorktreePath(env);
   const made = parseVersions(row.versions_made);
@@ -79,19 +80,19 @@ export function deskSteps({ row, rows = [], kind, why = '', mends = [], repairWh
       ? `Serving now: the take-back stopped part-way — ${failedRow?.note || why}; the Workers may serve different versions.`
       : `Serving now: ${short(row.sha)}${kind === 'take-back-red' ? ' (a take-back, which is not taken back)' : ''} — the runner did not take it back${why ? `: ${why}` : ''}.`,
     mends.length
-      ? `Repair: a main-red mend is open (${mends.length} member${mends.length === 1 ? '' : 's'}; mc martin get lists it if it reaches you).`
+      ? `Repair: a move to production repairs it (${mends.length} red part${mends.length === 1 ? '' : 's'}).`
       : `Repair: none could be asked${repairWhy ? ` (${repairWhy})` : ''}.`,
   ];
   if (kind === 'reading-no') {
-    steps.push(`To take it back anyway: mc deploy take-back --despite "<reason>" — the reading says it would not undo: ${row.take_back_why || 'what the reading names'}. Or wait for the repair and ship a later green commit with mc deploy.`);
+    steps.push(`To take it back anyway: mc deploy take-back --despite "<reason>" — the reading says it would not undo: ${row.take_back_why || 'what the reading names'}. Or wait for the repair: mc deploy once the move that repairs it is tested.`);
   } else if (kind === 'failed') {
     steps.push('To finish it: mc deploy take-back (it takes back what is still on the release).');
     steps.push(`By hand, in ${worktree}, the Workers still on the release, memoro before memoro-tail:`);
     steps.push(...handLines.map((line) => `  ${line}`));
   } else if (kind === 'take-back-red') {
-    steps.push('A take-back is not taken back and there is nothing before it to roll back to: ship the repair — mc deploy once the main-red mend has landed and a later commit is green.');
+    steps.push('A take-back is not taken back and there is nothing before it to roll back to: ship the repair — mc deploy once the move that repairs it is tested.');
   } else {
-    steps.push(`mc cannot take this release back${why ? ` (${why})` : ''}. Ship the repair: mc deploy once the main-red mend has landed and a later commit is green.`);
+    steps.push(`mc cannot take this release back${why ? ` (${why})` : ''}. Ship the repair: mc deploy once the move that repairs it is tested.`);
     steps.push(`By hand, in ${worktree}, memoro before memoro-tail:`);
     steps.push(...handLines.map((line) => `  ${line}`));
     steps.push('A rollback by hand leaves deploys.tsv naming the release as live; the next mc deploy reads each Worker\'s versions from the provider.');
@@ -113,7 +114,7 @@ function classify(code) {
  * `held`, `untried`, `taken-back`, `failed`, `not-made`.
  *
  * `deps` are the boundaries a test fakes: `readRows`, `takeBack`,
- * `requestRepair`, `readVerdict`, `alive`, `stopRequested`, `now`, `pid`,
+ * `moveNext`, `readVerdict`, `alive`, `stopRequested`, `now`, `pid`,
  * `closeAbandoned`, `ledger` (the ledger's read/lock options), `repoPath`.
  */
 export async function react({ started, env = process.env, deps = {}, say = () => {} }) {
@@ -190,15 +191,14 @@ export async function react({ started, env = process.env, deps = {}, say = () =>
     let repair = entry.repair || [];
     let repairWhy = entry.repair_skipped || '';
     if (!repair.length && !repairWhy) {
-      const asked = (deps.requestRepair || requestMainRepair)({
-        repo: REPO, base: row.sha, root: workRoot(env), now,
-        checks: parts.map(({ part, why: reason }) => ({
-          key: checkMemberKey(part, started), part, why: reason, sha: row.sha, started, verdict: verdictPath(env, started),
-          taken_back: takeBackState === 'taken-back', finder: `the check of ${short(row.sha)} deployed ${started}`,
-        })),
-      });
-      repair = [...(asked.created || []), ...(asked.open || []), ...(asked.finished || [])];
-      if (!repair.length) repairWhy = asked.skipped || 'the request made no member';
+      const checks = parts.map(({ part, why: reason }) => ({
+        key: checkMemberKey(part, started), part, why: reason, sha: row.sha, started, verdict: verdictPath(env, started),
+        taken_back: takeBackState === 'taken-back', finder: `the check of ${short(row.sha)} deployed ${started}`,
+      }));
+      // Loaded here: what reads the desk entries from this file does not carry the move with it.
+      const ask = deps.moveNext || (await import('./move.js')).moveNext;
+      ask({ root: mcHome(env) }, { why: 'red check after a deploy', checks, now });
+      repair = checks.map((check) => check.key);
     }
 
     // 3. The record, and what the desk is asked.
@@ -211,7 +211,7 @@ export async function react({ started, env = process.env, deps = {}, say = () =>
     });
     const line = takeBackState === 'taken-back' ? `${short(row.sha)} taken back${result?.returnsTo ? ` to ${short(result.returnsTo.sha)}` : ''}`
       : `${short(row.sha)} not taken back (${takeBackState}${why ? `: ${oneLine(why)}` : ''})`;
-    say(`${line}; repair ${repair.length ? `asked (${repair.length} member${repair.length === 1 ? '' : 's'})` : `not asked (${repairWhy})`}`);
+    say(`${line}; repair ${repair.length ? `asked of a move (${repair.length} red part${repair.length === 1 ? '' : 's'})` : `not asked (${repairWhy})`}`);
     return { status: takeBackState, code: takeBackState === 'failed' ? 1 : 0, why: oneLine(why), repair, desk: toDesk };
   } catch (error) {
     return leave(`the reaction stopped: ${oneLine(error?.message || error)}`);

@@ -55,28 +55,45 @@ const newMove = ({ why, checks = [], now }) => ({
   commit: null, head: null, red: [], unanswered: [], runs: [], lines: [], ...(checks.length ? { checks } : {}),
 });
 
+const onePerKey = (checks) => [...new Map(checks.map((check) => [check.key, check])).values()];
+
+/** A move added to the record, carrying what was asked to wait for it. */
+function addMove(record, { why, checks = [], now }) {
+  const { due } = record;
+  const move = newMove({ why, checks: onePerKey([...(due?.checks || []), ...checks]), now });
+  if (due?.id) move.id = due.id;
+  record.moves.push(move);
+  record.due = null;
+  return move;
+}
+
 /** The open move, or a new one. A start during a move is that move. */
 export function startMove({ root, lock } = {}, { why, checks = [], now = () => new Date() }) {
   return updateMoves({ root, lock }, (record) => {
     const open = openMove(record.moves);
     if (open) return { move: open, started: false };
-    const move = newMove({ why, checks, now });
-    record.moves.push(move);
-    record.due = null;
-    return { move, started: true };
+    return { move: addMove(record, { why, checks, now }), started: true };
   });
 }
 
-/** A move that has to start after the one in progress has ended, or now where none is. */
+/**
+ * A move that has to start after the one in progress has ended, or now where
+ * none is. `id` is the move's, also before it has started. A check a move or
+ * the waiting one already holds is not asked for again: `id` is then null.
+ */
 export function moveNext({ root, lock } = {}, { why, checks = [], now = () => new Date() }) {
   return updateMoves({ root, lock }, (record) => {
+    const held = new Set([...record.moves.flatMap((one) => one.checks || []), ...(record.due?.checks || [])].map((check) => check.key));
+    const fresh = checks.filter((check) => !held.has(check.key));
+    if (checks.length && !fresh.length) return { id: null, move: null, started: false };
     if (!openMove(record.moves)) {
-      const move = newMove({ why, checks, now });
-      record.moves.push(move);
-      return { move, started: true };
+      const move = addMove(record, { why, checks: fresh, now });
+      return { id: move.id, move, started: true };
     }
-    record.due = { why, checks: [...(record.due?.checks || []), ...checks] };
-    return { move: null, started: false };
+    record.due = {
+      id: record.due?.id || randomUUID(), why: record.due?.why || why, checks: [...(record.due?.checks || []), ...fresh],
+    };
+    return { id: record.due.id, move: null, started: false };
   });
 }
 
@@ -126,9 +143,7 @@ export function startScheduledMove(repo, {
     if (stored.slot === slot) return { step: 'none' };
     stored.slot = slot;
     if (!start || openMove(stored.moves)) return { step: start ? 'skipped' : step };
-    const move = newMove({ why: 'schedule', now });
-    stored.moves.push(move);
-    return { step, move };
+    return { step, move: addMove(stored, { why: 'schedule', now }) };
   });
   if (openMove(record.moves) || busy()) return stamp('skipped');
   // A main that cannot be read decides nothing: it is read again within the time.
@@ -211,7 +226,7 @@ export function advanceMove(repo, options = {}) {
   const store = { root, lock };
   let record = readMovesRecord({ root });
   let move = openMove(record.moves);
-  if (!move && record.due) move = startMove(store, { ...record.due, now }).move;
+  if (!move && record.due) move = startMove(store, { why: record.due.why, now }).move;
   if (!move) return { step: 'none' };
   if (running.has(repo.path) || shouldStop()) return { step: 'wait' };
 
