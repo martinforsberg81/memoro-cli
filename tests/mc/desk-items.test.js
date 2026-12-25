@@ -17,7 +17,6 @@ import { repairSnapshot } from '../../src/mc/repair-manifest.js';
 import { DEPLOYS_HEADER, deploysPath, tsvRow } from '../../src/mc/deploys.js';
 import { dueFollowUps, followUpRound } from '../../src/mc/follow-ups.js';
 import { archivedProgramsHome } from '../../src/mc/paths.js';
-import { ROUNDS_SCHEMA, roundsPath } from '../../src/mc/full-round-record.js';
 import { movesPath } from '../../src/mc/move-record.js';
 import { recordNightlyRun } from '../../src/mc/nightly-history.js';
 import { run as programs } from '../../src/mc/commands/programs.js';
@@ -186,21 +185,16 @@ test('decision rows open only when decided and flagged by a different chosen key
   assert.equal(listDeskItems({env:f.env}).length,2);
 });
 
-test('a round that ended without green is one item at the desk, closed by the next green whole test of main',()=>{
-  const f=fixture(); const mc=f.env.MC_HOME; const path='/repos/memoro'; const dep={env:f.env,home:f.home,now:()=>new Date(stamp),read:fixtureRead};
-  const whole=(at,commit,fields={})=>recordNightlyRun({repo:'memoro',path,started_at:at,commit,red:[],...fields},{root:mc});
-  whole('2027-01-04T12:00:00Z','a'.repeat(40));
-  mkdirSync(mc,{recursive:true});
-  writeJsonAtomic(roundsPath(mc),{schema:ROUNDS_SCHEMA,version:1,rounds:[{id:'r1',repo:'memoro',path,started_at:'2027-01-05T12:00:00Z',commit:'b'.repeat(40),tests:[{n:1}],state:'not-green',end:{at:'2027-01-05T13:00:00Z',green:false,reason:'tests/money.test.js',line:'round ended'}}]});
-  const rounds=()=>syncDeskItems(dep).filter((item)=>item.kind==='full-round');
-  const [item,...more]=rounds();
-  assert.deepEqual([more.length,item.state],[0,'for-martin']);
-  assert.match(item.title,/^memoro has no green version since 2027-01-0[45] \d\d:\d\d — the round of 2027-01-0[56] \d\d:\d\d ended after 1 test: tests\/money\.test\.js$/u);
-  whole('2027-01-05T14:00:00Z','c'.repeat(40),{ref:'release/7'});
-  whole('2027-01-05T15:00:00Z','d'.repeat(40),{red:['tests/money.test.js']});
-  assert.deepEqual(rounds().map((one)=>[one.id,one.state]),[[item.id,'for-martin']],'neither another tree\'s green nor a red of main closes it');
-  whole('2027-01-05T16:00:00Z','e'.repeat(40));
-  assert.deepEqual(rounds().map((one)=>[one.state,one.outcome.summary]),[['closed','The whole test is green again at eeeeeee.']]);
+test('an item for a round without green, from before: an open one is closed with the reason, and both stay shown',async()=>{
+  const f=fixture(); const dep={env:f.env,home:f.home,now:()=>new Date(stamp),read:fixtureRead};
+  const old=(n,state,outcome)=>{ const at=`2027-01-0${n}T13:00:00Z`, reference=`full-round:memoro/r${n}`, id=deskItemId('full-round',reference,at); writeDeskItem({schema:'mc-desk-item',version:1,id,kind:'full-round',reference,source_at:at,opened_at:at,state,sort:'full-round',reversible:null,due_at:null,outcome,repo_path:'/repos/memoro',title:`memoro has no green version — round r${n}`},{env:f.env}); return id; };
+  const green='The whole test is green again at eeeeeee.';
+  const shut=old(4,'closed',{by:'source',summary:green}), open=old(5,'for-martin',null);
+  const items=Object.fromEntries(syncDeskItems(dep).map((item)=>[item.id,[item.state,item.outcome?.summary]]));
+  assert.deepEqual(items,{[shut]:['closed',green],[open]:['closed',"The round of whole tests is removed: memoro's main is moved to production and tested there."]});
+  let out='';
+  assert.equal(await martin(['items','--state','closed'],{env:f.env,home:f.home,syncDeps:dep,stdout:{write:(text)=>{out+=text;}},stderr:{write:()=>{}}}),0);
+  for(const n of [4,5]) assert.match(out,new RegExp(`full-round:memoro/r${n} · closed · full-round · memoro has no green version — round r${n}$`,'mu'));
 });
 
 test('moves that end untested are one item at the desk, closed by the next move that ends tested',()=>{
@@ -208,9 +202,7 @@ test('moves that end untested are one item at the desk, closed by the next move 
   mkdirSync(mc,{recursive:true});
   const moves=[];
   const ended=(id,at,state,reason=null)=>{ moves.push({id,kind:'move',at,ended_at:at,state,reason,commit:'b'.repeat(40),head:'b'.repeat(40),runs:[],red:[],unanswered:[],lines:[]}); writeJsonAtomic(movesPath(mc),{slot:null,due:null,moves}); };
-  const items=()=>syncDeskItems(dep).filter((item)=>item.kind==='untested-move'||item.kind==='full-round');
-  writeJsonAtomic(roundsPath(mc),{schema:ROUNDS_SCHEMA,version:1,rounds:[{id:'r1',repo:'memoro',started_at:'2027-01-04T12:00:00Z',commit:'a'.repeat(40),tests:[],state:'not-green',replaced:true,end:{at:'2027-01-04T13:00:00Z',green:false,reason:'a move replaces the round'}}]});
-  assert.deepEqual(items(),[],'a round a move replaced is no failure');
+  const items=()=>syncDeskItems(dep).filter((item)=>item.kind==='untested-move');
   ended('m1','2027-01-05T07:00:00Z','untested','tests/money.test.js is still red after 3 runs');
   const [item,...more]=items();
   assert.deepEqual([more.length,item.kind,item.state],[0,'untested-move','for-martin']);

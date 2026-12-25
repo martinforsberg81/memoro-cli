@@ -12,7 +12,6 @@ import { availableParallelism, uptime } from 'node:os';
 import { writeJsonAtomic } from './atomic-write.js';
 import { requestDeployRepair } from './deploy-repair.js';
 import { addClaimGroup, claimFullRun, liveClaims, releaseClaim } from './full-run-claim.js';
-import { ROUNDS_SCHEMA, openRound, readRoundsRecord, roundsPath } from './full-round-record.js';
 import { run as runGit } from './git.js';
 import { FINISHED, readMainMends, requestMainRepair } from './main-repair.js';
 import {
@@ -173,25 +172,6 @@ export async function runAfterRepairs({ repo, head, since, members, root, env, s
   });
 }
 
-/** A round of whole tests still open from before the move is ended, and a deploy standing on it gets a move. */
-export function endOpenRound({ root = mcHome(), lock = realLock, now = () => new Date() } = {}) {
-  if (!openRound(readRoundsRecord({ root }).rounds, MOVE_REPO)) return null;
-  const ended = lock(root, () => {
-    const record = readRoundsRecord({ root });
-    const round = openRound(record.rounds, MOVE_REPO);
-    if (!round) return null;
-    const reason = 'rounds are replaced by the move to production';
-    round.state = 'not-green';
-    round.replaced = true; // no failure to show at the desk
-    round.end = { at: now().toISOString(), green: false, reason, line: `round ended without green: ${reason}` };
-    delete round.waiting;
-    writeJsonAtomic(roundsPath(root), { schema: ROUNDS_SCHEMA, version: 1, ...record }, { mode: 0o600 });
-    return round;
-  }, { name: 'full-round', strict: true });
-  if (ended?.deploy) startMove({ root }, { why: 'deploy', now });
-  return ended;
-}
-
 /**
  * The runner's pass — the scheduled move where one is due, then the open move's
  * next step — with the move's test narrated in the nightly log like any full run's.
@@ -204,8 +184,6 @@ export function loggedMove({ root = mcHome(), say = () => {}, repo = null, ...re
   const told = (message) => { write(message); say(message); };
   if (!rest.shouldStop?.()) {
     try {
-      const ended = endOpenRound({ root, now: rest.now });
-      if (ended) told(`mc: ${ended.end.line}`);
       startScheduledMove(repo, { root, now: rest.now, lock: rest.lock, busy: rest.busy, say: told });
     } catch (error) { told(`mc: no move started — ${error?.message || error}`); }
   }

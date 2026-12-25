@@ -5,12 +5,10 @@ import { join } from 'node:path';
 import { stoppedBy } from './act-conditions.js';
 import { writeJsonAtomic } from './atomic-write.js';
 import { horizonsDir, readHorizons } from './desk-horizons.js';
-import { readRounds, roundsPath } from './full-round-record.js';
 import { readHorizonActs } from './horizon-acts.js';
-import { MOVE_REPO, movesPath, readMoves, testCount, untestedItem } from './move-record.js';
+import { MOVE_REPO, movesPath, readMoves, untestedItem } from './move-record.js';
 import { collectMartinQueue, currentQuestion, reviewRepairStop } from './martin-collect.js';
 import { mainMendPath, readMainMends, wayBackHeld } from './main-repair.js';
-import { readNightlyHistory } from './nightly-history.js';
 import { archiveDirIn, entryHeadings, listDirsOf, parseGoal, parseLog, GOAL_FILE, LOG_FILE, waitsOnPerson } from './goals.js';
 import { NAME_RE } from './plan-schema.js';
 import { archivedProgramsHome, mcHome, martinDir, programsHome, workRoot } from './paths.js';
@@ -32,24 +30,11 @@ export const repairStopReference = programme => `repair-stop:${programme}`;
 /** A due desk act at the desk (follow-ups.js); it is closed where the act is declared, never on the item. */
 export const FOLLOW_UP_KIND = 'follow-up';
 
-/** A round of whole tests that ended without green; a green whole test or a tested move closes it. */
+/** A round of whole tests that ended without green. None is made any more: a closed one stays readable, an open one is closed. */
 export const FULL_ROUND_KIND = 'full-round';
 
 /** The last move of main to `production` that ended is untested (move-record.js); the next tested move closes it. */
 export const UNTESTED_MOVE_KIND = 'untested-move';
-
-/** A whole test of main that was green. */
-const greenWhole = (run) => !run.ref && !run.stopped_at && run.outcome === 'passed';
-const minute = (iso) => {
-  const at = new Date(iso), two = (n) => String(n).padStart(2, '0');
-  return `${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())} ${two(at.getHours())}:${two(at.getMinutes())}`;
-};
-
-function roundTitle(round, mc) {
-  const green = readNightlyHistory(round.path, { root: mc }).runs.findLast((run) => greenWhole(run) && Date.parse(run.at) <= Date.parse(round.end.at));
-  const since = green ? `since ${minute(green.at)}` : 'on record';
-  return `${round.repo} has no green version ${since} — the round of ${minute(round.started_at)} ended after ${testCount(round.tests.length)}: ${round.end.reason}`;
-}
 
 /** Why `acts` as they read now no longer hold the item of one of them open, or null. */
 function actClosedBy(item, acts) {
@@ -200,19 +185,7 @@ function syncHeld({ env, home = programsHome(env), root = workRoot(env), mc = mc
     if (!flagged || Date.parse(row.at) < Date.parse(store.first_sync_at)) continue;
     opens.push({ kind: 'decision', reference: `decision:${row.at}`, source_at: row.at, question: firstLine(row.question || row.reason || 'Decision record') });
   }
-  // One item per round that ended without green. It is Martin's to see, not the desk's to prepare.
-  let rounds = [];
-  try { rounds = readRounds({ root: mc }); } catch (error) { issues.set(roundsPath(mc), { path: roundsPath(mc), error: error.message }); }
-  for (const round of rounds) {
-    if (round.state !== 'not-green' || round.replaced) continue;
-    const reference = `${FULL_ROUND_KIND}:${round.repo}/${round.id}`;
-    const id = deskItemId(FULL_ROUND_KIND, reference, round.end.at);
-    if (existing.has(id)) continue;
-    const item = { schema: 'mc-desk-item', version: 1, id, kind: FULL_ROUND_KIND, reference, source_at: round.end.at, opened_at: now().toISOString(),
-      state: 'for-martin', sort: FULL_ROUND_KIND, reversible: null, due_at: null, outcome: null, repo_path: round.path, title: roundTitle(round, mc) };
-    write(join(dir, id, 'item.json'), item); existing.set(id, item);
-  }
-  // One item however many moves in a row end untested. It is Martin's to see too.
+  // One item however many moves in a row end untested. It is Martin's to see, not the desk's to prepare.
   let moves = null;
   try { moves = readMoves({ root: mc }); } catch (error) { issues.set(movesPath(mc), { path: movesPath(mc), error: error.message }); }
   const testedSince = (at) => Boolean(moves?.some((move) => move.state === 'tested' && Date.parse(move.ended_at) > Date.parse(at)));
@@ -306,9 +279,7 @@ function syncHeld({ env, home = programsHome(env), root = workRoot(env), mc = mc
       // Whether the act is still due is the runner's round's to say (follow-ups.js): here only a closed act closes it.
       summary = followUpClosedBy(item, { env, home, read, exists });
     } else if (item.kind === FULL_ROUND_KIND) {
-      const green = readNightlyHistory(item.repo_path, { root: mc }).runs.find((run) => greenWhole(run) && Date.parse(run.at) > Date.parse(item.source_at));
-      if (green) summary = `The whole test is green again at ${String(green.commit || '').slice(0, 7)}.`;
-      else if (testedSince(item.source_at)) summary = 'A move of main to production ended tested.';
+      summary = "The round of whole tests is removed: memoro's main is moved to production and tested there.";
     } else if (item.kind === UNTESTED_MOVE_KIND) {
       if (testedSince(item.source_at)) summary = 'A later move ended tested.';
     } else if (item.kind === 'manager') {

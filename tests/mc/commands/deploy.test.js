@@ -2014,7 +2014,7 @@ describe('mc deploy — the full run of exactly the commit that would ship', () 
     assert.deepEqual(movesNow(), [[stood[0].move, 'deploy', 'waiting']]);
   });
 
-  it('a retry of the same version ships it; when it is not green it ships nothing and stands on no round', async () => {
+  it('a retry of the same version ships it; when it is not green it ships nothing and stands on no move', async () => {
     const stops = [];
     const retry = { retry: true, version: SHA, onStop: (found) => stops.push(found.code) };
     const gone = await attempt([], { runs: [fullRunOf(OLDER)], extra: retry });
@@ -2038,7 +2038,6 @@ describe('mc deploy — the full run of exactly the commit that would ship', () 
     assert.deepEqual([second.calls.suites.length, second.started.length], [0, 0], 'the second command reports the standing deploy and prepares nothing');
     assert.match(second.out.stdout, /^mc: suites of 1a2b3c4 red: perf — production unchanged; repaired on production, run 1 of 3$/mu);
     assert.equal(readMainMends({ root: work, repo: 'memoro' }).length, 1, 'and no second repair is queued');
-    assert.deepEqual(readStanding({ root: work }).refused.map((one) => [one.sha, one.by]), [[SHA, 'suites']]);
   });
 
   it('a refusal keeps every earlier preparation\'s whole output; a gate that passes removes them, except what an unfinished repair names', async () => {
@@ -2052,7 +2051,7 @@ describe('mc deploy — the full run of exactly the commit that would ship', () 
 
     const held = join(dirs[2], 'journeys.log');
     requestMainRepair({ root: work, repo: 'memoro', base: SHA, files: [], suites: [{ name: 'journeys', exit: 1, verdict: [], output_path: held, sha: SHA }] });
-    // The refused version is cleared as a fixture step: what is tested here is what a gate that passes removes.
+    // The red deploy is cleared as a fixture step: what is tested here is what a gate that passes removes.
     rmSync(preparationPath(work), { force: true });
     rmSync(standingPath(work), { force: true });
     rmSync(movesPath(work), { force: true });
@@ -2061,7 +2060,7 @@ describe('mc deploy — the full run of exactly the commit that would ship', () 
     assert.deepEqual(dirs.map(existsSync), [false, false, true], 'the earlier ones are removed; the one an unfinished repair holds stays');
   });
 
-  it('--accept-red is gone: exit 2 names the round instead, and nothing is read, measured or started', async () => {
+  it('--accept-red is gone: exit 2 names the move instead, and nothing is read, measured or started', async () => {
     for (const argv of [['--accept-red', 'known'], ['--accept-red'], ['--accept-red=known'], ['--accept-red', 'known', '--dry-run']]) {
       const { code, out, spawned, started, calls, row } = await attempt(argv, { runs: [RED_RUN()] });
       assert.equal(code, 2, argv.join(' '));
@@ -5184,18 +5183,11 @@ describe('the standing deploy — the runner carries it, and ships at most once'
   it('a runner restarted between the tested move and the deployer starts one deployer', async () => {
     const deploy = await typed();
     moved();
-    writeFileSync(standingPath(work), JSON.stringify({ schema: 'mc-deploy-standing', version: 1, deploy: { ...deploy, state: 'preparing', sha: SHA }, refused: [] }));
+    writeFileSync(standingPath(work), JSON.stringify({ schema: 'mc-deploy-standing', version: 1, deploy: { ...deploy, state: 'preparing', sha: SHA },
+      // A record from before may name the version as refused: it is read, and holds nothing back.
+      refused: [{ sha: SHA, by: 'suites', why: 'perf', at: '2026-11-15T10:00:00Z' }] }));
     const resumed = await pass();
     assert.deepEqual([resumed.state, resumed.started.length], ['shipped', 1], resumed.out.stderr);
-  });
-
-  it('a deploy that stood on a round, from before the move, stands on a move made at once', async () => {
-    const { move, ...old } = await typed();
-    writeFileSync(standingPath(work), JSON.stringify({ schema: 'mc-deploy-standing', version: 1, deploy: old, refused: [] }));
-    writeFileSync(movesPath(work), JSON.stringify({ moves: [] }));
-    assert.equal((await pass()).step, 'wait');
-    assert.deepEqual(readMoves({ root: work }).map((one) => [one.id, one.why, one.state]), [[stands().move, 'deploy', 'waiting']]);
-    assert.notEqual(stands().move, move);
   });
 
   it('a runner restarted while the deployer runs waits for it; an interrupted one is one repair, never a second deployer', async () => {
@@ -5414,7 +5406,7 @@ describe('mc deploy — the rehearsal before production', () => {
     });
   }
 
-  it('a schedule error that is not on the desk\'s list is red and refuses the version; listed, the version may ship', async () => {
+  it('a schedule error that is not on the desk\'s list is red; listed, the version may ship', async () => {
     rehearsalInUse();
     const world = stagingWorld({ schedule: ['nightly: sweep'] });
     const first = await rehearsed([], world);
@@ -5423,14 +5415,13 @@ describe('mc deploy — the rehearsal before production', () => {
     const tried = world.deploys.length;
     await withdrawn(world);
     const again = await rehearsed([], world);
-    assert.deepEqual([again.started.length, world.deploys.length], [0, tried], 'the refused version is not rehearsed again');
+    assert.deepEqual([again.started.length, world.deploys.length > tried], [0, true], 'rehearsed again, and red again');
     await withdrawn(world);
     // The move that second deploy made goes on by itself; here it is taken out of the way.
     rmSync(movesPath(work), { force: true });
 
     const listed = await rehearsed(['--known-schedule-error', 'nightly: sweep', '--reason', 'no mail on staging'], world);
     assert.equal(listed.code, 0, listed.out.stderr);
-    assert.match(listed.out.stdout, /^mc: 1a2b3c4 is no longer refused$/mu);
     const after = await rehearsed([], world);
     assert.deepEqual([after.code, after.started.length], [0, 1], after.out.stderr);
   });

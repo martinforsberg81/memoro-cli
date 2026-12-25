@@ -13,8 +13,8 @@ import { basename, join } from 'node:path';
 import { writeJsonAtomic } from './atomic-write.js';
 import { readPreparation, recordLogPath } from './deploy-prepare-record.js';
 import { abandonedRow, closeAbandoned, deployLogPath, isTakeBackRow, readDeploys, withDeploysLock } from './deploys.js';
-import { shortSha } from './full-round-record.js';
 import { readTextOrNull } from './goals.js';
+import { shortSha } from './move-record.js';
 import { realLock } from './runner-lock.js';
 import { workRoot } from './paths.js';
 

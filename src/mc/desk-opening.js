@@ -151,9 +151,9 @@ export function openingActs({ items, env = process.env, home = programsHome(env)
   })).sort(byWaiting);
 }
 
-/** What has left a repository without a version to deploy: an untested move, or a round that ended without green, oldest first. */
-export function openingRounds(items) {
-  return forMartinItems(items).filter((item) => [FULL_ROUND_KIND, UNTESTED_MOVE_KIND].includes(item.kind))
+/** The moves that have left a repository without a version to deploy, oldest first. */
+export function openingUntested(items) {
+  return forMartinItems(items).filter((item) => item.kind === UNTESTED_MOVE_KIND)
     .sort((a, b) => timeOf(a.source_at) - timeOf(b.source_at) || a.id.localeCompare(b.id));
 }
 
@@ -261,7 +261,7 @@ export function buildOpening({ env = process.env, home = programsHome(env), now 
   });
   const backup = backupLate({ status: readBackupStatus({ env }), now });
   const followUps = dueFollowUps(items, now);
-  const rounds = openingRounds(items);
+  const untested = openingUntested(items);
   const stopped = stoppedFollowUps(home, { env });
   // Only how many legal texts wait: the desk is never given one (commands/legal.js shows them).
   const legal = listCases(env).filter(waitsForMartin).length;
@@ -271,7 +271,7 @@ export function buildOpening({ env = process.env, home = programsHome(env), now 
     texts: openingTexts({ items, env, home, goals }), acts: openingActs({ items, env, home, goals }),
     ...(repairStops.length ? { repair_stops: repairStops } : {}),
     ...(reviewStops.length ? { review_stops: reviewStops } : {}),
-    ...(rounds.length ? { rounds } : {}),
+    ...(untested.length ? { untested } : {}),
     ...(followUps.length ? { follow_ups: followUps } : {}),
     ...(stopped.length ? { stopped_follow_ups: stopped } : {}),
     ...(backup ? { backup } : {}),
@@ -279,7 +279,7 @@ export function buildOpening({ env = process.env, home = programsHome(env), now 
     not_ready: openingNotReady({ items, stuck, now }),
     cost: costReading({ env, now, read }),
     ...(horizonData ? { horizons: horizonData } : {}),
-    // An untested move or a round without green is the runner's finding and a follow-up is work that came due; neither is something that reached Martin from a session: the weekly counts leave it out.
+    // An untested move is the runner's finding and a follow-up is work that came due; neither is something that reached Martin from a session: the weekly counts leave it out.
     changes: buildChanges({ lessons: listLessons({ env }), items: items.filter((item) => ![FOLLOW_UP_KIND, FULL_ROUND_KIND, UNTESTED_MOVE_KIND].includes(item.kind)), goals: goalReferences({ home }), since, now }),
     placing: buildPlacing({ env, home, now }),
     signals: signalsSince({ env, since, now, read }),
