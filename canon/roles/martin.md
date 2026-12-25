@@ -192,7 +192,11 @@ vara ett verktyg för mc martin").
 2. **The English original** (en-US), in the words of an ordinary user: only
    what the policy and the Terms do not already say. Benefit, technical
    solution and text are one whole. When the text can be true only if the
-   build changes, change the order or the build, not the truth.
+   build changes, change the order or the build, not the truth. A change to
+   wording the app already shows is written as the whole new text of that
+   place, with the place named by its language key under `existing`; the
+   tool, the reading, the translation and Martin's page then treat it as the
+   sentences it changes.
 3. **`mc legal write`** stores the text with its ground, and refuses with
    every fault while a quoted passage, a file or a unit's ground does not
    stand.

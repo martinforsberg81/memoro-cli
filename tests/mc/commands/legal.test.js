@@ -315,6 +315,53 @@ describe('approval', () => {
     } finally { memoro.cleanup(); a.done(); }
   });
 
+  it('writes, reads, translates and shows an edit of a shown text as that edit', async () => {
+    const a = home();
+    const memoro = makeTempRepo({ name: 'memoro' });
+    try {
+      const policy = { 'en-US': 'We keep titles. Calls are live. We delete on request.', 'sv-SE': 'Vi sparar rubriker. Samtal är direkta. Vi raderar på begäran.', 'da-DK': 'Vi gemmer titler. Opkald er direkte. Vi sletter efter anmodning.' };
+      for (const [locale, words] of Object.entries(policy)) {
+        mkdirSync(join(memoro.dir, 'public/lang'), { recursive: true });
+        writeFileSync(join(memoro.dir, `public/lang/${locale}.json`), JSON.stringify({ policy: { keep: words } }));
+      }
+      const tools = fixed();
+      tools.context = () => ({ dir: memoro.dir, privacy: { use: 'Memoro processes calendar data you connect.' }, terms: {}, positions: [] });
+      const asked = [];
+      const ask = tools.ask;
+      tools.ask = async (call) => { asked.push(call.prompt.text); return ask(call); };
+      const text = { ...TEXT, facts: [], removes: [{ key: 'calls.consent', sv: 'Samtycket i samtal' }],
+        existing: [{ ref: 'keep', key: 'policy.keep' }],
+        units: [{ id: 'keep', en: 'We keep titles. We delete on request.', rests_on: ['C1'], replaces: 'keep' }] };
+      await mc(['need', '--file', '-'], a.env);
+      // A key the app does not have is no existing text.
+      const absent = await mc(['write', CASE, '--file', '-'], a.env, { tools, file: { ...text, existing: [{ ref: 'keep', key: 'policy.gone' }] } });
+      assert.match(absent.err, /the existing text keep: the app has no text at policy\.gone/u);
+      assert.equal((await mc(['write', CASE, '--file', '-'], a.env, { tools, file: text })).code, 0);
+      assert.deepEqual(readCase(a.env, CASE).text.existing[0].files['da-DK'], { file: 'public/lang/da-DK.json', key: ['policy', 'keep'], text: policy['da-DK'] });
+
+      // The reader is told what the edit takes out, and what leaves the app.
+      const read = await mc(['read', CASE], a.env, { tools });
+      assert.match(asked[0], /"taken_out": \[\s*"Calls are live\."\s*\],\s*"put_in": \[\],\s*"sentences_unchanged": 2/u);
+      assert.match(asked[0], /calls\.consent/u);
+      assert.match(read.out, /keep \(rests on C1\), an edit of keep; 2 sentences unchanged:\n- Calls are live\.\n/u);
+
+      // A translation that rewrites a sentence the English left alone is not taken.
+      const translated = (danish) => async () => ({ status: 'model-clean', translationModel: 'fixed', translations: { 'sv-SE': { keep: 'Vi sparar rubriker. Vi raderar på begäran.' }, 'da-DK': { keep: danish } } });
+      tools.translate = translated('Vi opbevarer titler. Vi sletter efter anmodning.');
+      const drifted = await mc(['translate', CASE], a.env, { tools });
+      assert.equal(drifted.code, 1);
+      assert.match(drifted.err, /da-DK keep: the English edit takes out 1 and puts in 0; the translation takes out “Vi gemmer titler\.” “Opkald er direkte\.” and puts in “Vi opbevarer titler\.”/u);
+      assert.equal(readCase(a.env, CASE).stage, 'read');
+      tools.translate = translated('Vi gemmer titler. Vi sletter efter anmodning.');
+      assert.equal((await mc(['translate', CASE], a.env, { tools })).code, 0);
+
+      // Martin's page shows the sentence that goes, in both languages, and not the ones that stay.
+      const { out } = await mc(['page', CASE], a.env);
+      assert.match(out, /Ändring i en text som redan står i appen\. Resten av den, 2 meningar, står kvar som den är\.\n\n\*\*Engelska \(original\)\*\*\n\nFörut:\n\n> Calls are live\.\n\nNu: \(borttaget\)\n\n\*\*Svenska\*\*\n\nFörut:\n\n> Samtal är direkta\.\n\nNu: \(borttaget\)/u);
+      assert.doesNotMatch(out, /Vi sparar rubriker/u);
+    } finally { memoro.cleanup(); a.done(); }
+  });
+
   it('places approved words in the app only while the code does what they state', async () => {
     for (const [built, adopted, words] of [[true, '--adopt', 'Memoro reads your event titles.'], [false, '--hold', 'Old words.']]) {
       const a = home();

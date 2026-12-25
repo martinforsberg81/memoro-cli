@@ -9,7 +9,7 @@ import { readFileSync } from 'node:fs';
 import { commandUsage } from '../command-help.js';
 import { MAX_READINGS, listCases, needsOf, openCase, openObjections, parseNeed, readCase, standingObjections, statusOf } from '../legal-case.js';
 import { checkBuild } from '../legal-check.js';
-import { TEXT_SHAPE, answerObjections, approve, dropCase, readText, translateText, writeText } from '../legal-desk.js';
+import { TEXT_SHAPE, answerObjections, approve, dropCase, edit, previousOf, readText, translateText, writeText } from '../legal-desk.js';
 import { publishApproval } from '../legal-publish.js';
 import { sessionIdentity } from '../session-role.js';
 import { scanArgs } from './flags.js';
@@ -126,7 +126,16 @@ const objectionLine = (one) => [
 /** Where the case stands and what the desk does next, in English: this is the desk's working view, not Martin's. */
 function show(found, { env, stdout }) {
   const out = [`${found.name} — ${statusOf(found)}`, `round ${found.cycle}, reading ${found.readings} of ${MAX_READINGS}`, '', needsOf(env, found), ''];
-  if (found.text) out.push('## The text', '', ...found.text.units.map((one) => `${one.id} (rests on ${one.rests_on.join(', ')}):\n${one.en}`), '');
+  if (found.text) {
+    // A unit that changes a shown text is listed by the sentences it takes out and puts in.
+    out.push('## The text', '', ...found.text.units.map((one) => {
+      const previous = previousOf(found.text, one);
+      if (!previous) return `${one.id} (rests on ${one.rests_on.join(', ')}):\n${one.en}`;
+      const made = edit(previous['en-US'], one.en);
+      return [`${one.id} (rests on ${one.rests_on.join(', ')}), an edit of ${one.replaces}; ${made.kept} sentence${made.kept === 1 ? '' : 's'} unchanged:`, ...made.out.map((each) => `- ${each}`), ...made.in.map((each) => `+ ${each}`)].join('\n');
+    }), '');
+    if (found.text.removes.length) out.push('Leaves the app:', ...found.text.removes.map((one) => `- ${one.key}`), '');
+  }
   if (found.reading) {
     const { by } = found.reading;
     out.push(`## The reading (${by.tool} ${by.model}${by.other === false ? ', the same tool as the desk: no other could run' : ''})`, '');
@@ -154,7 +163,22 @@ const section = (title, body) => `## ${title}\n\n${body}\n`;
 /** The page the desk shows Martin, in Swedish and without technical detail: English and Swedish under each other per unit. */
 export function page(found) {
   const written = found.text;
-  const texts = written.units.map((one) => `**Engelska (original)**\n\n> ${one.en.split('\n').join('\n> ')}\n\n**Svenska**\n\n> ${(found.translations?.['sv-SE']?.[one.id] ?? '(inte översatt ännu)').split('\n').join('\n> ')}`).join('\n\n---\n\n');
+  const quote = (words) => `> ${words.split('\n').join('\n> ')}`;
+  // A unit that changes a text already in the app is shown as that change: the sentences that go and the ones that come.
+  const change = (before, after) => {
+    const made = edit(before, after);
+    if (!made.out.length && !made.in.length) return '(oförändrad)';
+    return [made.out.length ? `Förut:\n\n${made.out.map(quote).join('\n>\n')}` : 'Förut: (fanns inte)', made.in.length ? `Nu:\n\n${made.in.map(quote).join('\n>\n')}` : 'Nu: (borttaget)'].join('\n\n');
+  };
+  const texts = written.units.map((one) => {
+    const swedish = found.translations?.['sv-SE']?.[one.id] ?? '(inte översatt ännu)';
+    const previous = previousOf(written, one);
+    if (!previous) return `**Engelska (original)**\n\n${quote(one.en)}\n\n**Svenska**\n\n${quote(swedish)}`;
+    const { kept } = edit(previous['en-US'], one.en);
+    return [`Ändring i en text som redan står i appen.${kept ? ` Resten av den, ${kept} ${kept === 1 ? 'mening' : 'meningar'}, står kvar som den är.` : ''}`,
+      `**Engelska (original)**\n\n${change(previous['en-US'], one.en)}`,
+      `**Svenska**\n\n${previous['sv-SE'] ? change(previous['sv-SE'], swedish) : quote(swedish)}`].join('\n\n');
+  }).join('\n\n---\n\n');
   const standing = standingObjections(found);
   const round = (found.rounds ?? []).at(-1);
   const reader = found.reading?.by;

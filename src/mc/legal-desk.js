@@ -50,10 +50,11 @@ export const TEXT_SHAPE = `{
   "facts": [ { "id": "F1", "statement": "what the app does", "built": true | false, "files": [ "src/…" ] } ],
   "positions": [ { "slug": "…", "question": "…", "position": "…", "sources": [ { "url": "https://…", "quote": "…" } ] } ],
   "decided": [ { "question": "…", "decision": "…", "words": "Martin's words", "at": "YYYY-MM-DD", "replaces": [ "<slug of an approved position it replaces>" ] } ],
-  "existing": [ { "ref": "…", "files": { "en-US": null | <place>, "sv-SE": null | <place>, "da-DK": null | <place> } } ],
+  "existing": [ { "ref": "…", "key": "a.language.key" } | { "ref": "…", "files": { "en-US": null | <place>, "sv-SE": null | <place>, "da-DK": null | <place> } } ],
   "units": [ { "id": "…", "en": "the English original", "context": "for the translator", "rests_on": [ "C1", "F1" ], "replaces": null | "<existing ref>" } ],
   "removes": [ { "key": "a registered language key the app no longer shows", "sv": "the words that go, in Swedish" } ]
 }
+an existing text named by its language key gets its place and current words in each language from memoro
 a <place> is ${PLACE_SHAPE}`;
 
 /** Every string of a document as one line of plain words: tags out, entities for quotes and dashes left as they are. */
@@ -65,6 +66,46 @@ function plain(value) {
   };
   walk(value);
   return parts.join(' ').replace(/<[^>]*>/gu, ' ').replace(/\s+/gu, ' ').trim();
+}
+
+/** An existing text named by its language key, with its place and current words in each language as memoro has them. */
+function withPlaces(input, context) {
+  if (!input || typeof input !== 'object' || !Array.isArray(input.existing)) return input;
+  const strings = (file) => {
+    try { return JSON.parse(readFileSync(join(context.dir, file), 'utf8')); } catch { return null; }
+  };
+  return { ...input, existing: input.existing.map((one) => {
+    if (!one || typeof one.key !== 'string' || one.files || !context.dir) return one;
+    const key = one.key.split('.');
+    return { ref: one.ref, key: one.key, files: Object.fromEntries(LOCALES.map((locale) => {
+      const file = `public/lang/${locale}.json`;
+      const words = key.reduce((node, part) => (node && typeof node === 'object' ? node[part] : undefined), strings(file));
+      return [locale, typeof words === 'string' && words.trim() ? { file, key, text: words } : null];
+    })) };
+  }) };
+}
+
+/**
+ * A text cut into its sentences and paragraphs. An edit to a long text is told, shown and translated by the
+ * sentences it changed.
+ */
+export function sentences(value) {
+  return String(value ?? '').split(/<br\s*\/?>\s*<br\s*\/?>|\n+/u)
+    .flatMap((part) => part.split(/(?<=[.!?])\s+(?=[\p{Lu}"“<(])/u)).map((one) => one.trim()).filter(Boolean);
+}
+
+/** What an edit took out and put in, as whole sentences, and how many it left alone. */
+export function edit(before, after) {
+  const was = sentences(before);
+  const is = sentences(after);
+  return { out: was.filter((one) => !is.includes(one)), in: is.filter((one) => !was.includes(one)), kept: is.filter((one) => was.includes(one)).length };
+}
+
+/** The wording a unit replaces, per language, or null for a new text. */
+export function previousOf(written, unit) {
+  const files = unit.replaces ? written.existing.find((one) => one.ref === unit.replaces)?.files : null;
+  if (!files?.['en-US']?.text) return null;
+  return Object.fromEntries(LOCALES.filter((locale) => files[locale]?.text).map((locale) => [locale, files[locale].text]));
 }
 
 /** What stops the text from being stored: every fault, so the desk mends them in one pass. */
@@ -116,7 +157,7 @@ function textProblems(input, context) {
     const ref = text(one?.ref);
     if (!ref || refs.has(ref)) { say(ref ? `two existing texts are named ${ref}` : 'an existing text has no ref'); continue; }
     refs.add(ref);
-    if (!LOCALES.some((locale) => one.files?.[locale])) say(`the existing text ${ref} has no place`);
+    if (!LOCALES.some((locale) => one.files?.[locale])) say(typeof one.key === 'string' ? `the existing text ${ref}: the app has no text at ${one.key}` : `the existing text ${ref} has no place`);
     for (const locale of LOCALES) {
       const place = one.files?.[locale];
       if (place === null) continue;
@@ -154,7 +195,7 @@ const fields = (input) => ({
   facts: list(input.facts).map((one) => ({ id: one.id, statement: text(one.statement), built: one.built, files: list(one.files) })),
   positions: list(input.positions).map((one) => ({ slug: one.slug, question: text(one.question), position: text(one.position), sources: list(one.sources) })),
   decided: list(input.decided).map((one) => ({ question: text(one.question), decision: text(one.decision), words: text(one.words), at: text(one.at), replaces: list(one.replaces) })),
-  existing: list(input.existing),
+  existing: list(input.existing).map((one) => ({ ref: one.ref, files: one.files })),
   units: list(input.units).map((one) => ({ id: one.id, en: text(one.en), context: text(one.context), rests_on: list(one.rests_on), replaces: one.replaces || null })),
   removes: list(input.removes).map((one) => ({ key: text(one.key), sv: text(one.sv) })),
 });
@@ -173,6 +214,7 @@ export function writeText(env, name, input, { by, round = null, now = new Date()
       ? `${name} is ready as it was read — a change starts a new round: --round "<what Martin asked for, or what was found>"`
       : `${name} has had its ${MAX_READINGS} readings this round — answer what is open (mc legal answer) and show Martin the page, or start a new round: --round "<why>"` };
   }
+  input = withPlaces(input, context);
   const problems = textProblems(input, context);
   if (problems.length) return { problems };
   const written = changeCase(env, name, (current) => {
@@ -218,6 +260,12 @@ function readingPrompt(env, found, context) {
   const { text: written } = found;
   const earlier = found.objections.filter((one) => ['corrected', 'taken', 'standing'].includes(one.status))
     .map(({ id, status, unit, about, misled, requirement, reason }) => ({ id, status, unit, about, misled, requirement, ...(reason ? { declined_because: reason } : {}) }));
+  const changes = written.units.flatMap((unit) => {
+    const previous = previousOf(written, unit);
+    if (!previous) return [];
+    const made = edit(previous['en-US'], unit.en);
+    return [{ unit: unit.id, taken_out: made.out, put_in: made.in, sentences_unchanged: made.kept }];
+  });
   return {
     dir: context.dir,
     text: [
@@ -229,6 +277,7 @@ function readingPrompt(env, found, context) {
       '- "covered": does each quoted passage cover what the desk says it covers?',
       '- "positions": open every source and try to refute each position. It holds unless you can show which requirement it breaks. One that goes against what Martin has decided does not hold.',
       `- "checks": ${REVIEW.map(([key, against]) => `"${key}" — ${against}.`).join(' ')}`,
+      '- A unit that replaces wording the app already shows is judged by what it changes; the sentences it leaves alone are not this text\'s. A text that leaves the app is judged too: is it true that the app no longer needs it.',
       '- "objections": object only where you can name what an ordinary user would be misled about or which requirement is broken. Where the smallest change is a replacement of words inside one unit, give it exactly in "find" and "replace"; it is applied as you write it. Set "returns" when an objection already dealt with is back.',
       `- "beside": a fault in the app you could not avoid seeing that does not bear on this text, one line each, at most ${BESIDE_MAX}. You are not asked to look for any, and an empty list is the usual answer.`,
       '',
@@ -236,6 +285,8 @@ function readingPrompt(env, found, context) {
       block('The need', needsOf(env, found)),
       block('What the user gets', written.benefit), block('What the app does with the data', written.data), block('Where the text is shown', written.where),
       block('The text', written.units),
+      changes.length ? block('What the text changes in wording the app already shows (the rest of each stands as it is)', changes) : null,
+      written.removes.length ? block('Texts that leave the app with this one', written.removes.map((one) => one.key)) : null,
       block('Covered by', written.covered.length ? written.covered : 'Nothing is quoted.'),
       block('Facts about the app', written.facts.length ? written.facts : 'None stated.'),
       written.positions.length ? block('Positions', written.positions) : null,
@@ -386,11 +437,27 @@ export function answerObjections(env, name, answers, { now = new Date() } = {}) 
  * approved translation as it stands.
  */
 export function unitsToTranslate(written) {
-  const existing = new Map(written.existing.map((one) => [one.ref, one.files]));
-  return written.units.map(({ id, en, context, replaces }) => {
-    const files = replaces ? existing.get(replaces) : null;
-    const previous = files?.['en-US']?.text ? Object.fromEntries(LOCALES.filter((locale) => files[locale]?.text).map((locale) => [locale, files[locale].text])) : null;
-    return { id, en, context, ...(previous ? { previous } : {}) };
+  return written.units.map((unit) => {
+    const previous = previousOf(written, unit);
+    return { id: unit.id, en: unit.en, context: unit.context, ...(previous ? { previous } : {}) };
+  });
+}
+
+/**
+ * Where a translation changed more of an existing text than the English did: sentences put in or taken out
+ * beyond the English edit's own. The rest of an approved translation is not this case's to rewrite.
+ */
+function drift(written, translations) {
+  return written.units.flatMap((unit) => {
+    const previous = previousOf(written, unit);
+    if (!previous) return [];
+    const english = edit(previous['en-US'], unit.en);
+    return LOCALES.slice(1).filter((locale) => previous[locale]).flatMap((locale) => {
+      const made = edit(previous[locale], translations[locale][unit.id]);
+      if (made.in.length <= english.in.length && made.out.length <= english.out.length) return [];
+      const said = (list) => (list.length ? list.map((one) => `“${one}”`).join(' ') : 'nothing');
+      return [`${locale} ${unit.id}: the English edit takes out ${english.out.length} and puts in ${english.in.length}; the translation takes out ${said(made.out)} and puts in ${said(made.in)}`];
+    });
   });
 }
 
@@ -407,6 +474,8 @@ export async function translateText(env, name, { now = () => new Date(), tools =
   if (result.status !== 'model-clean' || missing.length) {
     return { unclean: missing.length ? `no translation of ${missing.join(', ')}` : 'the translation is not clean after the runtime\'s attempts — write the English more simply (mc legal write)' };
   }
+  const drifted = drift(found.text, result.translations);
+  if (drifted.length) return { unclean: `the translation rewrote more of an existing text than the English edit did; nothing changed, run it again\n  ${drifted.join('\n  ')}` };
   const at = now();
   const ready = changeCase(env, name, (current) => {
     if (current.seq !== found.seq) return false;
