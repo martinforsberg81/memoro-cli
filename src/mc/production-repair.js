@@ -63,6 +63,15 @@ export function endRepairRecord({ id, now = () => new Date(), ...state }) {
   });
 }
 
+/** The repairs in the version `move` tested: its own, and those of the moves in a row before it that ended untested. */
+export function repairsIn(move, { moves, records }) {
+  const ended = moves.filter((one) => one.id === move.id || one.state === 'untested' || one.state === 'tested');
+  let first = ended.findIndex((one) => one.id === move.id);
+  while (first > 0 && ended[first - 1].state === 'untested') first -= 1;
+  const ids = ended.slice(first, ended.findIndex((one) => one.id === move.id) + 1).map((one) => one.id);
+  return ids.flatMap((id) => records.find((record) => record.id === id)?.repairs || []);
+}
+
 /** `the move of 14:00` for a terminal line, `the move of 2027-01-05 14:00` for a desk item. */
 export function recordName(record, { date = false } = {}) {
   const at = new Intl.DateTimeFormat('sv-SE', {

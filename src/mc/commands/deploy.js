@@ -1005,7 +1005,7 @@ export async function run(argv, deps = {}) {
         : followStanding(stood.id, { root, historyRoot: deps.gate?.root ?? mcHome(env), stdout, stderr, sleep: deps.sleep });
     }
     for (const line of stood.lines) stdout.write(`mc: ${line}\n`);
-    stdout.write('mc: it ships by itself when it is tested; mc deploy --follow watches it, --stop-preparation "<reason>" withdraws it\n');
+    stdout.write('mc: it ships by itself when it is tested, or pauses for the desk when it was repaired; mc deploy --follow watches it, --stop-preparation "<reason>" withdraws it\n');
     return 0;
   }
   if (opts.follow && byTag && readStanding({ root }).deploy?.id && readStanding({ root }).deploy?.id === readStanding({ root }).release?.id) return followStanding(readStanding({ root }).deploy.id, { root, historyRoot: deps.gate?.root ?? mcHome(env), stdout, stderr, sleep: deps.sleep });

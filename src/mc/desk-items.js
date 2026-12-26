@@ -9,7 +9,7 @@ import { readHorizonActs } from './horizon-acts.js';
 import { MOVE_REPO, movesPath, readMoves, untestedItem } from './move-record.js';
 import { collectMartinQueue, currentQuestion, waitsForMartinHimself } from './martin-collect.js';
 import { mainMendPath, readMainMends, wayBackHeld } from './main-repair.js';
-import { readProductionRepairs, recordName } from './production-repair.js';
+import { readProductionRepairs, recordName, repairsIn } from './production-repair.js';
 import { DEPLOYED, readDeploys } from './deploys.js';
 import { archiveDirIn, entryHeadings, listDirsOf, parseGoal, parseLog, GOAL_FILE, LOG_FILE, waitsOnPerson } from './goals.js';
 import { NAME_RE } from './plan-schema.js';
@@ -49,7 +49,7 @@ function repairedVersions(moves, { env, root }) {
   const last = deployed.length ? Math.max(...deployed) : 0;
   const records = readProductionRepairs({ root }).records;
   return moves.filter((move) => move.state === 'tested' && Date.parse(move.ended_at) > last).flatMap((move) => {
-    const repairs = records.find((record) => record.id === move.id)?.repairs || [];
+    const repairs = repairsIn(move, { moves, records });
     if (!repairs.length) return [];
     const line = `memoro ${move.head.slice(0, 7)} is repaired, green and ready to deploy — ${repairs.length} repair${repairs.length === 1 ? '' : 's'} in ${recordName(move, { date: true })}`;
     const told = repairs.map((repair) => `## ${repair.files.join(', ')}\n\n${repair.message || (repair.pr ? `memoro#${repair.pr}` : `commit ${repair.commit}`)}`);
