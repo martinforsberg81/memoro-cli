@@ -135,8 +135,8 @@ one of its parts. Work through the order in this sequence.
    the same turn.
 4. **Finish and review the order.** Check that each part has a settled user
    outcome and design, a chosen technical solution supported by completed
-   investigation, and an acceptance procedure with usable setup and an
-   observable failure. Check each picture against the text. Keep a report that
+   investigation, and at most five sentences that would show that the user did not
+   get it, on data that exists. Check each picture against the text. Keep a report that
    could not be reproduced in its area proposal and narrow it out of the order.
    The desk settles its checks and readings. Everything from ready to done
    must run without an observation, acceptance or other step from Martin.
@@ -145,12 +145,11 @@ one of its parts. Work through the order in this sequence.
    stands as information in the basis of the horizon the order serves
    (Martin, 2026-11-21).
    Run `mc programs review <programme>` once on the current document, for
-   feedback (Martin, 2026-11-18). Resolve each finding in the order or answer
-   it in one line with evidence under Read, and fix acceptance procedure and
-   setup findings in the order. A finding that adds or widens something a user notices is a new
-   line on his list, never settled in the text. Do not run review rounds until a reading comes
-   back clean: run it again only when a change to what a part delivers needs
-   fresh feedback. Build-level findings that remain go to the
+   feedback (Martin, 2026-11-18). Weigh each finding, and take out before you add: most
+   that would give the user something more are left out, and one the part cannot do
+   without is a new line on his list, never settled in the text. Do not run review
+   rounds until a reading comes back clean: run it again only when a change to what a
+   part delivers needs fresh feedback. Build-level findings that remain go to the
    goals as input, noted under Read (Martin, 2026-11-21: "Det finns inget krav
    på att köra review rundor in absurdum. Man kör en gång för feedback när det
    behövs.").
