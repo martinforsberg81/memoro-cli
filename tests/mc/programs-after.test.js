@@ -321,7 +321,7 @@ describe('an order gives what its parts wait for', () => {
 describe('mc programs state ready refuses an order with a Documentation part', () => {
   const DRAFT = { ...STATED, version: 2, state: 'draft' };
   const desk = (a) => ({ ...a.env, MC_ROLE: 'martin' });
-  const order = (...names) => `# prog\n\nRepositories: memoro-cli.\n\n## Parts\n\n${names.map((name, at) => `### Part ${at + 1} — ${name}\n\nCloses: ${at}.\n`).join('\n')}\n## Order\n\nIn turn.\n`;
+  const order = (...names) => `# prog\n\nRepositories: memoro-cli.\n\n### Added by the desk\n\nNone.\n\n## Parts\n\n${names.map((name, at) => `### Part ${at + 1} — ${name}\n\nCloses: ${at}.\n`).join('\n')}\n## Order\n\nIn turn.\n`;
 
   for (const last of ['Documentation', 'Documentation: the deploy pages']) {
     it(`refuses "### Part 4 — ${last}" with the line, exit 1, and the record still reads draft`, async () => {
@@ -360,5 +360,42 @@ describe('mc programs state ready refuses an order with a Documentation part', (
         assert.equal(recordOf(a.home).state, 'ready');
       } finally { a.done(); }
     }
+  });
+});
+
+// Martin, 2026-12-26: what the desk adds to an order is his to answer before it is built.
+describe('mc programs state ready refuses an addition of the desk that Martin has not answered', () => {
+  const DRAFT = { ...STATED, version: 2, state: 'draft' };
+  const desk = (a) => ({ ...a.env, MC_ROLE: 'martin' });
+  const order = (list) => `# prog\n\nRepositories: memoro-cli.\n\n${list}## Parts\n\n### Part 1 — A\n\nCloses: 1.\n\n## Order\n\nIn turn.\n`;
+  const listed = (...lines) => order(`## Decided\n\n### By Martin\n\n- 2026-12-26: “A.”\n\n### Added by the desk\n\n${lines.join('\n')}\n\n`);
+
+  it('names each line without an answer and leaves the record draft; every form of answer, None and a wrapped line pass', async () => {
+    // Fault protected: a behaviour the desk made up is built and reviewed as decided, because nobody asked him.
+    const a = area(DRAFT);
+    try {
+      const readme = join(a.home, 'prog', 'README.md');
+      writeFileSync(readme, listed('- Part 1: a sheet opens. Today: nothing. Why: x. Martin 2026-12-26: agreed', '- Part 1: Write is hidden in a call. Today: it is shown.', '  Why: one place to write.'));
+      const refused = await call(['state', 'prog', 'ready', '--no-acts'], desk(a));
+      assert.equal(refused.code, 1);
+      assert.match(refused.err, /^mc: prog is not ready — Added by the desk: "Part 1: Write is hidden in a call\. Today: it is shown\. Why: one place to write\." has no answer; [^\n]+\n$/u, 'the one line, and only it');
+      assert.equal(recordOf(a.home).state, 'draft');
+      for (const lines of [['None.'], ['- Part 1: a. Martin 2026-12-26: agreed', '- Part 1: b.', '  Martin 2026-12-26: struck', '- Part 1: c. Martin 2026-12-26: left to the desk']]) {
+        writeFileSync(readme, listed(...lines));
+        const ready = await call(['state', 'prog', 'ready', '--no-acts'], desk(a));
+        assert.deepEqual([ready.code, ready.err], [0, ''], lines[0]);
+        assert.equal((await call(['state', 'prog', 'draft'], desk(a))).code, 0);
+      }
+    } finally { a.done(); }
+  });
+
+  it('lets an order without the list through, with a line saying that it has none', async () => {
+    const a = area(DRAFT);
+    try {
+      writeFileSync(join(a.home, 'prog', 'README.md'), order(''));
+      const ready = await call(['state', 'prog', 'ready', '--no-acts'], desk(a));
+      assert.equal(ready.code, 0);
+      assert.match(ready.err, /^mc: warning: prog has no list "### Added by the desk"/u);
+    } finally { a.done(); }
   });
 });

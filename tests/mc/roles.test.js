@@ -34,7 +34,7 @@ import {
   selectParts,
   sharedRoleText,
 } from '../../src/mc/roles.js';
-import { MEND_ROLE, REVIEW_ROLE } from '../../src/mc/goals.js';
+import { DESK_ROLE, MEND_ROLE, REVIEW_ROLE } from '../../src/mc/goals.js';
 import { BUILD_ROLES } from '../../src/mc/run-plan.js';
 
 /** Every way a session is started on a canon role, by the role name it runs. */
@@ -356,7 +356,7 @@ describe('the role catalogue', () => {
   // It protected that the plan role had a body of its own and carried the goal verbs by reference.
   it('is exactly the roles and verb files mc ships', () => {
     assert.deepEqual(readdirSync(canonRolesDir()).sort(), [
-      'all-sessions.md', 'ask-reader.md', 'build-session.md', 'decision.md', 'desk-prepare.md', 'intake.md', 'learning.md', 'legal.md', 'manager.md', 'martin.md', 'mend-session.md', 'programme-review.md', 'repair.md', 'review-session.md',
+      'all-sessions.md', 'ask-reader.md', 'build-session.md', 'decision.md', 'desk-prepare.md', 'desk-round.md', 'intake.md', 'learning.md', 'legal.md', 'manager.md', 'martin.md', 'mend-session.md', 'programme-review.md', 'repair.md', 'review-session.md',
     ]);
   });
 });
@@ -424,24 +424,30 @@ describe('the build role', () => {
     }
   });
 
-  // Order mc-parts-are-goals, Part 2: a goal that is a part is read, decided and handed over by its build session.
-  it('tell a build on a goal that is a part to read it and build on its reading, that it reports no goal defect, and that a repair repairs the same fault everywhere', () => {
+  // Martin, 2026-12-26: the build stops at a wrong order and reads an unclear one; the prompt names the form of goal.
+  it('tell a build to stop at a wrong part with mc goal defect, to read an unclear one and log it, and how to hand over', () => {
     const text = told(BUILD_ROLES.goal).replace(/\s+/gu, ' ');
-    assert.ok(text.includes('## A goal that is a part'), 'the section the prompt of such a goal names');
-    assert.ok(text.includes('Where the part is unclear, contradicts itself or contradicts the code, choose the reading that gives the user what Closes, Solution and Design describe, write it in the log as a line beginning `Read as:`, and build on it.'));
-    assert.ok(text.includes('You report no goal defect: mc refuses `mc goal defect` from a build session on such a goal.'));
-    assert.ok(text.includes('In a repair, repair each rejected line of `REVIEW.md` and every other place in your change that has the same fault.'));
-    assert.ok(text.includes('Read the whole part and `LOG.md` first.'));
-    assert.ok(text.includes('The move asks only for a clean worktree in every repository of the goal and a published head.'));
-    assert.match(told(BUILD_ROLES.goal), /Done: Part <n> built and published at <sha>\.\nComment: Proved: <the Proved by sentence it answers> — <command> — <result>\nRead as: <what was unclear> — <the reading built>\nNext: Review\./u, 'the handover entry, in the order\'s form');
+    assert.ok(text.includes('## A goal with criteria of its own'), 'the section the prompt of the other form names');
+    assert.ok(text.includes('mc goal defect --part "<the sentence that is wrong>"'));
+    assert.ok(text.includes('write it in the log as a line beginning `Read as:`, and build on it'));
+    assert.match(told(BUILD_ROLES.goal), /Done: Part <n> built and published at <sha>\.\nComment: Proved: <the Proved by sentence it answers> — <command> — <result>\n/u, 'the handover entry, in the order\'s form');
   });
 
-  // Order mc-parts-are-goals, Part 2: the review prompt of a goal that is a part names this section, and mc asks for the line it gives.
-  it('tell a review of a goal that is a part to ask whether the build does what the part says and to write the one part line', () => {
+  // The review's order of questions, and the lines and verbs mc asks for.
+  it('tell a review to ask what Martin decided before anything else, and to write the one part line and move to merge or desk', () => {
     const text = told(REVIEW_ROLE).replace(/\s+/gu, ' ');
-    assert.ok(text.includes('## A goal that is a part'), 'the section the prompt of such a goal names');
-    assert.ok(text.includes('You ask one question: does the build do what the part says?'));
-    assert.ok(text.includes('one line: `part: OK`, or `part: NOT OK — <what the part says that the build does not do, and where>`.'), 'the line checkVerdict asks for');
+    const questions = ['**1. Is this what Martin decided?**', '**2. Has something been added that nobody asked for?**', '**3. Does the build do everything the part says?**', '**4. Is it free of faults?**'].map((one) => text.indexOf(one));
+    assert.ok(questions[0] > 0 && questions.every((at, index) => index === 0 || at > questions[index - 1]), questions.join(', '));
+    assert.ok(text.includes('## A goal with criteria of its own'), 'the section the prompt of the other form names');
+    assert.ok(text.includes('exactly one `part:` line: `part: OK`, or `part: NOT OK — <…>`'), 'the line checkVerdict asks for');
+    for (const verb of ['mc goal stage merge', 'mc goal stage desk']) assert.ok(text.includes(verb), verb);
+    assert.doesNotMatch(text, /mc goal stage build/u);
+  });
+
+  it('the desk\'s round is a role of its own that hands over to review and leaves to Martin what only he settles', () => {
+    const text = told(DESK_ROLE).replace(/\s+/gu, ' ');
+    assert.match(text, /You are the desk's round on one goal/u);
+    for (const words of ['mc goal log … --stage review', 'mc goal defect --part', 'ORDER-BEFORE.md']) assert.ok(text.includes(words), words);
   });
 
   it('write what every build shares once', () => {

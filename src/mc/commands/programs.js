@@ -54,7 +54,7 @@ import { beginRepairReview, repairReviewCall } from '../repair-review.js';
 import { isDesk, releaseRepair, repairReleaseState } from '../repair-release.js';
 import { setDeskRepairState } from '../repair-reconcile.js';
 import { disposeRepair, REPAIR_DISPOSITIONS, stopRepair } from '../repair-stop.js';
-import { countedGoals, goalParts, isDocumentationPart, partName, partSections, partsOrder, unreadablePartHeadings } from '../programme-turn.js';
+import { countedGoals, deskAdditions, goalParts, isDocumentationPart, partName, partSections, partsOrder, unreadablePartHeadings } from '../programme-turn.js';
 import { approvalOnMain } from '../legal-publish.js';
 import { cutFromOrder } from '../goal-parts.js';
 
@@ -464,6 +464,7 @@ function stateVerb({ positional, flags = {} }, { env, stdout, stderr, lock, now 
     const readsParts = targetState === 'ready' && found && !found.repair && !oldForm;
     const order = readsParts ? readTextOrNull(join(dir, 'README.md')) ?? '' : '';
     if (readsParts && refusesDocumentationParts(name, order, stderr)) return 1;
+    if (readsParts && refusesUnansweredAdditions(name, order, stderr)) return 1;
     const given = readsParts ? partsOrder(order) : null;
     const unknown = given?.outside ? unknownOutside(name, given.outside, home) : [];
     if (unknown.length) {
@@ -768,6 +769,18 @@ function refusesDocumentationParts(name, order, stderr) {
   const parts = partSections(order).filter(([, section]) => isDocumentationPart(partName(section)));
   for (const [number] of parts) stderr.write(`mc: ${name}: Part ${number} is named Documentation — the cut adds the documentation goal itself; name its pages under Order and remove the part\n`);
   return parts.length > 0 || unreadable.length > 0;
+}
+
+/**
+ * What the desk added to an order and Martin has not answered: the list lines of `### Added by the desk` under
+ * `## Decided` without `Martin <date>: agreed`, `struck` or `left to the desk`. An order is not ready while one stands
+ * (Martin, 2026-12-26). An order with no such list, from before that date, is told so and let through.
+ */
+function refusesUnansweredAdditions(name, order, stderr) {
+  const additions = deskAdditions(order);
+  if (!additions) { stderr.write(`mc: warning: ${name} has no list "### Added by the desk" under ## Decided — what a user will notice that neither Martin's words nor the running app gives is unnamed\n`); return false; }
+  for (const line of additions.filter((one) => !one.answered)) stderr.write(`mc: ${name} is not ready — Added by the desk: "${line.text.slice(0, 160)}" has no answer; end the line with "Martin <date>: agreed", "struck" or "left to the desk"\n`);
+  return additions.some((one) => !one.answered);
 }
 
 async function reviewVerb({ positional: [name] }, deps) {

@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { after, before, describe, test } from 'node:test';
 
 import { jevContext, refusedMove, run, usage } from '../../../src/mc/commands/goal.js';
-import { addGoalWorktree, GOAL_FILE, goalSession, MEND_ROLE, parseGoal, parseLog, renderGoal, renderGoalText, REVIEW_ROLE, STAGES } from '../../../src/mc/goals.js';
+import { addGoalWorktree, DESK_ROLE, GOAL_FILE, goalSession, MEND_ROLE, parseGoal, parseLog, renderGoal, renderGoalText, REVIEW_ROLE, STAGES } from '../../../src/mc/goals.js';
 import { BUILD_ROLES, tsvHeader, tsvRow } from '../../../src/mc/run-plan.js';
 import { seenAreas } from '../../../src/mc/review-verdict.js';
 import { runModule } from '../../../src/mc-verbs.js';
@@ -517,7 +517,7 @@ test('mc goal log --status and --stage rewrite GOAL.json and log the entry with 
   assert.deepEqual(['stage', 'status', 'comment'].map((key) => parseLog(f.store[`${DIR}/LOG.md`]).at(-1)[key]), ['build', 'blocked', 'waits for Martin']);
   assert.match(f.out(), /mc: mc\/plain · build · blocked\n/u);
 
-  for (const [flag, value, said] of [['--status', 'open', /^mc: status is ready, blocked, Martin, not open\n$/u], ['--stage', 'started', /^mc: stage is draft, build, review, finish, merge, done, dropped, not started\n$/u]]) {
+  for (const [flag, value, said] of [['--status', 'open', /^mc: status is ready, blocked, Martin, not open\n$/u], ['--stage', 'started', /^mc: stage is draft, build, desk, review, finish, merge, done, dropped, not started\n$/u]]) {
     const bad = fixture({ files: seededGoal() });
     assert.equal(await run(['log', 'mc/plain', flag, value, '--comment', 'x'], bad.deps), 2);
     assert.match(bad.err(), said);
@@ -609,6 +609,7 @@ test('mc goal stage build remakes a branch with no commits of its own from origi
 
 const SESSION = { MC_GOAL: 'mc/plain', MC_TOOL: 'claude', MC_MODEL: 'opus' };
 const BUILD = { ...SESSION, MC_ROLE: BUILD_ROLES.goal };
+const ROUND = { ...SESSION, MC_ROLE: DESK_ROLE };
 const REVIEW = { ...SESSION, MC_ROLE: REVIEW_ROLE, MC_REVIEW_HEAD: 'abc1234def' };
 // The desk's role in a session: what the plan role did with these verbs until it went with `mc plan` (2026-11-21), a person and interactive Martin still do.
 const DESK = { ...SESSION, MC_ROLE: 'martin' };
@@ -1072,14 +1073,14 @@ test('goal outcome: only a committed handoff names review and a technical stop r
   const checkReturned = async (start) => {
     for (const [view, output] of Object.entries(await goalOutcomeViews(returned))) {
       assert.doesNotMatch(output, /independent review|technical desk/u);
-      assert.ok(output.includes(`${start} · build remains eligible · Next: no bounded continuation recorded`), output);
+      assert.ok(output.includes(`${start} · the desk's round remains eligible · Next: no bounded continuation recorded`), output);
       if (view === 'show') assert.match(output, /LOG\n[\s\S]*review · ready · by build/u);
     }
   };
-  await checkReturned('build start unknown — no tool boundary recorded');
+  await checkReturned('the desk\'s round: start unknown — no tool boundary recorded');
   returned.store[`${logDir}/runs.tsv`] += tsvRow({ ...completed, ts: '2026-11-01T20:01:10Z', kind: 'repair', session: 'after-review' }) + '\n';
   returned.store[`${logDir}/goal-mc-plain-20261101T200100Z.jsonl`] = '{"type":"thread.started","thread_id":"after-review"}\n';
-  await checkReturned('build started');
+  await checkReturned('the desk\'s round started');
 
   const stoppedFiles = v2Files({ [`${DIR}/LOG.md`]: '## 2026-11-01T20:00Z · codex model · build · Martin · by build\n\nComment: goal defect: criterion 1 — cannot run\n' }, { ...fields, status: 'Martin' });
   const stopped = fixture({ files: stoppedFiles, git: worktreeGit({ heads: { ...TWO_HEADS }, dirty: ['memoro-cli'] }) });
@@ -1188,13 +1189,13 @@ test('a review session\'s move back removes the records of the NOT OK ids criter
   const ids = ['criterion 1', 'criterion 2', 'V1', 'obligation Documentation', 'change', 'out-of-scope', 'protection', 'bugs'];
   const text = verdictText({ ids, repos: ['memoro-cli', 'memoro'], notOk: { 'criterion 1': 'the check does not hold', V1: 'goals.js:40', bugs: 'goal.js:12' }, carried: ['criterion 2'] });
   const inReviewFiles = (extra = {}) => seededGoal({ [`${DIR}/GOAL.json`]: v2Goal({ stage: 'review', prs: ['memoro-cli#31'] }), [REVIEW_FILE]: text, ...fullEvidence(), ...extra });
-  const rejected = await moveOut('build', inReviewFiles());
+  const rejected = await moveOut('desk', inReviewFiles());
   assert.equal(rejected.code, 0, rejected.err());
-  assert.equal(stateOf(rejected), 'build · ready');
+  assert.equal(stateOf(rejected), 'desk · ready');
   assert.deepEqual(Object.keys(evidenceOf(rejected)), ['criterion 2', 'obligation Documentation'], 'criterion 1 and V1 are gone; bugs removes nothing');
   assert.equal(evidenceOf(rejected)['criterion 2'].text, 'ran the check and it held');
 
-  const obligation = await moveOut('build', inReviewFiles({ [REVIEW_FILE]: verdictText({ ids, repos: ['memoro-cli', 'memoro'], notOk: { 'obligation Documentation': 'the page does not say it', change: 'x', protection: 'y' } }) }));
+  const obligation = await moveOut('desk', inReviewFiles({ [REVIEW_FILE]: verdictText({ ids, repos: ['memoro-cli', 'memoro'], notOk: { 'obligation Documentation': 'the page does not say it', change: 'x', protection: 'y' } }) }));
   assert.deepEqual(Object.keys(evidenceOf(obligation)), ['criterion 1', 'criterion 2', 'V1'], 'an area, and change and protection: only the area has a record');
 
   const person = fixture({ files: inReviewFiles(), env: {} });
@@ -1202,7 +1203,7 @@ test('a review session\'s move back removes the records of the NOT OK ids criter
   assert.equal(stateOf(person), 'build · ready');
   assert.deepEqual(Object.keys(evidenceOf(person)), ['criterion 1', 'criterion 2', 'V1', 'obligation Documentation'], 'a person\'s move back removes none');
 
-  const third = await moveOut('build', inReviewFiles({ [`${DIR}/LOG.md`]: withLog(rejectedLog(2))[`${DIR}/LOG.md`] }));
+  const third = await moveOut('desk', inReviewFiles({ [`${DIR}/LOG.md`]: withLog(rejectedLog(2))[`${DIR}/LOG.md`] }));
   assert.equal(stateOf(third), 'review · Martin', 'exhausted repairs wait for a decision');
   assert.deepEqual(Object.keys(evidenceOf(third)), ['criterion 2', 'obligation Documentation'], 'the held verdict also clears only the rejected evidence');
 });
@@ -1403,8 +1404,8 @@ test('a failed fetch before review is a warning: the goal moves, and its merge i
 
 test('a review sets no status and moves only a goal in review', async () => {
   for (const [from, argv, said] of [
-    ['review', ['ready', '--reason', 'x'], /a review sets Martin for an unrecoverable in-role obstacle, or ends with mc goal stage merge \(every item OK\) or mc goal stage build \(a NOT OK item, with REVIEW\.md\)/u],
-    ['review', ['stage', 'done'], /a review ends in merge or build, not done/u],
+    ['review', ['ready', '--reason', 'x'], /a review sets Martin for an unrecoverable in-role obstacle, or ends with mc goal stage merge \(every item OK\) or mc goal stage desk \(a NOT OK item, with REVIEW\.md\)/u],
+    ['review', ['stage', 'done'], /a review ends in merge or desk, not done/u],
     ['build', ['stage', 'merge'], /a review moves only a goal in review, and this one is build/u],
   ]) {
     const g = reviewed({ files: inStage(from), env: REVIEW });
@@ -1421,8 +1422,11 @@ test('refusedMove: a person may make other moves; interactive Martin any but don
   assert.equal(refusedMove({ from: 'build', status: 'blocked', env: DESK }), null);
   assert.equal(refusedMove({ from: 'build', to: 'review', env: BUILD }), null);
   assert.equal(refusedMove({ from: 'review', to: 'merge', env: REVIEW }), null);
-  assert.equal(refusedMove({ from: 'review', to: 'build', env: REVIEW }), null, 'a review rejects: review → build is its move');
-  assert.match(refusedMove({ from: 'review', to: 'build', env: BUILD }), /does not move a goal back/u, 'a build session does not');
+  assert.equal(refusedMove({ from: 'review', to: 'desk', env: REVIEW }), null, 'a review rejects: review → desk is its move');
+  for (const env of [REVIEW, BUILD, ROUND]) assert.match(refusedMove({ from: 'review', to: 'build', env }), /does not move a goal back/u, `nothing goes back to build: ${env.MC_ROLE}`);
+  assert.equal(refusedMove({ from: 'desk', to: 'review', env: ROUND }), null, 'the desk\'s round hands over to review');
+  for (const [from, to] of [['desk', 'merge'], ['desk', 'done'], ['build', 'review']]) assert.match(refusedMove({ from, to, env: ROUND }), /moves a goal only from desk to review|does not set done/u, `${from} → ${to}`);
+  assert.match(refusedMove({ from: 'build', to: 'desk', env: BUILD }), /only by saying what is wrong with it: mc goal defect/u);
   assert.match(refusedMove({ from: 'merge', to: 'build', env: REVIEW }), /does not move a goal back/u, 'a review moves nothing back from merge');
   assert.equal(refusedMove({ from: 'build', env: BUILD }), null, 'an entry alone');
 });
@@ -1541,52 +1545,75 @@ test('every item OK: merge moves and the PR is queued; build is refused; REVIEW.
   assert.equal(merged.store[`${DIR}/REVIEW-1.md`], text, 'the copy under its round');
   const last = parseLog(merged.store[`${DIR}/LOG.md`]).at(-1);
   assert.deepEqual([last.stage, last.role], ['merge', 'review']);
-  const build = await moveOut('build', reviewFiles(text, { v2: true }));
+  const build = await moveOut('desk', reviewFiles(text, { v2: true }));
   assertRefused(build, /REVIEW\.md has no NOT OK line — every item is OK, so the goal is moved to merge: mc goal stage merge/u, 'build on all OK');
 });
 
 test('a NOT OK line cannot move to merge: the refusal names the failed ids, the goal stays in review and nothing is queued', async () => {
   const text = verdictText({ ids: V2_IDS, notOk: { 'criterion 1': 'tests/x.test.js is not green', bugs: 'goal.js:12 drops the entry' } });
   const f = await moveOut('merge', reviewFiles(text, { v2: true }));
-  assertRefused(f, /REVIEW\.md has NOT OK lines \(criterion 1, bugs\) — a goal with a rejected item does not merge: mc goal stage build/u, 'merge with NOT OK');
+  assertRefused(f, /REVIEW\.md has NOT OK lines \(criterion 1, bugs\) — a goal with a rejected item does not merge: mc goal stage desk/u, 'merge with NOT OK');
 });
 
-test('one NOT OK line moves the goal to build with nothing queued; REVIEW.md stays, REVIEW-1.md is its copy, and merge is refused', async () => {
+test('one NOT OK line moves the goal to the desk with nothing queued; REVIEW.md stays, REVIEW-1.md is its copy, and merge is refused', async () => {
   const text = verdictText({ ids: V2_IDS, notOk: { V1: 'goal.js:40 changes the version 1 reader' } });
-  const f = await moveOut('build', reviewFiles(text, { v2: true }));
+  const f = await moveOut('desk', reviewFiles(text, { v2: true }));
   assert.equal(f.code, 0, f.err());
-  assert.equal(stateOf(f), 'build · ready');
+  assert.equal(stateOf(f), 'desk · ready');
   assert.deepEqual(f.queued, [], 'nothing queued');
   assert.equal(f.gh.length, 0, 'GitHub is not asked');
   assert.equal(f.store[REVIEW_FILE], text);
   assert.equal(f.store[`${DIR}/REVIEW-1.md`], text);
   const last = parseLog(f.store[`${DIR}/LOG.md`]).at(-1);
-  assert.deepEqual([last.stage, last.role, last.status], ['build', 'review', 'ready']);
-  assert.match(f.out(), /mc: mc\/plain · build · ready/u);
+  assert.deepEqual([last.stage, last.role, last.status], ['desk', 'review', 'ready']);
+  assert.match(f.out(), /mc: mc\/plain · desk · ready/u);
 });
 
 test('`OK — carried from round 1` counts as OK, a NOT OK among carried lines still rejects, and free text after the lines is accepted', async () => {
   const carried = await moveOut('merge', reviewFiles(verdictText({ ids: V2_IDS, carried: ['V1', 'obligation Documentation', 'change'] }), { v2: true }));
   assert.equal(carried.code, 0, carried.err());
   assert.equal(stateOf(carried), 'merge · ready');
-  const rejected = await moveOut('build', reviewFiles(verdictText({ ids: V2_IDS, carried: ['V1', 'change'], notOk: { bugs: 'goal.js:12 drops it' } }), { v2: true }));
+  const rejected = await moveOut('desk', reviewFiles(verdictText({ ids: V2_IDS, carried: ['V1', 'change'], notOk: { bugs: 'goal.js:12 drops it' } }), { v2: true }));
   assert.equal(rejected.code, 0, rejected.err());
-  assert.equal(stateOf(rejected), 'build · ready');
+  assert.equal(stateOf(rejected), 'desk · ready');
   const tail = '\nWhat I read: the page and the tests.\n\nOK is the verdict.\nbugs are listed above.\n';
   const free = await moveOut('merge', reviewFiles(verdictText({ ids: V2_IDS, tail }), { v2: true }));
   assert.equal(free.code, 0, free.err());
   assert.equal(free.store[`${DIR}/REVIEW-1.md`], verdictText({ ids: V2_IDS, tail }), 'the copy keeps the free text');
 });
 
-test('the first rejection moves review to build and archives the verdict', async () => {
+test('the first rejection moves review to desk and archives the verdict', async () => {
   const text = verdictText({ notOk: { 'criterion 1': 'first review failed' } });
-  const f = await moveOut('build', reviewFiles(text));
+  const f = await moveOut('desk', reviewFiles(text));
   assert.equal(f.code, 0, f.err());
-  assert.equal(stateOf(f), 'build · ready');
+  assert.equal(stateOf(f), 'desk · ready');
   assert.equal(f.store[REVIEW_FILE], text);
   assert.equal(f.store[`${DIR}/REVIEW-1.md`], text);
-  assert.equal(parseLog(f.store[`${DIR}/LOG.md`]).at(-1).stage, 'build');
+  assert.equal(parseLog(f.store[`${DIR}/LOG.md`]).at(-1).stage, 'desk');
   assert.deepEqual(f.queued, []);
+});
+
+test('a review on the role from before 2026-12-26 rejects with mc goal stage build: the goal goes to the desk all the same', async () => {
+  const f = fixture({ files: reviewFiles(verdictText({ notOk: { 'criterion 1': 'first review failed' } })), env: REVIEW });
+  const moved = reviewed({ files: f.store, env: REVIEW });
+  assert.equal(await run(['stage', 'build'], moved.deps), 0, moved.err());
+  assert.equal(stateOf(moved), 'desk · ready');
+});
+
+// Fault protected: main moves into conflict while the review reads, and a good build is rejected for it.
+test('a review\'s OK stands when main has moved into conflict; a build and the desk\'s round are still asked to integrate first', async () => {
+  const conflict = () => ({ fetch: { ok: true, text: '' }, paths: ['src/x.js'] });
+  const f = reviewed({ files: reviewFiles(verdictText()), env: REVIEW });
+  f.deps.mainCheck = conflict;
+  assert.equal(await run(['stage', 'merge'], f.deps), 0, f.err());
+  assert.equal(stateOf(f), 'merge · ready');
+  for (const [stage, env] of [['build', BUILD], ['desk', ROUND]]) {
+    const g = fixture({ files: partFiles({}, { stage }), env, git: worktreeGit({ heads: { ...TWO_HEADS } }) });
+    g.deps.mainCheck = conflict;
+    assert.equal(await run(['stage', 'review'], g.deps), 1, stage);
+    assert.match(g.err(), /is not moved to review — .*src\/x\.js/su);
+    assert.equal(stateOf(g), `${stage} · ready`);
+  }
 });
 
 test('the second failed review archives its verdict and waits for Martin', async () => {
@@ -1595,14 +1622,14 @@ test('the second failed review archives its verdict and waits for Martin', async
   const priorArchive = `${DIR}/REVIEW-2.md`;
   const priorVerdict = verdictText({ ids: V2_IDS, notOk: { bugs: 'earlier failure' } });
   const log = withLog(rejectedLog(1))[logPath];
-  const f = await moveOut('build', reviewFiles(text, { v2: true, log, extra: { [priorArchive]: priorVerdict } }));
+  const f = await moveOut('desk', reviewFiles(text, { v2: true, log, extra: { [priorArchive]: priorVerdict } }));
   assert.equal(f.code, 0, f.err());
   assert.equal(stateOf(f), 'review · Martin');
   assert.deepEqual(f.queued, []);
   const entries = parseLog(f.store[logPath]);
   const last = entries.at(-1);
   assert.deepEqual([last.stage, last.status, last.role], ['review', 'Martin', 'review']);
-  assert.match(last.comment, /^no progress: review repair limit reached on a failed review after automatic repair\. Failed: criterion 1, bugs/u);
+  assert.match(last.comment, /^no progress: review repair limit reached on a failed review after the desk's round\. Failed: criterion 1, bugs/u);
   assert.equal(f.store[priorArchive], priorVerdict);
   assert.equal(f.store[`${DIR}/REVIEW-3.md`], text);
   assert.equal(f.store[REVIEW_FILE], text);
@@ -1623,9 +1650,9 @@ test('a move to finish in the log from before, and rejections before the goal\'s
   const oldFinish = ['2026-11-02T10:00Z', '2026-11-03T10:00Z'].map((at) => `## ${at} · claude · finish · ready · by review\n\nDone: sent to finish\n\n## ${at.replace('10:00', '11:00')} · claude · review · ready · by build\n\nDone: back\n`).join('\n');
   const redraft = `${rejectedLog(2)}\n## 2026-11-05T09:00Z · person · draft · ready\n\nDone: redrafted\n\n## 2026-11-05T10:00Z · person · build · ready\n\nDone: planned\n\n## 2026-11-05T11:00Z · claude · review · ready · by build\n\nDone: built\n`;
   for (const [label, log] of [['old finish', `${withLog(oldFinish)[`${DIR}/LOG.md`]}`], ['before the latest draft', `${LOG_TEXT}\n## 2026-11-01T23:30Z · claude · review · ready · by build\n\nDone: built\n\n${redraft}`]]) {
-    const f = await moveOut('build', reviewFiles(verdictText({ notOk: { 'criterion 1': 'x' } }), { log }));
+    const f = await moveOut('desk', reviewFiles(verdictText({ notOk: { 'criterion 1': 'x' } }), { log }));
     assert.equal(f.code, 0, `${label}: ${f.err()}`);
-    assert.equal(stateOf(f), 'build · ready', `${label}: a first rejection, which moves`);
+    assert.equal(stateOf(f), 'desk · ready', `${label}: a first rejection, which moves`);
     assert.ok(f.store[`${DIR}/REVIEW-1.md`], `${label}: round 1`);
   }
 });
@@ -1640,18 +1667,18 @@ const TRIPWIRE_IDS = ['criterion 1', 'V1', 'obligation memoro-cli/documentation'
 /** A git that declares the areas `documentation` and `operations` at origin/main in the worktree and diffs `changed` against it. */
 const branchGit = (changed) => (cwd, args = []) => (args[0] === 'diff' ? ok(changed.join('\n')) : areasGit({ [WORKTREE]: DECLARATION('documentation', 'operations') })(cwd, args));
 
-test('an untouched area the branch changed needs its `untouched <area>` line: without it merge and build are refused naming it; with it the move is made', async () => {
+test('an untouched area the branch changed needs its `untouched <area>` line: without it merge and desk are refused naming it; with it the move is made', async () => {
   const git = branchGit(['src/operations/deploy.js', 'src/documentation.js']);
   const without = (notOk) => verdictText({ ids: TRIPWIRE_IDS, without: ['untouched memoro-cli/operations'], notOk });
-  for (const [to, notOk] of [['merge', {}], ['build', { bugs: 'x' }]]) {
+  for (const [to, notOk] of [['merge', {}], ['desk', { bugs: 'x' }]]) {
     const f = await moveOut(to, reviewFiles(without(notOk), { v2: true, goal: TRIPWIRE }), REVIEW, git);
     assertRefused(f, /no line for untouched memoro-cli\/operations/u, to);
   }
   const merged = await moveOut('merge', reviewFiles(verdictText({ ids: TRIPWIRE_IDS }), { v2: true, goal: TRIPWIRE }), REVIEW, git);
   assert.equal(merged.code, 0, merged.err());
-  const rejected = await moveOut('build', reviewFiles(verdictText({ ids: TRIPWIRE_IDS, notOk: { 'untouched memoro-cli/operations': 'src/operations/deploy.js changes what the goal said it would not' } }), { v2: true, goal: TRIPWIRE }), REVIEW, git);
+  const rejected = await moveOut('desk', reviewFiles(verdictText({ ids: TRIPWIRE_IDS, notOk: { 'untouched memoro-cli/operations': 'src/operations/deploy.js changes what the goal said it would not' } }), { v2: true, goal: TRIPWIRE }), REVIEW, git);
   assert.equal(rejected.code, 0, rejected.err());
-  assert.equal(stateOf(rejected), 'build · ready');
+  assert.equal(stateOf(rejected), 'desk · ready');
 });
 
 test('an untouched area the branch did not change has no line: a diff of other paths, and a file only under a touched area\'s paths, trip nothing', async () => {
@@ -1697,16 +1724,16 @@ async function moveSeen(to, files, { env = SEEN_ENV, git = seenGit(), missing = 
 }
 const seenFiles = (text) => reviewFiles(text, { v2: true, goal: SEEN_GOAL });
 
-test('a review told of a seen area is refused for merge and for build without its seen line, naming the id, and moves with it in either form', async () => {
-  for (const to of ['merge', 'build']) {
-    const notOk = to === 'build' ? { bugs: 'x' } : {};
+test('a review told of a seen area is refused for merge and for desk without its seen line, naming the id, and moves with it in either form', async () => {
+  for (const to of ['merge', 'desk']) {
+    const notOk = to === 'desk' ? { bugs: 'x' } : {};
     const text = (line) => verdictText({ ids: SEEN_IDS.filter((id) => id !== SEEN_ID), notOk, tail: line ? `${line}\n` : '' });
     assertRefused(await moveSeen(to, seenFiles(text(null))), /no line for seen memoro-cli\/documentation/u, `${to}: no line`);
     for (const line of [`${SEEN_ID}: OK — shots/a.png`, `${SEEN_ID}: OK — shots/a.png, shots/b.png — both viewports read`, `${SEEN_ID}: OK — none — the diff changes a comment and nothing that is drawn`, `${SEEN_ID}: NOT OK — shots/a.png — the title is cut off at 390 px`]) {
       const rejects = line.includes('NOT OK');
-      const f = await moveSeen(rejects ? 'build' : to, seenFiles(rejects ? verdictText({ ids: SEEN_IDS.filter((id) => id !== SEEN_ID), tail: `${line}\n` }) : text(line)));
+      const f = await moveSeen(rejects ? 'desk' : to, seenFiles(rejects ? verdictText({ ids: SEEN_IDS.filter((id) => id !== SEEN_ID), tail: `${line}\n` }) : text(line)));
       assert.equal(f.code, 0, `${to}: ${line}: ${f.err()}`);
-      assert.equal(stateOf(f), rejects ? 'build · ready' : `${to} · ready`, line);
+      assert.equal(stateOf(f), rejects ? 'desk · ready' : `${to} · ready`, line);
     }
   }
 });
@@ -1773,11 +1800,11 @@ test('a review launched with MC_REVIEW_WRITE_BACK is refused for merge and for b
   }
 });
 
-test('a write-back line that says NOT OK sends the goal to build and keeps a move to merge from happening', async () => {
+test('a write-back line that says NOT OK sends the goal to the desk and keeps a move to merge from happening', async () => {
   const line = 'write-back: NOT OK — the archive turn is true and no page in docs/technical says it';
-  const toBuild = await moveOut('build', wbFiles(wbVerdict(line)), WB_ENV);
-  assert.equal(toBuild.code, 0, toBuild.err());
-  assert.equal(stateOf(toBuild), 'build · ready');
+  const toDesk = await moveOut('desk', wbFiles(wbVerdict(line)), WB_ENV);
+  assert.equal(toDesk.code, 0, toDesk.err());
+  assert.equal(stateOf(toDesk), 'desk · ready');
   assertRefused(await moveOut('merge', wbFiles(wbVerdict(line)), WB_ENV), /NOT OK lines \(write-back\)/u, 'merge with a NOT OK write-back');
 });
 
@@ -1851,7 +1878,7 @@ test('no caller can move a goal to finish', async () => {
   for (const env of [{}, DESK, REVIEW, BUILD]) {
     const f = fixture({ files: inStage('review'), env });
     assert.equal(await run(['stage', 'mc/plain', 'finish'], f.deps), 2, env.MC_ROLE || 'person');
-    assert.match(f.err(), /mc goal stage build/u);
+    assert.match(f.err(), /mc goal stage desk/u);
     assert.equal(stateOf(f), 'review · ready');
   }
 });
@@ -2788,23 +2815,24 @@ test('a mend session repairs and requeues only a merge failure, and is refused e
 const DEFECT = ['defect', '--part', 'criterion 2', '--found', 'its check names tests/x.test.js, which is not on main'];
 const DEFECT_LINE = 'goal defect: criterion 2 — its check names tests/x.test.js, which is not on main';
 
-test('goal defect: a build and a review session report the goal in their own stage, which then stops and gets no session', async () => {
-  for (const [stage, env, role] of [['build', BUILD, 'build'], ['review', REVIEW, 'review']]) {
+test('goal defect: a build session\'s sends the goal to the desk\'s round; the round\'s own leaves it at the desk for Martin, and no session starts', async () => {
+  for (const [stage, env, role] of [['build', BUILD, 'build'], ['desk', ROUND, 'desk']]) {
     const f = fixture({ files: inStage(stage), env, keys: KEYS });
     assert.equal(await run([...DEFECT, '--evidence', 'tests/x.test.js: no such file, key ts-key-0123456789abcdef', '--next', 'amend criterion 2 with its real check'], f.deps), 0, f.err());
-    assert.equal(stateOf(f), `${stage} · Martin`, `${role}: the stage is kept, the status is Martin`);
+    const status = role === 'build' ? 'ready' : 'Martin';
+    assert.equal(stateOf(f), `desk · ${status}`, role);
     const written = parseLog(f.store[`${DIR}/LOG.md`]);
     assert.equal(written.length, 5, `${role}: one entry`);
     const entry = written.at(-1);
-    assert.deepEqual([entry.status, entry.stage, entry.role, entry.tool, entry.done], ['Martin', stage, role, 'claude', null]);
+    assert.deepEqual([entry.status, entry.stage, entry.role, entry.tool, entry.done], [status, 'desk', role, 'claude', null]);
     assert.equal(entry.comment.split('\n')[0], DEFECT_LINE, `${role}: the first line is the defect`);
     assert.match(entry.comment, /^Evidence: tests\/x\.test\.js: no such file, key /mu);
     assert.doesNotMatch(f.store[`${DIR}/LOG.md`], /ts-key-0123456789abcdef/u, 'a key in the evidence is redacted');
     assert.equal(entry.next, 'amend criterion 2 with its real check');
     assert.doesNotMatch(entry.comment, /Martin is asked:|^Option /mu, 'no question and no options');
     assert.deepEqual([f.requests.length, f.ledger().length], [0, 0], 'jev is not asked and nothing is ledgered');
-    assert.equal(goalSession(parseGoal(f.store[`${DIR}/GOAL.json`])), null, `${role}: the runner starts nothing on it`);
-    assert.equal(f.store[`${DIR}/GOAL.json`], withGoal(inStage(stage)[`${DIR}/GOAL.json`], { status: 'Martin' }), 'nothing else of GOAL.json changed');
+    assert.equal(goalSession(parseGoal(f.store[`${DIR}/GOAL.json`])), role === 'build' ? 'repair' : null, `${role}: what the runner starts on it`);
+    assert.equal(f.store[`${DIR}/GOAL.json`], withGoal(inStage(stage)[`${DIR}/GOAL.json`], { stage: 'desk', status }), 'nothing else of GOAL.json changed');
   }
 });
 
@@ -2820,12 +2848,12 @@ test('goal defect: a person, and interactive Martin, may report any unfinished g
 test('goal defect is refused for a finished goal, a build session on a goal not in build, and a mend session, and writes nothing', async () => {
   for (const [from, env, status, code, said] of [
     ['done', BUILD, 'ready', 1, /is done — a finished goal has no defect to report/u],
-    ['dropped', REVIEW, 'ready', 1, /is dropped — a finished goal has no defect to report/u],
-    ['review', BUILD, 'ready', 2, /build-session:goal cannot set Martin for a goal in review/u],
-    ['finish', BUILD, 'ready', 2, /build-session:goal cannot set Martin for a goal in finish/u],
-    ['build', REVIEW, 'ready', 2, /review-session:goal cannot set Martin for a goal in build/u],
+    ['dropped', ROUND, 'ready', 1, /is dropped — a finished goal has no defect to report/u],
+    ['review', BUILD, 'ready', 2, /a build session reports a goal defect only for a goal in build, and this one is review/u],
+    ['finish', BUILD, 'ready', 2, /a build session reports a goal defect only for a goal in build, and this one is finish/u],
+    ['review', REVIEW, 'ready', 2, /a review reports no goal defect — write what is wrong with the order as the NOT OK line of REVIEW\.md and send the goal to the desk, which corrects it: mc goal stage desk/u],
     ['merge', MEND, 'blocked', 2, /a mend session does not report a goal defect/u],
-    ['build', MEND, 'blocked', 2, /a mend session is only for merge failures, and this goal is in build/u],
+    ['build', MEND, 'blocked', 2, /a mend session does not report a goal defect/u],
   ]) {
     const f = fixture({ files: inStage(from, status), env });
     assert.equal(await run(DEFECT, f.deps), code, `${from} by ${env.MC_ROLE}: ${f.err()}`);
@@ -3798,7 +3826,6 @@ const ORDER = '# mc — an order\n\nRepositories: memoro-cli, memoro.\n\n## Part
 const partGoal = (fields = {}) => renderGoal({ version: 2, stage: 'build', status: 'ready', phase: 2, part: 2, repos: ['memoro-cli', 'memoro'], created: '2026-11-01T20:00:00Z', prs: [], title: 'Two & more', success_criteria: [], documents: [{ label: 'Part 2', path: ORDER_AT }], ...fields });
 const PART_LOG = '## 2026-11-01T19:00Z · runner · build · ready\n\nDone: cut from Part 2 of README.md\n';
 const partFiles = (extra = {}, fields = {}) => ({ [`${DIR}/GOAL.json`]: partGoal(fields), [`${DIR}/LOG.md`]: PART_LOG, [ORDER_AT]: ORDER, ...extra });
-const NO_DEFECT = 'mc: a build session reports no goal defect — write your reading in the log and build on it: mc goal log --comment "Read as: …"\n';
 
 test('a goal that is a part carries its part number through parse and render, after its phase; a version 1 goal may not carry one', () => {
   const text = partGoal();
@@ -3813,18 +3840,14 @@ test('a goal that is a part carries its part number through parse and render, af
   assert.equal('part' in parseGoal(goalMinimalV2()), false, 'a goal without the key has none');
 });
 
-test('a build session\'s mc goal defect on a goal that is a part is refused, exit 2, and leaves it build · ready; a goal of the old form and every other writer are as before', async () => {
-  for (const argv of [DEFECT, ['defect', 'mc/plain', '--part', 'Proved by', '--found', 'the test file is missing'], ['defect']]) {
-    const f = fixture({ files: partFiles(), env: BUILD });
-    assert.equal(await run(argv, f.deps), 2, argv.join(' '));
-    assert.equal(f.err(), NO_DEFECT, argv.join(' '));
-    assert.equal(f.out(), '');
-    assert.equal(stateOf(f), 'build · ready');
-    assert.deepEqual([f.store[`${DIR}/GOAL.json`], f.store[`${DIR}/LOG.md`]], [partGoal(), PART_LOG], 'nothing is written');
-  }
-  const old = fixture({ files: inStage('build'), env: BUILD });
-  assert.equal(await run(DEFECT, old.deps), 0, old.err());
-  assert.equal(stateOf(old), 'build · Martin', 'a goal written before keeps its defect report');
+// Fault protected: a build that sees its part is wrong is refused the report, and builds the wrong thing to the end.
+test('a build session\'s mc goal defect on a goal that is a part sends it to the desk\'s round with the finding; a person\'s sets Martin', async () => {
+  const argv = ['defect', 'mc/plain', '--part', 'Solution', '--found', 'it asks for a second store beside the one in src/store.js'];
+  const f = fixture({ files: partFiles(), env: BUILD });
+  assert.equal(await run(argv, f.deps), 0, f.err());
+  assert.equal(stateOf(f), 'desk · ready');
+  const entry = parseLog(f.store[`${DIR}/LOG.md`]).at(-1);
+  assert.deepEqual([entry.stage, entry.role, entry.comment], ['desk', 'build', 'goal defect: Solution — it asks for a second store beside the one in src/store.js']);
   const person = fixture({ files: partFiles(), env: {} });
   assert.equal(await run(['defect', 'mc/plain', '--part', 'Part 2', '--found', 'the desk sees a fault'], person.deps), 0, person.err());
   assert.equal(stateOf(person), 'build · Martin', 'a person still reports one by name');
@@ -3980,7 +4003,7 @@ test('interactive Martin sets done on a goal with nothing to land: every criteri
 });
 
 // Order mc-parts-are-goals, Part 3: the programme's last goal is cut from the order as a part's goal is, and is treated as one.
-test('the documentation goal carries its mark through parse and render, is shown as its task and the order whole, moves to review with no criterion, and takes no defect from a build session', async () => {
+test('the documentation goal carries its mark through parse and render, is shown as its task and the order whole, moves to review with no criterion, and goes to the desk\'s round on its build\'s defect', async () => {
   const text = partGoal({ part: undefined, documentation: true, phase: 3, title: 'Documentation', documents: [{ label: 'The order', path: ORDER_AT }] });
   const goal = parseGoal(text);
   assert.deepEqual([goal.documentation, goal.part, goal.phase, goal.success_criteria], [true, undefined, 3, []]);
@@ -4004,9 +4027,8 @@ test('the documentation goal carries its mark through parse and render, is shown
   assert.match(dirty.err(), /its worktrees are not clean at a published head —\n {2}memoro has uncommitted changes/u);
 
   const build = fixture({ files: files(), env: BUILD });
-  assert.equal(await run(DEFECT, build.deps), 2);
-  assert.equal(build.err(), NO_DEFECT);
-  assert.equal(stateOf(build), 'build · ready');
+  assert.equal(await run(DEFECT, build.deps), 0, build.err());
+  assert.equal(stateOf(build), 'desk · ready');
 });
 
 test('mc goal show of a goal that is a part prints its header, then its part and the shared sections as README.md has them now; mc goal list says when its part has left the order', async () => {

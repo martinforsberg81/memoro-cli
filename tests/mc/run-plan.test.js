@@ -9,7 +9,7 @@ import {
   intakeNote, nightlyDue, intakeQueue, landingNote,
   quotaResetAt, quotaSeen, apiInterruption, creditsResetAt,
   readSessionOutput, sessionAnswer, streamRateLimit, streamSummary, sessionResult, sessionSettings,
-  tsvHeader, tsvRow, routedSettings, goalRepairPrompt, goalReviewPrompt,
+  tsvHeader, tsvRow, routedSettings, goalDeskPrompt, goalReviewPrompt,
 } from '../../src/mc/run-plan.js';
 import { profileArgs } from '../../src/mc/portrait.js';
 import { instructionsFor, readCanonRole } from '../../src/mc/roles.js';
@@ -18,10 +18,10 @@ import * as codexAdapter from '../../src/adapters/codex.js';
 import { parseRunArgs } from '../../src/mc/commands/run.js';
 import { goalMendPrompt, goalPrompt } from '../../src/mc/run-plan.js';
 
-test('repair and narrow review prompts carry the rejected items and judged heads', () => {
+test('the desk\'s round and narrow review prompts carry the rejected items and judged heads', () => {
   const args = { name: 'p/g', dir: '/goal', worktree: '/goal/repo', branch: 'goal/g' };
   const verdict = 'head: repo abc123\ncriterion 1: OK\ncriterion 2: NOT OK — broken in file\n';
-  const repair = goalRepairPrompt({ ...args, verdict });
+  const repair = goalDeskPrompt({ ...args, verdict });
   assert.match(repair, /REVIEW\.md/u);
   assert.match(repair, /criterion 2/u);
   const review = goalReviewPrompt({ ...args, pr: 1, head: 'def456', verdict });
@@ -29,7 +29,7 @@ test('repair and narrow review prompts carry the rejected items and judged heads
   assert.match(review, /criterion 2/u);
   assert.doesNotMatch(goalReviewPrompt({ ...args, pr: 1, head: 'abc123' }), /previous review/u);
   assert.doesNotMatch(goalReviewPrompt({ ...args, pr: 1, head: 'abc123', verdict: 'old free form' }), /previous review/u);
-  assert.match(goalRepairPrompt({ ...args, verdict: 'old free form' }), /no item ids/u);
+  assert.match(goalDeskPrompt({ ...args, verdict: 'old free form' }), /Read \/goal\/REVIEW\.md and LOG\.md for why it is here\./u);
 });
 
 test('the review prompt names the seen areas with the form of the line and where the screenshots go, says when they could not be read, and has no seen text without them', () => {
@@ -828,33 +828,33 @@ test('cacheTtlMs: claude follows the role, codex keeps its five minutes', () => 
 // headless plan session was told: README.md as its source, one goal per part named by a labelled document, nothing
 // invented, every goal moved to build, and its check-in. No session cuts an order now; what a session on a goal the
 // runner cut is told is below.
-test('the build, repair and mend prompts of a goal that is a part give the part under its heading line, and the build is told which section of its role applies; any other goal is briefed as before', () => {
+test('the build, desk and mend prompts of a goal that is a part give the part under its heading line, and each is told which form of goal it has', () => {
   const args = { name: 'p/g', dir: '/goal', worktree: '/goal/repo', branch: 'goal/g' };
   const brief = 'PART 2 — Two, as README.md has it now\n\n### Part 2 — Two\n\nSolution: the second thing.\n\n# p\n\n## Order\n\nIn sequence.\n';
   const lead = 'The goal is Part 2 of its programme\'s order and holds no text of its own. This is the part, and after it the order\'s sections outside its parts, as README.md has them now:\n\n';
-  const role = 'Your goal is a part of an order: the section "A goal that is a part" of your role applies, and what the role says about criteria, obligations, evidence records and goal defects does not.';
+  const role = 'The goal is a part of an order: your role applies as written, and its section "A goal with criteria of its own" does not.';
   const build = goalPrompt({ ...args, brief, part: 2 });
   assert.ok(build.endsWith(`${lead}${brief.trimEnd()}`), build);
-  assert.ok(build.includes(`Your role says the rest. ${role}\n\n`), 'the build is told which section of its role applies');
-  const repair = goalRepairPrompt({ ...args, brief, part: 2, verdict: 'head: repo abc123\nchange: NOT OK — the refusal is missing\n' });
-  for (const text of [role, `${lead}${brief.trimEnd()}`, 'This is a repair build. Read /goal/REVIEW.md.', 'change: NOT OK — the refusal is missing']) assert.ok(repair.includes(text), text);
+  assert.ok(build.includes(`Your role says the rest. ${role}\n\n`), 'the build is told which form of goal it has');
+  const repair = goalDeskPrompt({ ...args, brief, part: 2, verdict: 'head: repo abc123\nchange: NOT OK — the refusal is missing\n' });
+  for (const text of [role, `${lead}${brief.trimEnd()}`, 'This is the goal\'s round at the desk. A review rejected it. Read /goal/REVIEW.md.', 'change: NOT OK — the refusal is missing']) assert.ok(repair.includes(text), text);
   const mend = goalMendPrompt({ ...args, stage: 'merge', brief, part: 2 });
   assert.ok(mend.endsWith(`${lead}${brief.trimEnd()}`), mend);
-  assert.equal(mend.includes('A goal that is a part'), false, 'the mend role has no such section');
+  assert.equal(mend.includes('A goal with criteria of its own'), false, 'the mend role has no such section');
   for (const told of [build, repair]) assert.doesNotMatch(told, /as `mc goal show` renders it/u);
   const other = goalPrompt({ ...args, brief: '# Title\n\nCRITERIA 0/1\n' });
-  assert.ok(other.endsWith('Your role says the rest.\n\nThe goal, as `mc goal show` renders it:\n\n# Title\n\nCRITERIA 0/1'), other);
+  assert.ok(other.endsWith('Your role says the rest. The goal has a text and criteria of its own: the section "A goal with criteria of its own" of your role applies.\n\nThe goal, as `mc goal show` renders it:\n\n# Title\n\nCRITERIA 0/1'), other);
   assert.equal(goalPrompt(args), 'You are a session on the goal p/g. Its directory is `/goal`, with GOAL.json and LOG.md; your worktree is `/goal/repo`, on branch `goal/g`. Your role says the rest.');
 });
 
 // Order mc-parts-are-goals, Parts 2 and 3: the review of a goal that is a part asks one question and writes one line.
-test('the review prompt of a goal that is a part names the role\'s section for it and asks for no write-back, seen or untouched line; a later round still names the previous heads and the NOT OK line; any other goal is asked as before', () => {
+test('the review prompt of a goal that is a part asks for no write-back, seen or untouched line; a later round still names the previous heads and the NOT OK line; any other goal is asked as before', () => {
   const args = { name: 'p/g', dir: '/goal', worktree: '/goal/repo', branch: 'goal/g', pr: 1, head: 'def456' };
   const brief = 'PART 2 — Two, as README.md has it now\n\n### Part 2 — Two\n\nSolution: the second thing.\n\n# p\n';
   // What the runner would hand a goal of the old form: none of it is said to the review of a part.
   const asked = { tripped: [{ area: 'repo/system', repo: 'repo', files: ['src/a.js'] }], trippedError: 'areas unreadable', seen: ['repo/app'], seenError: 'areas unreadable', writeBack: true };
   const first = goalReviewPrompt({ ...args, ...asked, brief, part: 2 });
-  assert.ok(first.startsWith('You review the goal p/g. Its directory is `/goal`, with GOAL.json and LOG.md; its worktree is `/goal/repo`, on branch `goal/g`. Its pull request is #1, at head def456: that head is what you judge. Your role says the rest. The goal is a part of an order: the section "A goal that is a part" of your role applies, and what the role says about criteria, obligations, areas, seen and write-back lines does not.\n\nThe goal is Part 2 of its programme\'s order'), first);
+  assert.ok(first.startsWith('You review the goal p/g. Its directory is `/goal`, with GOAL.json and LOG.md; its worktree is `/goal/repo`, on branch `goal/g`. Its pull request is #1, at head def456: that head is what you judge. Your role says the rest. The goal is a part of an order: your role applies as written, and its section "A goal with criteria of its own" does not.\n\nThe goal is Part 2 of its programme\'s order'), first);
   assert.ok(first.endsWith(brief.trimEnd()), 'then the part');
   assert.doesNotMatch(first, /`write-back`|write-back: |`seen |seen repo\/app|untouched <area>|repo\/system|areas unreadable|shots\//u, 'no write-back, seen or untouched line is asked');
   const later = goalReviewPrompt({ ...args, ...asked, brief, part: 2, verdict: 'head: repo abc123\npart: NOT OK — the refusal is not printed; src/a.js\n' });
@@ -863,11 +863,11 @@ test('the review prompt of a goal that is a part names the role\'s section for i
   // The order's last goal, Documentation, is reviewed the same way: its role section named, no write-back line asked.
   const task = 'DOCUMENTATION — the last goal of programme p\n\nEvery part of the order has landed.\n\n# p\n';
   const last = goalReviewPrompt({ ...args, ...asked, brief: task, documentation: true });
-  assert.ok(last.includes('Your role says the rest. The goal is the last goal of an order, Documentation: the section "A goal that is a part" of your role applies, and what the role says about criteria, obligations, areas, seen and write-back lines does not.\n\nThe goal is the last goal of its programme\'s order, Documentation, and holds no text of its own. This is its task, and after it the order as README.md has it now:\n\nDOCUMENTATION — the last goal of programme p'), last);
+  assert.ok(last.includes('Your role says the rest. The goal is the last goal of an order, Documentation: your role applies as written, and its section "A goal with criteria of its own" does not.\n\nThe goal is the last goal of its programme\'s order, Documentation, and holds no text of its own. This is its task, and after it the order as README.md has it now:\n\nDOCUMENTATION — the last goal of programme p'), last);
   assert.doesNotMatch(last, /`write-back`|write-back: |untouched <area>|shots\//u);
   const other = goalReviewPrompt({ ...args, ...asked, brief: '# Title\n' });
   for (const text of ['write an `untouched <area>` line for each:\nrepo/system: src/a.js', 'seen repo/app: OK — shots/<name>.png', 'REVIEW.md also holds one `write-back` line', 'The goal, as `mc goal show` renders it:']) assert.ok(other.includes(text), text);
-  assert.equal(other.includes('A goal that is a part'), false);
+  assert.equal(other.includes('The goal is a part of an order'), false);
 });
 
 describe('the agy-stream reader (fixtures in tests/fixtures/agy, synthesised from the documentation: see its README)', () => {

@@ -27,14 +27,14 @@
 import { execFileSync } from 'node:child_process';
 
 import { processNames } from '../adapters/index.js';
-import { MEND_ROLE, REVIEW_ROLE } from './goals.js';
+import { DESK_ROLE, MEND_ROLE, REVIEW_ROLE } from './goals.js';
 import { BUILD_ROLES } from './run-plan.js';
 
 /**
  * The session kinds whose ending a page should say: a holder of these whose pid is gone is `holder gone`.
  * `plan` is read for a lease a plan session took before `mc plan` went (2026-11-21); no holder is made with it.
  */
-export const SESSION_HOLDERS = Object.freeze(['build', 'review', 'finish', 'mend', 'plan', 'brief', 'helper', 'intake', 'gate', 'session']);
+export const SESSION_HOLDERS = Object.freeze(['build', 'desk', 'review', 'finish', 'mend', 'plan', 'brief', 'helper', 'intake', 'gate', 'session']);
 
 /** The command names a coding agent's process has. */
 const AGENT = new RegExp(`(?:^|\\/)(?:${processNames().map((name) => name.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')).join('|')})(?:$|[\\s.-])`, 'u');
@@ -96,6 +96,9 @@ export function leaseHolder({ env = process.env, verb = 'mc', pid = process.pid,
   } else if (role === REVIEW_ROLE || role?.startsWith('review-session')) {
     kind = 'review';
     name = goal;
+  } else if (role === DESK_ROLE) {
+    kind = 'desk';
+    name = goal;
   } else if (role === MEND_ROLE) {
     kind = 'mend';
     name = goal;
@@ -126,6 +129,6 @@ export function isSessionHolder(holder) {
  */
 export function holderLabel(holder) {
   if (!holder?.kind) return '—';
-  const kind = ['build', 'review'].includes(holder.kind) ? holder.kind.toUpperCase() : holder.kind;
+  const kind = ['build', 'desk', 'review'].includes(holder.kind) ? holder.kind.toUpperCase() : holder.kind;
   return holder.name ? `${kind} ${holder.name}` : kind;
 }

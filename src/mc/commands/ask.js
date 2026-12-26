@@ -89,8 +89,8 @@ export async function run(argv, deps = {}) {
     if (goal.problems) { for (const problem of goal.problems) stderr.write(clean(`mc: ${named}: ${problem}\n`)); return 1; }
     if (['done', 'dropped'].includes(goal.stage)) { stderr.write(clean(`mc: ${named} is ${goal.stage} — a finished goal cannot be changed by mc ask\n`)); return 1; }
     if (env.MC_GOAL && env.MC_GOAL !== named) { stderr.write(clean(`mc: goal session ${env.MC_GOAL} cannot ask for ${named}\n`)); return 2; }
-    if (env.MC_ROLE && !['build-session:goal', 'review-session:goal', 'mend-session', 'martin', 'decision'].includes(env.MC_ROLE)) { stderr.write(clean(`mc: ${env.MC_ROLE} cannot change a goal through mc ask\n`)); return 2; }
-    roleStage = { 'build-session:goal': 'build', 'review-session:goal': 'review', 'mend-session': 'merge' }[env.MC_ROLE] ?? null;
+    if (env.MC_ROLE && !['build-session:goal', 'desk-round', 'review-session:goal', 'mend-session', 'martin', 'decision'].includes(env.MC_ROLE)) { stderr.write(clean(`mc: ${env.MC_ROLE} cannot change a goal through mc ask\n`)); return 2; }
+    roleStage = { 'build-session:goal': 'build', 'desk-round': 'desk', 'review-session:goal': 'review', 'mend-session': 'merge' }[env.MC_ROLE] ?? null;
     if (roleStage && goal.stage !== roleStage) { stderr.write(clean(`mc: ${env.MC_ROLE} cannot ask for ${named} in ${goal.stage}\n`)); return 2; }
   }
   const programme = target?.programme || env.MC_PROGRAMME || programmeFromCwd(cwd, home);
@@ -194,6 +194,17 @@ export async function run(argv, deps = {}) {
     const said = `mc: the reader answered ${verdict.key} — continue with: ${optionText(verdict.key)}${differs ? `\n  why: ${verdict.why}` : ''}`;
     writeLedger({ ...readerRow({ key: verdict.key, why: verdict.why }), outcome: 'read', chosen: verdict.key, reason: said.replace(/^mc: /u, '').replace(/\n\s*/gu, ' ') });
     writeEntry({ toMartin: false, done: `the reader answered ${verdict.key}`, comment: [`The reader (${who.tool} ${who.model}) was asked: ${question}`, ...optionLines, `jev reading: ${jevWhy}`, said].join('\n'), next: `continue with: ${optionText(verdict.key)}` });
+    stdout.write(`${clean(said)}\n`);
+    return 0;
+  }
+
+  // The desk's round corrects the goal and its order itself, and a review writes what is wrong as its NOT OK line: to
+  // both the finding is an answer, and the goal stays where it is.
+  if (verdict.kind === 'defect' && target && ['desk-round', 'review-session:goal'].includes(env.MC_ROLE)) {
+    const next = env.MC_ROLE === 'desk-round' ? 'correct it in this round, or leave what only Martin settles with mc goal defect' : 'write it as the NOT OK line of REVIEW.md';
+    const said = `mc: the reader found the goal wrong — ${verdict.part}: ${verdict.found}\n  ${next}`;
+    writeLedger({ ...readerRow({ part: verdict.part, found: verdict.found }), outcome: 'defect', chosen: null, reason: `the reader found a goal defect: ${verdict.part}` });
+    writeEntry({ toMartin: false, done: 'the reader found the goal wrong', comment: [`The reader (${who.tool} ${who.model}) was asked: ${question}`, ...optionLines, `jev reading: ${jevWhy}`, said].join('\n'), next });
     stdout.write(`${clean(said)}\n`);
     return 0;
   }

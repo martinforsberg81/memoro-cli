@@ -68,9 +68,9 @@ test('parseGoal reads GOAL.json: its fields, prose as paragraphs, criteria and d
 
 test('parseGoal names each problem by its field: not JSON, a stage, status or class unknown, no repository, a bad repository name', () => {
   assert.match(parseGoal('# no json\n').problems.join(), /^GOAL\.json is not JSON/u);
-  assert.deepEqual(STAGES, ['draft', 'build', 'review', 'finish', 'merge', 'done', 'dropped']);
+  assert.deepEqual(STAGES, ['draft', 'build', 'desk', 'review', 'finish', 'merge', 'done', 'dropped']);
   assert.deepEqual(STATUSES, ['ready', 'blocked', 'Martin']);
-  assert.match(parseGoal(withGoal(GOAL_TEXT, { stage: 'started' })).problems.join(), /^stage: one of draft, build, review, finish, merge, done, dropped, not started$/u);
+  assert.match(parseGoal(withGoal(GOAL_TEXT, { stage: 'started' })).problems.join(), /^stage: one of draft, build, desk, review, finish, merge, done, dropped, not started$/u);
   // The words files were written with before read as today's stage, and are written back as today's.
   assert.equal(parseGoal(withGoal(GOAL_TEXT, { stage: 'plan' })).stage, 'draft', 'plan was draft until 2026-11-07');
   assert.equal(parseGoal(withGoal(GOAL_TEXT, { stage: 'merging' })).stage, 'merge', 'merging was merge until 2026-11-03');
@@ -278,7 +278,7 @@ test('setGoalState rewrites the stage or status and appends the entry with both,
   assert.equal(parseLog(store[`${dir}/${LOG_FILE}`]).at(-1).stage, 'review');
 
   const before = { ...store };
-  assert.deepEqual(setGoalState({ dir, stage: 'open', entry, read, write }).problems, ['stage: one of draft, build, review, finish, merge, done, dropped, not open']);
+  assert.deepEqual(setGoalState({ dir, stage: 'open', entry, read, write }).problems, ['stage: one of draft, build, desk, review, finish, merge, done, dropped, not open']);
   assert.deepEqual(setGoalState({ dir, status: 'waiting', entry, read, write }).problems, ['status: one of ready, blocked, Martin, not waiting']);
   assert.deepEqual(store, before, 'nothing written');
   const refused = model({ [`${dir}/${GOAL_FILE}`]: 'nothing here' });

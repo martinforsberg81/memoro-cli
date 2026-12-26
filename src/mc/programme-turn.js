@@ -122,6 +122,25 @@ export function unreadablePartHeadings(text) {
   return headings.slice(start + 1, end).filter((line) => /^### /u.test(line) && !/^### Part [1-9]\d*\s+—\s+\S/u.test(line));
 }
 
+/**
+ * The list lines under an order's `### Added by the desk` (`## Decided`; fenced examples do not count), each as
+ * `{ text, answered }`: a line with its continuation lines, and whether it ends in Martin's dated answer. Null when
+ * the order has no such list.
+ */
+export function deskAdditions(text) {
+  const lines = String(text ?? '').replace(FENCES, (fence) => fence.replace(/[^\n]/gu, ' ')).split(/\r?\n/u);
+  const start = lines.findIndex((line) => /^### Added by the desk\s*$/u.test(line));
+  if (start < 0) return null;
+  let end = lines.findIndex((line, at) => at > start && /^#{1,3} /u.test(line));
+  if (end < 0) end = lines.length;
+  const items = [];
+  for (const line of lines.slice(start + 1, end)) {
+    if (/^[-*] /u.test(line)) items.push(line.slice(2).trim());
+    else if (items.length && line.trim()) items[items.length - 1] += ` ${line.trim()}`;
+  }
+  return items.map((item) => ({ text: item, answered: /\bMartin,? \d{4}-\d{2}-\d{2}: (?:agreed|struck|left to the desk)\b/u.test(item) }));
+}
+
 /** The name of a part: the text after `### Part n — ` in the heading its section begins with. */
 export function partName(section) {
   return /^### Part [1-9]\d*\s+—\s+(\S.*)$/u.exec(String(section ?? '').split(/\r?\n/u)[0])?.[1].trim() ?? '';

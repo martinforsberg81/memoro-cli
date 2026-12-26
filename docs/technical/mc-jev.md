@@ -107,7 +107,7 @@ role's stage restriction; its goal mutations retain `by decision` attribution.
 This does not authorize headless reserved acts; those remain briefs for Martin
 ([mc-martin.md](mc-martin.md)).
 
-`mc goal defect` (a wrong goal, reported by build, review or finish) is a report
+`mc goal defect` (a wrong goal, reported by a build, by the desk's round or by a person) is a report
 and not a question: it asks nobody, carries no options and never reaches jev or
 the reader. The runner's own recovery settings of `Martin` (`src/mc/run.js`),
 the no-progress stop among them, do not go through `mc ask` either.
@@ -217,7 +217,7 @@ The reader gives one of four answers (Martin, 2026-11-15):
 | Answer | Verb | What happens | Ledger `outcome` | `answered_by` |
 |---|---|---|---|---|
 | Continue with an option | `continue <key>` | exit 0; the key is the answer. A key other than the recommendation carries its `--why`, which the asker's output and the ledger show and the desk reads. | `read` | `reader` |
-| A goal defect | `defect` | recorded as `mc goal defect` records it (one entry, the goal set to Martin, no further session); exit 1 with the entry's text: the session ends, as after `mc goal defect`. A defect that cannot be recorded is unread. | `defect` | `reader` |
+| A goal defect | `defect` | recorded as `mc goal defect` records it (one entry; from a build the goal goes to the desk's round, otherwise it is set to Martin); exit 1 with the entry's text: the session ends, as after `mc goal defect`. In the desk's round and in a review it is the answer instead (exit 0, the goal stays): the round corrects it, the review writes it as its NOT OK line. A defect that cannot be recorded is unread. | `defect` | `reader` |
 | A text of Martin's would change | `text` | `mc martin propose` writes the desk item (a duplicate takes the goal and notes the asker as `other_goal`); the caller continues inside the wording that stands, `--inside <key>` the option that does so (exit 0), or `--none` when none does (exit 1: continue with the rest, the part that needs the text waits on the item). The goal is not set to Martin. | `text` | `reader` |
 | Unread | — | no reader answered (no verdict, the 10 minutes ran out, no model could start, billing or the tool unavailable, the role missing, the ceiling held, the keys source unreadable): exit 0 with the session's own recommendation, and the ledger says why in `unread_reason`. Every unread row reaches the desk. | `decided` | `session` |
 

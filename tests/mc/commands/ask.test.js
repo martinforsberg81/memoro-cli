@@ -406,18 +406,30 @@ test('one way to ask: jev answers first and no reader is read', async () => {
   assert.doesNotMatch(f.err(), /reader reads it now/u);
 });
 
-test('one way to ask: a reader that finds a goal defect writes the entry mc goal defect writes, and the goal waits for the desk', async () => {
+test('one way to ask: a reader that finds a goal defect writes the entry mc goal defect writes, and the goal goes to the desk\'s round', async () => {
   const g = goalStore('defect');
   const f = fixture({ response: missed(), env: sessionEnv('defect'), reader: verdictOf({ kind: 'defect', part: 'criterion 3', found: 'its check names a command that does not exist (src/x.js:4)' }) });
   assert.equal(await run(goalArgs('defect'), { ...f.deps, read: g.read, write: g.write }), 1, `the session ends as after mc goal defect: ${f.err()}${f.out()}`);
   const parsed = JSON.parse(g.store[g.file]);
-  assert.deepEqual([parsed.stage, parsed.status], ['build', 'Martin']);
+  assert.deepEqual([parsed.stage, parsed.status], ['desk', 'ready']);
   const entry = parseLog(g.store[g.log]).at(-1);
   assert.equal(entry.comment.split('\n')[0], 'goal defect: criterion 3 — its check names a command that does not exist (src/x.js:4)');
   assert.equal(parseLog(g.store[g.log]).length, 1, 'one entry, as mc goal defect writes one');
   assert.doesNotMatch(entry.comment, /Martin is asked/u);
-  assert.match(f.out(), /^mc: the reader found a goal defect — criterion 3\nmc: jev\/defect · build · Martin — goal defect reported/u);
+  assert.match(f.out(), /^mc: the reader found a goal defect — criterion 3\nmc: jev\/defect · desk · ready — goal defect reported/u);
   assert.deepEqual([f.ledger.length, f.ledger[0].outcome, f.ledger[0].answered_by, f.ledger[0].chosen], [1, 'defect', 'reader', null]);
+});
+
+// Fault protected: the round at the desk asks a question, and the reader's finding stops the goal the round is there to correct.
+test('one way to ask: the desk\'s round gets a reader\'s goal defect as an answer, and its goal stays where it is', async () => {
+  const g = goalStore('round');
+  g.store[g.file] = JSON.stringify({ ...JSON.parse(g.store[g.file]), stage: 'desk' });
+  const f = fixture({ response: missed(), env: { ...sessionEnv('round'), MC_ROLE: 'desk-round' }, reader: verdictOf({ kind: 'defect', part: 'Solution', found: 'it names a sheet the app does not have (src/x.js:4)' }) });
+  assert.equal(await run(goalArgs('round'), { ...f.deps, read: g.read, write: g.write }), 0, f.err());
+  const parsed = JSON.parse(g.store[g.file]);
+  assert.deepEqual([parsed.stage, parsed.status], ['desk', 'ready']);
+  assert.match(f.out(), /^mc: the reader found the goal wrong — Solution: it names a sheet the app does not have \(src\/x\.js:4\)\n  correct it in this round/u);
+  assert.deepEqual([f.ledger.length, f.ledger[0].outcome], [1, 'defect']);
 });
 
 test('one way to ask: a text of Martin’s that would change is a desk item, the caller continues inside the wording and the goal does not wait', async () => {

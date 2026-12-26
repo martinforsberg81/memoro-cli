@@ -41,13 +41,15 @@ export const GOALS_DIR = 'goals';
  * moves forward (`backward`). Each stage has one owner
  * (`docs/technical/mc-goals.md`): the runner's cut of a ready order, or the desk by hand, writes the goal
  * in `draft` and moves it to `build`; a build session moves it to `review`; a
- * review session to `merge` (all OK, all registered PRs sent to merge) or back to
- * `build` (a NOT OK line, with REVIEW.md in its fixed form); the
+ * review session to `merge` (all OK, all registered PRs sent to merge) or to
+ * `desk` (a NOT OK line, with REVIEW.md in its fixed form), where one session with the
+ * desk's authority over the goal and its order repairs it and moves it to `review` again; a build session
+ * that finds its order wrong moves it to `desk` too. Nothing moves back to `build` (Martin, 2026-12-26). The
  * merger sets `done` when it lands. `dropped` is a goal let go without
- * landing, from any stage. Only a person, and a review's move to `build`, go backward. `finish`
+ * landing, from any stage. Only a person, and a review's move to `desk`, go backward. `finish`
  * is read as a name for old records and nothing moves into it.
  */
-export const STAGES = ['draft', 'build', 'review', 'finish', 'merge', 'done', 'dropped'];
+export const STAGES = ['draft', 'build', 'desk', 'review', 'finish', 'merge', 'done', 'dropped'];
 /**
  * The stage words files were written with before, and what each reads as:
  * `merging` was `merge` until 2026-11-03, and `plan` was `draft` until
@@ -445,19 +447,24 @@ export function goalOfRecord(record) {
 /** A review's verdict line from before stages (`green <sha>` / `red <sha>`): such an entry is no build entry. */
 const LEGACY_VERDICT = /^(green|red)\b.*?\b[0-9a-f]{7,40}\b/u;
 
-/** The sessions that write the goal's build: neither the runner, a person, nor a review. */
+/** The role words of the sessions that write a goal's change: its build, and the desk's round after a review. */
+const WRITING_ROLES = Object.freeze(['build', 'desk']);
+/** The stages a goal's change is written in, each with sessions the runner counts (`noProgressStreak`, `buildSessionCount`). */
+export const WRITING_STAGES = Object.freeze(['build', 'desk']);
+
+/** The sessions that write the goal's change: neither the runner, a person, nor a review. */
 function buildWrote(entry) {
   if (entry.tool === 'runner' || entry.tool === 'person') return false;
   // An entry that names another role (`· by plan`, `· by review`) is no build's: a plan's stage entry moved the goal to build.
-  if (entry.role && entry.role !== 'build') return false;
+  if (entry.role && !WRITING_ROLES.includes(entry.role)) return false;
   if (entry.stage === null) return !LEGACY_VERDICT.test(String(entry.done ?? '').split('\n')[0]);
-  return entry.stage === 'build' || entry.stage === 'review';
+  return WRITING_STAGES.includes(entry.stage) || entry.stage === 'review';
 }
 
 /**
- * The last entry a build session wrote: neither the runner's nor a person's,
- * and in `build` or the `review` it moved the goal to — a review's own entry
- * names `merge` or `build`. An entry with a `· by <role>` other than build is
+ * The last entry a build session or the desk's round wrote: neither the runner's nor a person's,
+ * and in `build`, `desk` or the `review` it moved the goal to — a review's own entry
+ * names `merge` or `desk`. An entry with a `· by <role>` other than those two is
  * no build's either. Its heading's `<tool> <model>` is the model a review of
  * the goal may not run on. Null when no build session has written one.
  */
@@ -598,30 +605,31 @@ export function noProgressEntry(entry) {
  * stage `build`, back to the goal's start in build (an entry in `draft`) or to the last entry by someone other than the
  * runner or a build session (a desk, decision, plan, review or person entry) that set status `ready` from another
  * status — the goal set ready after a stop. A change of stage alone (back from review) does not start it again.
- * Silent sessions are the three-silent rule's (`goalWithoutWord`) and are not counted here.
+ * Silent sessions are the three-silent rule's (`goalWithoutWord`) and are not counted here. In `desk` the count is of
+ * the desk's sessions since the goal last came there.
  */
-export function buildSessionCount(log) {
+export function buildSessionCount(log, stage = 'build') {
   let count = 0;
   for (let i = log.length - 1; i >= 0; i -= 1) {
     const entry = log[i];
-    if (entry.stage === 'draft') break;
-    const resumed = entry.status === 'ready' && entry.tool !== 'runner' && entry.role !== 'build' && i > 0 && log[i - 1].status !== 'ready';
+    if (entry.stage === 'draft' || (stage !== 'build' && entry.stage !== stage)) break;
+    const resumed = entry.status === 'ready' && entry.tool !== 'runner' && !WRITING_ROLES.includes(entry.role) && i > 0 && log[i - 1].status !== 'ready';
     if (resumed) break;
-    if (entry.stage === 'build' && noProgressEntry(entry)) count += 1;
+    if (entry.stage === stage && noProgressEntry(entry)) count += 1;
   }
   return count;
 }
 
 /**
  * How many build sessions in a row ended without progress, from LOG.md: the runner's `NO_PROGRESS_SESSION`
- * entries since the last entry that is not `build · ready` or the last `PROGRESS_AGAIN` entry. Sessions' own
+ * entries since the last entry that is not `<stage> · ready` or the last `PROGRESS_AGAIN` entry. Sessions' own
  * entries, silent sessions' entries and `NOT_COUNTED` ones are neither counted nor a new start.
  */
-export function noProgressStreak(log) {
+export function noProgressStreak(log, stage = 'build') {
   let count = 0;
   for (let i = log.length - 1; i >= 0; i -= 1) {
     const entry = log[i];
-    if (entry.stage !== 'build' || entry.status !== 'ready') break;
+    if (entry.stage !== stage || entry.status !== 'ready') break;
     if (entry.tool !== 'runner') continue;
     const comment = String(entry.comment ?? '');
     if (comment.startsWith(PROGRESS_AGAIN)) break;
@@ -657,9 +665,20 @@ export function waitsOnPerson(goal) {
 /** The role a goal's mend session runs with: `canon/roles/mend-session.md`. It handles merge failures only. */
 export const MEND_ROLE = 'mend-session';
 
-/** Whether `entry` moved the goal from review to build: a review session's rejection (`prior` is the entry before it). */
+/**
+ * The role a goal's round at the desk runs with, `canon/roles/desk-round.md`: one session, unattended, with the desk's
+ * authority over the goal and its part of the order. The interactive desk is `martin` and no runner starts it.
+ */
+export const DESK_ROLE = 'desk-round';
+/** README.md as it was when the goal's latest round at the desk began, beside GOAL.json: the review reads what the round changed in the order. */
+export const ORDER_BEFORE_FILE = 'ORDER-BEFORE.md';
+
+/**
+ * Whether `entry` is a review session's rejection (`prior` is the entry before it): it moved the goal from review to
+ * the desk, or to build in a log from before 2026-12-26.
+ */
 function rejection(entry, prior) {
-  return entry.role === 'review' && entry.stage === 'build' && prior?.stage === 'review';
+  return entry.role === 'review' && WRITING_STAGES.includes(entry.stage) && prior?.stage === 'review';
 }
 
 /** The index of the latest entry that moved the goal into draft, or 0: the start of the goal's current count. */
@@ -670,8 +689,8 @@ function countStart(log) {
 }
 
 /**
- * How many times review sent the goal back to build since its latest move into draft or its creation.
- * Used for numbering review verdicts and bounding automatic repairs. Moves to the retired `finish` stage are excluded.
+ * How many times review rejected the goal since its latest move into draft or its creation.
+ * Used for numbering review verdicts and bounding the rounds at the desk to one. Moves to the retired `finish` stage are excluded.
  */
 export function rejections(log) {
   const from = countStart(log);
@@ -679,24 +698,24 @@ export function rejections(log) {
 }
 
 /**
- * Whether the goal's build session is a repair: REVIEW.md exists, and the latest of a review session's move from review
- * to build and the runner's move from finish to build is later than the latest move to merge. A goal a person moved to
- * merge and back is not one, nor is a goal the runner returned to build for want of a pull request.
+ * Whether a goal in `build` was rejected and belongs at the desk (a log from before 2026-12-26; the runner moves it):
+ * REVIEW.md exists, and what last brought the goal to `build` was a review session's rejection, or the runner's move
+ * from finish. A goal a person or the runner moved to build for another reason is built there.
  */
 export function isRepair(log, hasVerdict) {
   if (!hasVerdict) return false;
-  const event = log.findLastIndex((entry, index) => rejection(entry, log[index - 1])
-    || (entry.tool === 'runner' && entry.stage === 'build' && log[index - 1]?.stage === 'finish'));
-  return event >= 0 && event > log.findLastIndex((entry) => entry.stage === 'merge');
+  const at = log.findLastIndex((entry, index) => entry.stage === 'build' && log[index - 1]?.stage !== 'build');
+  if (at < 0) return false;
+  return rejection(log[at], log[at - 1]) || (log[at].tool === 'runner' && log[at - 1]?.stage === 'finish');
 }
 
 /**
  * The session the runner starts on `goal`, or null: a build session on
- * `build · ready` (with a criterion, or a goal that is a part) — a `repair` when the goal was
- * rejected (`isRepair`) — a review session on `review · ready`, and a mend
+ * `build · ready` (with a criterion, or a goal that is a part), the desk's round (`repair`) on
+ * `desk · ready`, a review session on `review · ready`, and a mend
  * session only on an unqueued blocked merge or `merge · ready` after a red
  * (`mergeRetryDue`). Never on `draft · ready`, on `Martin`, on `finish` (the
- * runner moves such a goal to build first) or on a goal that does not parse.
+ * runner moves such a goal to the desk first) or on a goal that does not parse.
  * `inLine` is the merger's line.
  */
 export function goalSession(goal, inLine = []) {
@@ -711,6 +730,7 @@ export function goalSession(goal, inLine = []) {
     if (noCriteria(goal)) return null;
     return isRepair(goal.log ?? [], typeof goal.verdict === 'string') ? 'repair' : 'build';
   }
+  if (goal.stage === 'desk') return noCriteria(goal) ? null : 'repair';
   if (goal.stage === 'review') return 'review';
   if (mergeRetryDue(goal, inLine)) return 'mend';
   return null;

@@ -50,24 +50,24 @@ its check, and each worktree's state.
   ```
   Read the entry back with `mc goal show` before moving the stage.
 - **Stage and status.** A goal is `<stage> · <status>`: stage `draft → build
-  → review → merge → done` (or `dropped`), status `ready`, `blocked` or `Martin`. The stage only moves forward, but for a review's move from review to build, each stage with one owner: the
+  → review → merge → done`, with `desk` between two reviews (or `dropped`), status `ready`, `blocked` or `Martin`. The stage only moves forward, but for a review's move from review to desk, each stage with one owner: the
   desk writes it in `draft` and moves it to `build` (a goal the runner cuts starts in `build`); a build
-  session moves it to `review` or may set Martin; a review session moves it to
+  session moves it to `review`, or to `desk` with `mc goal defect` when what it is to build is wrong; a review session moves it to
   `merge` (`mc goal stage merge` sends all registered PRs to merge, when every
-  line of REVIEW.md is OK) or back to `build` (`mc goal stage build`, when a line
-  is NOT OK on the first review; a repair build session takes it). The second
+  line of REVIEW.md is OK) or to `desk` (`mc goal stage desk`, when a line
+  is NOT OK); the [desk's round](../roles/desk-round.md) takes it there, once, with the desk's authority
+  over the goal and its order, and moves it to `review` again. Nothing goes back to build. The second
   failed review holds the goal for Martin's decision. The merger sets
-  `done`. Legacy `blocked` outside merge is reconciled to Martin with prior evidence retained; only a merge failure wakes mend, which repairs and returns merge to ready. The first two failed merges run mend; the third sets Martin. `Martin` waits on Martin and wakes nothing, and only a reserved act (`mc ask --reserved <act>`) or a reader's finding that the goal is wrong (`mc goal defect`) sets it. `mc goal martin` is gone: it exits 2 and prints the `mc ask` call to make. A question goes through `mc ask [<programme>/<goal>] --reason "<the question>" --option "<key>: <text>" --option "<key>: <text>" --recommend <key> [--evidence "…"] [--document <repo>/<path>] [--reserved <act>]` — 2 to 4 options, keys `^[a-z][a-z0-9_]{0,31}$`, the recommendation one of them. A call without them is refused with a return instruction (exit 2, nothing written): fix it and call again. jev reads it first; when jev does not settle it a fresh read-only reader answers inside the same call, and the call prints which of four answers it is (continue with an option, a goal defect, a text of Martin's that would change, or unread), so the session continues without a wait on Martin. What each answer means is in [asking-martin](../tasks/asking-martin.md). `mc decisions` lists the answers read-only, with who answered. A call with `--reserved deploy|production-data|credentials|admin` never goes to jev or a reader. `mc goal log --status Martin` is refused: use `mc ask` (docs/technical/mc-jev.md). `mc goal ready` keeps the stage.
+  `done`. Legacy `blocked` outside merge is reconciled to Martin with prior evidence retained; only a merge failure wakes mend, which repairs and returns merge to ready. The first two failed merges run mend; the third sets Martin. `Martin` waits on Martin and wakes nothing. `mc goal martin` is gone: it exits 2 and prints the `mc ask` call to make. A question goes through `mc ask [<programme>/<goal>] --reason "<the question>" --option "<key>: <text>" --option "<key>: <text>" --recommend <key> [--evidence "…"] [--document <repo>/<path>] [--reserved <act>]` — 2 to 4 options, keys `^[a-z][a-z0-9_]{0,31}$`, the recommendation one of them. A call without them is refused with a return instruction (exit 2, nothing written): fix it and call again. jev reads it first; when jev does not settle it a fresh read-only reader answers inside the same call, and the call prints which of four answers it is (continue with an option, a goal defect, a text of Martin's that would change, or unread), so the session continues without a wait on Martin. What each answer means is in [asking-martin](../tasks/asking-martin.md). `mc decisions` lists the answers read-only, with who answered. A call with `--reserved deploy|production-data|credentials|admin` never goes to jev or a reader. `mc goal log --status Martin` is refused: use `mc ask` (docs/technical/mc-jev.md). `mc goal ready` keeps the stage.
 - **A wrong goal.** `mc goal defect [<programme>/<goal>] --part "<the part or
   criterion that is wrong>" --found "<what is wrong, with the file and line or
-  the command and output>" [--evidence "…"] [--next "…"]` is how a build,
-  review session in its own stage reports that the goal itself is
-  wrong: one entry whose first line is `goal defect: <part> — <found>`,
-  status `Martin`, no options, no jev; the session's last act. Without `--part`
+  the command and output>" [--evidence "…"] [--next "…"]` is how a build session
+  reports that the goal or its order is wrong: one entry whose first line is
+  `goal defect: <part> — <found>`, no options, no jev; the session's last act. The
+  goal goes to `desk · ready`, where the desk's round corrects it and builds it. From
+  that round the same call leaves the goal to Martin himself, with status `Martin`. Without `--part`
   or `--found` it exits 2 and writes nothing; a finished goal, a stage that is
-  not the session's own, and a mend session are refused. The desk labels the
-  item by that first line (sort `technical`); it amends the goal with the verbs
-  and `mc goal ready`. A build that makes no progress three sessions in a row,
+  not the session's own, a review (it writes what is wrong in REVIEW.md) and a mend session are refused. A build that makes no progress three sessions in a row,
   or that has had five build sessions since it began building or was last set
   ready after a stop, is stopped by the runner with one `Martin` entry whose
   comment begins `no progress:` (sort `mechanical`).
@@ -75,7 +75,7 @@ its check, and each worktree's state.
   its last entry in LOG.md (the blocking reason, or Martin's question, and
   REVIEW.md when present), and the instructions for that stage before acting:
   `draft` uses [writing-a-goal](../tasks/writing-a-goal.md), `build` uses
-  [build-session](../roles/build-session.md), `review` uses
+  [build-session](../roles/build-session.md), `desk` uses [desk-round](../roles/desk-round.md), `review` uses
   [review-session](../roles/review-session.md), and a red
   `merge` (a merge failure, the only case mend takes) uses [mend-session](../roles/mend-session.md) with
   [publish-and-merge](../tasks/publish-and-merge.md). Do this on every
@@ -93,11 +93,11 @@ its check, and each worktree's state.
   interactive decision desk. That role investigates it against technical and
   programme design, resolves settled details, records actual decisions
   canonically, reconciles the goal, then finishes or explicitly returns/hands it off.
-  In a headless session, follow the assigned role: build/review resolve their own acceptance obstacles and report a wrong goal with `mc goal defect`; only merge failure uses mend. An actual choice uses goal-bound `mc ask` in its current stage with exactly what is needed (the one way to ask, `mc goal martin` being gone); the call answers inside itself and the session continues with the answer. What reaches Martin is in [asking-martin](../tasks/asking-martin.md).
+  In a headless session, follow the assigned role: build and review resolve their own acceptance obstacles; a build reports a wrong goal or order with `mc goal defect`, a review in REVIEW.md, and the desk's round corrects it; only merge failure uses mend. An actual choice uses goal-bound `mc ask` in its current stage with exactly what is needed (the one way to ask, `mc goal martin` being gone); the call answers inside itself and the session continues with the answer. What reaches Martin is in [asking-martin](../tasks/asking-martin.md).
 - **Refused.** mc refuses every session except the interactive Martin and unattended decision roles a backward move, naming both stages
   — a person (`MC_TOOL=person`, or none) and interactive Martin or decision may move a stage back, with truthful attribution. It refuses `done` from every session and from decision; interactive Martin's `done` (never under `MC_HEADLESS=1`) finishes a goal with nothing to land, under the truth rule: every criterion met (`criterion met`), or for a goal cut from an order, which has no criteria, `mc goal done <programme>/<goal> --evidence "<what was checked and where it is recorded>"`, written to LOG.md with the done entry; it is refused while the goal has an open pull request (its registered `prs` not landed or closed, or `gh pr list --head goal/<goal>` in any of its repositories), and when GitHub cannot be read, so a goal that should land still lands through the merger; `dropped` is allowed for interactive Martin or decision, any
-  move but `build → review` from a build session, any but `review →
-  merge|build` from a review, `merge` or `build` from a review without a REVIEW.md in its fixed form,
+  move but `build → review` from a build session and `desk → review` from the desk's round, any but `review →
+  merge|desk` from a review, `merge` or `desk` from a review without a REVIEW.md in its fixed form,
   `finish` from everyone (a name kept for old records), every stage move from a mend session, and
   `review` from a session while a criterion is not met. The
   runner starts no delivery session on `draft · ready`, no session on `Martin`, or a build session
@@ -127,8 +127,7 @@ its check, and each worktree's state.
 - **No session on a draft, and none that plans.** The runner starts no session on a draft (Martin, 2026-11-21).
   A ready programme is cut by code (`mc-run.md#The cut of a ready order`): the runner makes one goal in
   `build · ready` for each part of README.md that has none, and one more, last, that writes `docs/technical/`. Such a goal holds no text: `mc goal show` prints its
-  part as README.md has it now, its sessions are given the same, and a build session reports no goal defect on
-  it. A goal whose part has left the order starts no session, and `mc goal list` says so. A goal in build
+  part as README.md has it now, and its sessions are given the same. A goal whose part has left the order starts no session, and `mc goal list` says so. A goal in build
   starts when its phase is open. A draft written by hand at the desk
   is its writer's to finish.
 

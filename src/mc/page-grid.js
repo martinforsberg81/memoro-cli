@@ -71,7 +71,7 @@ export const STAGE_TONE = Object.freeze({
   draft: ['blue'],
   build: ['green'],
   review: ['magenta'],
-  finish: ['blue'],
+  desk: ['blue'],
   merge: ['orange'],
 });
 

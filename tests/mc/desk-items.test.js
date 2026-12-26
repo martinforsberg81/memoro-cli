@@ -54,7 +54,7 @@ test('a goal defect opens one desk item, labelled by its first line, and a secon
 
 test('review repair stops go directly to Martin and a stale brief does not label the current stop', () => {
   const f = fixture();
-  const stop = 'no progress: review repair limit reached on a failed review after automatic repair. Failed: bugs. See REVIEW.md.';
+  const stop = 'no progress: review repair limit reached on a failed review after the desk\'s round. Failed: bugs. See REVIEW.md.';
   const earlier = '2026-11-14T09:10:00Z';
   const previousId = deskItemId('goal', 'alpha/one', earlier);
   writeDeskItem({ id: previousId, kind: 'goal', reference: 'alpha/one', source_at: earlier, state: 'for-martin' }, { env: f.env });

@@ -933,9 +933,8 @@ by ` ▶ `; otherwise three and three on two rows, each keeping its arrows with
 The count is the proposals waiting in the areas for proposals, and
 the goals in the stage otherwise, followed by `⚑n` for goals waiting on Martin
 and `⊘n` for blocked goals there. The marks are one per session working in the
-stage, in the stage's colour: build and repair sessions on build (a repair in its own
-blue, `KIND_TONE`'s `repair`), review sessions on review, and finish sessions on finish
-(none is started now; the box stays for goals from before); on draft,
+stage, in the stage's colour: build sessions on build, review sessions on review, and the desk's rounds on desk (kind `repair`, in
+blue, `KIND_TONE`'s `repair`); on draft,
 a runner `plan` session, which only a lane file of an older runner names; proposals carries none; on merge `◎` per gate round in
 flight and `↺` per mend session, in mend's yellow. A box shows at most eight
 marks of one kind; more are drawn `●×n`. A box's border is its stage's colour,

@@ -137,7 +137,7 @@ describe('mc programs create and state', () => {
       assert.deepEqual(readdirSync(join(a.home, 'alpha')).sort(), ['PROGRAMME.json', 'README.md', 'evidence', 'goals']);
       assert.deepEqual(recordOf(a.home, 'alpha'), { ...DRAFT, end: 'Alpha is done when it holds.', created: '2026-11-14T10:20:30Z', phases: { order: 'stated' } });
       const page = readFileSync(join(a.home, 'alpha', 'README.md'), 'utf8');
-      assert.deepEqual([...page.matchAll(/^#+ .+$/gmu)].map(([line]) => line).slice(1), ['## What it is for', '## End', '## Why', '## What runs today', '## Parts', '### Part 1 — <name>', '## Order', '## Decided', '## Not built', '## Read', '## Where things are', '## Decisions']);
+      assert.deepEqual([...page.matchAll(/^#+ .+$/gmu)].map(([line]) => line).slice(1), ['## Decided', '### By Martin', '### Added by the desk', '## What it is for', '## End', '## Why', '## What runs today', '## Parts', '### Part 1 — <name>', '## Order', '## Leave alone', '## Read', '## Where things are', '## Decisions']);
       assert.match(page, /^# alpha — /u);
       assert.match(page, /## End\n\nAlpha is done when it holds\./u);
       assert.match(page, /Serves the horizon `mc-autonomy`/u);

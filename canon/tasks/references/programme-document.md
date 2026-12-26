@@ -14,6 +14,22 @@ procedure. A programme without a record has [the older page](programme-readme.md
 
 Repositories: <repositories this programme changes>.
 
+## Decided
+
+### By Martin
+
+<His decisions, one line each: the date, his words, and what they settle, as wide as
+he said it and no wider. A line without words of his to point to does not stand here.
+A requirement (a consent, a limit, a refusal) names the law, contract or standard
+that demands it.>
+
+### Added by the desk
+
+<Every behaviour or look a user will notice that neither his words nor the running app
+gives, one list line each, in this form; “None.” when there is none:
+“- Part <n>: <what the user meets>. Today: <what happens there now>. Why: <the reason>.
+Martin <date>: agreed” (or “struck”, or “left to the desk”).>
+
 ## What it is for
 
 <Horizon slug and the numbered gaps of its basis this programme closes.>
@@ -24,7 +40,7 @@ Repositories: <repositories this programme changes>.
 
 ## Why
 
-<Martin's words and decisions this rests on, quoted with dates.>
+<The need, and what shows it. His decisions stand under Decided and are not repeated.>
 
 ## What runs today
 
@@ -58,18 +74,16 @@ sections the documentation goal writes: the cut adds that goal, so no part is
 named Documentation and no part writes a page. No step of Martin's: the order
 is built to its end without him.>
 
-## Decided
+## Leave alone
 
-<Every choice this document makes that Martin could have made otherwise,
-one line each.>
-
-## Not built
-
-<What this programme excludes.>
+<What is not built; what is under way elsewhere, with its programme; and, in each place the
+parts touch, what keeps its look and behaviour.>
 
 ## Read
 
-<What the writer read and did not read, and what an advisory reading found.>
+<What the writer read and did not read, what an advisory reading found, and the technical
+choices with what settled them. A choice is technical only when no user could notice
+which way it went.>
 
 ## Where things are
 
@@ -77,7 +91,8 @@ one line each.>
 
 ## Decisions
 
-<Once the programme is ready, sessions record programme decisions here. Cross-programme
+<Once the programme is ready, what is decided or corrected in this order is recorded here:
+the date, who, what it said, what it says now and what that rests on. Cross-programme
 rules belong in docs/technical/ and lasting direction on the area page; point there
 instead of repeating them. Nothing here outlives the programme.>
 ```
@@ -95,6 +110,11 @@ judges it. The document binds what
 the user gets, how it looks and how one sees that it works; the construction is
 the builder's ([writing a programme document](../writing-a-programme-document.md)).
 
+What is decided stands first because it is read first: by Martin, by the build before the
+first line of code, and by the review as its first question. `mc programs state ready`
+refuses while a line under `Added by the desk` has no answer. How the list is made is in
+[writing a programme document](../writing-a-programme-document.md).
+
 Each thing Martin decides is shown, as one picture or as its text; an order
 has at most ten pictures, in the light theme. A state a Solution mentions (a
 refusal, an error, a wait, a notice, an empty result) is said in Design as a
@@ -109,8 +129,9 @@ document comes to the desk, the writer goes through every Solution sentence that
 changes what a user sees and checks that Design shows or says it.
 
 The desk resolves the findings of the advisory reading before offering the
-whole order for readiness. A finding that changes an agreed outcome or design
-is worked through with Martin. The build runs from ready to done on the order
+whole order for readiness. A finding that adds or widens something a user notices is a
+new line under `Added by the desk`, never settled in the text; one that changes an
+agreed outcome or design is worked through with Martin. The build runs from ready to done on the order
 and its checks ([writing a programme document](../writing-a-programme-document.md)).
 
 `## Decisions` is optional and belongs to the working README.

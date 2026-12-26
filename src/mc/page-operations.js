@@ -76,7 +76,7 @@ export function devLines(lines, c, wide, dev, expand) {
     const address = server.port ? `:${server.port}` : server.url || 'address unknown';
     const state = server.state || 'unknown';
     const stage = one(server.holder?.kind);
-    const label = ['build', 'review'].includes(stage) ? stage.toUpperCase() : stage;
+    const label = ['build', 'desk', 'review'].includes(stage) ? stage.toUpperCase() : stage;
     const prefix = `    ${kind} ${clipCell(address, 8).padEnd(8)} `;
     const stateCell = clipCell(state, 8).padEnd(8);
     const stageCell = clipCell(label, 7).padEnd(7);

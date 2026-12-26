@@ -18,7 +18,7 @@ import { ledgerPath, rowAnswer } from './jev.js';
 import { FINISHED, goalReferences, programmeOrder, programsGoals } from './goals.js';
 import { readRunRows } from './landed.js';
 import { horizonsOpening } from './desk-horizons.js';
-import { currentQuestion, reviewRepairStop } from './martin-collect.js';
+import { currentQuestion, waitsForMartinHimself } from './martin-collect.js';
 import { isTextSort } from './desk-texts.js';
 import { buildChanges, listLessons } from './desk-lessons.js';
 import { areaKeysOnDisk, areaKeysToName, areasHome, FALLBACK_AREAS } from './area-proposals.js';
@@ -255,7 +255,7 @@ export function buildOpening({ env = process.env, home = programsHome(env), now 
   const repairStops = items.filter(item => item.kind === REPAIR_STOP_KIND && item.state === 'for-martin');
   const reviewStops = all.flatMap(goal => {
     const question = currentQuestion(goal.log, goal.status);
-    if (!reviewRepairStop(goal.stage, question)) return [];
+    if (!waitsForMartinHimself(goal.stage, question)) return [];
     const item = readGoalDeskItem(goal, { env });
     return item?.state === 'for-martin' ? [{ id: item.id, reference: item.reference, reason: oneLine(question.reason) }] : [];
   });
