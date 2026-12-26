@@ -216,7 +216,8 @@ function runnerLines(lines, c, wide, runner, expand) {
 /**
  * One repository the round cannot ask GitHub about: since when, why, and the
  * command that fixes it — `security unlock-keychain` for a locked keychain,
- * `gh auth login` for a bad token (github-backoff.js). Yellow, because a
+ * `gh auth login` for a bad token — or, for a key of the GitHub App that is
+ * refused, what to do (github-backoff.js). Yellow, because a
  * person has to act: until then nothing starts in that repository. The
  * clock alone inside a day, the date with it past one.
  */

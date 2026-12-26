@@ -3,17 +3,21 @@
  *
  * Off (no `<dir>/on.json`) nothing here is between git or `gh` and the machine's own login.
  * `mc gh-app on` writes a `gh` into `<dir>/bin`, which fetches the app's installation token
- * and starts the real `gh` with it, and makes that same `gh` git's credential helper. So both
- * ask for the token at each call. The token lasts an hour and is held in `<dir>/token.json`,
- * beside the private key it is made from, until ten minutes before it ends.
+ * and starts the real `gh` with it, makes that same `gh` git's credential helper, and points
+ * `~/.local/bin/gh` at it. So both ask for the token at each call. It is that link and not a
+ * PATH entry of mc's own, because a login or interactive shell puts `~/.local/bin` ahead of
+ * whatever PATH it was given, and a `gh` there would sign in as the person again. The token
+ * lasts an hour and is held in `<dir>/token.json`, beside the private key it is made from,
+ * until ten minutes before it ends.
  */
 import { createSign } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import {
-  chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync,
+  chmodSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync,
+  symlinkSync, writeFileSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
-import { delimiter, join } from 'node:path';
+import { delimiter, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const APP_ID = '6389288';
@@ -29,21 +33,12 @@ export const GIT_HELPER_KEY = 'credential.https://github.com.helper';
 export const TOKEN_SCRIPT = fileURLToPath(new URL('./github-app-token.js', import.meta.url));
 
 export const appDir = (env = process.env) => join(env.HOME || homedir(), '.memoro', 'github-app');
-export const appBin = (env = process.env) => join(appDir(env), 'bin');
+const appGh = (env) => join(appDir(env), 'bin', 'gh');
+/** Where every shell, session and unit of the machine finds `gh` first, beside `mc` itself. */
+export const ghLink = (env = process.env) => join(env.HOME || homedir(), '.local', 'bin', 'gh');
 const switchFile = (env) => join(appDir(env), 'on.json');
 const tokenFile = (env) => join(appDir(env), 'token.json');
 export const appOn = (env = process.env) => existsSync(switchFile(env));
-
-/**
- * `<dir>/bin` ahead of the rest of PATH, so every process mc starts finds the app's `gh` there
- * from the moment the new way is turned on. Until then the directory holds nothing.
- */
-export function appOnPath(env = process.env) {
-  const bin = appBin(env);
-  const rest = String(env.PATH || '').split(delimiter).filter(Boolean);
-  if (rest.length && !rest.includes(bin)) env.PATH = [bin, ...rest].join(delimiter);
-  return env;
-}
 
 export class AppKeyRefused extends Error {
   constructor(why) {
@@ -115,7 +110,8 @@ export async function appToken({ env = process.env, fetchImpl = fetch, now = Dat
   const installation = await ask('GET', `/repos/${APP_REPOSITORY}/installation`);
   const made = await ask('POST', `/app/installations/${installation.id}/access_tokens`);
   const held = { token: made.token, expires_at: made.expires_at, key: key.id };
-  if (keep) writeWhole(tokenFile(env), `${JSON.stringify(held)}\n`, 0o600);
+  // A token that could not be held is as good as one that was: the next call asks again.
+  if (keep) try { writeWhole(tokenFile(env), `${JSON.stringify(held)}\n`, 0o600); } catch { /* asked for again */ }
   return held;
 }
 
@@ -126,18 +122,21 @@ const quoted = (text) => `'${String(text).replaceAll("'", "'\\''")}'`;
  * nowhere else: not in an argument, and not in the caller's environment. A caller that names its
  * own token keeps it, as with `gh` itself.
  */
-export function ghShim({ bin, real, node, script }) {
+export function ghShim({ shim, real, node, script }) {
   return `#!/bin/sh
 # Written by \`mc gh-app on\`: gh signed in as the GitHub App, with a token asked for at each call.
-real=
-old_ifs=$IFS
-IFS=:
-for d in $PATH; do
-  [ "$d" = ${quoted(bin)} ] && continue
-  if [ -f "$d/gh" ] && [ -x "$d/gh" ]; then real="$d/gh"; break; fi
-done
-IFS=$old_ifs
-[ -n "$real" ] || real=${quoted(real)}
+real=${quoted(real)}
+if [ ! -x "$real" ]; then
+  real=
+  old_ifs=$IFS
+  IFS=:
+  for d in $PATH; do
+    [ "$d/gh" -ef ${quoted(shim)} ] && continue
+    if [ -f "$d/gh" ] && [ -x "$d/gh" ]; then real="$d/gh"; break; fi
+  done
+  IFS=$old_ifs
+  [ -n "$real" ] || { echo 'mc: there is no gh but the one mc gh-app on wrote' >&2; exit 127; }
+fi
 [ -n "$GH_TOKEN$GITHUB_TOKEN" ] && exec "$real" "$@"
 node=${quoted(node)}
 [ -x "$node" ] || node=node
@@ -167,57 +166,91 @@ function setHelpers(git, env, values) {
   }
 }
 
-/** The `gh` further down PATH than the app's own. */
-function ghBeyond(env) {
-  const bin = appBin(env);
-  for (const dir of String(env.PATH || '').split(delimiter)) {
-    if (!dir || dir === bin) continue;
-    const file = join(dir, 'gh');
-    try { if (statSync(file).isFile() && (statSync(file).mode & 0o111)) return file; } catch { /* not there */ }
-  }
-  return null;
+const executable = (file) => { try { const at = statSync(file); return at.isFile() && (at.mode & 0o111) !== 0; } catch { return false; } };
+const same = (a, b) => { try { return realpathSync(a) === realpathSync(b); } catch { return false; } };
+/** Whether `~/.local/bin/gh` is the link `mc gh-app on` made. */
+const linked = (env) => { try { return readlinkSync(ghLink(env)) === appGh(env); } catch { return false; } };
+
+function setLink(link, target) {
+  const next = `${link}.${process.pid}`;
+  symlinkSync(target, next);
+  renameSync(next, link);
 }
 
 /**
+ * What `~/.local/bin/gh` points at (null: there is none) and the real `gh`. Throws where a link
+ * there would not be the `gh` a process finds, or would take the place of a file.
+ */
+function foundGh(env) {
+  const link = ghLink(env);
+  const dirs = String(env.PATH || '').split(delimiter).filter(Boolean).map((dir) => resolve(dir));
+  const at = dirs.indexOf(dirname(link));
+  if (at === -1) throw new Error(`${dirname(link)} is not on PATH, so gh would not be found there`);
+  const ahead = dirs.slice(0, at).map((dir) => join(dir, 'gh')).find((file) => executable(file) && !same(file, link));
+  if (ahead) throw new Error(`${ahead} is found before ${link}`);
+  let target = null;
+  const held = lstatSync(link, { throwIfNoEntry: false });
+  if (held && !held.isSymbolicLink()) throw new Error(`${link} is a file, not a link — move it to another directory on PATH`);
+  if (held) target = readlinkSync(link);
+  const real = held && executable(link)
+    ? realpathSync(link)
+    : dirs.map((dir) => join(dir, 'gh')).find((file) => executable(file));
+  if (!real) throw new Error('there is no gh on PATH');
+  return { target, real };
+}
+
+const ownHelpers = (env) => ['', `!${quoted(appGh(env))} auth git-credential`];
+
+/**
  * Turn the new way on. A token is fetched first: with a key GitHub refuses, or GitHub away,
- * nothing is changed. What git's setting held is kept for `turnOff`.
+ * nothing is changed. What git's setting and `~/.local/bin/gh` held is kept for `turnOff`; a
+ * second `on` keeps what the first one found, and puts back what something else took over.
  */
 export async function turnOn({ env = process.env, fetchImpl = fetch, git = realGit, now = Date.now } = {}) {
   await appToken({ env, fetchImpl, now, fresh: true });
-  const real = ghBeyond(env);
-  if (!real) throw new Error('there is no gh on PATH');
-  const bin = appBin(env);
-  const shim = join(bin, 'gh');
-  mkdirSync(bin, { recursive: true, mode: 0o700 });
-  writeWhole(shim, ghShim({ bin, real, node: process.execPath, script: TOKEN_SCRIPT }), 0o755);
-  // A second `on` keeps what the first one found, not its own setting.
   const before = readJson(switchFile(env));
+  const { target, real } = linked(env) && before?.real ? before : foundGh(env);
+  const shim = appGh(env);
   const held = before?.git ?? heldHelpers(git, env);
   const since = before?.since ?? new Date(now()).toISOString();
-  writeWhole(switchFile(env), `${JSON.stringify({ since, git: held })}\n`, 0o600);
-  setHelpers(git, env, ['', `!${quoted(shim)} auth git-credential`]);
+  mkdirSync(dirname(shim), { recursive: true, mode: 0o700 });
+  writeWhole(shim, ghShim({ shim, real, node: process.execPath, script: TOKEN_SCRIPT }), 0o755);
+  writeWhole(switchFile(env), `${JSON.stringify({ since, git: held, target, real })}\n`, 0o600);
+  mkdirSync(dirname(ghLink(env)), { recursive: true });
+  setLink(ghLink(env), shim);
+  setHelpers(git, env, ownHelpers(env));
   return { since, shim, real };
 }
 
-/** Back to the machine's own login: git's setting as it was, and no `gh` of ours. */
+/** Back to the machine's own login: git's setting and `~/.local/bin/gh` as they were. */
 export function turnOff({ env = process.env, git = realGit } = {}) {
-  const held = readJson(switchFile(env));
   if (!appOn(env)) return { wasOn: false };
-  if (!Array.isArray(held?.git)) throw new Error(`${switchFile(env)} cannot be read — set git's ${GIT_HELPER_KEY} by hand, then remove the file and ${appBin(env)}`);
+  const held = readJson(switchFile(env));
+  if (!Array.isArray(held?.git) || !held.real) throw new Error(`${switchFile(env)} cannot be read — set git's ${GIT_HELPER_KEY} and ${ghLink(env)} by hand, then remove the file`);
   setHelpers(git, env, held.git);
-  rmSync(join(appBin(env), 'gh'), { force: true });
+  // A link somebody has pointed elsewhere since is theirs.
+  if (linked(env)) {
+    if (held.target) setLink(ghLink(env), held.target);
+    else rmSync(ghLink(env));
+  }
+  rmSync(appGh(env), { force: true });
   rmSync(tokenFile(env), { force: true });
   rmSync(switchFile(env), { force: true });
   return { wasOn: true };
 }
 
-/** What `mc gh-app status` says: the switch, the key and whether GitHub takes it. Never a token. */
-export async function appStatus({ env = process.env, fetchImpl = fetch, now = Date.now } = {}) {
+/**
+ * What `mc gh-app status` says: the switch, the key and whether GitHub takes it, and whether git
+ * and `gh` still are the app's (a `gh` put in again takes the link over). Never a token.
+ */
+export async function appStatus({ env = process.env, fetchImpl = fetch, git = realGit, now = Date.now } = {}) {
   const held = readJson(switchFile(env));
   const status = { on: appOn(env), since: held?.since ?? null, key: null, problem: null };
   try {
     status.key = newestKey(env).name;
     await appToken({ env, fetchImpl, now, fresh: true, keep: status.on });
+    if (status.on && !linked(env)) throw new Error(`${ghLink(env)} is not the app's gh any longer — run: mc gh-app on`);
+    if (status.on && heldHelpers(git, env).join('\0') !== ownHelpers(env).join('\0')) throw new Error("git's helper for github.com is not the app's any longer — run: mc gh-app on");
   } catch (error) { status.problem = error.message; }
   return status;
 }

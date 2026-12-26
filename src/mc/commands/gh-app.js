@@ -35,17 +35,16 @@ export async function run(argv, deps = {}) {
 
   try {
     if (sub === 'on') {
-      await turnOn({ env });
+      await turnOn({ env, git: deps.git });
       stdout.write('mc gh-app: on — git and gh sign in as the GitHub App from their next call\n');
-      stdout.write('mc gh-app: the runner, the server and sessions started by an earlier mc keep this machine\'s login until restarted\n');
       return 0;
     }
     if (sub === 'off') {
-      const { wasOn } = turnOff({ env });
+      const { wasOn } = turnOff({ env, git: deps.git });
       stdout.write(`mc gh-app: ${wasOn ? 'off' : 'already off'} — git and gh use this machine's own login\n`);
       return 0;
     }
-    const status = await appStatus({ env });
+    const status = await appStatus({ env, git: deps.git });
     stdout.write(appOn(env)
       ? `mc gh-app: on since ${status.since} — git and gh sign in as the GitHub App\n`
       : 'mc gh-app: off — git and gh use this machine\'s own login\n');
