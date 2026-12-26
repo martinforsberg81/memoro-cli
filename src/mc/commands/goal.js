@@ -1825,7 +1825,7 @@ function showGoal(args, ctx) {
   const evidence = evidenceLines({ goal, dir: target.dir, git: ctx.git, exists: ctx.exists, read });
   if (cutFromOrder(goal)) {
     // A goal cut from an order holds no text: what is shown is what its sessions are given, as the document has it now.
-    const given = orderBrief({ goal, programme: target.programme, home, text: orderText({ home, programme: target.programme, read }) });
+    const given = orderBrief({ goal, programme: target.programme, home, text: orderText({ home, programme: target.programme, read }), env: ctx.env });
     stdout.write(given ? `\n${given}` : goal.part !== undefined ? `\n${partLeftWords(goal.part)}\n` : '');
   } else stdout.write(`\n${markStale(renderGoalText(liveDocuments(goal, ctx.env)), evidence.stale)}`);
   if (evidence.lines.length) stdout.write(`\nEVIDENCE\n${evidence.lines.join('\n')}\n`);

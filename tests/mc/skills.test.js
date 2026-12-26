@@ -158,6 +158,7 @@ describe('the mc bundle', () => {
       assert.ok(files[match[1]], `unresolved router link ${match[1]}`);
     }
     assert.ok(files['tasks/references/test-strategy.md']);
+    assert.ok(files['verbs/i18n.md']);
     for (const tool of ['claude-code', 'codex']) {
       const told = instructionsFor(tool, readCanonRole('manager').overlay);
       const paths = [...told.matchAll(/`(~\/[^`]+\.md)`/gu)].map((m) => m[1]).filter((path) => path.includes('/skills/mc/'));

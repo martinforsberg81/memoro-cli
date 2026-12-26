@@ -8,7 +8,8 @@ import { after, describe, it } from 'node:test';
 import { writeJsonAtomic } from '../../src/mc/atomic-write.js';
 import { run } from '../../src/mc/commands/i18n.js';
 import { i18nStatusAt } from '../../src/mc/i18n-step.js';
-import { SEED_PARTS, planAdd, planState, readRegister, registerPath } from '../../src/mc/i18n-register.js';
+import { SEED_PARTS, planAdd, planReadings, planState, readRegister, registerPath } from '../../src/mc/i18n-register.js';
+import { orderBrief } from '../../src/mc/programme-turn.js';
 
 const roots = [];
 after(() => roots.forEach((root) => rmSync(root, { recursive: true, force: true })));
@@ -65,6 +66,22 @@ describe('mc i18n — the register and its commands', () => {
     assert.deepEqual(answers(env, 'DE'), expected);
     assert.match(shown.replace(/\s+/gu, ' '), /eu: the receipt is not built/u);
     assert.match(shown, /storefront open +missing +not read/u);
+  });
+
+  it('has the i18n goal translate the app languages that are open or being worked on, and no planned one', () => {
+    const env = home();
+    for (const [id, name] of [['de-DE', 'German'], ['fr-FR', 'French'], ['en-US', 'English'], ['da-DK', 'Danish']]) {
+      ok(env, ['add', 'language', id, '--name', name]);
+    }
+    for (const id of ['de-DE', 'en-US']) ok(env, ['state', id, 'working']);
+    // Danish stays planned in the register and is open because the source says it can be selected.
+    const { register } = readRegister({ env });
+    planReadings(register, { app: { at: '2026-12-26T10:00:00.000Z', languages: { 'da-DK': { missing: 0, selectable: true } } } });
+    writeJsonAtomic(registerPath(env), register);
+
+    const given = orderBrief({ goal: { i18n: true }, programme: 'prog', home: '/p', text: '# The order', env });
+    assert.match(given, /to no other: German \(de-DE\), Danish \(da-DK\)\./u);
+    assert.doesNotMatch(given, /French|fr-FR|en-US/u);
   });
 
   it('shows a part added afterwards as missing for everything of its kind at once', () => {

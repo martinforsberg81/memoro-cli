@@ -3769,7 +3769,7 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
       // an order holds no text: its brief is its part and the order's shared sections, or for the last goal the
       // documentation text and the order whole, as the document has them at this moment (the released snapshot of a
       // repair programme, else README.md), read anew for every session.
-      const given = cut ? orderBrief({ goal, programme: goal.programme, home: programsHome(deps.env), text: release?.snapshot ? release.snapshot.text : orderText({ home: programsHome(deps.env), programme: goal.programme, read: deps.read }) }) : null;
+      const given = cut ? orderBrief({ goal, programme: goal.programme, home: programsHome(deps.env), text: release?.snapshot ? release.snapshot.text : orderText({ home: programsHome(deps.env), programme: goal.programme, read: deps.read }), env: deps.env }) : null;
       if (cut && !given) return 'skipped:held';
       const brief = given ?? (goal.title ? renderGoalText(liveDocuments(goalOfRecord(goal), deps.env)) : null);
       const told = { name: `${goal.programme}/${goal.goal}`, dir: goal.dir, worktree, branch, brief, part: cut ? goal.part ?? null : null, documentation: goal.documentation === true, i18n: goal.i18n === true };

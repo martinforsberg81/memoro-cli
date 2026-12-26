@@ -1,6 +1,6 @@
 /**
- * The i18n step (docs/technical/mc-run.md, *The i18n goal*): development writes English, and
- * every other language is written from it by the i18n goal the cut adds to an order. A repository has the step when `.mc/i18n.json` on its origin/main declares it:
+ * The i18n step (docs/technical/mc-run.md, *The i18n goal*): development writes English, and the other languages the
+ * register has open or being worked on are written from it by the i18n goal the cut adds to an order. A repository has the step when `.mc/i18n.json` on its origin/main declares it:
  *
  *     { "schema_version": 1, "status": ["node", "scripts/…", "status"], "guide": "docs/technical/i18n.md" }
  *
@@ -13,6 +13,7 @@ import { join } from 'node:path';
 
 import { runTool } from './child-async.js';
 import { reasonLine } from './export-at-rev.js';
+import { readRegister, viewAll } from './i18n-register.js';
 import { attachRepoDepsAsync } from './shared-deps.js';
 
 export const I18N_PATH = '.mc/i18n.json';
@@ -93,18 +94,35 @@ export function isI18nPart(name) {
   return /^(?:i18n|translations?)\s*(?:\.|:.*|\s[—–-](?:\s.*)?)?$/iu.test(String(name ?? '').trim());
 }
 
-/** What a session on an order's i18n goal is given, and what `mc goal show` prints: a fixed text, then the order whole. */
-export function i18nBrief({ programme, dir, text }) {
+/** The app's texts are written in it: it is translated from, never to. */
+const SOURCE_LANGUAGE = 'en-US';
+
+/** Step b of the i18n goal: the app languages the register has open or being worked on, and no other list of them. */
+function translateStep(env) {
+  const read = readRegister({ env });
+  if (read.error) return `b. The register that names the languages does not read: ${read.error}. Translate to none: write that in the log with \`mc goal log --next\`, and end.\n`;
+  const named = viewAll(read.register, new Date().toISOString().slice(0, 10))
+    .filter(({ kind, id, state }) => kind === 'language' && id !== SOURCE_LANGUAGE && (state === 'open' || state === 'working'))
+    .map(({ id, name }) => `${name} (${id})`);
+  if (!named.length) return 'b. The register names no language besides English as open or being worked on: translate to none, and say so in LOG.md.\n';
+  return `b. Translate it, from the finished English and with that language's glossary, to the languages the register says are open or being worked on, and to no other: ${named.join(', ')}. One that \`status\` does not name has no texts in this repository yet: leave it and name it in LOG.md.\n`;
+}
+
+/**
+ * What a session on an order's i18n goal is given, and what `mc goal show` prints: the task, with the languages as the
+ * register has them now, then the order whole.
+ */
+export function i18nBrief({ programme, dir, text, env }) {
   return `I18N — the translation of programme ${programme}\n\n`
     + `Every part of the order has landed, with its texts in English only. Find them: the pull requests named in ${dir}/goals/goal_log.md and their commits on origin/main, and the order below.\n\n`
     + `\`${I18N_PATH}\` in your worktree names \`guide\`, the technical document this work follows (read it first), and \`status\`, the command that counts the texts still pending in each language.\n\n`
     + 'a. Read all the English the order added or changed as one text, as the user meets it. Correct what is unclear, one thing with two names, a key shown instead of a text, and any name of an internal thing.\n'
-    + 'b. Translate it to every language `status` names, from the finished English, with that language\'s glossary.\n'
+    + translateStep(env)
     + 'c. Check the screens the order changed in every one of those languages with the checker the guide names, and correct what is cut off, wraps badly or is left in English.\n'
     + 'd. Publish everything as one pull request, and hand over to review as for any goal.\n\n'
     + 'A legal text is never translated here. Leave it out and name it. You translate yourself: no paid key and no translation service.\n\n'
     + 'It is done when\n'
-    + '- `status` counts no text the order changed, in any language: `pending` is 0, or LOG.md names each text still counted and the change outside the order it comes from\n'
+    + '- `status` counts no text the order changed in any of those languages: `missing` is 0 for each, or LOG.md names each text still counted and the change outside the order it comes from\n'
     + '- LOG.md says that the order\'s English was read as a whole, and what was corrected in it\n'
     + '- LOG.md lists each changed screen with the languages it was checked in and what the checker answered, and none is left red\n'
     + '- LOG.md names each legal text that was left out, or says there was none\n\n'
