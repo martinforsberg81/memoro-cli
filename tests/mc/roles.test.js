@@ -433,13 +433,11 @@ describe('the build role', () => {
     assert.match(told(BUILD_ROLES.goal), /Done: Part <n> built and published at <sha>\.\nComment: Proved: <the Proved by sentence it answers> — <command> — <result, and the log's path>\n/u, 'the handover entry, in the order\'s form');
   });
 
-  // The review's order of questions, and the lines and verbs mc asks for.
-  it('tell a review to ask what Martin decided before anything else, and to write the one part line and move to merge or desk', () => {
-    const text = told(REVIEW_ROLE).replace(/\s+/gu, ' ');
-    const questions = ['**1. Is this what Martin decided?**', '**2. Has something been added that nobody asked for?**', '**3. Does the build do everything the part says?**', '**4. Is it free of faults?**'].map((one) => text.indexOf(one));
-    assert.ok(questions[0] > 0 && questions.every((at, index) => index === 0 || at > questions[index - 1]), questions.join(', '));
+  // The lines and verbs mc asks for; what the review weighs is its own (Martin, 2026-12-26).
+  it('tell a review the lines mc reads, and to move to merge or desk', () => {
+    const text = told(REVIEW_ROLE);
     assert.ok(text.includes('## A goal with criteria of its own'), 'the section the prompt of the other form names');
-    assert.ok(text.includes('exactly one `part:` line: `part: OK`, or `part: NOT OK — <…>`'), 'the line checkVerdict asks for');
+    assert.match(text, /^head: <repo> <sha>\npart: OK \| NOT OK — </mu, 'the lines checkVerdict asks for');
     for (const verb of ['mc goal stage merge', 'mc goal stage desk']) assert.ok(text.includes(verb), verb);
     assert.doesNotMatch(text, /mc goal stage build/u);
   });
