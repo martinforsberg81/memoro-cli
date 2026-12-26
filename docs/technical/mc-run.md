@@ -594,7 +594,10 @@ unfinished co-owner, and retains failed/unsafe cleanup for retry without
 starting a recovery session. Done goals are archived the same way at the next pass, with no hold, each with
 one row in `goals/goal_log.md`; a goal a live session owns is left for the pass
 after the session ends, with no log entry, and any other archive refusal is
-recorded once. Every five
+recorded once. One process archives at a time (`runner/goal-archive.lock`,
+`archiveAlone`), since two runners overlap at a handover: a goal another process
+is archiving, or has archived since the pass listed it, is passed over and
+nothing is written. Every five
 minutes at most, `settleLanded` checks carried PRs and sets done once all are
 merged or closed and at least one merged. See [mc-tidy.md](mc-tidy.md).
 

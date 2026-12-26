@@ -80,7 +80,7 @@ import { checkVerdict, trippedAreas } from '../review-verdict.js';
 import { dropItems, evidenceIds, readEvidence, evidenceLines, evidenceRefusal, itemKey, makeRecord, removeCriterionItem, setItem as setEvidence, worktreeHeads } from '../goal-evidence.js';
 
 import { writeFileAtomic } from '../atomic-write.js';
-import { archiveGoal, finalizeDroppedGoal, moveDir } from '../goal-archive.js';
+import { archiveAlone, archiveGoal, finalizeDroppedGoal, moveDir } from '../goal-archive.js';
 import { run as runGit } from '../git.js';
 import { convertGoals, phaseGoals } from '../goal-convert.js';
 import { convertProject } from '../project-convert.js';
@@ -594,11 +594,13 @@ function logEntry(args, fields, ctx) {
     const root = workRoot(env);
     const active = ctx.active;
     const allGoals = () => goalReferences({ home: ctx.home, list: ctx.list, read: ctx.read });
-    const result = finalizeDroppedGoal({ ...now, dir: target.dir, programme: target.programme, goal: target.goal, log: parseLog(read(join(target.dir, LOG_FILE)) ?? ''), problems: [] }, {
+    const result = archiveAlone(target, { root, lock: ctx.lock, exists: (path) => ctx.read(path) !== null }, () => finalizeDroppedGoal({ ...now, dir: target.dir, programme: target.programme, goal: target.goal, log: parseLog(read(join(target.dir, LOG_FILE)) ?? ''), problems: [] }, {
       ...ctx, allGoals, root, lock: ctx.lock, active,
       readQueue: (path) => ctx.read(path),
       writeQueue: (path, entries) => ctx.write(path, `${JSON.stringify(entries, null, 2)}\n`),
-    });
+    }));
+    if (result.gone) { stdout.write(`mc: ${target.name} · dropped — archived already\n`); return 0; }
+    if (result.busy) { stdout.write(`mc: ${target.name} · dropped — ${result.busy}; the runner archives it at its next pass\n`); return 0; }
     if (result.refused) {
       const comment = `drop finalization pending — ${result.refused}`;
       const currentLog = parseLog(read(join(target.dir, LOG_FILE)) ?? '');
@@ -2125,7 +2127,9 @@ function archiveGoals(args, ctx, all = false) {
   let refused = 0;
   for (const name of names) {
     const goal = goals.find((item) => `${item.programme}/${item.goal}` === name);
-    const result = goal ? archiveGoal(goal, ctx) : { refused: 'no such goal — mc goal list names them' };
+    const result = goal ? archiveAlone(goal, { root: workRoot(ctx.env), lock: ctx.lock, exists: (path) => ctx.read(path) !== null }, () => archiveGoal(goal, ctx)) : { refused: 'no such goal — mc goal list names them' };
+    if (result.gone) { stdout.write(`mc: ${name} · archived already\n`); continue; }
+    if (result.busy) result.refused = `${result.busy}; run it again`;
     if (result.refused) {
       refused += 1;
       stderr.write(`mc: ${name} is not archived — ${result.refused}\n`);

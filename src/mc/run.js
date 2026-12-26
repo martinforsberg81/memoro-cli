@@ -96,7 +96,7 @@ import { reconcileRepair, repairGoalAdmission } from './repair-reconcile.js';
 import { programmeRepositories } from './programme-review.js';
 import { repairMergeBinding } from './repair-delivery.js';
 import { RUNNER_DISK, RUNNER_MEMORY, mcHome, planAreaName, programsHome, restrictedProgrammeDir, runnerDir, runnerScratchDir, workRoot } from './paths.js';
-import { archiveGoal, finalizeDroppedGoal, goalArchiveDue } from './goal-archive.js';
+import { archiveAlone, archiveGoal, finalizeDroppedGoal, goalArchiveDue } from './goal-archive.js';
 import {
   DIAGNOSE_TIMEOUT_MS, GITHUB_CAUSES, GITHUB_STATE, diagnoseGithub, failedAsk, mayAsk, nextAskAt,
 } from './github-backoff.js';
@@ -1240,7 +1240,9 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
    * goes to `goals/goal_log.md`. A goal a live session owns is left for the
    * next pass, with no log entry: the session's end resolves it. Any other
    * refusal stays with the goal and is written into its LOG.md once, as a
-   * runner entry, not at every pass. The disk-pressure step passes
+   * runner entry, not at every pass. One archiver works at a time
+   * (`archiveAlone`): a goal another process is archiving, or has archived since
+   * this pass listed it, is passed over in silence. The disk-pressure step passes
    * `convert: false` and so skips `convertAfter()`.
    */
   function archiveGoalsDue({ convert = true } = {}) {
@@ -1258,12 +1260,13 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
         move: (from, to) => { if (!deps.move(from, to)) throw new Error('the move failed'); },
         appendText: (path, text) => deps.append(path, text), read: deps.read, list: deps.list, write: deps.write, now,
       };
-      const result = goal.stage === 'dropped' ? finalizeDroppedGoal(goal, {
+      const result = archiveAlone(goal, { root, lock, exists: deps.exists, waitMs: 0 }, () => (goal.stage === 'dropped' ? finalizeDroppedGoal(goal, {
         ...archive, allGoals: () => goalReferences({ home: programsHome(deps.env), list: deps.list, read: deps.read }),
         active: owned, root, lock,
         readQueue: deps.read,
         writeQueue: (path, entries) => writeJson(path, entries),
-      }) : archiveGoal(goal, { ...archive, active: owned });
+      }) : archiveGoal(goal, { ...archive, active: owned })));
+      if (result.gone || result.busy) continue;
       if (result.refused) { refuseGoalOnce(goal, result.refused); answer.kept.push({ path: goal.dir, why: `not archived — ${result.refused}` }); continue; }
       answer.removed += 1;
       say(`${goalName(goal)}: ${goal.stage} — archived to ${result.to}`);

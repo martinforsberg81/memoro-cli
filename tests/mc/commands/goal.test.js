@@ -2625,6 +2625,7 @@ test('mc goal archive of the last goal in phase 1 makes phase 2 phase 1 and phas
 /** An archive fixture: `[name, stage, phase]` goals of `mc`, and the moves the archive makes recorded in the store. */
 function archiveFixture(goals, { files = {}, ...options } = {}) {
   const f = fixture({ files: Object.assign({}, ...goals.map(([name, stage, phase]) => goalAt(name, stage, phase)), files), ...options });
+  f.deps.lock = (_root, fn) => fn();
   f.deps.gh = () => ok('[]');
   f.deps.appendText = (path, text) => { f.store[path] = `${f.store[path] ?? ''}${text}`; };
   f.deps.move = (from, to) => {

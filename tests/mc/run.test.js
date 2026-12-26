@@ -5110,6 +5110,27 @@ test('a goal the archive refuses stays, and the refusal is written into its log 
   assert.match(runnerLines[0].comment, /^not archived — memoro's worktree has uncommitted changes \(/u);
 });
 
+test('a goal another process archives after the pass listed it is passed over: its directory is not made again', async () => {
+  const f = goalFixture({ late: { stage: 'done', log: finishedLog('2026-08-31T10:00Z', 'done') } }, { now: ARCHIVE_NOW });
+  f.deps.lock = (_root, fn, { name } = {}) => {
+    // The other runner held the lock first and archived the goal.
+    if (name === 'goal-archive') for (const path of Object.keys(f.files)) if (path.startsWith(`${GOALS}/late/`)) delete f.files[path];
+    return fn();
+  };
+  await createRunner({ deps: f.deps }).chores();
+  assert.deepEqual(Object.keys(f.files).filter((path) => path.startsWith(`${GOALS}/late`)), []);
+  assert.ok(f.calls.git.every((call) => !call.join(' ').includes('worktree remove')), 'no worktree is touched');
+});
+
+test('a goal is left as it is while another process holds the archive lock', async () => {
+  const f = goalFixture({ late: { stage: 'done', log: finishedLog('2026-08-31T10:00Z', 'done') } }, { now: ARCHIVE_NOW });
+  f.deps.lock = (_root, fn, { name } = {}) => { if (name === 'goal-archive') throw new Error('held'); return fn(); };
+  const log = f.files[`${GOALS}/late/LOG.md`];
+  await createRunner({ deps: f.deps }).chores();
+  assert.equal(goalField(f.files[`${GOALS}/late/GOAL.json`], 'stage'), 'done');
+  assert.equal(f.files[`${GOALS}/late/LOG.md`], log, 'nothing is written into its log');
+});
+
 test('a finished goal a live session owns is left at the pass with no log entry, and archived at the pass after the session ends', async () => {
   const f = goalFixture({
     owned: { stage: 'done', log: finishedLog('2026-09-01T09:59Z', 'done') },
