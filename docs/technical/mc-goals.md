@@ -1301,7 +1301,7 @@ checks, in order:
 - **Bugs** — edge cases, error paths and regressions in what the diff touches.
 
 Martin, 2026-11-03: *"Vi ska utnyttja reviewen till input utan att betala för
-output som ingen läser."* Its output is exactly three things:
+output som ingen läser."* Its output is exactly two things:
 
 - **The stage, always one of two.** OK: `mc goal stage merge`, which queues
   all registered pull requests for the ordinary measured round. Before authorizing
@@ -1315,18 +1315,16 @@ output som ingen läser."* Its output is exactly three things:
   [publication and landing procedure](../../canon/tasks/publish-and-merge.md).
   Not OK: `mc goal stage desk`.
   Either way `REVIEW.md` is written first, in its fixed form (below).
-- **One proposal, always** — whichever stage, one file in the `proposals/` of
-  the area it concerns, `~/mc/areas/<repo>/<area>/proposals/` (with no clear
-  area `memoro-cli/system` or `memoro/delivery`), with what it noticed beyond the
-  goal. It waits there until Martin or the manager takes a stand on it.
 - **One line in LOG.md**, the stage verb's `--reason`, naming the files it wrote.
 
-Nothing else: no comment on the pull request, no long entry. **A review never
+Nothing else: no comment on the pull request, no long entry, no proposal and no lesson. A
+build that is OK leaves the head and `part: OK` lines alone; only one that is not OK has a
+report (Martin, 2026-12-26: *"Vi kan inte skapa en massa text i överlämningar till desken för
+byggen som är klara."*, his typing corrected). **A review never
 ends in `review`.** Claude Code's Stop hook runs `mc hook stop`
 (`reviewStopDecision`, `hooks.js`): for a session with `MC_ROLE=review-session:goal`
 it refuses the end — `{ "decision": "block", "reason": … }` — while the goal is in
-`review` or no `.md` has been written in any area's `~/mc/areas/<repo>/<area>/proposals/` since
-`MC_SESSION_STARTED`, naming what is missing. The hook lets the review end after
+`review`. The hook lets the review end after
 a move to `merge` or `desk`, or when the goal is `blocked` or in `Martin`.
 Any other session ends as it will. If the session ends while the goal is still
 `review · ready`, *Review recovery* below governs whether the ending counts.
@@ -1719,8 +1717,8 @@ land. A goal without `part` keeps every rule on this page.
   for no `untouched`, `seen` or `write-back` line (`goalReviewPrompt`); on a
   later round it still names the previous heads and the NOT OK line.
   `REVIEW.md` is the head line of each repository and one line, `part: OK` or
-  `part: NOT OK — <why>` (`requiredIds`, `checkVerdict`). No other id is asked, and the rest is
-  the report to the desk, in free text. No area is read for it and `MC_REVIEW_WRITE_BACK` is not set.
+  `part: NOT OK — <why>` (`requiredIds`, `checkVerdict`). No other id is asked, and below a
+  NOT OK stands the report to the desk, in free text; an OK has nothing more. No area is read for it and `MC_REVIEW_WRITE_BACK` is not set.
   The round at the desk and its limit are as for any goal.
 - **The last goal.** The cut adds one more goal after the parts,
   `<programme>-documentation`, titled `Documentation`, with

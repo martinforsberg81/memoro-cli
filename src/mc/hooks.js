@@ -28,7 +28,6 @@ import { run as runGit } from './git.js';
 import { sessionIdentity, sessionRoleLine } from './session-role.js';
 import { defaultRepos, gitDirOf } from './repos.js';
 import { programsHome, workRoot } from './paths.js';
-import { areasHome } from './area-proposals.js';
 
 /** A branch this far behind origin/main is old enough to be the wrong code. */
 export const BEHIND_WARNING = 50;
@@ -945,14 +944,12 @@ export const MC_HOOKS = Object.freeze([
 /**
  * Why a goal's review session may not end yet, or null (`mc hook stop`). Only
  * a session with MC_ROLE `review-session:goal` and MC_GOAL is held: it ends
- * once the goal has left `review` — `mc goal stage merge` or `desk` —
- * and it has written one proposal, a `.md` in any area's
- * `~/mc/areas/<repo>/<area>/proposals/` written since the session began (MC_SESSION_STARTED, which the runner
- * sets). Each thing missing is named. A goal blocked or waiting on Martin is not
- * held: its review has asked, and the question is Martin's. A goal that does not read, or a
- * session with no start, is not held: a hook that cannot tell lets go.
+ * once the goal has left `review` — `mc goal stage merge` or `desk`. A goal
+ * blocked or waiting on Martin is not held: its review has asked, and the
+ * question is Martin's. A goal that does not read is not held: a hook that
+ * cannot tell lets go.
  */
-export function reviewStopDecision({ env = process.env, home, areas = areasHome(env), read = (path) => readFileSync(path, 'utf8'), list = readdirSync, mtimeMs = (path) => statSync(path).mtimeMs } = {}) {
+export function reviewStopDecision({ env = process.env, home, read = (path) => readFileSync(path, 'utf8') } = {}) {
   if (env.MC_ROLE !== REVIEW_ROLE || !env.MC_GOAL) return null;
   const [programme, goal] = String(env.MC_GOAL).split('/');
   if (!programme || !goal) return null;
@@ -962,17 +959,8 @@ export function reviewStopDecision({ env = process.env, home, areas = areasHome(
     if (record.status === 'blocked' || record.status === 'Martin') return null;
     stage = record.stage;
   } catch { return null; }
-  const started = Date.parse(env.MC_SESSION_STARTED ?? '');
-  const missing = [];
-  if (stage === 'review') missing.push('the goal is still in review — mc goal stage merge (OK to land: it merges all registered pull requests) or write REVIEW.md in the goal\'s directory and mc goal stage desk (not OK)');
-  if (Number.isFinite(started)) {
-    const names = (dir) => { try { return list(dir).map(String).filter((name) => !name.startsWith('.')); } catch { return []; } };
-    const folders = names(areas).flatMap((repo) => names(join(areas, repo)).map((slug) => join(areas, repo, slug, 'proposals')));
-    const written = folders.some((dir) => names(dir).filter((name) => name.endsWith('.md'))
-      .some((name) => { try { return mtimeMs(join(dir, name)) >= started; } catch { return false; } }));
-    if (!written) missing.push(`no proposal written — one file in ${areas}/<repo>/<area>/proposals/ (the proposals skill's form) with what this review noticed beyond the goal`);
-  }
-  return missing.length ? { reason: missing.join('; ') } : null;
+  if (stage !== 'review') return null;
+  return { reason: 'the goal is still in review — mc goal stage merge (OK to land: it merges all registered pull requests) or write REVIEW.md in the goal\'s directory and mc goal stage desk (not OK)' };
 }
 
 /** Claude Code's user settings file. */

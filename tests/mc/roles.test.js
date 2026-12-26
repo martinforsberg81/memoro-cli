@@ -437,7 +437,7 @@ describe('the build role', () => {
   it('tell a review the lines mc reads, and to move to merge or desk', () => {
     const text = told(REVIEW_ROLE);
     assert.ok(text.includes('## A goal with criteria of its own'), 'the section the prompt of the other form names');
-    assert.match(text, /^head: <repo> <sha>\npart: OK \| NOT OK — </mu, 'the lines checkVerdict asks for');
+    for (const part of [/^head: <repo> <sha>\npart: OK$/mu, /^head: <repo> <sha>\npart: NOT OK — </mu]) assert.match(text, part, 'the lines checkVerdict asks for');
     for (const verb of ['mc goal stage merge', 'mc goal stage desk']) assert.ok(text.includes(verb), verb);
     assert.doesNotMatch(text, /mc goal stage build/u);
   });

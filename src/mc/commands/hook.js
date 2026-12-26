@@ -9,7 +9,7 @@
  *                           first change of a test file with the instructions for
  *                           tests (`../test-instructions.js`)
  *   mc hook stop            a goal's review session refused its end while the goal is
- *                           in review or no proposal is written (`reviewStopDecision`)
+ *                           in review (`reviewStopDecision`)
  *   mc hook install [--check]
  *                           write mc's entries into each hook file of a tool that
  *                           is installed (Claude's ~/.claude/settings.json always),
