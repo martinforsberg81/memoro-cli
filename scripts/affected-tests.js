@@ -1,9 +1,8 @@
 #!/usr/bin/env node
 /**
  * Repository-owned test planning. The command defaults to the change's own
- * tests: changed tests and one-hop source importers at head, with deleted
- * sources resolved against the base. A changed npm package is a source for
- * tests that import it directly. No pin/data edge or transitive closure.
+ * tests: the test files it adds or modifies. A test that only imports a changed
+ * source belongs to the full run (Martin, 2026-12-26).
  * Unclassified paths are reported, never silently treated as explained.
  *
  * --whole-selection retains the wider import/pin/data graph and conservative
@@ -169,95 +168,16 @@ function trackedDirs(all) {
   return dirs;
 }
 
-/** Read base test blobs in one Git process, not one process per test. */
-function baseTestSources(root, ref, paths) {
-  if (!paths.length) return new Map();
-  const output = Buffer.from(git(root, ['cat-file', '--batch'], paths.map(path => `${ref}:${path}\n`).join('')));
-  const sources = new Map();
-  let offset = 0;
-  for (const path of paths) {
-    const end = output.indexOf(10, offset);
-    const header = output.subarray(offset, end).toString('utf8');
-    const match = /^\S+ blob (\d+)$/u.exec(header);
-    if (!match) throw new Error(`Cannot read base test ${path}: ${header}`);
-    const size = Number(match[1]);
-    offset = end + 1;
-    sources.set(path, output.subarray(offset, offset + size).toString('utf8'));
-    offset += size + 1;
-  }
-  return sources;
-}
-
-/** Changed package sources resolved at the repository root in an npm lockfile. */
-function changedRootPackages(root, baseRef) {
-  function packageEntries(lockfile) {
-    return new Map(Object.entries(JSON.parse(lockfile).packages ?? {})
-      .filter(([path, entry]) => /^node_modules\/(?:@[^/]+\/)?[^/]+$/u.test(path) && !entry.link)
-      .map(([path, { version, resolved, integrity }]) => [path, JSON.stringify([version, resolved, integrity])]));
-  }
-  const before = attempt(() => packageEntries(git(root, ['show', `${baseRef}:package-lock.json`])));
-  const after = attempt(() => packageEntries(readFileSync(join(root, 'package-lock.json'), 'utf8')));
-  if (!before || !after) return new Set();
-  return new Set([...new Set([...before.keys(), ...after.keys()])]
-    .filter((path) => before.get(path) !== after.get(path)));
-}
-
-function npmPackagePath(specifier) {
-  return 'node_modules/' + specifier.split('/').slice(0, specifier.startsWith('@') ? 2 : 1).join('/');
-}
-
-/** The merge contract: changed tests and one-hop source importers only. */
-function selectChange({ root, baseRef, mergeBase, changed, all, testFiles }) {
+/** The merge contract: the test files the change adds or modifies, only. */
+function selectChange({ root, baseRef, mergeBase, changed, testFiles }) {
   const changedSet = new Set(changed);
-  const changedPackages = changedSet.has('package-lock.json')
-    ? changedRootPackages(root, mergeBase || baseRef)
-    : new Set();
-  const source = path => SOURCE_FILE.test(path) && !TEST_FILE.test(path);
-  const deleted = changed.filter(path => source(path) && !existsSync(join(root, path)));
-  const before = deleted.length ? (mergeBase || git(root, ['merge-base', baseRef, 'HEAD']).trim()) : null;
-  const oldFiles = before ? git(root, ['ls-tree', '-r', '--name-only', '-z', before]).split('\0').filter(Boolean) : [];
-  const oldTests = oldFiles.filter(path => TEST_FILE.test(path));
-  const oldSources = before ? baseTestSources(root, before, oldTests) : new Map();
-  const selectedBy = {};
-  const imports = (test, text, known, packages = null) => {
-    const found = new Set();
-    for (const pattern of IMPORTS) {
-      pattern.lastIndex = 0;
-      for (const match of text.matchAll(pattern)) {
-        const specifier = match[2];
-        if (!specifier.startsWith('.')) {
-          if (packages) {
-            const path = npmPackagePath(specifier);
-            if (packages.has(path)) found.add(path);
-          }
-          continue;
-        }
-        const path = relative(root, resolve(root, dirname(test), specifier));
-        if (path.startsWith('..')) continue;
-        const target = [path, `${path}.js`, `${path}.mjs`, `${path}.cjs`, join(path, 'index.js')].find(p => known.has(p));
-        if (target) found.add(target);
-      }
-    }
-    return found;
-  };
-  const known = new Set(all);
-  const oldKnown = new Set(oldFiles);
-  for (const test of testFiles.filter(path => existsSync(join(root, path)))) {
-    const reasons = changedSet.has(test) ? ['changed-test-file'] : [];
-    for (const path of imports(test, readOr(root, test), known, changedPackages)) {
-      if (changedPackages.has(path) || (changedSet.has(path) && source(path))) reasons.push(`imports:${path}`);
-    }
-    if (oldSources.has(test)) {
-      for (const path of imports(test, oldSources.get(test), oldKnown)) {
-        if (deleted.includes(path)) reasons.push(`base-imports:${path}`);
-      }
-    }
-    if (reasons.length) selectedBy[test] = reasons;
-  }
+  const selectedBy = Object.fromEntries(testFiles
+    .filter(path => changedSet.has(path) && existsSync(join(root, path)))
+    .map(path => [path, ['changed-test-file']]));
   // Classification still reports uncertainty, but never widens a change into
   // the estate. Documents/configuration are not source modules or test files.
   const unexplained = changed.filter(path => {
-    if (DATA_DIRS.some(prefix => path.startsWith(prefix)) || /^(?:README|AGENTS|CLAUDE)\.md$/u.test(path)) return false;
+    if (DATA_DIRS.some(prefix => path.startsWith(prefix)) || /^(?:(?:README|AGENTS|CLAUDE)\.md|package(?:-lock)?\.json)$/u.test(path)) return false;
     return !SOURCE_FILE.test(path) || !['src/', 'scripts/', 'tests/'].some(prefix => path.startsWith(prefix));
   });
   return { files: Object.keys(selectedBy).sort(), why: {
@@ -279,7 +199,7 @@ export function selectAffected({ baseRef = 'origin/main', changedPaths = [], roo
     ? { mergeBase: null, paths: [...new Set(changedPaths)] }
     : changedAgainst(root, baseRef);
   const changedSet = new Set(changed);
-  if (scope === 'change') return selectChange({ root, baseRef, mergeBase, changed, all, testFiles });
+  if (scope === 'change') return selectChange({ root, baseRef, mergeBase, changed, testFiles });
   if (scope !== 'whole') throw new Error(`Unknown selection scope: ${scope}`);
   // What a literal may name. `ls-files` no longer lists a path the change
   // deleted, but a module that spells one is still its reader — and that

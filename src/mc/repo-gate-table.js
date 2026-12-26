@@ -130,9 +130,9 @@ export const SHIPPED = Object.freeze({
       + '0 fail in 74.5 s, with no npm ci. Re-run it: mc test memoro-cli <pr> --full — and the round '
       + 'measures the resolution itself, so a package that stops resolving stops the round rather '
       + 'than shrinking the suite',
-    // Merge and bare session gates ask for changed tests and one-hop source
-    // importers, using base importers for deletions. Wide and full plans
-    // are separate declarations so neither can silently replace that scope.
+    // Merge and bare session gates ask for the test files the change adds
+    // or modifies. Wide and full plans are separate declarations so neither
+    // can silently replace that scope.
     select: 'node scripts/affected-tests.js --base-ref origin/main',
     select_whole: 'node scripts/affected-tests.js --whole-selection --base-ref origin/main',
     select_full: 'node scripts/affected-tests.js --full',

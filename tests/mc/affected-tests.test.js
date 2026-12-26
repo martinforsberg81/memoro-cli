@@ -60,29 +60,6 @@ function repo({ base = {}, change = {}, remove = [] } = {}) {
 }
 
 describe('which tests a change reaches', () => {
-  it('selects direct importers of a changed npm package from the lockfile', () => {
-    const lockfile = (version) => JSON.stringify({
-      lockfileVersion: 3,
-      packages: {
-        '': { dependencies: { '@fixture/socket': '^8.0.0', 'unchanged': '^1.0.0' } },
-        'node_modules/@fixture/socket': { version },
-        'node_modules/unchanged': { version: '1.0.0' },
-      },
-    });
-    const fx = repo({
-      base: {
-        'package-lock.json': lockfile('8.0.0'),
-        'tests/socket.test.js': "import socket from '@fixture/socket/client';",
-        'tests/unrelated.test.js': "import unchanged from 'unchanged';",
-      },
-      change: { 'package-lock.json': lockfile('8.0.1') },
-    });
-    try {
-      const { files, why } = fx.select(null);
-      assert.deepEqual(files, ['tests/socket.test.js']);
-      assert.deepEqual(why.selected_by['tests/socket.test.js'], ['imports:node_modules/@fixture/socket']);
-    } finally { fx.cleanup(); }
-  });
   it('follows imports through a chain, not just the direct one', () => {
     // The edge a one-level graph misses: the test imports the wrapper, the
     // wrapper imports the thing that changed.
@@ -427,32 +404,30 @@ describe('the change scope', () => {
   };
   const direct = Array.from({ length: 3 }, (_, n) => `tests/direct-${n}.test.js`);
 
-  it('(a) selects three direct imports, not twenty transitive imports', () => {
-    const fx = repo({ base, change: { 'src/deep.js': 'export const value = 2;\n' } });
-    try {
-      assert.deepEqual(fx.select('').files, direct);
-      assert.deepEqual(fx.select().files, [...direct, ...Array.from({ length: 20 }, (_, n) => `tests/indirect-${n}.test.js`), 'tests/pin.test.js'].sort());
-    } finally { fx.cleanup(); }
+  it('(a) selects no importer of a changed or deleted source, and says the empty scope is classified', () => {
+    for (const change of [{ change: { 'src/deep.js': 'export const value = 2;\n' } }, { remove: ['src/deep.js'] },
+      { change: { 'package-lock.json': '{}\n' } }]) {
+      const fx = repo({ base, ...change });
+      try {
+        assert.deepEqual(fx.select('').files, []);
+        assert.deepEqual([fx.select('').why.reason, fx.select('').why.unexplained], ['change', []]);
+      } finally { fx.cleanup(); }
+    }
   });
   it('(b) selects the modified test itself', () => {
     const fx = repo({ base, change: { 'tests/pin.test.js': "readFileSync('src/wrapper.js');\n" } });
     try { assert.deepEqual(fx.select('').files, ['tests/pin.test.js']); } finally { fx.cleanup(); }
   });
-  it('(c) selects deleted source importers at the base, not the whole suite', () => {
-    const fx = repo({ base, remove: ['src/deep.js'], change: {
-      'tests/direct-0.test.js': 'export default 0;\n',
-      'tests/new-import.test.js': "import { wrapped } from '../src/wrapper.js';\n",
-    } });
-    try {
-      assert.deepEqual(fx.select('').files, [...direct, 'tests/new-import.test.js']);
-      assert.equal(fx.select().why.reason, 'full-suite');
-    } finally { fx.cleanup(); }
+  it('(c) selects an added test and leaves out a removed one', () => {
+    const fx = repo({ base, remove: ['tests/pin.test.js'], change: { 'tests/new.test.js': 'export default 1;\n' } });
+    try { assert.deepEqual(fx.select('').files, ['tests/new.test.js']); } finally { fx.cleanup(); }
   });
   it('(d) excludes pin and directory-read edges retained by whole selection', () => {
     const fx = repo({ base: { ...base, 'docs/guide.md': '# before\n', 'tests/scan.test.js': "readdirSync('docs/guide');\nreadFileSync('docs/guide.md');\n" },
       change: { 'docs/guide.md': '# after\n', 'src/deep.js': 'export const value = 2;\n' } });
     try {
-      assert.deepEqual(fx.select('').files, direct);
+      assert.deepEqual(fx.select('').files, []);
+      for (const file of direct) assert.ok(fx.select().files.includes(file));
       assert.ok(fx.select().files.includes('tests/pin.test.js'));
       assert.ok(fx.select().files.includes('tests/scan.test.js'));
     } finally { fx.cleanup(); }
