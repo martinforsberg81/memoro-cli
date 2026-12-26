@@ -10,6 +10,8 @@ Before drafting, read the area pages, archived programmes of the relevant part, 
 
 Before storing, the desk writes `basis.md` beside `playback.md`: what runs today, binding decisions, numbered gaps with where each was read, and what is not decided. Playback prerequisites name basis gaps by number. Anything not yet designed (a new thing or “polished”) goes under not decided: a programme document settles it, never the cut into goals. The basis is authored context, not parsed. Verification that follows the orders (by Martin, on a Mac or on a device) is listed in the basis as information, under the gap it belongs to; no programme carries it (Martin, 2026-11-21).
 
+The basis is also where design ideas are kept while the horizon is open, under a heading for each part of the app they concern (Martin, 2026-12-26). Say in each what it would give, what is already tried and where the evidence is, and what it waits for. An idea is no decision and no promise. A part of the app that is made better continuously is released in versions, each an order of its own (`<part>-v1`, `-v2`) that takes in the ideas that are ready and leaves the rest. An idea that is built leaves the list, since `docs/technical/` then describes it; one Martin refuses leaves it with his words under the binding decisions.
+
 Draft English playback with exactly these five non-empty headings in order:
 
 ## How it is read
