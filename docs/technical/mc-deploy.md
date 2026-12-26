@@ -277,7 +277,8 @@ and the check after a deploy when it is red.
    the rule check (the tests declared as members of the sweep), since changes of
    main came in after that test. At most three runs; a run that is red has its
    reds repaired in the same way.
-5. Green: the version is tested, and the repairs go back to `main`.
+5. Green: the version is tested and waits for a deploy, and the repairs start back to `main`
+   at once. A repaired version is [an item at the desk](mc-martin.md#durable-desk-items).
 
 A move is `waiting`, `testing`, `repairing`, `running`, and ends `tested` or
 `untested`. It ends untested when something is still red after the third run,

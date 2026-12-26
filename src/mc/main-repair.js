@@ -219,13 +219,13 @@ export function publishMainMend({ repo, branch, pr, ...state }) {
 /**
  * A repair that landed on production: the entry, and the head on its move's or deploy's record. For a caller inside the main-mend hold.
  */
-export function landOnProduction(state, entries, commit, now = () => new Date()) {
+export function landOnProduction(state, entries, commit, now = () => new Date(), message = null) {
   const value = readProductionRepairs(state);
   for (const id of new Set(entries.map((entry) => entry.production))) {
     const record = value.records.find((one) => one.id === id);
     if (!record) continue;
     if (commit) record.head = commit;
-    record.repairs.push({ commit, files: entries.filter((entry) => entry.production === id).map((entry) => entry.file), at: now().toISOString() });
+    record.repairs.push({ commit, files: entries.filter((entry) => entry.production === id).map((entry) => entry.file), at: now().toISOString(), ...(message ? { message } : {}) });
   }
   writeProductionRepairs(state, value);
   for (const entry of entries) { entry.state = 'landed'; if (commit) entry.landed_commit = commit; }
@@ -275,11 +275,14 @@ export function landProductionRepair({ worktree, members = [], git, push, root =
   const unknown = members.filter((member) => !mine.some((entry) => entry.file === member));
   if (unknown.length) return no(`not among this session's reds: ${unknown.join(', ')}`);
   const repaired = members.length ? mine.filter((entry) => members.includes(entry.file)) : mine;
+  let message = null;
   if (head === held) {
     const measured = repaired.filter((entry) => entry.base === head);
     if (measured.length) return no(`nothing to land: production is at ${head.slice(0, 7)}, where ${measured.map((entry) => entry.file).join(', ')} was red`);
   } else {
     if (asked('merge-base', '--is-ancestor', held, head) === null) return no(`HEAD does not hold production's ${held.slice(0, 7)} — merge origin/${PRODUCTION_BRANCH} in, prove it again and land`);
+    // What the session says it did is what the desk reads before a deploy.
+    message = asked('log', '--reverse', '--no-merges', '--format=%B', `${held}..${head}`);
     const pushed = push({ path: worktree, sha: head });
     if (!pushed.ok) return no(`production was not moved: ${pushed.why || 'git push failed'}`);
   }
@@ -289,7 +292,7 @@ export function landProductionRepair({ worktree, members = [], git, push, root =
     const rows = sessionRows(entries, worktree);
     const landing = rows.filter((entry) => repaired.some((one) => one.id === entry.id));
     if (written) for (const entry of landing) Object.assign(entry, { state: 'landed', landed_commit: head, reason: `an earlier repair on production holds it at ${head.slice(0, 7)}` });
-    else landOnProduction(state, landing, head, now);
+    else landOnProduction(state, landing, head, now, message);
     return { ok: true, head, repaired: landing, left: rows.filter((entry) => entry.state === 'running') };
   });
 }

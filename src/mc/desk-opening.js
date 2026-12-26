@@ -11,7 +11,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { martinDir, mcHome, programsHome } from './paths.js';
-import { RELEASE_TAG_KIND, FOLLOW_UP_KIND, FULL_ROUND_KIND, itemDirectory, itemStore, listDeskItems, readGoalDeskItem, REPAIR_STOP_KIND, UNTESTED_MOVE_KIND } from './desk-items.js';
+import { PRODUCTION_REPAIRED_KIND, RELEASE_TAG_KIND, FOLLOW_UP_KIND, FULL_ROUND_KIND, itemDirectory, itemStore, listDeskItems, readGoalDeskItem, REPAIR_STOP_KIND, UNTESTED_MOVE_KIND } from './desk-items.js';
 import { dueFollowUps, stoppedFollowUps } from './follow-ups.js';
 import { costSum, deskCeiling, deskRunsPath, readDeskText, deskRun } from './desk-budget.js';
 import { ledgerPath, rowAnswer } from './jev.js';
@@ -90,6 +90,7 @@ function programmeOf(item) {
   if (item.kind === 'manager') return `manager ${item.reference.slice('manager:'.length)}`;
   if (item.kind === FULL_ROUND_KIND) return item.reference.slice(`${FULL_ROUND_KIND}:`.length).split('/')[0];
   if (item.kind === UNTESTED_MOVE_KIND) return item.reference.slice(`${UNTESTED_MOVE_KIND}:`.length);
+  if (item.kind === PRODUCTION_REPAIRED_KIND) return 'production';
   if (item.kind === 'text') return item.goal ? item.goal.split('/')[0] : 'texts';
   return 'jev ledger';
 }
@@ -147,7 +148,7 @@ export function openingTexts({ items, env = process.env, home = programsHome(env
 export function openingActs({ items, env = process.env, home = programsHome(env), goals }) {
   return forMartinItems(items).filter((item) => item.sort === 'reserved').map((item) => ({
     id: item.id, kind: item.kind, reference: item.reference, source_at: item.source_at, sort: item.sort, reversible: item.reversible,
-    ...blocksOf(item, goals, home), ...(item.release_url ? { release_url: item.release_url } : {}), brief: item.kind === RELEASE_TAG_KIND ? item.title : readDeskText(join(itemDirectory(item, env), 'brief.md')),
+    ...blocksOf(item, goals, home), ...(item.release_url ? { release_url: item.release_url } : {}), brief: [RELEASE_TAG_KIND, PRODUCTION_REPAIRED_KIND].includes(item.kind) ? item.title : readDeskText(join(itemDirectory(item, env), 'brief.md')),
   })).sort(byWaiting);
 }
 
@@ -280,7 +281,7 @@ export function buildOpening({ env = process.env, home = programsHome(env), now 
     cost: costReading({ env, now, read }),
     ...(horizonData ? { horizons: horizonData } : {}),
     // An untested move is the runner's finding and a follow-up is work that came due; neither is something that reached Martin from a session: the weekly counts leave it out.
-    changes: buildChanges({ lessons: listLessons({ env }), items: items.filter((item) => ![FOLLOW_UP_KIND, FULL_ROUND_KIND, UNTESTED_MOVE_KIND].includes(item.kind)), goals: goalReferences({ home }), since, now }),
+    changes: buildChanges({ lessons: listLessons({ env }), items: items.filter((item) => ![FOLLOW_UP_KIND, FULL_ROUND_KIND, UNTESTED_MOVE_KIND, PRODUCTION_REPAIRED_KIND].includes(item.kind)), goals: goalReferences({ home }), since, now }),
     placing: buildPlacing({ env, home, now }),
     signals: signalsSince({ env, since, now, read }),
   };
