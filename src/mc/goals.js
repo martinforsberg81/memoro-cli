@@ -195,6 +195,7 @@ export function validateGoal(value, { draft = false } = {}) {
   if (value.phase !== undefined && !isPhase(value.phase)) problems.push(`phase: a whole number from 1, not ${JSON.stringify(value.phase)}`);
   if (version === 2 && value.part !== undefined && !isPhase(value.part)) problems.push(`part: the number of the part of the order the goal is, a whole number from 1, not ${JSON.stringify(value.part)}`);
   if (version === 2 && value.documentation !== undefined && value.documentation !== true) problems.push(`documentation: true on the last goal of an order and absent on every other, not ${JSON.stringify(value.documentation)}`);
+  if (version === 2 && value.i18n !== undefined && value.i18n !== true) problems.push(`i18n: true on the goal that translates an order's texts and absent on every other, not ${JSON.stringify(value.i18n)}`);
   if (value.prs !== undefined && !Array.isArray(value.prs)) problems.push('prs: an array of <repo>#<number>, possibly empty');
   else for (const ref of value.prs ?? []) if (!parsePrRef(ref)) problems.push(`prs: ${ref} is not <repo>#<number>`);
   if (!text(value.title)) problems.push('title: what the goal is, in one line');
@@ -220,7 +221,7 @@ export function isPhase(value) {
  * when it does not parse or validate (`validateGoal`, as a draft: a goal with
  * no criterion yet parses). `phase` is 1 when GOAL.json has none; `part` is there
  * only on a version 2 goal that is a part of its programme's order, and
- * `documentation` only on the last goal of such a programme. `repos` is
+ * `documentation` and `i18n` only on the goals after its last part. `repos` is
  * in order, the first being where a session starts; `prs` is `[{ repo, pr }]`,
  * each once.
  */
@@ -239,6 +240,7 @@ export function parseGoal(text) {
     version: value.version, stage: readStage(value.stage), status: value.status, phase: value.phase ?? 1,
     ...(value.version === 2 && value.part !== undefined ? { part: value.part } : {}),
     ...(value.version === 2 && value.documentation === true ? { documentation: true } : {}),
+    ...(value.version === 2 && value.i18n === true ? { i18n: true } : {}),
     repos: [...value.repos], created: value.created ?? null,
     prs, title: value.title.trim(),
   };
@@ -261,6 +263,7 @@ export function renderGoal(goal) {
     schema: GOAL_SCHEMA, version, stage: readStage(goal.stage), status: goal.status, phase: goal.phase ?? 1,
     ...(version === 2 && goal.part !== undefined ? { part: goal.part } : {}),
     ...(version === 2 && goal.documentation === true ? { documentation: true } : {}),
+    ...(version === 2 && goal.i18n === true ? { i18n: true } : {}),
     repos: goal.repos,
     created: goal.created ?? null, prs: (goal.prs ?? []).map((item) => (typeof item === 'string' ? item : prRef(item))),
     title: goal.title,

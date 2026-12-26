@@ -303,18 +303,19 @@ export function intakeNote(turn) {
  * programme-turn.js), for the order's last goal (`documentation`) its task and
  * the order whole (`documentationBrief`), and the prompt says so.
  */
-function withBrief(prompt, brief, part = null, documentation = false) {
+function withBrief(prompt, brief, part = null, documentation = false, i18n = false) {
   if (!brief) return prompt;
+  if (i18n) return `${prompt}\n\nThe goal is the translation of its programme's order, i18n, and holds no text of its own. This is its task, and after it the order as README.md has it now:\n\n${brief.trimEnd()}`;
   if (documentation) return `${prompt}\n\nThe goal is the last goal of its programme's order, Documentation, and holds no text of its own. This is its task, and after it the order as README.md has it now:\n\n${brief.trimEnd()}`;
   if (part) return `${prompt}\n\nThe goal is Part ${part} of its programme's order and holds no text of its own. This is the part, and after it the order's sections outside its parts, as README.md has them now:\n\n${brief.trimEnd()}`;
   return `${prompt}\n\nThe goal, as \`mc goal show\` renders it:\n\n${brief.trimEnd()}`;
 }
 
 /** What a goal cut from an order is called in the line that names the role's section for it. */
-const cutWords = (documentation) => (documentation ? 'the last goal of an order, Documentation' : 'a part of an order');
+const cutWords = (documentation, i18n) => (i18n ? 'the translation of an order, i18n' : documentation ? 'the last goal of an order, Documentation' : 'a part of an order');
 
 /** What a session on a goal cut from an order is told about its role: the roles are written for such a goal. */
-const cutLine = (documentation) => `The goal is ${cutWords(documentation)}: your role applies as written, and its section "A goal with criteria of its own" does not.`;
+const cutLine = (documentation, i18n) => `The goal is ${cutWords(documentation, i18n)}: your role applies as written, and its section "A goal with criteria of its own" does not.`;
 
 /** The same for a goal with a text of its own, which only the desk writes by hand. */
 const OWN_TEXT_LINE = 'The goal has a text and criteria of its own: the section "A goal with criteria of its own" of your role applies.';
@@ -324,13 +325,13 @@ const OWN_TEXT_LINE = 'The goal has a text and criteria of its own: the section 
  * goal itself (`brief`). The rest is the build role's
  * (`canon/roles/build-session.md`, its `goal` part).
  */
-export function goalPrompt({ name, dir, worktree, branch, brief = null, part = null, documentation = false }) {
-  return withBrief(`You are a session on the goal ${name}. Its directory is \`${dir}\`, with GOAL.json and LOG.md; your worktree is \`${worktree}\`, on branch \`${branch}\`. Your role says the rest.${formLine(brief, part, documentation)}`, brief, part, documentation);
+export function goalPrompt({ name, dir, worktree, branch, brief = null, part = null, documentation = false, i18n = false }) {
+  return withBrief(`You are a session on the goal ${name}. Its directory is \`${dir}\`, with GOAL.json and LOG.md; your worktree is \`${worktree}\`, on branch \`${branch}\`. Your role says the rest.${formLine(brief, part, documentation, i18n)}`, brief, part, documentation, i18n);
 }
 
 /** Which form of goal the session has, as a sentence after `Your role says the rest.`; nothing without a brief to have a form. */
-function formLine(brief, part, documentation) {
-  if (part || documentation) return ` ${cutLine(documentation)}`;
+function formLine(brief, part, documentation, i18n) {
+  if (part || documentation || i18n) return ` ${cutLine(documentation, i18n)}`;
   return brief ? ` ${OWN_TEXT_LINE}` : '';
 }
 
@@ -365,11 +366,11 @@ export function goalDeskPrompt({ verdict, why = null, ...args }) {
  * it and asks for no `untouched`, `seen` or `write-back` line; a later round still names the previous heads and its
  * NOT OK line.
  */
-export function goalReviewPrompt({ name, dir, worktree, branch, pr, head, brief = null, part = null, documentation = false, verdict = null, tripped = [], trippedError = null, seen = [], seenError = null, writeBack = false }) {
+export function goalReviewPrompt({ name, dir, worktree, branch, pr, head, brief = null, part = null, documentation = false, i18n = false, verdict = null, tripped = [], trippedError = null, seen = [], seenError = null, writeBack = false }) {
   const { heads, failed } = priorVerdict(verdict);
   const prior = heads.length ? `\n\nThe previous review judged:\n${heads.join('\n')}\nIts NOT OK items:\n${failed.join('\n') || '(none)'}` : '';
   const lead = `You review the goal ${name}. Its directory is \`${dir}\`, with GOAL.json and LOG.md; its worktree is \`${worktree}\`, on branch \`${branch}\`. Its pull request is #${pr}, at head ${head}: that head is what you judge. Your role says the rest.`;
-  if (part || documentation) return withBrief(`${lead}${formLine(brief, part, documentation)}${prior}`, brief, part, documentation);
+  if (part || documentation || i18n) return withBrief(`${lead}${formLine(brief, part, documentation, i18n)}${prior}`, brief, part, documentation, i18n);
   const areas = tripped.length
     ? `\n\nThese areas the goal stands untouched on were changed by its branch; write an \`untouched <area>\` line for each:\n${tripped.map((one) => `${one.area}: ${one.files.join(', ')}`).join('\n')}`
     : '';
@@ -381,7 +382,7 @@ export function goalReviewPrompt({ name, dir, worktree, branch, pr, head, brief 
     ? '\n\nThis goal\'s programme has a record, so REVIEW.md also holds one `write-back` line, beside the others: judge whether what the goal made true is written into the repository\'s `docs/technical/` pages (and the area pages), reading the pages at the head you judge. Write exactly one of:\n`write-back: OK — <repo>/docs/technical/<page>.md § <section>[, <repo>/docs/technical/<page>.md § <section>…]`   |   `write-back: OK — none — <reason>`   |   `write-back: NOT OK — <what the goal made true that no page says>`\nA NOT OK line sends the goal to the desk; the line is judged anew each round, never carried.'
     : '';
   const unseen = seenError ? `\n\nThe areas judged as the user sees it could not be checked (${seenError}); no \`seen\` line is asked of this review.` : '';
-  return withBrief(`${lead}${formLine(brief, part, documentation)}${prior}${areas}${unread}${shown}${unseen}${written}`, brief);
+  return withBrief(`${lead}${formLine(brief, part, documentation, i18n)}${prior}${areas}${unread}${shown}${unseen}${written}`, brief);
 }
 
 /** The last word on a goal, for a prompt: the last entry's `Done` and `Comment`, joined. */
@@ -395,13 +396,13 @@ function lastWord(why) {
  * word on it, and where its worktree is. The rest is
  * `canon/roles/mend-session.md`'s.
  */
-export function goalMendPrompt({ name, dir, worktree, branch, stage, status = 'blocked', why = null, brief = null, part = null, documentation = false }) {
+export function goalMendPrompt({ name, dir, worktree, branch, stage, status = 'blocked', why = null, brief = null, part = null, documentation = false, i18n = false }) {
   const reason = lastWord(why);
   const task = `it is in merge${status === 'blocked' ? ' · blocked' : ''} and the merger did not land it: read LOG.md and the merger's red, resolve it in its worktree, gate, publish, and queue it again with mc goal stage merge`;
   return withBrief([
     `You mend the goal ${name}, headless — ${task}.${reason ? ` The last word on it: ${reason}.` : ''}`,
     `Its directory is \`${dir}\`, with GOAL.json and LOG.md; its worktree is \`${worktree}\`, on branch \`${branch}\`. Your role says the rest.`,
-  ].join('\n'), brief, part, documentation);
+  ].join('\n'), brief, part, documentation, i18n);
 }
 
 /** `checkInPrompt` for a goal's mend session. */

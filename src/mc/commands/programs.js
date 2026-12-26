@@ -57,6 +57,7 @@ import { disposeRepair, REPAIR_DISPOSITIONS, stopRepair } from '../repair-stop.j
 import { countedGoals, deskAdditions, goalParts, isDocumentationPart, partName, partSections, partsOrder, unreadablePartHeadings } from '../programme-turn.js';
 import { approvalOnMain } from '../legal-publish.js';
 import { cutFromOrder } from '../goal-parts.js';
+import { isI18nPart, readI18n } from '../i18n-step.js';
 
 export function usage() {
   return commandUsage('programs');
@@ -435,7 +436,7 @@ function writeVerb(verb, { positional, flags }, { env, stdout, stderr, read, can
 }
 
 /** `state`: sets a programme's state to draft or ready. Interactive Martin only. */
-function stateVerb({ positional, flags = {} }, { env, stdout, stderr, lock, now = new Date() }) {
+function stateVerb({ positional, flags = {} }, { env, stdout, stderr, lock, git, known, now = new Date() }) {
   if (env.MC_ROLE !== 'martin' || env.MC_HEADLESS === '1') {
     stderr.write('mc: only Martin at the desk sets a programme state — mc martin opens the desk\n');
     return 2;
@@ -463,7 +464,7 @@ function stateVerb({ positional, flags = {} }, { env, stdout, stderr, lock, now 
     const oldForm = written.some(({ named }) => named.size > 0) && !written.some(({ goal }) => cutFromOrder(goal));
     const readsParts = targetState === 'ready' && found && !found.repair && !oldForm;
     const order = readsParts ? readTextOrNull(join(dir, 'README.md')) ?? '' : '';
-    if (readsParts && refusesDocumentationParts(name, order, stderr)) return 1;
+    if (readsParts && refusesAddedParts(name, order, { env, git, known, stderr })) return 1;
     if (readsParts && refusesUnansweredAdditions(name, order, stderr, { ready: found.state === 'ready', area: Boolean(found.area) })) return 1;
     const given = readsParts ? partsOrder(order) : null;
     const unknown = given?.outside ? unknownOutside(name, given.outside, home) : [];
@@ -762,13 +763,20 @@ function dispositionVerb({ positional: [name, action], flags }, { env, stdout, s
   } catch (error) { stderr.write(`mc: could not dispose of ${name}: ${error.message}\n`); return 1; }
 }
 
-// The cut adds the documentation goal itself (`cutParts`): a part named Documentation would be a second one.
-function refusesDocumentationParts(name, order, stderr) {
+// The cut adds the documentation goal itself (`cutParts`), and the i18n goal where a repository of the order has that
+// step: a part named so would be a second one.
+function refusesAddedParts(name, order, { env, git = gitIn, known = () => knownRepositories(env), stderr }) {
   const unreadable = unreadablePartHeadings(order);
   for (const line of unreadable) stderr.write(`mc: ${name}: "${line}" under ## Parts is not "### Part <n> — <name>" — the cut makes no goal for it; write the heading in that form\n`);
   const parts = partSections(order).filter(([, section]) => isDocumentationPart(partName(section)));
   for (const [number] of parts) stderr.write(`mc: ${name}: Part ${number} is named Documentation — the cut adds the documentation goal itself; name its pages under Order and remove the part\n`);
-  return parts.length > 0 || unreadable.length > 0;
+  const translations = partSections(order).filter(([, section]) => isI18nPart(partName(section)));
+  const repos = translations.length ? programmeRepositories(order, known().map((path) => ({ repo: repoNameOf(path), path }))).repos ?? [] : [];
+  const step = repos.filter(({ path }) => { const read = readI18n(path, { git }); return read && !read.error; });
+  if (step.length) {
+    for (const [number, section] of translations) stderr.write(`mc: ${name}: Part ${number} is named ${partName(section)} — the cut adds the i18n goal itself, since ${step.map(({ repo }) => repo).join(' and ')} has that step; the parts write English only: remove the part\n`);
+  }
+  return parts.length > 0 || unreadable.length > 0 || step.length > 0;
 }
 
 /**
@@ -803,7 +811,7 @@ async function reviewVerb({ positional: [name] }, deps) {
     const text = attempt ? attempt.snapshot.text : ctx.read(join(target.dir, 'README.md'));
     if (text === null) { stderr.write(`mc: ${name} has no README.md to read\n`); return 2; }
     // The same refusal as ready, before a reading is spent on an order ready would refuse.
-    if (!attempt && refusesDocumentationParts(name, text, stderr)) return 1;
+    if (!attempt && refusesAddedParts(name, text, { env, git: deps.git, known: deps.known, stderr })) return 1;
     const known = (deps.known ?? (() => knownRepositories(env)))().map((path) => ({ repo: repoNameOf(path), path }));
     const found = programmeRepositories(text, known);
     if (found.error) { stderr.write(`mc: ${found.error}\n`); return 2; }

@@ -7,6 +7,7 @@ import { after, describe, it } from 'node:test';
 
 import { writeJsonAtomic } from '../../src/mc/atomic-write.js';
 import { run } from '../../src/mc/commands/i18n.js';
+import { i18nStatusAt } from '../../src/mc/i18n-step.js';
 import { SEED_PARTS, planAdd, planState, readRegister, registerPath } from '../../src/mc/i18n-register.js';
 
 const roots = [];
@@ -182,4 +183,69 @@ describe('mc i18n — the register and its commands', () => {
     for (const id of markets.slice(0, 30)) assert.ok(words.has(id), `${id} is being worked on and is not listed`);
     for (const id of markets.slice(30)) assert.ok(!words.has(id), `${id} is planned or closed and is listed`);
   });
+});
+
+// Both sources are read through the real readers. The remote commands and git are the substituted boundaries.
+it('reads missing text counts, selectable languages and ASC storefronts, retaining the last successful reading on failure', async () => {
+  const env = withPackage();
+  ok(env, ['state', 'DE', 'working']);
+  ok(env, ['add', 'market', 'SE', '--name', 'Sweden']);
+  ok(env, ['add', 'market', 'XK', '--name', 'Kosovo']);
+  ok(env, ['state', 'XK', 'working']);
+  ok(env, ['add', 'language', 'de-DE', '--name', 'German']);
+  ok(env, ['state', 'de-DE', 'working']);
+  ok(env, ['add', 'language', 'sv-SE', '--name', 'Swedish']);
+  assert.match(ok(env, ['de-DE']), /app texts +missing +not read/u);
+  let unreachable = false;
+  let moment = Date.parse('2026-12-26T14:02:00Z');
+  const command = ['node', 'scripts/status.mjs'];
+  const calls = [];
+  const git = (_path, args) => {
+    if (args[0] === 'rev-parse') return { ok: true, stdout: 'source-sha' };
+    if (args[0] === 'show') {
+      assert.equal(args[1], 'source-sha:.mc/i18n.json');
+      return { ok: true, stdout: JSON.stringify({ schema_version: 1, status: command, guide: 'docs/technical/i18n.md' }) };
+    }
+    assert.equal(args[0], 'worktree');
+    return { ok: true };
+  };
+  const execute = async (bin, args) => {
+    calls.push([bin, ...args]);
+    if (unreachable) return { status: 1, stderr: 'unreachable' };
+    return { status: 0, stdout: JSON.stringify(bin === 'mc' ? { territories: [{ territory: 'DEU', available: false }, { territory: 'SWE', available: true }, { territory: 'XKS', available: false }] }
+      : { pending: 12, languages: { 'de-DE': { missing: 12, selectable: false }, 'sv-SE': { missing: 0, selectable: true } } }) };
+  };
+  async function fresh(id) {
+    const out = { stdout: '', stderr: '' };
+    const code = await run([id, '--fresh'], { env, git, run: execute, now: () => moment,
+      status: (options) => i18nStatusAt({ ...options, run: execute, attach: async () => {} }),
+      stdout: { write: (text) => { out.stdout += text; } }, stderr: { write: (text) => { out.stderr += text; } } });
+    assert.equal(code, 0, out.stderr);
+    return out;
+  }
+  const first = await fresh('de-DE');
+  assert.match(first.stdout, /app texts +missing 12 +read 26 Dec(?: 2026)? 14:02/u);
+  assert.deepEqual(calls.map((args) => args.join(' ')).sort(), ['mc asc status --json', command.join(' ')].sort());
+  assert.equal(view(env, 'sv-SE').state, 'open');
+  assert.equal(view(env, 'SE').state, 'open');
+  assert.equal(view(env, 'DE').state, 'working');
+  assert.equal(answers(env, 'DE').storefront, 'missing');
+  assert.equal(answers(env, 'SE').storefront, 'done');
+  assert.equal(answers(env, 'XK').storefront, 'missing');
+  assert.equal(view(env, 'XK').parts.find((part) => part.part === 'storefront').readAt, '2026-12-26T14:02:00.000Z');
+  assert.equal(answers(env, 'de-DE')['app-texts'], 'missing');
+  assert.equal(answers(env, 'sv-SE')['app-texts'], 'done');
+  const across = JSON.parse(ok(env, ['part', 'app-texts', '--json']));
+  assert.deepEqual(across.entries.map(({ id, state, missing }) => [id, state, missing]), [['de-DE', 'missing', 12], ['sv-SE', 'done', 0]]);
+  const before = readFileSync(registerPath(env), 'utf8');
+  for (const [id, part] of [['de-DE', 'app-texts'], ['de-DE', 'selectable'], ['DE', 'storefront']]) {
+    assert.match(call(env, ['set', id, part, 'done', '--because', 'finished', '--source', 'docs/source']).stderr, /never set by hand/u);
+  }
+  unreachable = true;
+  moment += 86_400_000;
+  const later = await fresh('de-DE');
+  assert.match(later.stderr, /app: .*unreachable/u);
+  assert.match(later.stderr, /storefront: .*unreachable/u);
+  assert.equal(later.stdout, first.stdout);
+  assert.equal(readFileSync(registerPath(env), 'utf8'), before);
 });

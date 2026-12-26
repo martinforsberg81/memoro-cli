@@ -77,7 +77,8 @@ import { REVIEW_CLASS } from './plan-schema.js';
 import { addBranchWorktree, addGoalWorktree, appendEntry, DESK_ROLE, FINISHED, GOAL_FILE, goalBranch, goalOfRecord, goalReferences, goalSession, MEND_ROLE, BUILD_SESSION, BUILD_SESSION_LIMIT, BUILD_SESSION_STOP, buildSessionCount, DECLINED_STOP, declinedComment, declinedModels, declineEntry, declinesWork, deskRounds, modelKey, NO_PROGRESS_LIMIT, NO_PROGRESS_SESSION, NO_PROGRESS_STOP, NO_REVIEW_PR, NO_REVIEW_PR_AGAIN, ORDER_BEFORE_FILE, PART_CHANGED, noProgressEntry, noProgressStreak, NOT_COUNTED, WAITS_FOR_MAIN, PROGRESS_AGAIN, mergeAnswered, mergeFailures, prsLanded, prState, goalName, renderGoalText, inStage, lastBuildEntry, LOG_FILE, logStamp, parseGoal, parseLog, programsGoals, phaseOpen, programmeOrder, readHold, remakeUnbuiltBranches, REVIEW_DIED_TEXT, REVIEW_FILE, REVIEW_ROLE, reviewDiedBefore, setGoalState, stageSince, stageWords, WRITING_STAGES } from './goals.js';
 import { liveDocuments } from './origin-home.js';
 import { phaseGoals } from './goal-convert.js';
-import { cutFromOrder } from './goal-parts.js';
+import { cutFromOrder, lastGoal } from './goal-parts.js';
+import { I18N_PATH, I18N_TITLE, readI18n } from './i18n-step.js';
 import { GOAL_WORKTREE_LOCK, realLock } from './runner-lock.js';
 import { drainingOwners, drainState, drainWaiting, fullRunWords, handOver, mcCheckout, readRunner } from './run-control.js';
 import { collectHelper, describeDigest, HELPER_REPOS, unreadableSections } from './helper-collect.js';
@@ -129,7 +130,7 @@ import { archiveProgramme } from './archive-programme.js';
 import { AREAS_HOME, FALLBACK_AREAS, keyProposalsDir, pageAreaOf } from './area-proposals.js';
 import { runDocsMerge } from './docs-merge.js';
 import { releaseWorkArea } from './work-area.js';
-import { cutParts, orderBrief, orderText, partBrief, partLeftWords, partOfOrder, programmeDirs, programmeDue, readTurnState, recordTurnFailure, turnName } from './programme-turn.js';
+import { cutParts, DOCUMENTATION_TITLE, orderBrief, orderText, partBrief, partLeftWords, partOfOrder, programmeDirs, programmeDue, readTurnState, recordTurnFailure, turnName } from './programme-turn.js';
 import { runLearningPass } from './desk-learning.js';
 import { runSignalsPass } from './desk-signals.js';
 import { reconcileLessons } from './desk-lessons.js';
@@ -1767,10 +1768,14 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
   const claims = new Set();
   const claimRepos = new Map();
   /** The billing of a launch: the route's when it sent the class to the API reserve, otherwise the plan's until a window is full or the plan has refused. */
-  async function billingFor(launch, route, model = null) {
+  async function billingFor(launch, route, model = null, { planOnly = false } = {}) {
     const provider = providerOf(launch);
     const api = deps.billing?.readApi?.();
     const read = { provider, model, capacity: capacity.read(), state: deps.billing?.readState?.(), api, now: deps.now(), runner: true };
+    if (planOnly) {
+      const plan = billingRoute({ ...read, api: {}, runner: false });
+      return plan.billing === 'plan' ? plan : { billing: 'unavailable', why: `${plan.why}; a translation runs on subscriptions only` };
+    }
     const picked = route?.billing === 'credits' ? { billing: 'credits', why: route.why } : billingRoute(read);
     const hold = picked.billing === 'credits' ? blockedReserve(provider) : null;
     if (!hold) return picked;
@@ -2130,9 +2135,27 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
   const turnSaid = new Map();
   const turnItems = () => { try { return deps.deskItems?.list() || []; } catch { return []; } };
   /** Whether `programme` is due the cut now, read through the runner's own list and read. */
-  function turnDue(programme, items = turnItems()) {
+  function turnDue(programme, items, translated) {
     const state = readTurnState({ root, programme, read: deps.read });
-    return programmeDue({ programme, home: programsHome(deps.env), list: deps.list, read: deps.read, items, horizon: slug => deps.horizon?.(slug) ?? null, state });
+    return programmeDue({ programme, home: programsHome(deps.env), list: deps.list, read: deps.read, items, horizon: slug => deps.horizon?.(slug) ?? null, translated, state });
+  }
+  /** Each repository's i18n declaration that cannot be used, said once while it reads so. */
+  const i18nSaid = new Map();
+  /** The i18n declaration of a repository on its origin/main (`readI18n`), or null: one that cannot be used is no step. */
+  function i18nOf({ name, path }) {
+    const read = readI18n(path, { git: deps.git });
+    if (!read?.error) { i18nSaid.delete(name); return read; }
+    if (i18nSaid.get(name) !== read.error) say(`${name}: ${I18N_PATH} on origin/main ${read.error} — it has no i18n step until that is corrected`);
+    i18nSaid.set(name, read.error);
+    return null;
+  }
+  /** `translated(text)`: the repositories an order's text names that have the i18n step, each asked once and only when an order needs it. */
+  function translatedRepos(known) {
+    const asked = new Map();
+    return (text) => (programmeRepositories(text, known).repos ?? []).filter((one) => {
+      if (!asked.has(one.repo)) asked.set(one.repo, Boolean(i18nOf({ name: one.repo, path: known.find((repo) => repo.repo === one.repo).path })));
+      return asked.get(one.repo);
+    }).map((one) => one.repo);
   }
   /** A cut that could not be made, counted under the lock; one that cannot be written is said. */
   function countTurnFailure(programme, reason) {
@@ -2154,9 +2177,10 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
     const items = turnItems();
     const home = programsHome(deps.env);
     const known = repos.map((repo) => ({ repo: repo.name, path: repo.path }));
+    const translated = translatedRepos(known);
     for (const programme of programmeDirs({ home, list: deps.list })) {
       const name = turnName(programme);
-      const due = turnDue(programme, items);
+      const due = turnDue(programme, items, translated);
       if (due.notice) {
         if (turnSaid.get(programme) !== due.notice) { say(due.notice); turnSaid.set(programme, due.notice); }
       } else turnSaid.delete(programme);
@@ -2164,11 +2188,11 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
       let outcome;
       try {
         outcome = lock(root, () => {
-          const again = turnDue(programme, items);
+          const again = turnDue(programme, items, translated);
           if (!again.due) return { made: [] };
           let made = [];
           try {
-            made = cutParts({ programme, home, list: deps.list, read: deps.read, write: deps.write, repositories: (text) => programmeRepositories(text, known), now: deps.now(), ...(again.release ? { text: again.release.snapshot.text } : {}) });
+            made = cutParts({ programme, home, list: deps.list, read: deps.read, write: deps.write, repositories: (text) => programmeRepositories(text, known), translated, now: deps.now(), ...(again.release ? { text: again.release.snapshot.text } : {}) });
             if (!again.release) return { made };
             const toBuild = (one) => goalState(one, `goal:${programme}/${one.name}`, { stage: 'build' }, { comment: `${PART_CHANGED} — back to build` }).problems?.join('; ') ?? null;
             const recorded = reconcileRepair({ dir: join(home, programme), current: again.release, root, toBuild, list: deps.list, read: deps.read, write: deps.write });
@@ -2177,7 +2201,7 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
         }, { strict: true, name: 'programme-cut' });
       } catch (error) { say(`${name}: not cut now — ${error.message || String(error)}`); continue; }
       if (outcome.made.length) {
-        say(`${name}: cut — ${outcome.made.map((goal) => `${goal.part ? `Part ${goal.part}` : 'Documentation'} is ${programme}/${goal.name}`).join(', ')}, in build · ready`);
+        say(`${name}: cut — ${outcome.made.map((goal) => `${goal.part ? `Part ${goal.part}` : goal.i18n ? I18N_TITLE : DOCUMENTATION_TITLE} is ${programme}/${goal.name}`).join(', ')}, in build · ready`);
       }
       if (outcome.failed) {
         const reason = `the cut could not be made: ${outcome.failed}`;
@@ -3596,7 +3620,7 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
   function goalTextDigest(goal, release) {
     if (cutFromOrder(goal)) {
       const text = release?.snapshot ? release.snapshot.text : orderText({ home: programsHome(deps.env), programme: goal.programme, read: deps.read });
-      if (goal.documentation === true) return textDigest(text ?? null);
+      if (lastGoal(goal)) return textDigest(text ?? null);
       const part = text === null || text === undefined ? null : partOfOrder(text, goal.part);
       return textDigest(part ? partBrief(part) : null);
     }
@@ -3677,7 +3701,7 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
     const slot = await waitForSlot(name, { repo: repoName, lane });
     if (slot === 'stop') { say(`STOP file present (${paths.stop}) — not starting ${name}`); return 'stop'; }
     if (slot !== 'ok') { say(`${name}: UPDATE while waiting for a lane — starting no session, skip`); return 'skipped:update'; }
-    const picked = await billingFor(launch, route, settings.model);
+    const picked = await billingFor(launch, route, settings.model, { planOnly: goal.i18n === true });
     if (picked.billing === 'unavailable') {
       dropSlot();
       return noCapacity(name, picked.why);
@@ -3745,7 +3769,7 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
       const given = cut ? orderBrief({ goal, programme: goal.programme, home: programsHome(deps.env), text: release?.snapshot ? release.snapshot.text : orderText({ home: programsHome(deps.env), programme: goal.programme, read: deps.read }) }) : null;
       if (cut && !given) return 'skipped:held';
       const brief = given ?? (goal.title ? renderGoalText(liveDocuments(goalOfRecord(goal), deps.env)) : null);
-      const told = { name: `${goal.programme}/${goal.goal}`, dir: goal.dir, worktree, branch, brief, part: cut ? goal.part ?? null : null, documentation: goal.documentation === true };
+      const told = { name: `${goal.programme}/${goal.goal}`, dir: goal.dir, worktree, branch, brief, part: cut ? goal.part ?? null : null, documentation: goal.documentation === true, i18n: goal.i18n === true };
       const prompt = review
         ? goalReviewPrompt({ ...told, pr: pr.number, head: pr.head, verdict: goal.verdict, tripped: found.tripped ?? [], trippedError: found.error ?? null, seen: judged.seen ?? [], seenError: judged.error ?? null, writeBack })
         : repair
