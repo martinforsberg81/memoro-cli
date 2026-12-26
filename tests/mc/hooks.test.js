@@ -549,50 +549,26 @@ describe('mc hook — the door', () => {
   });
 });
 
-describe('mc hook stop: a goal\'s review ends only once it has decided and written its proposal', () => {
-  const HOME = '/p';
-  const STARTED = '2026-11-03T20:00:00.000Z';
-  const REVIEW = { MC_ROLE: 'review-session:goal', MC_GOAL: 'mc/g', MC_SESSION_STARTED: STARTED };
-  /** The deps `reviewStopDecision` reads: the goal in `stage`, and the proposals with their mtimes. */
-  // The proposals are in one area of two, memoro/trust; memoro-cli/system holds none, and the programme's own
-  // legacy proposals/ is never read.
-  const world = (stage, proposals = {}, legacy = {}) => ({
-    home: HOME, areas: '/w/areas',
-    read: (path) => { if (path === '/p/mc/goals/g/GOAL.json') return JSON.stringify({ stage, status: 'ready' }); throw new Error('ENOENT'); },
-    list: (path) => {
-      const tree = {
-        '/w/areas': ['memoro-cli', 'memoro'], '/w/areas/memoro-cli': ['system'], '/w/areas/memoro': ['trust'],
-        '/w/areas/memoro-cli/system/proposals': ['archive'], '/w/areas/memoro/trust/proposals': Object.keys(proposals),
-        '/p/mc/proposals': Object.keys(legacy),
-      };
-      if (tree[path]) return tree[path];
-      throw new Error('ENOENT');
-    },
-    mtimeMs: (path) => ({ ...proposals, ...legacy })[path.split('/').pop()],
+describe('mc hook stop: a goal\'s review ends only once it has decided', () => {
+  const REVIEW = { MC_ROLE: 'review-session:goal', MC_GOAL: 'mc/g' };
+  /** The deps `reviewStopDecision` reads: the goal in `stage`. */
+  const world = (stage, status = 'ready') => ({
+    home: '/p',
+    read: (path) => { if (path === '/p/mc/goals/g/GOAL.json') return JSON.stringify({ stage, status }); throw new Error('ENOENT'); },
   });
-  const after = Date.parse(STARTED) + 60_000;
   const sink = () => { const out = { text: '' }; out.write = (chunk) => { out.text += chunk; }; return out; };
-  const before = Date.parse(STARTED) - 60_000;
 
-  it('refuses the end while the goal is in review, and while no proposal was written since the review began, naming each', () => {
-    const both = reviewStopDecision({ env: REVIEW, ...world('review') });
-    assert.match(both.reason, /^the goal is still in review — mc goal stage merge \(OK to land: it merges all registered pull requests\) or write REVIEW\.md in the goal's directory and mc goal stage desk \(not OK\); no proposal written — one file in \/w\/areas\/<repo>\/<area>\/proposals\/ /u);
-    const stage = reviewStopDecision({ env: REVIEW, ...world('review', { '2026-11-03-mc-x.md': after }) });
-    assert.match(stage.reason, /^the goal is still in review/u);
-    assert.doesNotMatch(stage.reason, /proposal/u);
-    const old = reviewStopDecision({ env: REVIEW, ...world('merge', { '2026-11-01-mc-old.md': before, 'notes.txt': after }) });
-    assert.match(old.reason, /^no proposal written/u, 'one from before the review, or no .md, is none');
-    const programme = reviewStopDecision({ env: REVIEW, ...world('merge', {}, { '2026-11-03-mc-x.md': after }) });
-    assert.match(programme.reason, /^no proposal written/u, 'one in the programme\'s own proposals/ is none');
+  it('refuses the end while the goal is in review, and asks for nothing more once it has moved', () => {
+    assert.match(reviewStopDecision({ env: REVIEW, ...world('review') }).reason, /^the goal is still in review — mc goal stage merge \(OK to land: it merges all registered pull requests\) or write REVIEW\.md in the goal's directory and mc goal stage desk \(not OK\)$/u);
+    for (const stage of ['merge', 'desk']) assert.equal(reviewStopDecision({ env: REVIEW, ...world(stage) }), null, stage);
   });
 
-  it('lets the review end once it is in merge or desk with a proposal; and holds no other session', () => {
-    for (const stage of ['merge', 'desk']) assert.equal(reviewStopDecision({ env: REVIEW, ...world(stage, { '2026-11-03-mc-x.md': after }) }), null, stage);
+  it('holds no other session, no goal it cannot read, and none that waits on a person', () => {
     for (const env of [{ ...REVIEW, MC_ROLE: 'build-session:goal' }, { ...REVIEW, MC_GOAL: undefined }, {}]) {
       assert.equal(reviewStopDecision({ env, ...world('review') }), null);
     }
     assert.equal(reviewStopDecision({ env: REVIEW, ...world('review'), read: () => { throw new Error('gone'); } }), null, 'a goal it cannot read lets go');
-    for (const status of ['blocked', 'Martin']) assert.equal(reviewStopDecision({ env: REVIEW, ...world('review'), read: () => JSON.stringify({ stage: 'review', status }) }), null, `a review ${status} may end without a completed review or proposal`);
+    for (const status of ['blocked', 'Martin']) assert.equal(reviewStopDecision({ env: REVIEW, ...world('review', status) }), null, status);
   });
 
   it('answers Claude Code\'s Stop hook with decision block and the reason, and nothing when the review may end', async () => {
