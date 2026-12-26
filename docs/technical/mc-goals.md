@@ -1711,14 +1711,16 @@ land. A goal without `part` keeps every rule on this page.
   holds such a goal are never renumbered, on archive, drop or `mc goal phase`,
   and `mc goal new --phase` and `mc goal phase` leave holes there
   (`partProgramme`).
-- **Review** asks four questions in this order: is it what Martin decided, has anything been added that nobody
-  asked for, does the build do everything the part says, is it free of faults. The prompt asks
+- **Review** is a judgement and a report (Martin, 2026-12-26: *"Det finns inga absoluta regler. Granskningen ska
+  göra en bedömning ok till merge eller inte. Sedan ska den skriva en överlämning/rapport till desken som vill få
+  input till hur den kan förbättra bygget."*). The reviewer uses the build and weighs whether it is what Martin decided,
+  whether it works, what nobody asked for and what it harms; something small does not stop a build that is right in the
+  whole. The prompt asks
   for no `untouched`, `seen` or `write-back` line (`goalReviewPrompt`); on a
   later round it still names the previous heads and the NOT OK line.
   `REVIEW.md` is the head line of each repository and one line, `part: OK` or
-  `part: NOT OK — <what the part says that the build does not do, and where>`
-  (`requiredIds`, `checkVerdict`). No other id is asked, and any other line is
-  free text. No area is read for it and `MC_REVIEW_WRITE_BACK` is not set.
+  `part: NOT OK — <why>` (`requiredIds`, `checkVerdict`). No other id is asked, and the rest is
+  the report to the desk, in free text. No area is read for it and `MC_REVIEW_WRITE_BACK` is not set.
   The round at the desk and its limit are as for any goal.
 - **The last goal.** The cut adds one more goal after the parts,
   `<programme>-documentation`, titled `Documentation`, with

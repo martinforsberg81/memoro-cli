@@ -270,8 +270,8 @@ goal. A goal that is a part of an order ([mc-goals.md](mc-goals.md#a-goal-that-i
 is what the `build-session:goal` and `review-session:goal` parts are written for, since every goal
 the runner cuts is one. What differs for a goal with a text and criteria of its own stands in one last section
 of each, *A goal with criteria of its own*, and the prompt says which form the goal has (`formLine`,
-`run-plan.js`). The build stops at a part that is wrong and reports it; the review asks what Martin decided
-before it asks whether the build is right. Both also serve the order's last goal,
+`run-plan.js`). The build stops at a part that is wrong and reports it; the review judges
+whether the build is OK to merge and writes a report the desk improves it from. Both also serve the order's last goal,
 Documentation: a build on a part writes no `docs/technical/` page, that goal
 does, and its review asks whether the pages describe what the programme built.
 
