@@ -1068,3 +1068,52 @@ describe('mc language — the deploy worktree\'s holder', () => {
     assert.equal(readHolder(env), null);
   });
 });
+
+function fakeSlot({ acquired = true, calls = [] } = {}) {
+  return async call => {
+    calls.push(call);
+    assert.equal(call.env.CLOUDFLARE_API_TOKEN, TOKEN);
+    assert.equal(call.env.CLOUDFLARE_ACCOUNT_ID, ACCOUNT);
+    const verb = call.args[2];
+    return { code: 0, stdout: JSON.stringify(verb === 'rows' ? [] : verb === 'acquire' ? { acquired } : { ok: true }) };
+  };
+}
+
+it('release-by-tag: status uses the kept database key for every read and refuses without it', async () => {
+  env.MEMORO_RELEASE_BY_TAG = '1';
+  env.CLOUDFLARE_API_TOKEN = 'wrong-parent-token';
+  const calls = [], controls = [];
+  const deps = runDeps({ spawnRead: fakeSpawn({ calls }), spawnControl: fakeSlot({ calls: controls }) });
+  assert.equal(await run(['status', 'sv'], deps), 0);
+  assert.equal(calls.length, 4);
+  for (const call of calls) {
+    assert.equal(call.env.CLOUDFLARE_API_TOKEN, TOKEN);
+    assert.equal(call.env.CLOUDFLARE_ACCOUNT_ID, ACCOUNT);
+    assert.equal(call.env.MEMORO_D1_WRITE_AUTH, undefined);
+    assert.equal(call.env.ADMIN_TOKEN, undefined);
+  }
+  assert.deepEqual(controls.map(call => call.args[2]), ['rows', 'acquire', 'release']);
+  const stderr = sink();
+  assert.equal(await run(['status', 'sv'], { ...deps, stderr, getSecret: async () => null }), 1);
+  assert.match(stderr.text(), /no database key is kept/);
+  assert.equal(calls.length, 4);
+});
+
+it('release-by-tag: all production manifest checks and writes use the kept key, and a release excludes the run', async () => {
+  env.MEMORO_RELEASE_BY_TAG = '1';
+  installCutover();
+  const memoro = fakeMemoro(), controls = [];
+  const deps = runDeps({ ask: answers('y', 'y', 'y').ask, spawnAct: memoro.spawnAct, spawnControl: fakeSlot({ calls: controls }) });
+  assert.equal(await run(['run', 'sv-test-cutover'], deps), 0, deps.stderr.text());
+  for (const call of memoro.calls) {
+    const local = call.argv[1].endsWith('ingest.js');
+    assert.equal(call.env.CLOUDFLARE_API_TOKEN, local ? undefined : TOKEN, call.argv.join(' '));
+    assert.equal(call.env.MEMORO_D1_WRITE_AUTH, undefined);
+  }
+  assert.deepEqual(controls.map(call => call.args[2]), ['rows', 'acquire', 'release']);
+  const refused = fakeMemoro();
+  const refusedDeps = runDeps({ spawnAct: refused.spawnAct, spawnControl: fakeSlot({ acquired: false }) });
+  assert.equal(await run(['run', 'sv-test-cutover'], refusedDeps), 1);
+  assert.equal(refused.calls.length, 0);
+  assert.match(refusedDeps.stderr.text(), /release or dictionary run is active/);
+});
