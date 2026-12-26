@@ -36,7 +36,6 @@ export const SEED_PARTS = Object.freeze([
   part('support', 'language', 'content', 'support and help'),
   part('legal-texts', 'language', 'legal', 'legal texts'),
   part('store-page', 'language', 'marketing', 'store page and website'),
-  part('screens', 'language', 'open', 'screens checked'),
   part('selectable', 'language', 'open', 'selectable', { read: true, opens: true }),
   part('suppliers', 'market', 'prepare', 'suppliers may serve it'),
   part('age', 'market', 'prepare', 'age'),
