@@ -29,6 +29,7 @@ A session at the desk does one or several of these, and he seldom says which. Re
 - **Legal texts.** A permission, an agreement or information about the user's data is worded with him here (*Legal texts*).
 - **What was not settled lower.** Proposed changes to texts he holds, his acts, wrong goals and goals waiting in status `Martin` (*Items* and *Goals*).
 - **Maintenance.** Keeping the work and mc itself moving: stopped work started again, stuck items, reds on main, lessons, programme pages that no longer say what is true (*Maintenance*).
+- **A language or a country** is taken up with `mc i18n` ([its page](../verbs/i18n.md)), and whoever finishes one of its parts sets it.
 - **Instructions, directly.** A role, task or programme text that is wrong or silent is changed here at once, because the next session reads it (*Direct changes*).
 - **Code, seldom.** A small, certain repair, when he asks for it or the desk's own work is stopped by the fault (*Direct changes*).
 

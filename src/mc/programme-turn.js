@@ -257,12 +257,13 @@ export function documentationBrief({ programme, dir, text }) {
 /**
  * What a session on a goal cut from an order is given in place of a goal's text: its part (`partBrief`), or for the
  * last goal the documentation text (`documentationBrief`), for the one beside it the translation text (`i18nBrief`),
- * from the order's document `text`. Null when the document is missing or no longer has the part.
+ * from the order's document `text`. Null when the document is missing or no longer has the part. `env` says where the
+ * register of languages is, which the translation text names them from.
  */
-export function orderBrief({ goal, programme, home, text }) {
+export function orderBrief({ goal, programme, home, text, env }) {
   if (text === null || text === undefined) return null;
   if (goal.documentation === true) return documentationBrief({ programme, dir: join(home, programme), text });
-  if (goal.i18n === true) return i18nBrief({ programme, dir: join(home, programme), text });
+  if (goal.i18n === true) return i18nBrief({ programme, dir: join(home, programme), text, env });
   const part = partOfOrder(text, goal.part);
   return part ? partBrief(part) : null;
 }
