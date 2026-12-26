@@ -285,8 +285,8 @@ export function expand(synopsis) {
 
 /* --------------------------------------------------------- the help's rows */
 
-const ROW = /^(?: {2,8}|usage\s*[—:]\s*)mc ([a-z][a-z-]*|--[a-z-]+)(.*)$/u;
-const PIPED = /^ {2,8}\S.*\| mc ([a-z][a-z-]*)(.*)$/u;
+const ROW = /^(?: {2,8}|usage\s*[—:]\s*)mc ([a-z][a-z0-9-]*|--[a-z-]+)(.*)$/u;
+const PIPED = /^ {2,8}\S.*\| mc ([a-z][a-z0-9-]*)(.*)$/u;
 const CONTINUED = /^ {8,16}(\[--.*)$/u;
 // An example's shell continuation (` \`) is not a word of it.
 const synopsisOf = (rest) => rest.split(/ {2,}/u)[0].trim().replace(/\s*\\$/u, '');
@@ -365,7 +365,7 @@ function knows(verb, flag, forms) {
 /** Which verb a flag on this line is said of: the `mc <verb>` whose clause holds it, else the usage's own. */
 function ownerOf(line, at, own) {
   let owner = own;
-  for (const mention of line.matchAll(/\bmc ([a-z][a-z-]*)/gu)) {
+  for (const mention of line.matchAll(/\bmc ([a-z][a-z0-9-]*)/gu)) {
     if (mention.index > at || !Object.hasOwn(VERB_MODULES, mention[1])) continue;
     const clause = line.slice(mention.index, at);
     owner = /[,;—()→]|\.(?:\s|$)/u.test(clause) ? own : mention[1];

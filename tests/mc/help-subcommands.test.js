@@ -11,7 +11,7 @@ import { run as vaultRun } from '../../src/cli/vault.js';
 function prefixes(text, verb) {
   const result = new Set(['']);
   for (const line of text.split('\n')) {
-    const match = /^\s*(?:usage\s*[—:]\s*)?mc ([a-z-]+)\b(.*)$/u.exec(line);
+    const match = /^\s*(?:usage\s*[—:]\s*)?mc ([a-z][a-z0-9-]*)\b(.*)$/u.exec(line);
     if (match?.[1] !== verb) continue;
     let paths = [''];
     const synopsis = match[2].trim().split(/ {2,}/u)[0];

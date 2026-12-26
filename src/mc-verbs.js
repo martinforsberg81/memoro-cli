@@ -32,6 +32,7 @@ export const VERB_MODULES = {
   deploy: './mc/commands/deploy.js',
   asc: './mc/commands/asc.js',
   language: './mc/commands/language.js',
+  i18n: './mc/commands/i18n.js',
   deps: './mc/commands/deps.js',
   prs: './mc/commands/prs.js',
   manager: './mc/commands/manager.js',
