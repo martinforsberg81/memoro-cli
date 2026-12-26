@@ -8,15 +8,15 @@
 `src/mc/review-verdict.js` (`checkVerdict`, `trippedAreas`),
 `src/mc/hooks.js` (`reviewStopDecision`), `canon/roles/build-session.md`
 (its `goal` part), `canon/roles/review-session.md` (its `goal` part),
-`canon/roles/mend-session.md`
+`canon/roles/desk-round.md`, `canon/roles/mend-session.md`
 and `canon/verbs/goal.md`
 
 A goal is mc's one unit of work, two files and a worktree: `GOAL.json`, the brief as
 data, and `LOG.md`. It has no steps, no register and no owner. A build session
 does the work, records each criterion it has checked as met, and publishes its
 pull request; a review session on another model runs the checks and decides;
-OK queues it for the merger, not OK sends it back to build, where a repair
-build session fixes what review found and sends it to review again; the goal is `done` when it lands, and it
+OK queues it for the merger, not OK sends it to the desk, where one session with the
+desk's authority over the goal and its order repairs it and sends it to review again; the goal is `done` when it lands, and it
 lands only with every criterion met. Only a merge failure (conflict, failed candidate check or moved judged head) starts mend. Legacy blocked work outside merge is reconciled to Martin without a diagnostic session (Martin, 2026-11-08). `mc plan` is gone (Martin, 2026-11-21); the runner starts no session on a draft, and it cuts a ready order by code, one goal in build per part, built as the part is written (*A goal that is a part*).
 
 A goal has two fields where it had one status (Martin, 2026-11-03: *"Status
@@ -24,13 +24,17 @@ måste innehålla även processen så att den inte går tillbaka."* *"Det kan
 aldrig gå bakåt i ordningen."*): its **stage**, where in the process it is,
 which only moves forward, and its **status**, whether that stage can run now.
 A goal passes each stage once but for one move: a review that finds it not OK
-moves it from review back to build. A repair build addresses the finding and
-returns the goal to review. The second failed review of the current goal brief
-holds delivery for Martin's decision. A defect in the goal itself is reported through `mc goal defect`.
+moves it from review to `desk`. The desk's round (*The desk's round*) repairs it, corrects its
+order where that is what is wrong, and returns it to review. A failed review after that round
+holds delivery for Martin's decision. Nothing goes back to build (Martin, 2026-12-26: *"Förslagsvis så går det direkt till
+desken/martin efter review. En runda där. Därefter en review. Därefter stopp. Ingenting går tillbaka till build."*).
+A build that finds the goal or its order wrong reports it with `mc goal defect`, which sends the goal to the desk too.
 Mend is reserved for merge failures; pre-merge acceptance obstacles stay with build/review, while legacy blocked records are reconciled to Martin without launching.
 
 ```
 stage:  draft → build → review → merge → done     (and dropped, from any)
+                          ↕
+                         desk                     one round after a review's rejection
         `finish` is a name kept for records written before 2026-11-15; no goal moves into it
 status: ready | blocked | Martin
 
@@ -40,15 +44,19 @@ build    ── legacy blocked state ──────────────�
 build    ── three sessions without a word (runner) ───────────▶ build · Martin
 build    ── three sessions without progress (runner) ──────────▶ build · Martin
 build    ── every candidate for this build declined (runner) ──▶ build · Martin (automatic decision)
-build    ── mc goal defect (build session) ───────────────────▶ build · Martin
-review   ── mc goal defect (review session) ──────────────────▶ review · Martin
+build    ── mc goal defect (build session) ───────────────────▶ desk
+desk     ── the desk's round: repaired, order corrected ──────▶ review
+desk     ── mc goal defect (the round): only Martin settles it ▶ desk · Martin (person)
+desk     ── silent, no progress, declined (runner), as build ─▶ desk · Martin
 review   ── review: OK, mc goal stage merge (queues its head) ▶ merge
-review   ── first NOT OK, mc goal stage build ────────────────▶ build (automatic repair)
-review   ── second NOT OK, mc goal stage build ───────────────▶ review · Martin (person)
-review   ── no open pull request (runner, first time) ─────────▶ build
-review   ── no open pull request (runner, second time) ────────▶ review · Martin
+review   ── first NOT OK, mc goal stage desk ─────────────────▶ desk (one round)
+review   ── NOT OK after a round, mc goal stage desk ─────────▶ review · Martin (person)
+review   ── no open pull request (runner, first time) ─────────▶ desk
+review   ── no open pull request after a round (runner) ───────▶ review · Martin
+review, merge ── the released part changed (runner) ───────────▶ build (a new text, built anew; a repair order only)
 build, review ── interactive Martin's done, nothing to land ──▶ done
-finish   ── an old record, in finish · ready (runner) ─────────▶ build
+finish   ── an old record, in finish · ready (runner) ─────────▶ desk
+build    ── rejected before 2026-12-26 (runner) ───────────────▶ desk
 review   ── review cut short (runner) ────────────────────────▶ review · ready, not counted
 review   ── counted review ended without a stage move ─────────▶ review · ready, reviewed again
 review   ── second counted review without a stage move ────────▶ review · Martin
@@ -81,7 +89,7 @@ main revision in LOG.md. Merge that revision into the existing worktree,
 preserving history and both intents; do not rebase, force-push or create
 another checkout. Reconcile generated artefacts against the intended contract,
 not by accepting every newly measured value. A review session does not edit
-or integrate; it sends necessary repair back to build.
+or integrate; main having moved is no fault of the goal.
 
 Integration does not expand the goal's authored scope or protection commission.
 Consume shared repairs from their owning delivery; do not repair shared
@@ -471,14 +479,14 @@ Twenty-one verbs: `stage` moves the stage; `blocked`, `ready`, `done` and
   the goal's own text is wrong (a criterion that cannot hold, a check that
   does not test it, a check a headless session cannot run because it passes
   through a reserved act or needs someone at a terminal, a premise the code
-  contradicts). Appends one entry with
-  status `Martin` and the comment `goal defect: <part> — <found>`, plus an
-  `Evidence:` line when given (redacted like any log text); the stage does not
-  change. It asks nobody (no jev, no ledger) and offers no options: there is no
-  choice, the text is wrong. A build or review session may report it
-  only for its own goal and only in its own stage; a person and the desk roles
+  contradicts, a part that goes against what Martin decided). From a build session it moves the goal to `desk · ready`
+  (*The desk's round*); from that round, a person and the desk's roles it sets the status `Martin` and keeps the stage.
+  Appends one entry with the comment `goal defect: <part> — <found>`, plus an
+  `Evidence:` line when given (redacted like any log text). It asks nobody (no jev, no ledger) and offers no options: there is no
+  choice, the text is wrong. A build session or the desk's round may report it
+  only for its own goal and only in its own stage; a review writes it as its NOT OK line and is refused; a person and the desk roles
   may name any unfinished goal. A finished goal (`done`, `dropped`) is refused
-  (exit 1); a mend session, and a build or review session on a goal in
+  (exit 1); a mend or review session, and a build session or round on a goal in
   another stage, are refused (exit 2); a call without `--part` or `--found`,
   or with a blank one, exits 2, says how to call it again and writes nothing.
   The session ends with it: `goalSession` returns null for a `Martin` goal, so
@@ -704,7 +712,7 @@ Twenty-one verbs: `stage` moves the stage; `blocked`, `ready`, `done` and
 - **Forward only, each stage its owner, except the desk roles** (`refusedMove`). A session is a
   caller with `MC_GOAL` set and `MC_TOOL` not `person`. Ordinary sessions cannot move a
   stage backward. A person, interactive `MC_ROLE=martin` or unattended `MC_ROLE=decision` may; the entry names
-  the actor (`moved back from merge to review by martin`). A mend session (`mend-session`) exists only for merge failures and requeues a goal already in `merge` with `mc goal stage merge`; every stage move is refused. Build moves `build` to `review`, may set `blocked` for compatibility, or set `Martin` directly for what asking-martin names (a reserved act, or a goal defect). Review moves `review` to `merge` or `build`, may set `Martin` directly, and requires REVIEW.md in its fixed form, with every line OK for `merge` and a NOT OK line for `build`. Nobody moves a goal into `finish`: `mc goal stage finish` is refused, naming `mc goal stage build`. A session is refused `review` while a
+  the actor (`moved back from merge to review by martin`). A mend session (`mend-session`) exists only for merge failures and requeues a goal already in `merge` with `mc goal stage merge`; every stage move is refused. Build moves `build` to `review`, may set `blocked` for compatibility, set `Martin` directly for a reserved act, or send the goal to `desk` with `mc goal defect`. The desk's round moves `desk` to `review`, or sets `Martin` with `mc goal defect`. Review moves `review` to `merge` or `desk`, may set `Martin` directly, and requires REVIEW.md in its fixed form, with every line OK for `merge` and a NOT OK line for `desk`; `mc goal stage build` from a review, the verb of the role before 2026-12-26, is read as `desk`. Nobody moves a goal into `finish`: `mc goal stage finish` is refused, naming `mc goal stage desk`. A session is refused `review` while a
   criterion is not met, or while the goal has none: `mc: mc/g is not moved to
   review — criterion 2 is not met — run its check and record it with mc goal
   criterion met mc/g 2` (`unmetGoalWords`). A build session's move to review is also refused without
@@ -1040,13 +1048,12 @@ candidates ([mc-run.md](mc-run.md), *What a free lane takes*), and
    the launch, and `MC_REVIEW_HEAD`, `MC_REVIEW_PR` and
    `MC_SESSION_STARTED` are set for it, with `MC_REVIEW_SEEN` when the review is
    held to `seen` lines (*The verdict, the rounds and the tripped areas*). With none, the goal goes to
-   `build · ready` with a runner entry that names the missing pull request
-   the first time, and to `review · Martin` the second (a review session's entry
-   between the two resets the count). A repair build gets a build session on the
+   `desk · ready` with a runner entry that names the missing pull request
+   the first time, and to `review · Martin` when it has had its round at the desk. A goal in `desk` gets the desk's round, the `desk-round` role, on the
    `finish` catalog list (a list name kept; it is not the `build` list); merge failures alone get a mend session (`mend-session`) on the mend list. None of them uses the `build` list, and none borrows its candidates when its own list has none usable. Legacy blocked goals outside merge are reconciled to Martin, retaining prior evidence without a diagnostic launch. `MC_ROLE`,
    `MC_GOAL`, `MC_REPO`, `MC_WORKAREA` and `MC_TOOL` are set for every kind.
    If the role's file is missing on the machine, the goal is skipped.
-4. **Silent build.** A build or repair build
+4. **Silent build.** A build or a round at the desk
    [cut short by its provider](mc-run.md#the-session) — no LOG.md entry, and
    ended on quota, on an interruption (`offline`, `login`, `server`, `credits`,
    `key`) or [refused by the host](mc-run.md#launch-settings) — writes no
@@ -1055,22 +1062,22 @@ candidates ([mc-run.md](mc-run.md), *What a free lane takes*), and
    entry gets one from the runner: tool `runner`, stage and status unchanged,
    `Comment: session ended without a log entry (exit <n>, <s> s)`.
    A worktree that could not be made gets one too. When the last three entries
-   in `build` are all the runner's (skipping progress and decline entries),
-   the goal is set `build · Martin`, and the stage stays build.
+   in the stage (`build` or `desk`) are all the runner's (skipping progress and decline entries),
+   the goal is set `Martin`, and the stage stays.
    That is the guard against a session that fails the same way every time;
    there is no attempt counter.
 5. **After a review** (`afterReview`). The review decides with `mc goal stage
-   merge` or `build`; mc checks REVIEW.md's lines when the move is made, and the
+   merge` or `desk`; mc checks REVIEW.md's lines when the move is made, and the
    runner does not interpret the verdict. A cut-short review runs again without
    counting. For endings that count, the first leaves `review · ready` for a
    retry and the second in the same review stage sets `review · Martin` (see
    *Review recovery* under [What a review session does](#what-a-review-session-does)).
    A dirty review refusal also sets Martin and preserves the worktree paths;
    it is not sent to mend.
-6. **After a repair build.** A build session on a goal moved back by a review
-   is the same session as any build (`afterBuild`): it moves the goal to
-   `review` or the three-silent-sessions and no-progress counts apply. Its
-   prompt names REVIEW.md and the NOT OK ids.
+6. **After the desk's round.** It is judged as a build is (`afterBuild`): it moves the goal to
+   `review`, leaves it to Martin, or the three-silent-sessions, no-progress and five-session counts
+   apply, counted in `desk` alone. Its prompt says why the goal is there: REVIEW.md and the NOT OK
+   lines, the build's `goal defect:`, or the missing pull request (`goalDeskPrompt`).
 7. **After a mend session** (`afterMend`) in merge only: a completed repair
    returns `merge · ready`. An already queued PR remains with the merger; a
    missing queue entry is restored by the runner, including a previous red job.
@@ -1088,7 +1095,7 @@ historical planning session on that goal, and a `plan` row named
 became code; the runner writes neither any more. In the page's
 programme view a running one stands on its goal's row as `build`, `review`,
 `repair` or `mend`.
-A build waits behind every review for a free lane; a repair build
+A build waits behind every review for a free lane; a round at the desk (kind `repair`)
 and merge-failure mend rank as finish ranked, before review; no pre-merge mend exists ([mc-run.md](mc-run.md) § *The pick*).
 
 ## Repair and mend
@@ -1097,18 +1104,8 @@ The broad headless plan role was retired on 2026-11-07 and the interactive
 one, `mc plan`, on 2026-11-21. The runner plans with no session: it cuts a ready order
 by code (*A goal that is a part*). Goal delivery recovery stays with two roles:
 
-- **A repair build** (`MC_ROLE=build-session:goal`, `canon/roles/build-session.md`)
-  takes a goal in `build · ready` that a review moved back, after the last
-  move into draft and with no person's move since. It reads REVIEW.md, fixes the
-  NOT OK items, runs every criterion's check again and records it at the new
-  head (*Evidence and heads*), runs `mc gate`, publishes and moves the
-  goal to `review`. It changes code within contract, not goal text or product
-  scope, and resolves its own acceptance obstacles; what
-  [canon/tasks/asking-martin.md](../../canon/tasks/asking-martin.md) names goes
-  directly to Martin. It runs on the `finish`
-  catalog list. Three such sessions without a word set the goal Martin, the stage stays
-  build. `finish` is a name kept for old records: a goal found in `finish · ready`
-  is moved to `build · ready` by the runner, with a log entry, before any session starts.
+- **The desk's round** (*The desk's round* below) takes a goal a review rejected, or whose build
+  reported that its order is wrong.
 - **A mend session** (`MC_ROLE=mend-session`, `canon/roles/mend-session.md`)
   owns the reported merge failure through its repair and final handoff. It
   diagnoses from the current goal, merger evidence and judged revision, and
@@ -1237,8 +1234,8 @@ the goal came to build from `draft`, and starts again only when someone other
 than the runner or a build session (the desk, the decision pass, a plan, a
 review or a person) sets status `ready` from another status — the goal set
 ready after a stop. A change of stage alone, such as a review sending the goal
-back to build, does not start it again: five build sessions are five, whatever
-reviews lie between them. Sessions that end without a word, and sessions
+to the desk and to review again, does not start it again: five build sessions are five, whatever
+lies between them; the desk's sessions are counted by themselves, from the move to `desk`. Sessions that end without a word, and sessions
 [cut short by their provider](mc-run.md#the-session), are not counted here; the
 three-silent rule covers the first.
 A [host-refused ending](mc-run.md#launch-settings) writes no goal entry and
@@ -1248,6 +1245,38 @@ compatibility only: a `blocked` goal before merge, left by an older session, is
 reconciled to Martin by the runner without a session and wakes no mend. A build session
 publishes; it never authorizes PR landing, sets `done` or moves the goal
 anywhere else. Necessary main integration is distinct from PR landing.
+
+## The desk's round
+
+Martin, 2026-12-26: *"Skillnaden mellan 'desken' och 'build' är bara behörigheten."* The role is
+`canon/roles/desk-round.md` (`MC_ROLE=desk-round`), one headless session the runner starts on
+`desk · ready`, on the `finish` catalog list, as kind `repair`. It is not the interactive desk: `martin`
+is never started by the runner. It does a build's work with the desk's authority over one goal and its
+order: it repairs the code, corrects the order where that is what is wrong or unclear, and takes away what nobody
+asked for.
+
+- **What the verbs hold.** A change to another goal, to this one after it has left the desk, to a decision whose `by`
+  names Martin, or to the text of a goal under a released repair order is refused (`deskRoundChange`). What it writes
+  in README.md no code judges.
+- **What it may write.** The goal's branch; the goal's text, documents and criteria through the verbs
+  (`GOAL_TEXT_ROLES`); and `README.md` with its `designs/` in the goal's programme. The text of a released
+  repair order is read from its snapshot and is not changed.
+- **Its two limits.** It changes nothing Martin has decided and adds nothing a user would notice without
+  him, and it does none of his own acts. What cannot be made right inside them it leaves with
+  `mc goal defect`, which sets `desk · Martin`. That stop, like a second rejection, goes to Martin
+  himself: the unattended decision pass is never given it (`waitsForMartinHimself`, `martin-collect.js`).
+- **What it changed is seen.** At the round's first launch the runner writes `README.md` as it is to
+  `ORDER-BEFORE.md` beside `GOAL.json` (`ORDER_BEFORE_FILE`; for a goal with a text of its own, that text), under a line naming when the goal came there; a later session
+  of the same round keeps it. And the round logs each change under the order's
+  `## Decisions` and in LOG.md. The review after it compares the two. Code does not judge the change.
+- **One round, whatever sent the goal there** (`deskRounds`, `goals.js`): a rejection, a build's defect or a missing pull
+  request. After it a NOT OK waits for Martin (`MAX_DESK_ROUNDS`), and a pull request missing again stops the goal
+  `review · Martin`. That stop too is Martin's own (`waitsForMartinHimself`), and no unattended
+  session sets such a goal going. The count starts again when the goal goes to draft, or when a later release changes
+  its part (`countStart`): that is a new text. A round may take more than one session;
+  each hands on in LOG.md.
+- **The moves.** `desk → review` under the same conditions as a build's, and no other.
+- **The next review** passes by the model of the round, which wrote the change last (`lastBuildEntry`).
 
 ## What a review session does
 
@@ -1284,7 +1313,7 @@ output som ingen läser."* Its output is exactly three things:
   valid passing evidence and independently measures the rest on its current
   base, without re-checking criteria or the reviewed head. See the canonical
   [publication and landing procedure](../../canon/tasks/publish-and-merge.md).
-  Not OK: `mc goal stage build`.
+  Not OK: `mc goal stage desk`.
   Either way `REVIEW.md` is written first, in its fixed form (below).
 - **One proposal, always** — whichever stage, one file in the `proposals/` of
   the area it concerns, `~/mc/areas/<repo>/<area>/proposals/` (with no clear
@@ -1298,7 +1327,7 @@ ends in `review`.** Claude Code's Stop hook runs `mc hook stop`
 it refuses the end — `{ "decision": "block", "reason": … }` — while the goal is in
 `review` or no `.md` has been written in any area's `~/mc/areas/<repo>/<area>/proposals/` since
 `MC_SESSION_STARTED`, naming what is missing. The hook lets the review end after
-a move to `merge` or `build`, or when the goal is `blocked` or in `Martin`.
+a move to `merge` or `desk`, or when the goal is `blocked` or in `Martin`.
 Any other session ends as it will. If the session ends while the goal is still
 `review · ready`, *Review recovery* below governs whether the ending counts.
 
@@ -1310,8 +1339,8 @@ first repository. That repository determines the claim, lane, existing goal
 worktree, `MC_REPO` and the lookup for the open pull request on `goal/<goal>`.
 `MC_REVIEW_PR` and `MC_REVIEW_HEAD` describe that pull request. If the selected
 repository has no open pull request on the branch, the runner does not look
-in another repository: it returns the goal to build the first time and sets
-it to `review · Martin` the second time, as described under *How the runner
+in another repository: it sends the goal to the desk the first time and sets
+it to `review · Martin` when it has had its round there, as described under *How the runner
 takes a goal*. The review verdict still covers every repository of the goal.
 
 ### The verdict, the rounds and the tripped areas
@@ -1333,22 +1362,22 @@ say it. The forms are `write-back: OK — <repo>/docs/technical/<page>.md §
 <section>[, …]`, `write-back: OK — none — <reason>` (a reason, never a bare
 `none`) and `write-back: NOT OK — <what the goal made true that no page says>`.
 `checkVerdict` requires exactly one in that form and refuses a `carried from
-round` one; a NOT OK line sends the goal to build (`mc goal stage merge` is
-refused, `mc goal stage build` allowed), like any NOT OK item. A review launched
+round` one; a NOT OK line sends the goal to the desk (`mc goal stage merge` is
+refused, `mc goal stage desk` allowed), like any NOT OK item. A review launched
 without `MC_REVIEW_WRITE_BACK` is held to no such line and a `write-back` id in
 it is refused, so a goal whose programme has no record is judged as before. This line is the
 programme's write-back: its archive reads no pages again when every goal is done
 ([mc-run.md](mc-run.md#programme-archive-turn)). Free text may
-follow. `mc goal stage merge|build` from a review session checks the file
+follow. `mc goal stage merge|desk` from a review session checks the file
 (`checkVerdict`, `review-verdict.js`) and refuses, naming each id or line at
 fault, when: the file is missing; a repository's head line is missing or does
 not match the judged head; an id is missing, repeated or not
 the goal's; a line is not in form; a `seen` line is not in its form or names a file
 that is not in the goal's directory. `merge` is also refused while a line is NOT
-OK, and `build` while all are OK. Neither the judgement nor the reasons are read.
+OK, and `desk` while all are OK. Neither the judgement nor the reasons are read.
 After either move REVIEW.md stays and `REVIEW-<round>.md` is its copy, the round
 being the count of reviews since the goal's latest move into draft.
-`mc goal stage finish` is refused for every caller, naming `mc goal stage build`.
+`mc goal stage finish` is refused for every caller, naming `mc goal stage desk`.
 
 The judged head for the repository named by `MC_REPO` is `MC_REVIEW_HEAD`.
 For every other repository it is that goal worktree's `HEAD`. The same
@@ -1419,25 +1448,28 @@ review stage adds `, a second time — review recovery cannot continue` after
 the ending in parentheses and sets the internal status `Martin`. Neither
 case stages a verdict for the reviewer.
 
-**Rounds.** A rejection moves the goal `review → build` with the reviewer's
-`--reason`; a repair build session (*Repair and mend*) fixes the NOT OK items
+**Main moving is no rejection** (Martin, 2026-12-26). A review judges the head as it stands. Its
+`mc goal stage merge` is not checked against `origin/main`: the merger meets a conflict, and a mend
+resolves it. A build session's and the desk's round's move to `review` is still refused on a conflict.
+
+**Rounds.** A rejection moves the goal `review → desk` with the reviewer's
+`--reason`; the desk's round (*The desk's round*) repairs it
 and moves it to `review`. The next review is narrow: its prompt names the earlier
 review's heads and failed items, and it judges those and what changed since,
 copying every other line as `<id>: OK — carried from round <n>`, which counts as
-OK. An old REVIEW.md with no head line gives a whole review. The second NOT OK
-verdict since the goal was created or last moved to draft stays in `review`
+OK. An old REVIEW.md with no head line gives a whole review. A NOT OK
+verdict on a goal that has had its round at the desk since it was created or last moved to draft stays in `review`
 with a `no progress: review repair limit reached` entry and status `Martin`.
 The command archives the verdict, removes the rejected evidence and sends the
 stop directly to Martin for a decision (Martin, 2026-12-11). An explicit desk
-handoff to independent review keeps the same repair count. See
+handoff to independent review counts as a round. See
 [mc-martin.md](mc-martin.md#unattended-decision-pass).
 
-The archive number starts at one plus the count of review-to-build moves
+The archive number starts at one plus the count of rejections
 since the latest draft (`rejections`, `goals.js`) and advances past existing
-files at that number. A goal moved to `merge` and back to `build` by a
-person after a rejection is not a repair (`isRepair`: the latest rejection, or the
-runner's move of an old `finish` record to build, must be later than the latest move
-to `merge`), nor is one the runner returned to build for want of a pull request.
+files at that number. A goal in `build` whose last move there was a review's, or the runner's
+move of an old `finish` record or of a review without a pull request, is from before 2026-12-26: the runner moves it to the desk before any
+session starts (`isRepair`). One a person or the runner moved to build for another reason is built there.
 
 ## Evidence and heads
 
@@ -1583,9 +1615,10 @@ Each stage has one owner, and a goal passes each once:
   session on a draft (*Drafts*). A goal the runner cuts from a ready order is
   never a draft: it is written in `build · ready` (*A goal that is a part*).
   (Named `plan` until 2026-11-07.)
-- `build` — the runner's build sessions, while it is `ready`; legacy `blocked` outside merge reconciles to Martin without a launch. Three sessions in a row without a commit or a criterion met, or five build sessions since it began building or was last set ready after a stop, stop it with `no progress:` and `Martin`; a build session that finds the goal wrong reports it with `mc goal defect`, also `Martin`.
-- `review` — one review session decides. A cut-short review is retried without counting; an ending subject to *Review recovery* above is retried once. A review that finds the goal wrong reports it with `mc goal defect`.
-- `finish` — no longer entered. A goal found in it (`finish · ready`) is moved to `build` by the runner with a log entry; with REVIEW.md it gets a repair build.
+- `build` — the runner's build sessions, while it is `ready`; legacy `blocked` outside merge reconciles to Martin without a launch. Three sessions in a row without a commit or a criterion met, or five build sessions since it began building or was last set ready after a stop, stop it with `no progress:` and `Martin`; a build session that finds the goal wrong reports it with `mc goal defect`, which sends it to `desk`.
+- `desk` — the desk's round, one for each goal, on one a review rejected, a build reported wrong or a review found without a pull request (*The desk's round*). The same stops as in build.
+- `review` — one review session decides. A cut-short review is retried without counting; an ending subject to *Review recovery* above is retried once. A review that finds the order wrong says so in its NOT OK line.
+- `finish` — no longer entered. A goal found in it (`finish · ready`) is moved to `desk` by the runner with a log entry.
 - `merge` — the merger's; the runner starts no session, except one mend session for an unqueued merge failure.
 - `done` — set by the merger or the runner when every pull request the goal
   carries has landed, by a person, or by interactive Martin for a goal with
@@ -1654,14 +1687,12 @@ land. A goal without `part` keeps every rule on this page.
 - **Start.** `goalSession` starts a build on it without a criterion
   (`noCriteria` is false for it), and `mc goal list` does not say `no criteria
   — not started`.
-- **The build.** The build role's section *A goal that is a part* applies: the
-  session reads the whole part and the log, writes each reading of something
-  unclear in the log as a line beginning `Read as:`, builds until the part is
-  done, runs what Proved by names once at the head it publishes and hands
-  over. It reports no goal defect: its `mc goal defect` is refused, exit 2,
-  nothing written, with `mc: a build session reports no goal defect — write
-  your reading in the log and build on it: mc goal log --comment "Read as:
-  …"`. A person and the desk's roles may still report one.
+- **The build.** The build and review roles are written for such a goal, and the prompt says so
+  (`formLine`, `run-plan.js`); a goal with a text of its own is told that the section *A goal with
+  criteria of its own* applies. The build session reads what Martin decided and the whole part, writes each
+  reading of something unclear in the log as a line beginning `Read as:`, tries every case it
+  names, runs what Proved by names at the head it publishes and hands over. A part that
+  is wrong it reports with `mc goal defect`, which moves the goal to `desk · ready`.
 - **The move to review** asks a build session for no criterion and no
   evidence record: every repository of the goal has a worktree with nothing
   uncommitted, and its HEAD is the published branch. A refusal reads `<p>/<g>
@@ -1680,22 +1711,22 @@ land. A goal without `part` keeps every rule on this page.
   holds such a goal are never renumbered, on archive, drop or `mc goal phase`,
   and `mc goal new --phase` and `mc goal phase` leave holes there
   (`partProgramme`).
-- **Review** asks one question: does the build do what the part says? The
-  review role's section *A goal that is a part* applies, and the prompt asks
+- **Review** asks four questions in this order: is it what Martin decided, has anything been added that nobody
+  asked for, does the build do everything the part says, is it free of faults. The prompt asks
   for no `untouched`, `seen` or `write-back` line (`goalReviewPrompt`); on a
   later round it still names the previous heads and the NOT OK line.
   `REVIEW.md` is the head line of each repository and one line, `part: OK` or
   `part: NOT OK — <what the part says that the build does not do, and where>`
   (`requiredIds`, `checkVerdict`). No other id is asked, and any other line is
   free text. No area is read for it and `MC_REVIEW_WRITE_BACK` is not set.
-  The repair loop, its limit and the decision session are unchanged.
+  The round at the desk and its limit are as for any goal.
 - **The last goal.** The cut adds one more goal after the parts,
   `<programme>-documentation`, titled `Documentation`, with
   `"documentation": true` in place of `part`, in the phase after the highest
   part ([mc-run.md](mc-run.md#the-cut-of-a-ready-order)). `cutFromOrder`
   (`goal-parts.js`) is true for it and for a goal with `part`, and every rule
   of this section reads that one predicate: it starts and moves to review
-  with no criterion, takes no goal defect from a build session, and is
+  with no criterion, and is
   reviewed by the one `part` line, where the question is whether the pages
   describe what the programme built. `mc goal show` prints its fixed text,
   `DOCUMENTATION — the last goal of programme <programme>`, and then the

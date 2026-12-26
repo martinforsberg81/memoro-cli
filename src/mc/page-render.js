@@ -512,7 +512,7 @@ function dockerLine(lines, c, wide, docker) {
 }
 
 /** The stages drawn as frames, in the order work moves through them. */
-export const PIPELINE = Object.freeze(['proposals', 'draft', 'build', 'review', 'finish', 'merge']);
+export const PIPELINE = Object.freeze(['proposals', 'draft', 'build', 'desk', 'review', 'merge']);
 
 /** The histogram's bars, lowest to highest. */
 const BARS = '▁▂▃▄▅▆▇█';
@@ -619,13 +619,13 @@ export function pipelineStages(data) {
   return PIPELINE.map((stage) => {
     const here = goals.filter(goal => (goal.stage || 'unknown') === stage);
     // A `plan` lane file from an older runner is a mark on draft; proposals has none.
-    // A build and a repair (a build after a rejection) are both marks on build, the repair in its own blue.
+    // The desk's round is the runner's kind `repair`: its mark is on desk, where a rejected goal is repaired.
     // A session's mark takes its stage's colour; a mend, which has no box, is yellow.
     const tone = STAGE_TONE[stage];
     const marks = stage === 'proposals' ? []
       : stage === 'draft' ? [{ mark: '●', count: ofKind('plan'), styles: tone }]
         : stage === 'merge' ? [{ mark: '◎', count: rounds, styles: tone }, { mark: '↺', count: ofKind('mend'), styles: kindTone('mend') }]
-          : stage === 'build' ? [{ mark: '●', count: ofKind('build'), styles: tone }, { mark: '●', count: ofKind('repair'), styles: kindTone('repair') }]
+          : stage === 'desk' ? [{ mark: '●', count: ofKind('repair'), styles: tone }]
             : [{ mark: '●', count: ofKind(stage), styles: tone }];
     return {
       stage,

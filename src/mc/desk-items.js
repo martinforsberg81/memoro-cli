@@ -7,7 +7,7 @@ import { writeJsonAtomic } from './atomic-write.js';
 import { horizonsDir, readHorizons } from './desk-horizons.js';
 import { readHorizonActs } from './horizon-acts.js';
 import { MOVE_REPO, movesPath, readMoves, untestedItem } from './move-record.js';
-import { collectMartinQueue, currentQuestion, reviewRepairStop } from './martin-collect.js';
+import { collectMartinQueue, currentQuestion, waitsForMartinHimself } from './martin-collect.js';
 import { mainMendPath, readMainMends, wayBackHeld } from './main-repair.js';
 import { archiveDirIn, entryHeadings, listDirsOf, parseGoal, parseLog, GOAL_FILE, LOG_FILE, waitsOnPerson } from './goals.js';
 import { NAME_RE } from './plan-schema.js';
@@ -172,7 +172,7 @@ function syncHeld({ env, home = programsHome(env), root = workRoot(env), mc = mc
       sourceAt = entry?.answered?.at || entry?.created || entryId;
     }
     if (!reference || !sourceAt) continue;
-    opens.push({ kind, reference, source_at: sourceAt, reviewStop: kind === 'goal' && reviewRepairStop(source.stage, source.question) });
+    opens.push({ kind, reference, source_at: sourceAt, reviewStop: kind === 'goal' && waitsForMartinHimself(source.stage, source.question) });
   }
   for (const row of ledgerRows(readLedger(ledgerPath(mc)))) {
     const chosen = row.answers?.answer?.choice;

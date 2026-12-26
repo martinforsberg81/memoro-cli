@@ -14,7 +14,7 @@
  * Where a goal stands is its own GOAL.json and LOG.md (goals.js). A session
  * writes its entry with `mc goal log`; one that ends without a word gets a
  * runner entry, and three of those in a row stop the goal for Martin (`goalWithoutWord`).
- * A review session sends its goal to merge or back to build;
+ * A review session sends its goal to merge or to the desk;
  * a goal whose pull requests have all landed is set done (`settleLanded`); a
  * goal waiting on `after` is opened when those have landed (`releaseWaiting`).
  *
@@ -74,7 +74,7 @@ import { reap as reapDevServers } from './dev-reap.js';
 import { freeMemoryPercent } from './dev-servers.js';
 import { sweepDocker } from './docker.js';
 import { REVIEW_CLASS } from './plan-schema.js';
-import { addBranchWorktree, addGoalWorktree, appendEntry, FINISHED, GOAL_FILE, goalBranch, goalOfRecord, goalReferences, goalSession, MEND_ROLE, BUILD_SESSION, BUILD_SESSION_LIMIT, BUILD_SESSION_STOP, buildSessionCount, DECLINED_STOP, declinedComment, declinedModels, declineEntry, declinesWork, modelKey, NO_PROGRESS_LIMIT, NO_PROGRESS_SESSION, NO_PROGRESS_STOP, noProgressEntry, noProgressStreak, NOT_COUNTED, WAITS_FOR_MAIN, PROGRESS_AGAIN, mergeAnswered, mergeFailures, prsLanded, prState, goalName, renderGoalText, inStage, lastBuildEntry, LOG_FILE, logStamp, parseGoal, parseLog, programsGoals, phaseOpen, programmeOrder, readHold, remakeUnbuiltBranches, REVIEW_DIED_TEXT, REVIEW_FILE, REVIEW_ROLE, reviewDiedBefore, setGoalState, stageSince, stageWords } from './goals.js';
+import { addBranchWorktree, addGoalWorktree, appendEntry, DESK_ROLE, FINISHED, GOAL_FILE, goalBranch, goalOfRecord, goalReferences, goalSession, MEND_ROLE, BUILD_SESSION, BUILD_SESSION_LIMIT, BUILD_SESSION_STOP, buildSessionCount, DECLINED_STOP, declinedComment, declinedModels, declineEntry, declinesWork, deskRounds, modelKey, NO_PROGRESS_LIMIT, NO_PROGRESS_SESSION, NO_PROGRESS_STOP, NO_REVIEW_PR, NO_REVIEW_PR_AGAIN, ORDER_BEFORE_FILE, PART_CHANGED, noProgressEntry, noProgressStreak, NOT_COUNTED, WAITS_FOR_MAIN, PROGRESS_AGAIN, mergeAnswered, mergeFailures, prsLanded, prState, goalName, renderGoalText, inStage, lastBuildEntry, LOG_FILE, logStamp, parseGoal, parseLog, programsGoals, phaseOpen, programmeOrder, readHold, remakeUnbuiltBranches, REVIEW_DIED_TEXT, REVIEW_FILE, REVIEW_ROLE, reviewDiedBefore, setGoalState, stageSince, stageWords, WRITING_STAGES } from './goals.js';
 import { liveDocuments } from './origin-home.js';
 import { phaseGoals } from './goal-convert.js';
 import { cutFromOrder } from './goal-parts.js';
@@ -91,7 +91,7 @@ import { realSession as headlessTurn } from './desk-learning.js';
 import { rotateIfLarge } from './logger.js';
 import { readDeps } from './deps.js';
 import { readRecord } from './programme-record.js';
-import { PART_CHANGED, reconcileRepair, repairGoalAdmission } from './repair-reconcile.js';
+import { reconcileRepair, repairGoalAdmission } from './repair-reconcile.js';
 import { programmeRepositories } from './programme-review.js';
 import { repairMergeBinding } from './repair-delivery.js';
 import { RUNNER_DISK, RUNNER_MEMORY, mcHome, planAreaName, programsHome, restrictedProgrammeDir, runnerDir, runnerScratchDir, workRoot } from './paths.js';
@@ -121,7 +121,7 @@ import { legalStep, legalWork } from './legal-runner.js';
 import { itemDirectory, listDeskItems, readDeskItem, syncDeskItems } from './desk-items.js';
 import { followUpRound } from './follow-ups.js';
 import { decisionEligible, decisionFailure, decisionPrompt, decisionUnfinished } from './desk-decision.js';
-import { currentQuestion, reviewRepairStop } from './martin-collect.js';
+import { currentQuestion, waitsForMartinHimself } from './martin-collect.js';
 import { readHorizon } from './desk-horizons.js';
 import { MANAGER_CLAIM, areaPages, areaRepositories, curationDue, curationPrompt, curationState, curationWorktreesDir, headOf, proposalBacklog, readCurationState, curationStatePath, setUpCurationWorktrees, settleCurationWorktrees } from './manager-pulse.js';
 import { FAILURES_TO_ITEM, archiveDue, archiveName, archiveOnOk, finishDestination, openRestrictedItem, readArchiveState, recordArchiveFailure, statedProgrammes } from './archive-turn.js';
@@ -158,7 +158,7 @@ import { DAILY, FOR_SPACE, POLL_MS as DISK_POLL_MS, createDiskPressure, gb, runS
 import { SCRATCH_MARKER, SCRATCH_SCHEMA } from './tidy.js';
 import {
   DEPS_KIND, DEPS_NAME, TIDY_KIND, HELPER_KIND, HELPER_NAME, INTAKE_KIND, INTAKE_PER_ROUND, NIGHTLY_KIND, NIGHTLY_NAME, QUOTA_SLEEP_MS, RESULT_GRACE_MS, TIMEOUT_EXIT,
-  BUILD_ROLES, collectNote, goalCheckInPrompt, goalMendCheckInPrompt, goalMendPrompt, goalPrompt, managerCheckInPrompt, goalRepairPrompt, goalReviewPrompt, headlessArgs, helperDue, intakeNote, nightlyDue, quietPrompt,
+  BUILD_ROLES, collectNote, goalCheckInPrompt, goalMendCheckInPrompt, goalMendPrompt, goalPrompt, managerCheckInPrompt, goalDeskPrompt, goalReviewPrompt, headlessArgs, helperDue, intakeNote, nightlyDue, quietPrompt,
   readSessionOutput, sessionResult, routedSettings, streamSummary, describeSettings, describeWatch, tsvHeader, tsvRow, userMessageLine,
 } from './run-plan.js';
 
@@ -206,8 +206,7 @@ export function capacityReaders(env = process.env) {
 }
 
 /** The role each goal session kind runs with (`goalSession`). */
-const GOAL_ROLES = Object.freeze({ build: BUILD_ROLES.goal, repair: BUILD_ROLES.goal, review: REVIEW_ROLE, mend: MEND_ROLE });
-const NO_REVIEW_PR = 'in review without an open pull request';
+const GOAL_ROLES = Object.freeze({ build: BUILD_ROLES.goal, repair: DESK_ROLE, review: REVIEW_ROLE, mend: MEND_ROLE });
 
 /*
  * Disk: no session starts unless the shared policy admits it
@@ -1871,13 +1870,16 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
         });
       }
     }
-    // A goal in finish · ready is one the stage went on from before it was retired: the build takes it (REVIEW.md makes it a repair).
+    // A goal in finish · ready is one the stage went on from before it was retired, and one in build · ready that a review
+    // rejected was sent there before 2026-12-26: both belong at the desk, since nothing returns to build.
     for (const goal of all) {
-      if (!goal.problems.length && goal.stage === 'finish' && goal.status === 'ready' && !held.has(goalName(goal)) && !heldBy(goal)) {
-        goalState(goal, goalName(goal), { stage: 'build' }, {
-          comment: `in finish, a stage no session is started on any more — returns to build${goal.verdict === null ? '' : ' to repair what REVIEW.md names'}`,
-        });
-      }
+      if (goal.problems.length || goal.status !== 'ready' || held.has(goalName(goal)) || heldBy(goal)) continue;
+      const rejected = goal.stage === 'build' && goalSession(goal, merge) === 'repair';
+      if (goal.stage !== 'finish' && !rejected) continue;
+      goalState(goal, goalName(goal), { stage: 'desk' }, {
+        comment: rejected ? 'rejected by a review and in build — goes to the desk, which repairs what REVIEW.md names'
+          : `in finish, a stage no session is started on any more — goes to the desk${goal.verdict === null ? '' : ', which repairs what REVIEW.md names'}`,
+      });
     }
     all = goals();
     const programmes = [...new Set(all.map(goal => goal.programme))];
@@ -1915,7 +1917,7 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
 
   /**
    * The session a goal gets (`goalSession`): `mend` only for unqueued merge failures,
-   * `review` in review, in build a `repair` after a rejection and else `build`. Only a candidate of
+   * `review` in review, the desk's round (`repair`) in desk, and else `build`. Only a candidate of
    * `goalWork` comes here, so the merger's line is not asked again. A draft
    * has no session (null): it is its writer's to finish.
    */
@@ -1923,7 +1925,7 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
     if (goal.stage === 'draft') return null;
     if (goal.stage === 'merge') return 'mend';
     if (goal.stage === 'review') return 'review';
-    return goalSession(goal) === 'repair' ? 'repair' : 'build';
+    return goal.stage === 'desk' || goalSession(goal) === 'repair' ? 'repair' : 'build';
   }
 
   /**
@@ -1966,7 +1968,7 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
     return (deps.deskItems?.list() || []).filter(item => decisionEligible(item)).flatMap(item => {
       const goal = item.kind === 'goal' ? all.find(g => `${g.programme}/${g.goal}` === item.reference && !g.problems.length) : null;
       if (item.kind === 'goal' && !goal) return [];
-      if (goal && (heldBy(goal) || reviewRepairStop(goal.stage, currentQuestion(goal.log, goal.status)))) return [];
+      if (goal && (heldBy(goal) || waitsForMartinHimself(goal.stage, currentQuestion(goal.log, goal.status)))) return [];
       const repo = goal?.repos[0] || names[0];
       const name = item.id;
       const claimName = goal ? goalName(goal) : name;
@@ -3326,7 +3328,7 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
   /**
    * After a review session. The review decides (`canon/roles/review-session.md`):
    * its verb moved the goal to `merge`, all registered PRs sent to merge, or to
-   * `build`; the runner reads neither its words nor any file. A review that
+   * `desk`; the runner reads neither its words nor any file. A review that
    * ended with the goal still in `review` died: the goal stays `review ·
    * ready` with the runner's entry, which names how the session ended
    * (`ending`: its note and seconds), and the next review runs; a second that
@@ -3487,15 +3489,16 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
    * fails the same way for ever (the loop that ran 2 803 times); there is no
    * attempt counter, only the log. The runner's no-progress entries
    * (`afterBuild`) are not sessions that ended without a word: they are
-   * skipped, so each count reads only what it counts.
+   * skipped, so each count reads only what it counts, and so is the entry
+   * that brought a goal to the desk, which may be the runner's.
    */
   function goalWithoutWord(goal, name, comment) {
     const { dir } = goal;
     const now = stateNow(goal);
     appendEntry({ dir, entry: { at: logStamp(deps.now()), tool: 'runner', model: null, ...now, done: null, comment, next: null }, read: deps.read, write: deps.write });
     say(`${name}: ${comment}`);
-    const last = inStage(parseLog(deps.read(join(dir, LOG_FILE)) ?? ''), 'build').filter((item) => !noProgressEntry(item) && !declineEntry(item)).slice(-3);
-    if (now.stage !== 'build' || now.status !== 'ready' || last.length < 3 || last.some((item) => item.tool !== 'runner')) return;
+    const last = inStage(parseLog(deps.read(join(dir, LOG_FILE)) ?? ''), now.stage).filter((item, index) => !(index === 0 && now.stage === 'desk') && !noProgressEntry(item) && !declineEntry(item)).slice(-3);
+    if (!WRITING_STAGES.includes(now.stage) || now.status !== 'ready' || last.length < 3 || last.some((item) => item.tool !== 'runner')) return;
     goalState(goal, name, { status: 'Martin' }, { comment: 'three sessions ended without a word — see the logs under runner/log' });
   }
 
@@ -3536,11 +3539,12 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
    */
   function afterBuild(goal, name, before) {
     const now = stateNow(goal);
-    if (now.stage !== 'build' || now.status !== 'ready') return;
+    // A session that left its stage, as a build whose `mc goal defect` sends the goal to the desk, is not counted in the next one.
+    if (!WRITING_STAGES.includes(now.stage) || now.stage !== goal.stage || now.status !== 'ready') return;
     const after = progressReading(goal);
     const log = parseLog(deps.read(join(goal.dir, LOG_FILE)) ?? '');
-    const streak = noProgressStreak(log);
-    const sessions = buildSessionCount(log) + 1;
+    const streak = noProgressStreak(log, now.stage);
+    const sessions = buildSessionCount(log, now.stage) + 1;
     const next = () => [...log].reverse().find((entry) => entry.tool !== 'runner' && entry.next)?.next ?? null;
     const limited = (lines) => {
       if (sessions < BUILD_SESSION_LIMIT) return false;
@@ -3607,7 +3611,7 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
    */
   function afterDecline(goal, name, candidate, digest) {
     const now = stateNow(goal);
-    if (now.stage !== 'build' || now.status !== 'ready') { say(`${name}: declined, and left ${now.stage} · ${now.status}`); return; }
+    if (!WRITING_STAGES.includes(now.stage) || now.status !== 'ready') { say(`${name}: declined, and left ${now.stage} · ${now.status}`); return; }
     goalState(goal, name, {}, { comment: declinedComment(modelKey(candidate), digest) });
   }
 
@@ -3617,8 +3621,8 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
    * or a `skipped` word. A goal in `review` gets a review
    * session instead: the review role (`review-session:goal`), on the review model (`reviewRoute`),
    * with its pull request and head (MC_REVIEW_HEAD), and `mc goal stage
-   * merge` or `mc goal stage build` executes its decision, with `afterReview` after it. A goal in
-   * `build` after a rejection gets a repair (the build role, REVIEW.md named in the prompt, the finish list); an unqueued
+   * merge` or `mc goal stage desk` executes its decision, with `afterReview` after it. A goal in
+   * `desk` gets the desk's round (`desk-round`, why it is there named in the prompt, the finish list); an unqueued
    * merge failure gets a mend session
    * (`mend-session`) and `afterMend`. Every kind runs in the goal's worktree.
    * Only a build routes on the catalog's `build` list (a goal has no class); review, repair, mend
@@ -3654,7 +3658,8 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
     const routeList = kind === 'build' ? 'build' : repair ? 'finish' : kind;
     // A build or repair passes by every model that declined the goal's text as it is now (`declinedModels`).
     const textBefore = kind === 'build' || repair ? goalTextDigest(goal, release) : null;
-    const declined = textBefore ? declinedModels(parseLog(deps.read(logPath) ?? ''), textBefore) : [];
+    // The desk's round asks again: a model that declined the build has not seen what the review found.
+    const declined = textBefore ? declinedModels(repair ? inStage(parseLog(deps.read(logPath) ?? ''), 'desk') : parseLog(deps.read(logPath) ?? ''), textBefore) : [];
     const routed = review ? reviewRoute(goal) : { route: routeClass(routeList, { passBy: declined }) };
     if (review && !routed.ok) { say(`${name}: its review waits — ${routed.reason}`); return 'skipped:no-capacity'; }
     const { route } = routed;
@@ -3715,13 +3720,8 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
         if (pr?.error) { say(`${name}: its pull request could not be read (${pr.error}) — skip`); return 'skipped:github'; }
         if (!pr) {
           if (heldBy(goal)) return 'skipped:held';
-          const log = parseLog(deps.read(logPath) ?? '');
-          const review = log.findLastIndex((entry) => entry.role === 'review');
-          const draft = log.findLastIndex((entry, index) => entry.stage === 'draft' && (index === 0 || log[index - 1].stage !== 'draft'));
-          const since = review >= 0 ? review : draft;
-          const returned = log.slice(since + 1).some((entry) => entry.tool === 'runner' && String(entry.comment ?? '').startsWith(NO_REVIEW_PR));
-          if (returned) goalState(goal, name, { status: 'Martin' }, { comment: `${NO_REVIEW_PR} a second time — the desk must inspect it` });
-          else goalState(goal, name, { stage: 'build' }, { comment: `${NO_REVIEW_PR} — ${branch} returns to build` });
+          if (deskRounds(parseLog(deps.read(logPath) ?? '')) > 0) goalState(goal, name, { status: 'Martin' }, { comment: `${NO_REVIEW_PR_AGAIN} — the desk must inspect it` });
+          else goalState(goal, name, { stage: 'desk' }, { comment: `${NO_REVIEW_PR} — ${branch} goes to the desk` });
           return 'skipped:no-pr';
         }
       }
@@ -3748,7 +3748,7 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
       const prompt = review
         ? goalReviewPrompt({ ...told, pr: pr.number, head: pr.head, verdict: goal.verdict, tripped: found.tripped ?? [], trippedError: found.error ?? null, seen: judged.seen ?? [], seenError: judged.error ?? null, writeBack })
         : repair
-        ? goalRepairPrompt({ ...told, verdict: goal.verdict })
+        ? goalDeskPrompt({ ...told, verdict: goal.verdict, why: goal.log.findLast((entry, index) => entry.stage === 'desk' && goal.log[index - 1]?.stage !== 'desk') ?? null })
         : mend
         ? goalMendPrompt({ ...told, stage: goal.stage, status: goal.status, why: goal.log.at(-1) })
         : goalPrompt(told);
@@ -3766,6 +3766,15 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
       const verdictBefore = review ? (deps.read(verdictPath) ?? null) : null;
       // What a build session is judged on, read before it starts (`afterBuild`).
       const progressBefore = kind === 'build' || repair ? progressReading(goal) : null;
+      // The round may correct its order: the README as it was when the goal came to the desk stays beside the goal, so the
+      // review after it reads what was changed. Its first line names that arrival: a later session of the round keeps it.
+      if (repair && !release?.snapshot) {
+        // A goal with a text of its own is its own order.
+        const order = cut ? orderText({ home: programsHome(deps.env), programme: goal.programme, read: deps.read }) : brief;
+        const mark = `<!-- ${cut ? 'README.md' : 'The goal'} as it was when ${name.replace(/^goal:/u, '')} came to the desk, ${stageSince(goal) ?? '—'} -->\n`;
+        const kept = join(goal.dir, ORDER_BEFORE_FILE);
+        if (order && !String(deps.read(kept) ?? '').startsWith(mark)) deps.write(kept, `${mark}${order}`);
+      }
       say(`${name}: ${kind} starting (${describeSettings(launch.shortName, settings)}, ${describeWatch(launch.id, settings)})${picked.billing === 'credits' ? ` · on credits (${picked.why})` : ''} · ${routeList} list: ${route.basis} (${route.why})`);
       const t0 = deps.now().getTime();
       // There exactly as long as the session is, so in flight and slot are one

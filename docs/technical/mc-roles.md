@@ -62,13 +62,14 @@ There are two catalogues, and they are looked up in that order:
 
 What canon holds today: four stage/goal roles, each one file, plus the Martin desk, preparation, decision and ask-reader roles and the three that
 stay apart (Martin, 2026-11-03, goal `plan-session-roles`: a role says what
-the session is for; a verb file says how a verb is used). The plan role went with `mc plan` on 2026-11-21: the runner cuts a ready order by code; there is no separate plan session. Mend retains its former delivery recovery work (Martin, 2026-11-07 and 2026-11-09). The finish role was removed on 2026-11-15: a rejected goal returns to build, and `finish` is a name kept for old records (their stage, their run rows, the `finish` model list).
+the session is for; a verb file says how a verb is used). The plan role went with `mc plan` on 2026-11-21: the runner cuts a ready order by code; there is no separate plan session. Mend retains its former delivery recovery work (Martin, 2026-11-07 and 2026-11-09). The finish role was removed on 2026-11-15: a rejected goal goes to the desk's round (Martin, 2026-12-26), and `finish` is a name kept for old records (their stage, their run rows, the `finish` model list).
 
 | role | model | started as | who launches it |
 |---|---|---|---|
 | `programme-review` | sonnet | `programme-review` | `mc programs review`, called by Martin's interactive session for an advisory reading or by the assigned repair author for a release receipt; never scheduled by the runner; review catalogue/author exclusion, 30-minute limit and no cap ([mc-plan.md](mc-plan.md#programme-state-and-advisory-reading)) |
 | `ask-reader` | opus | `ask-reader` | `mc ask`, when jev did not settle a question: one fresh headless read-only session, in a read-only copy of the asker's worktree, on the `decision` list (not the asker's own model when another can run), limit 10 minutes; never the runner. It may use only `mc goal show\|list\|areas` and `mc ask answer`, and its run row (kind `ask-reader`) counts under the desk's daily ceiling ([mc-jev.md](mc-jev.md) § *The reader*) |
-| `build-session` | opus | `build-session:goal` | `mc run`, one headless session on a goal in `build`, a repair build when a review rejected it ([mc-goals.md](mc-goals.md) § *Repair and mend*) |
+| `build-session` | opus | `build-session:goal` | `mc run`, one headless session on a goal in `build` |
+| `desk-round` | opus | `desk-round` | `mc run`, one headless session on a goal in `desk`: a review rejected it, or its build reported the order wrong. A build's work with the desk's authority over one goal and its order ([mc-goals.md](mc-goals.md#the-desks-round)) |
 | `review-session` | opus | `review-session:goal` | `mc run`, the review of a goal in `review` |
 | `mend-session` | opus | `mend-session` | `mc run`, one headless session only after a merge failure (conflict, failed candidate check or moved judged head) ([mc-goals.md](mc-goals.md) § *Repair and mend*) |
 | `manager` | opus | `manager` | `mc run`, the manager's horizon and curation turns ([mc-run.md](mc-run.md)); `mc manager --headless`, an explicit fresh task; never a conversation |
@@ -93,7 +94,7 @@ does not receive that lease or execution tools. Programme dispositions are
 interactive Martin's alone; repair cannot close a scope stop.
 
 `programme-review` reads the document, horizon playback/basis, cited code and
-standards, unread places and pictures at origin/main. Its eight questions and
+standards, unread places and pictures at origin/main. Its eleven questions and
 two-line PROGRAMME-REVIEW.md format live in its role, not a second question
 list. It records only a token-bound programme verdict; mc goal mutations and
 mc ask refuse it, and it has no signing authority. The shared reader launch
@@ -266,18 +267,11 @@ builds. `roles.test.js` holds the selected parts and their shared instructions.
 
 An overlay is chosen by the role's name and part, never by the form of the
 goal. A goal that is a part of an order ([mc-goals.md](mc-goals.md#a-goal-that-is-a-part))
-is therefore built with the same `build-session:goal` part, which carries one
-section for it, *A goal that is a part*: read the whole part and the log, write
-each reading of something unclear as a `Read as:` line and build on it, report
-no goal defect, hand over with one entry, and in a repair fix each rejected
-line and every other place with the same fault. The prompt of such a goal says
-that this section applies and that what the role says about criteria,
-obligations, evidence records and goal defects does not (`goalPrompt`,
-`run-plan.js`). The `review-session:goal` part carries a section of the same
-name: one question, does the build do what the part says, and a `REVIEW.md` of
-the head lines and one `part` line; its prompt says that what the role says
-about criteria, obligations, areas, seen and write-back lines does not apply
-(`goalReviewPrompt`). Both sections also serve the order's last goal,
+is what the `build-session:goal` and `review-session:goal` parts are written for, since every goal
+the runner cuts is one. What differs for a goal with a text and criteria of its own stands in one last section
+of each, *A goal with criteria of its own*, and the prompt says which form the goal has (`formLine`,
+`run-plan.js`). The build stops at a part that is wrong and reports it; the review asks what Martin decided
+before it asks whether the build is right. Both also serve the order's last goal,
 Documentation: a build on a part writes no `docs/technical/` page, that goal
 does, and its review asks whether the pages describe what the programme built.
 
@@ -299,16 +293,14 @@ carries `MC_ROLE=plan` is held by `refusedMove` (`commands/goal.js`) to a build
 session's moves.
 
 **The mend session** (`mend-session.md`) states one job, its inputs, what it may
-change, its exits and what it hands to whom. The repair a review asks for is a
-build session's (`build-session.md`, the repair case): it reads REVIEW.md, fixes
-the NOT OK items and moves the goal to review, or resolves its own acceptance
-obstacle or sets `Martin` directly (a change to the goal, contract or scope).
+change, its exits and what it hands to whom. The repair a review asks for is the
+desk's round's (`desk-round.md`).
 `canon/roles/finish-session.md` was removed on 2026-11-15. Mend owns a reported merge failure through repair,
 final acceptance and requeue, preserving intervening person decisions. An unchanged delivery retry can retain
 valid evidence; a content-changing repair requires acceptance of the repaired
-worktree. Bounded failure outside its authority waits on Martin. Neither mend nor a repair build changes
-the goal's text: `refusedMove` and the criterion verbs refuse them, as they
-refuse build and review.
+worktree. Bounded failure outside its authority waits on Martin. Mend does not change
+the goal's text: `refusedMove` and the criterion verbs refuse it, as they
+refuse build and review. The desk's round does.
 `canon/roles/plan.md` had no body at all until #656 — six lines of
 frontmatter — and `tests/mc/roles.test.js` § *every canon role has a body* is
 the guard that keeps that from coming back, for every part of every role.

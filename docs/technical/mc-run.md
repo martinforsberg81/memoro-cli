@@ -194,9 +194,9 @@ order without a model call:
    before judging them. An unreadable goal is not runnable.
 2. Consider `build · ready` with criteria or a goal that is a part of an order, `review · ready`,
    `merge · blocked`, or `merge · ready` after its first red or moved head
-   and once it is no longer in the merger's line. A merge failure or a queued main-red request wakes a mend session; legacy blocked work outside merge is reconciled to Martin without a launch; `finish · ready` (a name kept for old records) is moved to `build · ready` with a log entry before any session starts, and a build in `build · ready` after a review's rejection is a repair build. `Martin`
+   and once it is no longer in the merger's line. A merge failure or a queued main-red request wakes a mend session; legacy blocked work outside merge is reconciled to Martin without a launch; `finish · ready` (a name kept for old records) is moved to `desk · ready` with a log entry before any session starts, and so is a goal in `build · ready` whose last move there was a review's rejection; `desk · ready` gets [the desk's round](mc-goals.md#the-desks-round). `Martin`
    waits for the desk decision pass, not a delivery session: this includes a
-   goal reported by `mc goal defect` and one stopped after three build sessions
+   goal the desk's round left with `mc goal defect` and one stopped after three build sessions
    without progress, after five build sessions or after every build candidate declined (`no progress:`; *What a build session does* in
    [mc-goals.md](mc-goals.md)), which start no session until `mc goal ready`. A `build · ready` goal whose last entry is the runner's main-red wait (*What a build session does* in [mc-goals.md](mc-goals.md)) is held while a main-red repair of one of its repositories is queued, running or published; nothing of memoro's holds it, since memoro's main is not repaired. `draft · ready`, `done` and `dropped` start no
    session: nothing is ever started on a draft (Martin, 2026-11-21). A recorded ready programme whose README.md has a part no goal names is cut by the runner itself before the goals are read, with no session: one goal in `build · ready` per such part, and one more for the documentation (*The cut of a ready order*). A goal that is a part whose part is no longer a heading of README.md is held, and the runner says so once: `<goal>: its part has left the order — restore Part <n> in README.md or drop the goal — no session is started`.
@@ -222,7 +222,7 @@ order without a model call:
    or mend, not just at the pick. A running session finishes normally; neither
    the merger's queued work nor the runner's landed-PR reconciliation is held.
 5. Take merge-failure mend and goal-less main-red and deploy mends
-   first, then decision, a repair build, review, then an ordinary build; the
+   first, then decision, the desk's round, review, then an ordinary build; the
    programme archive turn follows build ([below](#programme-archive-turn)),
    and the manager's turns ([below](#the-managers-turns)) come last. Pre-merge
    blocked work wakes no session and is reconciled to Martin. Within the
@@ -331,20 +331,20 @@ role tells the session to read LOG.md first.
   moving to review only once every criterion has been checked and met.
 - A review uses `review-session:goal`, the open PR and its head. It judges,
   never builds: it writes REVIEW.md in its fixed form, then `mc goal stage merge`
-  sends all registered PRs to merge, or `mc goal stage build` returns the goal to
-  build once for automatic repair. The second failed review goes directly to
+  sends all registered PRs to merge, or `mc goal stage desk` sends the goal to
+  the desk for its one round. The second failed review goes directly to
   Martin for a decision. A review after repair is narrow:
   its prompt names the previous review's heads and failed items, and lists the
   untouched areas the diff tripped. A cut-short review runs again without
   counting. For endings that count, the first leaves the goal `review · ready`
   for a retry; the second in the same review stage sets `review · Martin`.
   See [Review recovery](mc-goals.md#what-a-review-session-does).
-- A repair build uses `build-session:goal` on the `finish` catalog list, not
-  the `build` list, on a goal in `build · ready` that a review rejected. Its
-  prompt names REVIEW.md and the NOT OK ids (or says the file is in the old form).
-  The run row's kind is `repair`; it ranks as finish did. It fixes what review
-  found, gates, publishes and moves the goal to review.
-- A goal mend uses `mend-session` for merge failures (conflict, failed candidate check or moved judged head), repairs and requeues merge. Pre-merge blockers are resolved in-role or sent directly to Martin. The first two failed merges run mend; its ready result retries delivery. The third failed merge waits on Martin. Both run in the goal's worktree, a repair build on the finish list and mend on the mend list (never the goal's class), and write the merge handoff when they queue. See
+- The desk's round uses `desk-round` on the `finish` catalog list, not
+  the `build` list, on a goal in `desk · ready`: one a review rejected, or whose build reported its
+  order wrong. Its prompt says which. The run row's kind is `repair`; it ranks as finish did. Before the launch
+  README.md is copied to `ORDER-BEFORE.md` beside the goal. See
+  [the desk's round](mc-goals.md#the-desks-round).
+- A goal mend uses `mend-session` for merge failures (conflict, failed candidate check or moved judged head), repairs and requeues merge. Pre-merge blockers are resolved in-role or sent directly to Martin. The first two failed merges run mend; its ready result retries delivery. The third failed merge waits on Martin. Both run in the goal's worktree, the desk's round on the finish list and mend on the mend list (never the goal's class), and write the merge handoff when they queue. See
   [repair and mend](mc-goals.md#repair-and-mend). A draft gets no delivery session, and there is no plan session on a goal: a ready order is cut by code (*The cut of a ready order*).
 
 These are fresh sessions, not a resumed execution chain. If a session ends
@@ -361,7 +361,7 @@ write its records before the final stage command.
 
 When the runner counts a build ending without a log entry, it writes one;
 three such ends in succession set the goal Martin; the stage stays build.
-A build or repair build cut short by its provider (*Cut-short sessions* below)
+A build or a round at the desk cut short by its provider (*Cut-short sessions* below)
 and a host-refused ending write no runner entry and do not count.
 A normal build end with more work leaves it build · ready for the next
 session. See [goal recovery](mc-goals.md#what-a-build-session-does) for
@@ -390,14 +390,14 @@ kind is cut short by one rule (`providerCutShort`): the session produced
 nothing of its own, and it ended on quota, on an interruption its reader names
 (`offline`, `login`, `server`, `credits`, `key`), or as a
 [host-refused ending](#launch-settings). What it produces is, for a build or
-repair build, a LOG.md entry; for a decision session, a settled item, an entry
+a round at the desk, a LOG.md entry; for a decision session, a settled item, an entry
 or a change to the goal's GOAL.json; for a main-red mend, a row it moved out
 of `running`; for a deploy mend, a recorded pull request or its row moved out
 of `running`; a curation turn
 never counts as producing. A non-zero exit alone is not enough: a silent crash
 may be about the work, and the three-silent-builds stop stays its guard.
 
-- A build or repair build cut short writes no runner entry and is no step
+- A build or a round at the desk cut short writes no runner entry and is no step
   toward the silent-build stop.
 - A decision session cut short counts no decision failure; the goal and the
   item stay as they were (*Decision lane*).
@@ -850,7 +850,7 @@ billing boundaries starts a cold cache context.
 A goal names no model and no class (Martin, 2026-11-21: the classes `fast`, `medium`
 and `large` are removed): its build sessions run on the catalog's one `build` list.
 Every other unattended role runs on its
-own catalog list: `review`, `finish` (a repair build), `mend`, `manager` (an unattended manager turn
+own catalog list: `review`, `finish` (the desk's round), `mend`, `manager` (an unattended manager turn
 without an explicit tool or model) and `decision` (desk items, learning and signals passes). A role list never borrows `build`'s
 candidates: with none of its own usable and its API off, the session waits
 (Martin, 2026-11-09). Interactive `mc martin` keeps its own
@@ -1354,7 +1354,7 @@ as the last goal of README.md`. It is in `build · ready` at once and held by
 its phase. A part added to the order later moves a live documentation goal to
 the phase after it. Everything that holds for a goal that is a part holds for
 it (`cutFromOrder`, `goal-parts.js`): it starts and goes to review with no
-criterion, its build session reports no goal defect, and its review writes
+criterion, and its review writes
 the one `part` line. A build on a part writes no `docs/technical/` page; this
 goal does.
 
@@ -1597,7 +1597,7 @@ curation turn is said in `runner.log` and opens no desk item.
 ## Goal-less main-red mend
 
 Queued `runner/main-mend/<repo>.json` requests share merge-failure mend's
-earliest rank, ahead of a repair build, review and build, within the unchanged
+earliest rank, ahead of the desk's round, review and build, within the unchanged
 machine-wide lane total. A newly queued request wakes idle lanes at the existing
 30-second control poll instead of waiting the ten-minute idle delay. `mainMendWork` groups files by repository and finder
 (a repair on `production` by its move or deploy and the run that found it),

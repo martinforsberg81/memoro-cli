@@ -37,7 +37,8 @@
  *   mc goal release [<programme>/<goal>] [--reason "…"]   the hold removed; one log entry with each worktree's state
  *   mc goal martin …   gone: exits 2 and prints the mc ask call to make (`retiredMartin`)
  *   mc goal defect [<programme>/<goal>] --part "…" --found "…" [--evidence "…"|--evidence-file <path|->] [--next "…"|--next-file <path|->]
- *                  the goal itself is wrong: one entry, status Martin, no options and no jev (`reportDefect`)
+ *                  the goal itself is wrong: one entry, no options and no jev (`reportDefect`); a build's sends the goal to
+ *                                  the desk's round, that round's and a person's set the status Martin
  *   mc goal done [<programme>/<goal>] [--reason "…"] [--evidence "…"]   stage done, a person's (the merger sets it when the pull request lands),
  *                                  or interactive Martin's for a goal with nothing to land (`deskDoneRefusal`)
  *   mc goal drop [<programme>/<goal>] --reason "…"   let go without landing: `dropped`, never `done`
@@ -56,9 +57,9 @@
  * A goal's stage only moves forward (`goals.js` `STAGES`); only a person moves
  * it back (`refusedMove`). A build session moves `build` to `review` — not
  * while a criterion is not met (`unmetGoalWords`) — or sets `blocked`; a
- * review session moves `review` to `merge`, or back to `build` when its
- * verdict (REVIEW.md) has a NOT OK line. After one automatic repair a
- * failed verdict holds the goal for desk decision. A mend session
+ * review session moves `review` to `merge`, or to `desk` when its
+ * verdict (REVIEW.md) has a NOT OK line. The desk's round moves `desk` to
+ * `review`; a verdict that fails after it holds the goal for Martin. A mend session
  * sets a status and requeues `merge`, and moves no stage.
  *
  * A goal's phase is not its stage: a goal in a later phase keeps the stage
@@ -84,8 +85,8 @@ import { run as runGit } from '../git.js';
 import { convertGoals, phaseGoals } from '../goal-convert.js';
 import { convertProject } from '../project-convert.js';
 import { readGoalDeskItem } from '../desk-items.js';
-import { currentQuestion, reviewRepairStop } from '../martin-collect.js';
-import { addPr, backward, criteriaWords, currentPhase, FINISHED, HOLD_FILE, readDecisionClaim, readHold, goalDirIn, GOAL_FILE, GOALS_DIR, appendEntry, appendLog, goalReferences, inStage, isGoalRef, LOG_FILE, listDirsOf, logStamp, noCriteria, parseGoal, parseLog, rejections, parsePrRef, partProgramme, phaseOpen, phaseStanding, programmeOrder, programsGoals, PROSE_FIELDS, prRef, prState, readTextOrNull, remakeUnbuiltBranches, renderEntry, renderGoal, renderGoalText, renumberPhases, MEND_ROLE, REVIEW_FILE, REVIEW_REPAIR_STOP, REVIEW_ROLE, sessions, setGoalState, STAGES, stageWords, STATUSES, unmetGoalWords, updateGoal, usedGoalNames, waitsOnPerson } from '../goals.js';
+import { currentQuestion, waitsForMartinHimself } from '../martin-collect.js';
+import { addPr, backward, criteriaWords, currentPhase, DESK_ROLE, deskRounds, FINISHED, HOLD_FILE, readDecisionClaim, readHold, goalDirIn, GOAL_FILE, GOALS_DIR, appendEntry, appendLog, goalReferences, inStage, isGoalRef, LOG_FILE, listDirsOf, logStamp, noCriteria, parseGoal, parseLog, rejections, parsePrRef, partProgramme, phaseOpen, phaseStanding, programmeOrder, programsGoals, PROSE_FIELDS, prRef, prState, readTextOrNull, remakeUnbuiltBranches, renderEntry, renderGoal, renderGoalText, renumberPhases, MEND_ROLE, REVIEW_FILE, REVIEW_REPAIR_STOP, REVIEW_ROLE, sessions, setGoalState, STAGES, stageWords, STATUSES, unmetGoalWords, updateGoal, usedGoalNames, waitsOnPerson, WRITING_STAGES } from '../goals.js';
 import { addItem, cutFromOrder, ITEM_PARTS, ITEM_WORDS, moveGate, partsLacks, PROSE_PARTS, STANDS, V1_PROSE_WORDS, emptyIds, flagOf, itemWords, partOfId, removeItem, removeObligation, setItem, setObligation } from '../goal-parts.js';
 import { checkAgainstMain, conflictReason } from '../main-conflict.js';
 import { buildWaitsForMain } from '../main-repair.js';
@@ -98,6 +99,7 @@ import { pidAlive, readCurrents } from '../status-collect.js';
 import { NAME_RE } from '../plan-schema.js';
 import { readRecord, repairDraftRefusal } from '../programme-record.js';
 import { deskRepairDraft, repairReleaseState } from '../repair-release.js';
+import { repairGoalContract } from '../repair-cut.js';
 import { repairGoalAdmission } from '../repair-reconcile.js';
 import { REPAIR_HANDOFF, repairHandoff } from '../repair-delivery.js';
 import { programsHome } from '../paths.js';
@@ -413,7 +415,9 @@ function newGoal(args, flags, ctx) {
  * that is not one token (it holds whitespace, or is empty) is left out, and the entry is written without the
  * `· by` segment, because HEADING would not read it back and parseLog would drop the entry. With no role, none is written.
  */
-const WRITER_WORDS = { 'build-session:goal': 'build', [REVIEW_ROLE]: 'review', [MEND_ROLE]: 'mend', manager: 'manager' };
+const WRITER_WORDS = { 'build-session:goal': 'build', [DESK_ROLE]: 'desk', [REVIEW_ROLE]: 'review', [MEND_ROLE]: 'mend', manager: 'manager' };
+/** The writers that change what a goal says (its text, documents and criteria): the desk, the decision pass, and the desk's round on its own goal. */
+const GOAL_TEXT_ROLES = Object.freeze(['martin', 'decision', 'desk']);
 export function writerRole(env) {
   const role = env.MC_ROLE || '';
   if (!role) return null;
@@ -468,21 +472,23 @@ function logEntry(args, fields, ctx) {
     }
     if (problem) { stderr.write(`mc: ${problem}\n`); return 1; }
   }
+  // A review started on the role from before 2026-12-26 rejects with `mc goal stage build`: the goal goes to the desk.
+  if (env.MC_ROLE === REVIEW_ROLE && isSession(env) && goal.stage === 'review' && fields.stage === 'build') fields = { ...fields, stage: 'desk' };
   const refused = reset ? null : refusedMove({ from: goal.stage, to: fields.stage, status: fields.status, env });
   if (refused) { stderr.write(`mc: ${refused}\n`); return 2; }
   if (fields.stage === 'done' && goal.stage !== 'done' && env.MC_ROLE === 'martin') {
     const unfinished = deskDoneRefusal(goal, target, fields.evidence ?? null, ctx, fields.via ?? 'done');
     if (unfinished) { stderr.write(`mc: ${target.name}: ${unfinished.text}\n`); return unfinished.code; }
   }
-  if (env.MC_ROLE === 'decision' && goal.stage === 'review' && goal.status === 'Martin'
-      && (fields.stage !== null || fields.status === 'ready')) {
+  if ((env.MC_ROLE === 'decision' || (isSession(env) && env.MC_ROLE !== 'martin')) && goal.status === 'Martin'
+      && (fields.stage !== null || (fields.status !== null && fields.status !== 'Martin'))) {
     const log = parseLog(read(join(target.dir, LOG_FILE)) ?? '');
-    if (reviewRepairStop(goal.stage, currentQuestion(log, goal.status))) {
-      stderr.write('mc: the review repair limit waits on Martin; the decision pass cannot resume or move this goal\n');
+    if (waitsForMartinHimself(goal.stage, currentQuestion(log, goal.status))) {
+      stderr.write('mc: the review repair limit waits on Martin, and so does what the round at the desk left for him; no unattended session resumes or moves this goal\n');
       return 2;
     }
   }
-  // A review's move out of review follows its verdict (REVIEW.md): complete for the heads judged and the tripped areas, no NOT OK to merge, one to build.
+  // A review's move out of review follows its verdict (REVIEW.md): complete for the heads judged and the tripped areas, no NOT OK to merge, one to the desk.
   const verdict = reviewMove(goal, target, fields.stage, ctx);
   if (verdict.refusal) { stderr.write(`mc: ${verdict.refusal}\n`); return 2; }
   // Out of draft a goal is complete; a build session never gets here: refusedMove said so.
@@ -491,18 +497,19 @@ function logEntry(args, fields, ctx) {
   if (fields.stage === 'review' && goal.stage !== 'review' && isSession(env)) {
     const unmet = unmetGoalWords(goal, target.name);
     if (unmet) { stderr.write(`mc: ${target.name} is not moved to review — ${unmet}\n`); return 1; }
-    // Only a build session (a repair too) is asked for its evidence at the head it publishes; the desk's roles are not (D5).
-    if (writerRole(env) === 'build') {
+    // A build session and the desk's round are asked for their evidence at the head they publish; the interactive desk and the decision pass are not (D5).
+    if (['build', 'desk'].includes(writerRole(env))) {
       const missing = evidenceRefusal({ goal, dir: target.dir, name: target.name, git: ctx.git, exists: ctx.exists, read });
       if (missing) { stderr.write(`mc: ${target.name} is not moved to review — ${missing}\n`); return 1; }
     }
   }
-  if (fields.stage === 'review' || fields.stage === 'merge') {
+  // A review's OK stands when main has moved into conflict meanwhile: the merger meets the conflict and a mend resolves it.
+  if (fields.stage === 'review' || (fields.stage === 'merge' && !(env.MC_ROLE === REVIEW_ROLE && isSession(env)))) {
     const conflicted = mainConflictRefusal(goal, target, ctx);
     if (conflicted) { stderr.write(`mc: ${target.name} is not moved to ${fields.stage} — ${conflicted}\n`); return 1; }
   }
   if (verdict.repairLimit) {
-    const reason = `${REVIEW_REPAIR_STOP} on a failed review after automatic repair. Failed: ${verdict.failed.join(', ')}. See REVIEW.md.`;
+    const reason = `${REVIEW_REPAIR_STOP} on a failed review after the desk's round. Failed: ${verdict.failed.join(', ')}. See REVIEW.md.`;
     fields = { ...fields, stage: null, status: 'Martin', comment: [reason, fields.comment].filter(Boolean).join('\n') };
   }
   const moves = fields.stage !== null && fields.stage !== goal.stage;
@@ -637,25 +644,22 @@ function retiredMartin(argv, stderr) {
  * `mc goal defect [<programme>/<goal>] --part "…" --found "…" [--evidence "…" | --evidence-file <path|->]
  * [--next "…" | --next-file <path|->]` — the goal itself is wrong (a premise that does not hold, clauses that
  * cannot both be met, a check that cannot run or prove its criterion, a standard the goal contradicts).
- * One entry with status `Martin`, in the stage the goal is in, whose comment's first line is
- * `goal defect: <part> — <found>`; no "Martin is asked:" line, no options, no jev, no ledger row: the runner
- * starts nothing on a `Martin` goal (`goalSession`) and the desk opens an item for it (`syncDeskItems`).
+ * One entry whose comment's first line is `goal defect: <part> — <found>`; no "Martin is asked:" line, no options, no
+ * jev, no ledger row. A build session's moves the goal to `desk · ready`, where the desk's round corrects the goal or
+ * its order and builds it. Everyone else's sets status `Martin` in the stage the goal is in: the runner
+ * starts nothing on it (`goalSession`) and the desk opens an item for it (`syncDeskItems`); from the desk's round that
+ * item is Martin's own (`waitsForMartinHimself`).
  * It is the session's ending entry. `--part` and `--found` are required: a call without them exits 2 and
- * writes nothing. A finished goal is refused; a build or review session reports only the goal in its
- * own stage, and a mend session never; the desk roles and a person any.
+ * writes nothing. A finished goal is refused; a build session and the desk's round report only the goal in their
+ * own stage, a review writes what is wrong in REVIEW.md instead, and a mend session never reports one; the desk
+ * roles and a person any.
  */
 export function reportDefect(args, flags, ctx) {
   const { stderr, env, read, write } = ctx;
   if (args.length > 1) { stderr.write(usage()); return 2; }
-  // A goal cut from an order has no text of its own to be wrong: its build session reads the part, writes
-  // its reading in the log and builds on it. Refused before anything else is asked of the call, and nothing is written.
-  if (isSession(env) && writerRole(env) === 'build') {
-    const asked = goalNamed(args[0], ctx);
-    const text = asked.error ? null : read(join(asked.dir, GOAL_FILE));
-    if (text !== null && cutFromOrder(parseGoal(text))) {
-      stderr.write('mc: a build session reports no goal defect — write your reading in the log and build on it: mc goal log --comment "Read as: …"\n');
-      return 2;
-    }
+  if (isSession(env) && writerRole(env) === 'review') {
+    stderr.write(`mc: a review reports no goal defect — write what is wrong with the order as the NOT OK line of ${REVIEW_FILE} and send the goal to the desk, which corrects it: mc goal stage desk\n`);
+    return 2;
   }
   const named = args[0] ?? env.MC_GOAL;
   const problems = [];
@@ -689,21 +693,23 @@ export function reportDefect(args, flags, ctx) {
     return 1;
   }
   if (FINISHED.includes(goal.stage)) { stderr.write(`mc: ${target.name} is ${goal.stage} — a finished goal has no defect to report\n`); return 1; }
-  const refused = refusedMove({ from: goal.stage, to: null, status: 'Martin', env });
-  if (refused) { stderr.write(`mc: ${refused}\n`); return 2; }
   const role = isSession(env) ? writerRole(env) : null;
   if (role === 'mend') { stderr.write('mc: a mend session does not report a goal defect — a merge failure it cannot repair is Martin\'s (ask it with mc ask)\n'); return 2; }
-  if (['build', 'review'].includes(role) && goal.stage !== role) { stderr.write(`mc: a ${role} session reports a goal defect only for a goal in ${role}, and this one is ${goal.stage}\n`); return 2; }
+  if (['build', 'desk'].includes(role) && goal.stage !== role) { stderr.write(`mc: a ${role} session reports a goal defect only for a goal in ${role}, and this one is ${goal.stage}\n`); return 2; }
+  const toDesk = role === 'build';
+  const refused = toDesk ? null : refusedMove({ from: goal.stage, to: null, status: 'Martin', env });
+  if (refused) { stderr.write(`mc: ${refused}\n`); return 2; }
 
   const secrets = (() => { try { return secretsOf(ctx.readKeys()); } catch { return []; } })();
   const comment = redactText([`goal defect: ${part} — ${found}`, ...(evidence ? [`Evidence: ${evidence}`] : [])].join('\n'), secrets);
   const entry = { at: logStamp(ctx.now), tool: env.MC_TOOL || 'person', model: env.MC_MODEL || null, role: writerRole(env), done: null, comment, next: next === null ? null : redactText(next, secrets) };
-  const outcome = setGoalState({ dir: target.dir, status: 'Martin', entry, read, write });
+  const outcome = setGoalState({ dir: target.dir, ...(toDesk ? { stage: 'desk', status: 'ready' } : { status: 'Martin' }), entry, read, write });
   if (outcome.problems) {
     for (const problem of outcome.problems) stderr.write(`mc: ${target.name}: ${problem}\n`);
     return 1;
   }
-  ctx.stdout.write(`mc: ${target.name} · ${stageWords(outcome.goal)} — goal defect reported; the goal starts no session until the desk has amended it. End the session now: no separate mc goal log.\n`);
+  if (toDesk) ctx.wake?.();
+  ctx.stdout.write(`mc: ${target.name} · ${stageWords(outcome.goal)} — goal defect reported; ${toDesk ? 'the desk\'s round corrects it and builds the goal' : 'the goal starts no session until the desk has amended it'}. End the session now: no separate mc goal log.\n`);
   return 0;
 }
 
@@ -860,17 +866,18 @@ function mainConflictRefusal(goal, target, ctx) {
   return paths.length ? conflictReason(paths) : null;
 }
 
-const MAX_AUTOMATIC_REVIEW_REPAIRS = 1;
+/** The rounds at the desk a rejected goal gets before the next rejection waits for Martin (Martin, 2026-12-26). */
+const MAX_DESK_ROUNDS = 1;
 
 /**
  * What a review session's move out of review asks of REVIEW.md (D4, D5, D8), as `{}` for any other move, `{ refusal }`,
- * or the verdict, its archive number, the rejected evidence ids and whether the automatic repairs are exhausted.
+ * or the verdict, its archive number, the rejected evidence ids and whether the goal has had its round at the desk.
  * The head of the review repository (MC_REPO) must be MC_REVIEW_HEAD; every id the goal requires has one line.
- * A move to merge has no NOT OK line and a move to build has one.
+ * A move to merge has no NOT OK line and a move to the desk has one.
  */
 function reviewMove(goal, target, to, ctx) {
   const { env, read } = ctx;
-  if (env.MC_ROLE !== REVIEW_ROLE || !isSession(env) || goal.stage !== 'review' || (to !== 'merge' && to !== 'build')) return {};
+  if (env.MC_ROLE !== REVIEW_ROLE || !isSession(env) || goal.stage !== 'review' || (to !== 'merge' && to !== 'desk')) return {};
   const file = `${target.dir}/${REVIEW_FILE}`;
   if (!env.MC_REVIEW_HEAD) return { refusal: 'a review judges the head the runner named: MC_REVIEW_HEAD is not set' };
   const text = read(join(target.dir, REVIEW_FILE));
@@ -886,19 +893,19 @@ function reviewMove(goal, target, to, ctx) {
   const checked = checkVerdict({ text, goal, tripped: found.tripped, heads: found.heads, seen, writeBack, isFile: (path) => ctx.exists(join(target.dir, path)) });
   if (checked.problems.length) return { refusal: `${file} is not complete for the head judged (${env.MC_REVIEW_HEAD}) —\n  ${checked.problems.join('\n  ')}` };
   const ids = checked.failed.map((one) => one.id).join(', ');
-  if (to === 'merge' && checked.failed.length) return { refusal: `${REVIEW_FILE} has NOT OK lines (${ids}) — a goal with a rejected item does not merge: mc goal stage build` };
-  if (to === 'build' && !checked.failed.length) return { refusal: `${REVIEW_FILE} has no NOT OK line — every item is OK, so the goal is moved to merge: mc goal stage merge` };
-  const repairs = rejections(parseLog(read(join(target.dir, LOG_FILE)) ?? ''));
-  let round = repairs + 1;
-  // A stop at the review limit can archive a verdict without adding a move to build.
+  if (to === 'merge' && checked.failed.length) return { refusal: `${REVIEW_FILE} has NOT OK lines (${ids}) — a goal with a rejected item does not merge: mc goal stage desk` };
+  if (to === 'desk' && !checked.failed.length) return { refusal: `${REVIEW_FILE} has no NOT OK line — every item is OK, so the goal is moved to merge: mc goal stage merge` };
+  const log = parseLog(read(join(target.dir, LOG_FILE)) ?? '');
+  let round = rejections(log) + 1;
+  // A stop at the review limit can archive a verdict without adding a move to the desk.
   const archived = new Set(ctx.listFiles(target.dir));
   while (archived.has(`REVIEW-${round}.md`)) round++;
   return {
     text,
     heads: found.heads,
     round,
-    failed: to === 'build' ? checked.failed.map((one) => one.id) : [],
-    repairLimit: to === 'build' && repairs >= MAX_AUTOMATIC_REVIEW_REPAIRS,
+    failed: to === 'desk' ? checked.failed.map((one) => one.id) : [],
+    repairLimit: to === 'desk' && deskRounds(log) >= MAX_DESK_ROUNDS,
   };
 }
 
@@ -963,6 +970,7 @@ function phaseHole(phase, programme, self, ctx) {
  */
 function setPhase(args, ctx) {
   const { stdout, stderr, env, home, list, read, write } = ctx;
+  if (writerRole(env) === 'desk') { stderr.write('mc: the desk\'s round changes no phase — the interactive desk sets the order of the parts\n'); return 2; }
   if (args.length < 1 || args.length > 2) { stderr.write(usage()); return 2; }
   const [named, given] = args.length === 2 ? args : [undefined, args[0]];
   const phase = Number(given);
@@ -1020,7 +1028,7 @@ function setField(args, flags, ctx) {
   const words = ['title', ...Object.keys(PROSE_FIELDS), ...PROSE_PARTS];
   if (args.length !== 2 || !words.includes(args[1])) { stderr.write(`mc: set <programme>/<goal> title|${Object.keys(PROSE_FIELDS).join('|')} (version 1) or title|${PROSE_PARTS.join('|')} (version 2) --text "…"\n`); return 2; }
   const writer = goalSessionWord(env);
-  if (writer && !['martin', 'decision'].includes(writer)) { stderr.write(`mc: a ${writer} session does not rewrite goal text — the brief is written by interactive Martin or a person\n`); return 2; }
+  if (writer && !GOAL_TEXT_ROLES.includes(writer)) { stderr.write(`mc: a ${writer} session does not rewrite goal text — the brief is written by interactive Martin or a person\n`); return 2; }
   if (flags.text === null) { stderr.write('mc: set needs --text "…"\n'); return 2; }
   const [named, field] = args;
   const paragraphs = flags.text.split(/\n\s*\n/u).map((part) => part.trim()).filter(Boolean);
@@ -1040,7 +1048,7 @@ function addDocument(args, flags, ctx) {
   const { stderr, env } = ctx;
   if (args.length !== 1) { stderr.write(usage()); return 2; }
   const writer = goalSessionWord(env);
-  if (writer && !['martin', 'decision'].includes(writer)) { stderr.write(`mc: a ${writer} session does not change goal documents — the brief is written by interactive Martin or a person\n`); return 2; }
+  if (writer && !GOAL_TEXT_ROLES.includes(writer)) { stderr.write(`mc: a ${writer} session does not change goal documents — the brief is written by interactive Martin or a person\n`); return 2; }
   const missing = ['label', 'path'].filter((key) => !flags[key]?.trim()).map((key) => `--${key}`);
   if (missing.length) { stderr.write(`mc: document add needs ${missing.join(', ')}\n`); return 2; }
   return changeGoal(args[0], ctx, (goal) => ({ ...goal, documents: [...goal.documents, { label: flags.label.trim(), path: flags.path.trim() }] }),
@@ -1080,7 +1088,7 @@ function addCriterion(args, flags, ctx) {
   const { stderr, env } = ctx;
   if (args.length !== 1) { stderr.write(usage()); return 2; }
   const writer = goalSessionWord(env);
-  if (writer && !['martin', 'decision'].includes(writer)) { stderr.write(`mc: a ${writer} session does not add a criterion — acceptance is written by interactive Martin or a person\n`); return 2; }
+  if (writer && !GOAL_TEXT_ROLES.includes(writer)) { stderr.write(`mc: a ${writer} session does not add a criterion — acceptance is written by interactive Martin or a person\n`); return 2; }
   const missing = ['criterion', 'check'].filter((key) => !flags[key]?.trim()).map((key) => `--${key}`);
   if (missing.length) { stderr.write(`mc: criterion add needs ${missing.join(', ')} — what must be true, and how it is checked\n`); return 2; }
   if (flags.evidence !== null && !flags.evidence.trim()) { stderr.write('mc: criterion add needs --evidence with text in it, or leave it out\n'); return 2; }
@@ -1106,7 +1114,7 @@ function markCriterion(args, met, flags, ctx) {
   // refused on an unclean or absent worktree and, for a version 2 goal, without evidence.
   const written = met ? evidenceText(flags, ctx) : { text: null };
   if (written.error) { stderr.write(`mc: ${written.error}\n`); return written.code; }
-  const build = writerRole(env) === 'build' && isSession(env);
+  const build = ['build', 'desk'].includes(writerRole(env)) && isSession(env);
   let record = null;
   return changeGoal(named, ctx, (goal) => {
     if (n > goal.success_criteria.length) return { problems: [`it has ${goal.success_criteria.length} criteria, no criterion ${n}`], code: 2 };
@@ -1217,7 +1225,7 @@ function setCriterion(args, flags, ctx) {
   const { stderr, env } = ctx;
   if (args.length < 1 || args.length > 2) { stderr.write(usage()); return 2; }
   const role = writerRole(env);
-  if (goalSessionWord(env) && !['martin', 'decision'].includes(role)) { stderr.write(`mc: a ${role} session does not rewrite a criterion — acceptance is written by Martin or a person\n`); return 2; }
+  if (goalSessionWord(env) && !GOAL_TEXT_ROLES.includes(role)) { stderr.write(`mc: a ${role} session does not rewrite a criterion — acceptance is written by Martin or a person\n`); return 2; }
   const given = ['criterion', 'check', 'evidence'].filter((key) => flags[key] !== null);
   if (!given.length) { stderr.write('mc: criterion set needs --criterion "…", --check "…" or --evidence "…" — what is rewritten\n'); return 2; }
   const blank = given.filter((key) => !flags[key].trim()).map((key) => `--${key}`);
@@ -1290,7 +1298,7 @@ function removeCriterion(args, flags, ctx) {
  */
 function goalSessionRemoval(env, what, whose) {
   const role = writerRole(env);
-  return goalSessionWord(env) && !['martin', 'decision'].includes(role) ? `a ${role} session does not remove ${what} — ${whose} is written by Martin or a person` : null;
+  return goalSessionWord(env) && !GOAL_TEXT_ROLES.includes(role) ? `a ${role} session does not remove ${what} — ${whose} is written by Martin or a person` : null;
 }
 
 /**
@@ -1304,7 +1312,7 @@ function v1Refusal(what) {
 /** Why the caller may not write the brief's parts, or null: only interactive Martin or a person writes them. */
 function partsWriterRefusal(env, what) {
   const writer = goalSessionWord(env);
-  return writer && !['martin', 'decision'].includes(writer)
+  return writer && !GOAL_TEXT_ROLES.includes(writer)
     ? `a ${writer} session does not ${what} — the brief is written by interactive Martin or a person`
     : null;
 }
@@ -1551,6 +1559,20 @@ function planProbe(goal, target, ctx) {
 }
 
 /**
+ * `next`, the desk's round's change to `goal`, or why it may not be made: the goal has left the desk, the change
+ * rewrites, removes or adds a decision that is Martin's (`by`), or it rewrites the text of a goal under a released
+ * repair order (`released`), whose sessions are admitted on the text released. A mark on a criterion is no text.
+ */
+function deskRoundChange(goal, next, released) {
+  if (goal.stage !== 'desk') return { problems: [`the desk's round changes a goal only while it is at the desk, and this one is in ${goal.stage}`], code: 2 };
+  if (next.problems) return next;
+  const his = (one) => JSON.stringify((one.decisions ?? []).filter((item) => /martin/iu.test(item.by ?? '')));
+  if (his(goal) !== his(next)) return { problems: ['a decision of Martin\'s is changed by him alone — leave it with mc goal defect'], code: 2 };
+  if (released && repairGoalContract(goal) !== repairGoalContract(next)) return { problems: ['it belongs to a released repair order, whose text cannot be changed here — leave it with mc goal defect'], code: 2 };
+  return next;
+}
+
+/**
  * One verb's change to a goal's GOAL.json (`updateGoal`), said on stdout, or why
  * not on stderr. `after(goal, target)` runs once the write is made.
  */
@@ -1560,8 +1582,11 @@ function changeGoal(named, ctx, change, said, after = null) {
   const target = goalNamed(named, ctx);
   if (target.error) { stderr.write(`mc: ${target.error}\n`); return 2; }
   if (read(join(target.dir, GOAL_FILE)) === null) { stderr.write(`mc: no goal ${target.name} — ${target.dir} has no ${GOAL_FILE}\n`); return 1; }
+  const round = writerRole(ctx.env) === 'desk';
+  if (round && target.name !== ctx.env.MC_GOAL) { stderr.write(`mc: the desk's round on ${ctx.env.MC_GOAL} cannot change ${target.name}\n`); return 2; }
   const programmeDir = join(ctx.home, target.programme);
-  const mutate = () => updateGoal({ dir: target.dir, change, read, write });
+  const bound = readRecord(programmeDir, { read }).record?.repair;
+  const mutate = () => updateGoal({ dir: target.dir, change: round ? (goal) => deskRoundChange(goal, change(goal), Boolean(bound)) : change, read, write });
   const check = () => {
     const record = readRecord(programmeDir, { read }).record;
     const current = repairReleaseState(programmeDir, record);
@@ -1570,7 +1595,6 @@ function changeGoal(named, ctx, change, said, after = null) {
     if (deskRepairDraft(env, record)) return null;
     return repairGoalAdmission(programmeDir, target.goal, { read, record, revision: env.MC_REPAIR_REVISION ?? null })?.problems?.[0];
   };
-  const bound = readRecord(programmeDir, { read }).record?.repair;
   const outcome = bound ? ctx.lock(workRoot(ctx.env), () => {
     const problem = check();
     return problem ? { problems: [problem] } : mutate();
@@ -1579,7 +1603,7 @@ function changeGoal(named, ctx, change, said, after = null) {
     for (const problem of outcome.problems) stderr.write(`mc: ${outcome.prefix === false ? '' : `${target.name}: `}${problem}\n`);
     return outcome.code ?? 1;
   }
-  if (['martin', 'decision'].includes(ctx.env.MC_ROLE)) {
+  if (GOAL_TEXT_ROLES.includes(writerRole(ctx.env))) {
     appendEntry({ dir: target.dir, entry: { at: logStamp(ctx.now), tool: ctx.env.MC_TOOL || 'person', model: ctx.env.MC_MODEL || null,
       role: writerRole(ctx.env), stage: outcome.goal.stage, status: outcome.goal.status,
       done: `goal updated: ${said(outcome.goal)}`, comment: null, next: null }, read, write });
@@ -1979,7 +2003,7 @@ function goalLine(goal, ctx, isPhaseOpen) {
   if (waitsOnPerson(goal)) {
     const item = readGoalDeskItem(goal, { env: ctx.env });
     status = item?.state === 'for-martin' ? `${status}, waits on a person` : `${goal.stage} · decision`;
-  } else if (goal.stage === 'build' && noCriteria(goal)) {
+  } else if (WRITING_STAGES.includes(goal.stage) && noCriteria(goal)) {
     status += ', no criteria — not started';
   }
   const held = hold ? `, held by ${hold.by ?? '—'}` : '';
@@ -2002,30 +2026,32 @@ function retainedWork(goal, ctx, states) {
 function buildOutcome(goal, ctx, { hold, isPhaseOpen, worktrees }) {
   if (hold) return null;
   const entries = inStage(goal.log, goal.stage);
-  if (goal.stage === 'review' && entries[0]?.role === 'build') {
+  if (goal.stage === 'review' && ['build', 'desk'].includes(entries[0]?.role)) {
     const current = goal.status === 'ready' && isPhaseOpen(goal);
-    return `build handed to review · ${current ? 'independent review' : 'historical handoff'}`;
+    return `${entries[0].role === 'desk' ? 'the desk\'s round' : 'build'} handed to review · ${current ? 'independent review' : 'historical handoff'}`;
   }
-  if (goal.stage !== 'build') return null;
+  if (!WRITING_STAGES.includes(goal.stage)) return null;
+  const round = goal.stage === 'desk';
+  const work = round ? 'the desk\'s round' : 'build';
   if (goal.status === 'Martin') {
     const heldEntries = entries.slice(entries.findLastIndex((entry) => entry.status !== 'Martin') + 1);
     const stop = heldEntries.findLast((entry) => /^(?:no progress:|goal defect:|three sessions ended without a word)/u.test(entry.comment ?? ''));
     if (!stop) return null;
     const retained = retainedWork(goal, ctx, worktrees ?? worktreeStates(goal, goal.dir, ctx));
-    return `build stopped — ${oneLine(stop.comment)} · technical desk · retained work: ${retained} · LOG.md`;
+    return `${work} stopped — ${oneLine(stop.comment)} · ${round && stop.comment.startsWith('goal defect:') ? 'Martin' : 'technical desk'} · retained work: ${retained} · LOG.md`;
   }
   if (goal.status !== 'ready') return null;
   const state = { root: workRoot(ctx.env), read: ctx.read };
-  const latest = buildDispatches({ ...state, programme: goal.programme, goal: goal.goal, list: ctx.listFiles }).at(-1);
+  const latest = buildDispatches({ ...state, programme: goal.programme, goal: goal.goal, list: ctx.listFiles }).filter((one) => !round || one.kind === 'repair').at(-1);
   const waits = buildWaitsForMain(goal, state);
   if (!latest && !waits.length) return null;
   // Runner accounting entries have no Next. Do not look past a stage change for one.
   const next = oneLine(entries.findLast((entry) => entry.next)?.next ?? 'no bounded continuation recorded');
-  const start = latest?.start === 'started' ? 'build started' : latest?.start === 'refused' ? 'build not started — provider preflight refused' : 'build start unknown — no tool boundary recorded';
-  const eligibility = noCriteria(goal) ? 'build has no criteria'
-    : !isPhaseOpen(goal) ? 'build phase not open'
+  const start = latest?.start === 'started' ? `${work} started` : latest?.start === 'refused' ? `${work} not started — provider preflight refused` : `${work}${round ? ':' : ''} start unknown — no tool boundary recorded`;
+  const eligibility = noCriteria(goal) ? `${work} has no criteria`
+    : !isPhaseOpen(goal) ? `${round ? work + ':' : work} phase not open`
     : waits.length ? `runner waits for main-red repair in ${waits.map(({ repo, ids }) => `${repo} (${ids.join(', ')})`).join('; ')}`
-    : 'build remains eligible';
+    : `${work} remains eligible`;
   return `${start} · ${eligibility} · Next: ${next}`;
 }
 
@@ -2170,17 +2196,17 @@ function decisionWaits(target, ctx) {
  * move) or set `status` (null: none), or null when it may. A session is a
  * caller with MC_GOAL set and an MC_TOOL that is not `person`; anyone else is
  * a person, who may make any move, backward too (logged by `logEntry`). No
- * session moves a stage backward. Nothing moves a goal to `finish`: a rejected
- * review returns the goal to build. A merge-only mend session sets a status and requeues a goal in `merge` with
+ * session moves a stage backward but a review its rejection. Nothing moves a goal to `finish`, and no session moves one
+ * to `build`: a rejected goal goes to the desk. A merge-only mend session sets a status and requeues a goal in `merge` with
  * `mc goal stage merge`; it moves no stage
  * (`canon/roles/mend-session.md`). A review session moves a goal in `review`
- * to `merge` (OK) or back to `build` (NOT OK; `reviewMove` holds the verdict
+ * to `merge` (OK) or `desk` (NOT OK; `reviewMove` holds the verdict
  * to REVIEW.md), and sets no status. A build session moves `build` to `review` or sets `blocked`,
- * nothing else; build and review may also set Martin for an actual unresolved
- * decision or reserved act.
+ * nothing else (its `mc goal defect` moves the goal to `desk`); the desk's round moves `desk` to `review`. Each may
+ * also set Martin for an actual unresolved decision or reserved act.
  */
 export function refusedMove({ from, to = null, status = null, env }) {
-  if (to === 'finish') return 'finish is no longer a goal stage to move to — use mc goal stage build for a rejected review';
+  if (to === 'finish') return 'finish is no longer a goal stage to move to — use mc goal stage desk for a rejected review';
   if (env.MC_ROLE === 'desk-prepare') return 'desk-prepare cannot write goals';
   if (env.MC_ROLE === 'ask-reader') return 'an ask-reader session reads (mc goal show, list, areas) and answers with mc ask answer; it changes no goal and asks no one';
   if (env.MC_ROLE === 'programme-review') return 'a programme-review session reads and writes only PROGRAMME-REVIEW.md; it changes no goal and asks no one';
@@ -2193,7 +2219,7 @@ export function refusedMove({ from, to = null, status = null, env }) {
   if (env.MC_ROLE === LEARNING_ROLE) return learningRefusal('stage');
   if (!isSession(env)) return null;
   const moves = to !== null && to !== from;
-  const rejects = env.MC_ROLE === REVIEW_ROLE && from === 'review' && to === 'build';
+  const rejects = env.MC_ROLE === REVIEW_ROLE && from === 'review' && to === 'desk';
   if (moves && !rejects && backward(from, to)) return `a session does not move a goal back — ${from} → ${to}; only a person does (mc goal stage <programme>/<goal> ${to}, MC_TOOL=person)`;
   if (env.MC_ROLE === MEND_ROLE) {
     if (from !== 'merge') return `a mend session is only for merge failures, and this goal is in ${from}`;
@@ -2201,19 +2227,25 @@ export function refusedMove({ from, to = null, status = null, env }) {
     return null;
   }
   if (status === 'Martin') {
-    const expected = { 'build-session:goal': 'build', [REVIEW_ROLE]: 'review', [MEND_ROLE]: 'merge' }[env.MC_ROLE];
+    const expected = { 'build-session:goal': 'build', [DESK_ROLE]: 'desk', [REVIEW_ROLE]: 'review', [MEND_ROLE]: 'merge' }[env.MC_ROLE];
     if (expected && from !== expected) return `${env.MC_ROLE} cannot set Martin for a goal in ${from}`;
-    if (!expected) return 'only build, review, mend or a person sets Martin';
+    if (!expected) return 'only build, the desk\'s round, review, mend or a person sets Martin';
   }
   if (env.MC_ROLE === REVIEW_ROLE) {
-    if (status !== null && status !== 'blocked' && status !== 'Martin') return 'a review sets Martin for an unrecoverable in-role obstacle, or ends with mc goal stage merge (every item OK) or mc goal stage build (a NOT OK item, with REVIEW.md)';
+    if (status !== null && status !== 'blocked' && status !== 'Martin') return 'a review sets Martin for an unrecoverable in-role obstacle, or ends with mc goal stage merge (every item OK) or mc goal stage desk (a NOT OK item, with REVIEW.md)';
     if (!moves) return null;
     if (from !== 'review') return `a review moves only a goal in review, and this one is ${from}`;
-    if (to !== 'merge' && to !== 'build') return `a review ends in merge or build, not ${to}`;
+    if (to !== 'merge' && to !== 'desk') return `a review ends in merge or desk, not ${to}`;
     return null;
   }
   if (to === 'done') return 'a session does not set done — move it to review; the merger sets done when the pull request lands';
   if (to === 'dropped') return 'only a person drops a goal — set it blocked with the question';
+  if (env.MC_ROLE === DESK_ROLE) {
+    if (moves && !(from === 'desk' && to === 'review')) return `the desk's round moves a goal only from desk to review, not ${from} → ${to}`;
+    if (status !== null && status !== 'Martin') return 'the desk\'s round sets no status — it ends in review, or leaves what only Martin settles with mc goal defect';
+    return null;
+  }
+  if (moves && from === 'build' && to === 'desk') return 'a build session sends a goal to the desk only by saying what is wrong with it: mc goal defect --part "…" --found "…"';
   if (moves && !(from === 'build' && to === 'review')) return `a build session moves a goal only from build to review, not ${from} → ${to}`;
   if (status === 'ready') return 'a build session does not set a goal ready — a person does';
   return null;
@@ -2290,7 +2322,7 @@ function isSession(env) {
  */
 function goalSessionWord(env) {
   const role = writerRole(env);
-  return ['build', 'review', 'mend', 'martin', 'decision'].includes(role) ? role : null;
+  return ['build', 'desk', 'review', 'mend', 'martin', 'decision'].includes(role) ? role : null;
 }
 
 /** `git -C <cwd> <args>`, as `{ ok, stdout, stderr }`. */

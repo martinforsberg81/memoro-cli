@@ -56,7 +56,7 @@ export function mainRepairWaits(goal, state) {
 /** Only a ready build whose last entry records the runner's wait is held by those repairs. */
 export function buildWaitsForMain(goal, state) {
   const last = goal.log.at(-1);
-  const waiting = goal.stage === 'build' && goal.status === 'ready' && last?.tool === 'runner' && String(last.comment ?? '').startsWith(WAITS_FOR_MAIN);
+  const waiting = ['build', 'desk'].includes(goal.stage) && goal.status === 'ready' && last?.tool === 'runner' && String(last.comment ?? '').startsWith(WAITS_FOR_MAIN);
   return waiting ? mainRepairWaits(goal, state) : [];
 }
 

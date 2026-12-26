@@ -52,9 +52,9 @@ On main now:
   the desk. The release binds the reviewed order and its evidence. The runner
   cuts a release into one goal per part and records it as reconciled
   ([the cut of a ready order](../mc-run.md#the-cut-of-a-ready-order)).
-- The first failed goal review returns the goal to build for automatic repair.
-  The second holds the goal for Martin's decision
-  ([goal stages](../mc-goals.md)).
+- The first failed goal review sends the goal to one automatic round at the desk, which may correct the order as well as
+  the code. The second holds the goal for Martin's decision, and nothing goes back to build (Martin, 2026-12-26;
+  [the desk's round](../mc-goals.md#the-desks-round)).
 - The [runner](../mc-run.md#the-session) distinguishes a provider refusal from a review verdict. A review cut short without a new verdict can run again without counting as a death, and any other session cut short by its provider before it produced anything spends no attempt, failure or stop count.
 - A merge, check or full run that still makes progress
   [runs to its end](../mc-merge.md#the-round-runs-to-its-verdict): no clock

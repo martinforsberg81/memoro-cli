@@ -228,7 +228,7 @@ describe('mc programs after: the usage and which programmes take it', () => {
 // Order mc-parts-are-goals, Part 1: a part waits for the part before it unless it says it runs in parallel with it,
 // and the record is written from that.
 describe('an order gives what its parts wait for', () => {
-  const order = (...lines) => `# prog\n\nRepositories: memoro-cli.\n\n## Parts\n\n${lines.map((line, at) => `### Part ${at + 1} — P${at + 1}\n\n${line}\n`).join('\n')}`;
+  const order = (...lines) => `# prog\n\nRepositories: memoro-cli.\n\n## Decided\n\n### Added by the desk\n\nNone.\n\n## Parts\n\n${lines.map((line, at) => `### Part ${at + 1} — P${at + 1}\n\n${line}\n`).join('\n')}`;
   const desk = (a) => ({ ...a.env, MC_ROLE: 'martin' });
   const DRAFT = { ...STATED, version: 2, state: 'draft' };
   const page = (a) => join(a.home, 'prog', 'README.md');
@@ -321,7 +321,7 @@ describe('an order gives what its parts wait for', () => {
 describe('mc programs state ready refuses an order with a Documentation part', () => {
   const DRAFT = { ...STATED, version: 2, state: 'draft' };
   const desk = (a) => ({ ...a.env, MC_ROLE: 'martin' });
-  const order = (...names) => `# prog\n\nRepositories: memoro-cli.\n\n## Parts\n\n${names.map((name, at) => `### Part ${at + 1} — ${name}\n\nCloses: ${at}.\n`).join('\n')}\n## Order\n\nIn turn.\n`;
+  const order = (...names) => `# prog\n\nRepositories: memoro-cli.\n\n## Decided\n\n### Added by the desk\n\nNone.\n\n## Parts\n\n${names.map((name, at) => `### Part ${at + 1} — ${name}\n\nCloses: ${at}.\n`).join('\n')}\n## Order\n\nIn turn.\n`;
 
   for (const last of ['Documentation', 'Documentation: the deploy pages']) {
     it(`refuses "### Part 4 — ${last}" with the line, exit 1, and the record still reads draft`, async () => {
@@ -360,5 +360,61 @@ describe('mc programs state ready refuses an order with a Documentation part', (
         assert.equal(recordOf(a.home).state, 'ready');
       } finally { a.done(); }
     }
+  });
+});
+
+// Martin, 2026-12-26: what the desk adds to an order is his to answer before it is built.
+describe('mc programs state ready refuses an addition of the desk that Martin has not answered', () => {
+  const DRAFT = { ...STATED, version: 2, state: 'draft' };
+  const desk = (a) => ({ ...a.env, MC_ROLE: 'martin' });
+  const order = (list) => `# prog\n\nRepositories: memoro-cli.\n\n${list}## Parts\n\n### Part 1 — A\n\nCloses: 1.\n\n## Order\n\nIn turn.\n`;
+  const listed = (...lines) => order(`## Decided\n\n### By Martin\n\n- 2026-12-26: “A.”\n\n### Added by the desk\n\n${lines.join('\n')}\n\n`);
+
+  it('names each line without an answer and leaves the record draft; every form of answer, None and a wrapped line pass', async () => {
+    // Fault protected: a behaviour the desk made up is built and reviewed as decided, because nobody asked him.
+    const a = area(DRAFT);
+    try {
+      const readme = join(a.home, 'prog', 'README.md');
+      writeFileSync(readme, listed('- Part 1: a sheet opens. Today: nothing. Why: x. Martin 2026-12-26: agreed', '- Part 1: Write is hidden in a call. Today: it is shown.', '  Why: one place to write.'));
+      const refused = await call(['state', 'prog', 'ready', '--no-acts'], desk(a));
+      assert.equal(refused.code, 1);
+      assert.match(refused.err, /^mc: prog is not ready — Added by the desk: "Part 1: Write is hidden in a call\. Today: it is shown\. Why: one place to write\." has no answer; [^\n]+\n$/u, 'the one line, and only it');
+      assert.equal(recordOf(a.home).state, 'draft');
+      for (const lines of [['None.'], ['1. Part 1: a. Martin 2026-12-26: agreed.', '', '2. Part 1: b. Martin, 2026-12-26: struck'], ['- Part 1: a. Martin 2026-12-26: agreed', '- Part 1: b.', '  Martin 2026-12-26: struck', '- Part 1: c. Martin 2026-12-26: left to the desk']]) {
+        writeFileSync(readme, listed(...lines));
+        const ready = await call(['state', 'prog', 'ready', '--no-acts'], desk(a));
+        assert.deepEqual([ready.code, ready.err], [0, ''], lines[0]);
+        assert.equal((await call(['state', 'prog', 'draft'], desk(a))).code, 0);
+      }
+    } finally { a.done(); }
+  });
+
+  it('refuses a numbered line, a paragraph and an answer that is no answer', async () => {
+    // Fault protected: an addition written another way than a dash, or answered with something else, passes unread.
+    const a = area(DRAFT);
+    try {
+      for (const line of ['1. Part 1: hide Write. Answer pending.', 'Part 1 hides Write during a call.', '- Part 1: hide Write. Martin 2026-12-26: agreed to discuss it tomorrow.', '  - Part 1: hide Write.\n  - Part 1: move it. Martin 2026-12-26: agreed']) {
+        writeFileSync(join(a.home, 'prog', 'README.md'), listed(line));
+        assert.equal((await call(['state', 'prog', 'ready', '--no-acts'], desk(a))).code, 1, line);
+      }
+    } finally { a.done(); }
+  });
+
+  it('refuses a draft without the list; an order that is ready already is only told', async () => {
+    const a = area(DRAFT);
+    try {
+      writeFileSync(join(a.home, 'prog', 'README.md'), order(''));
+      const ready = await call(['state', 'prog', 'ready', '--no-acts'], desk(a));
+      assert.equal(ready.code, 1);
+      assert.match(ready.err, /^mc: prog is not ready — it has no list "### Added by the desk"/u);
+      const record = join(a.home, 'prog', 'PROGRAMME.json');
+      writeFileSync(join(a.home, 'prog', 'README.md'), listed('None.'));
+      assert.equal((await call(['state', 'prog', 'ready', '--no-acts'], desk(a))).code, 0);
+      assert.equal(JSON.parse(readFileSync(record, 'utf8')).state, 'ready');
+      writeFileSync(join(a.home, 'prog', 'README.md'), order(''));
+      const again = await call(['state', 'prog', 'ready', '--no-acts'], desk(a));
+      assert.equal(again.code, 0);
+      assert.match(again.err, /^mc: warning: prog has no list "### Added by the desk"/u);
+    } finally { a.done(); }
   });
 });

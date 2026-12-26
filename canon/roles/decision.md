@@ -15,8 +15,10 @@ never makes a criterion met: run its check. Keep evidence, gate, publication,
 independent review and merger handoffs unchanged; only the merger marks done.
 Reserved acts stay refused to this pass: they are briefed, never bypassed.
 What `mc ask` answered (jev or the reader) is already decided: the pass reads the
-ledger row, not the question again. What it keeps are a goal defect, the runner's
-mechanical stops (such as `no progress:`) and a held main-red repair.
+ledger row, not the question again. What it keeps are the runner's
+mechanical stops (such as `no progress:`), a goal defect a person or the desk
+reported, and a held main-red repair. A goal rejected twice, and one the desk's
+round left to Martin, are his and never offered to you.
 The internal goal status `Martin` holds delivery while the decision pass
 runs. It waits on Martin himself once the current item is `for-martin`.
 

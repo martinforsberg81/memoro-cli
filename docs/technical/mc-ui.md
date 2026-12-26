@@ -920,8 +920,9 @@ runs.tsv keeps the header it was created with; a shorter header that is a
 prefix of `RUNS_HEADER` is read with `RUNS_HEADER`, so the appended columns
 (`model` and the rest) are not lost.
 
-**Pipeline.** One small box per stage — proposals, draft, build, review, finish,
-merge — under the hero frame at its indent. Each box is four rows: the stage
+**Pipeline.** One small box per stage — proposals, draft, build, desk, review,
+merge — under the hero frame at its indent. (`desk` stands before review, where everything
+at the desk goes next; a goal its build finished passes it by.) Each box is four rows: the stage
 name set into the top border (`┌─ build ──┐`), the count with its flags, the
 marks, and the bottom border. A box is as wide as its widest content — the name
 with its `─ ` and ` ─`, the count, the marks — plus one space each side, and
@@ -933,14 +934,13 @@ by ` ▶ `; otherwise three and three on two rows, each keeping its arrows with
 The count is the proposals waiting in the areas for proposals, and
 the goals in the stage otherwise, followed by `⚑n` for goals waiting on Martin
 and `⊘n` for blocked goals there. The marks are one per session working in the
-stage, in the stage's colour: build and repair sessions on build (a repair in its own
-blue, `KIND_TONE`'s `repair`), review sessions on review, and finish sessions on finish
-(none is started now; the box stays for goals from before); on draft,
+stage, in the stage's colour: build sessions on build, review sessions on review, and the desk's rounds on desk (kind `repair`, in
+blue, `KIND_TONE`'s `repair`); on draft,
 a runner `plan` session, which only a lane file of an older runner names; proposals carries none; on merge `◎` per gate round in
 flight and `↺` per mend session, in mend's yellow. A box shows at most eight
 marks of one kind; more are drawn `●×n`. A box's border is its stage's colour,
 from `STAGE_TONE` (`page-grid.js`): proposals yellow, draft blue, build green,
-review magenta, finish blue, merge orange. A box with no count and no session
+desk blue, review magenta, merge orange. A box with no count and no session
 has a grey border, the terminal's real grey (`ESC[90m`), which the grey-to-white
 mapping above does not touch, so empty boxes recede. A mend (`↺`) is yellow.
 The name is bold in the terminal's own foreground; a count is bold above zero

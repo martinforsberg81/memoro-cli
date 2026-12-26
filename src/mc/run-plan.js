@@ -313,11 +313,11 @@ function withBrief(prompt, brief, part = null, documentation = false) {
 /** What a goal cut from an order is called in the line that names the role's section for it. */
 const cutWords = (documentation) => (documentation ? 'the last goal of an order, Documentation' : 'a part of an order');
 
-/** What a build session on a goal cut from an order is told about its role: which section of it applies, and what does not. */
-const cutBuildLine = (documentation) => `Your goal is ${cutWords(documentation)}: the section "A goal that is a part" of your role applies, and what the role says about criteria, obligations, evidence records and goal defects does not.`;
+/** What a session on a goal cut from an order is told about its role: the roles are written for such a goal. */
+const cutLine = (documentation) => `The goal is ${cutWords(documentation)}: your role applies as written, and its section "A goal with criteria of its own" does not.`;
 
-/** The same for its review session: one question, and none of the lines a goal of the old form is judged by. */
-const cutReviewLine = (documentation) => `The goal is ${cutWords(documentation)}: the section "A goal that is a part" of your role applies, and what the role says about criteria, obligations, areas, seen and write-back lines does not.`;
+/** The same for a goal with a text of its own, which only the desk writes by hand. */
+const OWN_TEXT_LINE = 'The goal has a text and criteria of its own: the section "A goal with criteria of its own" of your role applies.';
 
 /**
  * What a goal session is told: where the goal is and where it works, and the
@@ -325,10 +325,16 @@ const cutReviewLine = (documentation) => `The goal is ${cutWords(documentation)}
  * (`canon/roles/build-session.md`, its `goal` part).
  */
 export function goalPrompt({ name, dir, worktree, branch, brief = null, part = null, documentation = false }) {
-  return withBrief(`You are a session on the goal ${name}. Its directory is \`${dir}\`, with GOAL.json and LOG.md; your worktree is \`${worktree}\`, on branch \`${branch}\`. Your role says the rest.${part || documentation ? ` ${cutBuildLine(documentation)}` : ''}`, brief, part, documentation);
+  return withBrief(`You are a session on the goal ${name}. Its directory is \`${dir}\`, with GOAL.json and LOG.md; your worktree is \`${worktree}\`, on branch \`${branch}\`. Your role says the rest.${formLine(brief, part, documentation)}`, brief, part, documentation);
 }
 
-/** The fixed-form lines relevant to a repair and its next review; old free-form reviews have no heads. */
+/** Which form of goal the session has, as a sentence after `Your role says the rest.`; nothing without a brief to have a form. */
+function formLine(brief, part, documentation) {
+  if (part || documentation) return ` ${cutLine(documentation)}`;
+  return brief ? ` ${OWN_TEXT_LINE}` : '';
+}
+
+/** The fixed-form lines relevant to the desk's round and its next review; old free-form reviews have no heads. */
 function priorVerdict(verdict) {
   const lines = String(verdict ?? '').split('\n');
   return {
@@ -337,10 +343,19 @@ function priorVerdict(verdict) {
   };
 }
 
-export function goalRepairPrompt({ verdict, ...args }) {
+/**
+ * What the desk's round is told (`canon/roles/desk-round.md`): the goal, and why it is at the desk. `why` is the entry
+ * that moved it there: a build's report that the order is wrong, or the runner's word that it had no pull request, is
+ * the reason; otherwise a review rejected it, and REVIEW.md's NOT OK items are.
+ */
+export function goalDeskPrompt({ verdict, why = null, ...args }) {
   const { failed } = priorVerdict(verdict);
-  const items = failed.length ? `The NOT OK items are:\n${failed.join('\n')}` : 'REVIEW.md is in the old form or holds no item ids.';
-  return `${goalPrompt(args)}\n\nThis is a repair build. Read ${args.dir}/REVIEW.md. ${items}`;
+  const said = lastWord(why);
+  const reason = failed.length && !(why?.role === 'build' || said.startsWith('in review without'))
+    ? `A review rejected it. Read ${args.dir}/REVIEW.md. The NOT OK items are:\n${failed.join('\n')}`
+    : said ? `It came here with this word: ${said}${failed.length ? `\nREVIEW.md is an earlier review's.` : ''}`
+      : `Read ${args.dir}/REVIEW.md and LOG.md for why it is here.`;
+  return `${goalPrompt(args)}\n\nThis is the goal's round at the desk. ${reason}`;
 }
 
 /**
@@ -354,7 +369,7 @@ export function goalReviewPrompt({ name, dir, worktree, branch, pr, head, brief 
   const { heads, failed } = priorVerdict(verdict);
   const prior = heads.length ? `\n\nThe previous review judged:\n${heads.join('\n')}\nIts NOT OK items:\n${failed.join('\n') || '(none)'}` : '';
   const lead = `You review the goal ${name}. Its directory is \`${dir}\`, with GOAL.json and LOG.md; its worktree is \`${worktree}\`, on branch \`${branch}\`. Its pull request is #${pr}, at head ${head}: that head is what you judge. Your role says the rest.`;
-  if (part || documentation) return withBrief(`${lead} ${cutReviewLine(documentation)}${prior}`, brief, part, documentation);
+  if (part || documentation) return withBrief(`${lead}${formLine(brief, part, documentation)}${prior}`, brief, part, documentation);
   const areas = tripped.length
     ? `\n\nThese areas the goal stands untouched on were changed by its branch; write an \`untouched <area>\` line for each:\n${tripped.map((one) => `${one.area}: ${one.files.join(', ')}`).join('\n')}`
     : '';
@@ -363,10 +378,10 @@ export function goalReviewPrompt({ name, dir, worktree, branch, pr, head, brief 
     ? `\n\nWork on these areas is judged as the user sees it; write a \`seen <area>\` line for each, beside the others, with the screenshots you judged or \`none\` and the reason:\n${seen.map((area) => `seen ${area}: OK — shots/<name>.png[, …][ — <words>]   |   seen ${area}: NOT OK — shots/<name>.png[, …] — <what and where>   |   seen ${area}: OK — none — <reason>`).join('\n')}\nSave each screenshot with \`mc shot … --out ${dir}/shots/<name>.png\`, under a name not already there, and name it on the line as \`shots/<name>.png\`; mc checks that each file exists, not what it shows.`
     : '';
   const written = writeBack
-    ? '\n\nThis goal\'s programme has a record, so REVIEW.md also holds one `write-back` line, beside the others: judge whether what the goal made true is written into the repository\'s `docs/technical/` pages (and the area pages), reading the pages at the head you judge. Write exactly one of:\n`write-back: OK — <repo>/docs/technical/<page>.md § <section>[, <repo>/docs/technical/<page>.md § <section>…]`   |   `write-back: OK — none — <reason>`   |   `write-back: NOT OK — <what the goal made true that no page says>`\nA NOT OK line sends the goal back to build; the line is judged anew each round, never carried.'
+    ? '\n\nThis goal\'s programme has a record, so REVIEW.md also holds one `write-back` line, beside the others: judge whether what the goal made true is written into the repository\'s `docs/technical/` pages (and the area pages), reading the pages at the head you judge. Write exactly one of:\n`write-back: OK — <repo>/docs/technical/<page>.md § <section>[, <repo>/docs/technical/<page>.md § <section>…]`   |   `write-back: OK — none — <reason>`   |   `write-back: NOT OK — <what the goal made true that no page says>`\nA NOT OK line sends the goal to the desk; the line is judged anew each round, never carried.'
     : '';
   const unseen = seenError ? `\n\nThe areas judged as the user sees it could not be checked (${seenError}); no \`seen\` line is asked of this review.` : '';
-  return withBrief(`${lead}${prior}${areas}${unread}${shown}${unseen}${written}`, brief);
+  return withBrief(`${lead}${formLine(brief, part, documentation)}${prior}${areas}${unread}${shown}${unseen}${written}`, brief);
 }
 
 /** The last word on a goal, for a prompt: the last entry's `Done` and `Comment`, joined. */

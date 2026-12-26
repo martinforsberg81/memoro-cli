@@ -320,6 +320,13 @@ procedure and setup, works through changes to an agreed outcome or design with
 Martin and reviews again if what a part delivers changes. Once the findings
 are settled, Martin decides whether the whole order is ready. The desk records
 his decision using `state ready` (see `canon/tasks/writing-a-programme-document.md`).
+
+**What the desk added is answered first** (Martin, 2026-12-26). The order's `### Added by the desk`, under
+`## Decided`, lists each thing a user would notice that neither Martin's words nor the running app gives.
+`state ready` refuses (exit 1, the record unchanged) while a line there lacks its answer, `Martin <date>:
+agreed`, `struck` or `left to the desk`, and names each such line; `None.` is an empty list. An order without
+the list is refused too; one that is ready already and set ready again gets a warning instead. A programme whose
+goals are in the old form, or a repair-owned order, is not read, and an area's own repair or a document with no part needs no list. The reader is `deskAdditions` (`programme-turn.js`).
 The child has MC_ROLE=programme-review, MC_PROGRAMME and its own
 MC_PROGRAMME_REVIEW_TOKEN.
 The reader writes PROGRAMME-REVIEW.md with line one `findings: <n>`, then findings naming

@@ -4749,6 +4749,28 @@ test('with every build candidate declined the goal stops with the no-progress en
   assert.equal(deskItemQuestion(item, { home: '/w/programs', read: (path) => f.files[path] ?? null }), stop.comment);
 });
 
+// Fault protected: a decline, a defect or the runner's own move is charged to the round at the desk, which stops before it has begun.
+test('the round at the desk starts its counts anew: a model that declined the build is asked again, and neither the build\'s last session nor the runner\'s move is one of the round\'s', async () => {
+  const f = declineFixture();
+  await f.pass(declines(f));
+  await f.pass((call) => {
+    f.files[`${GOALS}/stuck/LOG.md`] += '\n## 2026-08-29T11:00Z · codex gpt-6-luna · desk · ready · by build\n\nComment: goal defect: Solution — it names a sheet the app does not have\n';
+    f.files[`${GOALS}/stuck/GOAL.json`] = withGoal(f.files[`${GOALS}/stuck/GOAL.json`], { stage: 'desk', status: 'ready' });
+    return okSession()(call);
+  });
+  assert.equal(stuckWhere(f), 'desk · ready');
+  assert.equal(buildSessionCount(stuckEntries(f), 'desk'), 0, 'the build that reported it is no session of the round');
+  f.deps.catalog = () => ({ ...structuredClone(TEST_CATALOG), providerPriority: 'claude', finish: [TEST_CATALOG.build[0]] });
+  await f.pass(silentSession);
+  assert.deepEqual([f.calls.sessions.at(-1).env.MC_ROLE, f.launched()], ['desk-round', 'claude:opus']);
+
+  const g = goalFixture({ mute: { stage: 'finish', log: goalLog('2026-08-20T10:00Z') } });
+  g.answer = () => ({ status: 1, stdout: '', stderr: '', timedOut: false });
+  const runner = createRunner({ deps: g.deps });
+  const where = () => ['stage', 'status'].map((key) => goalField(g.files[`${GOALS}/mute/GOAL.json`], key)).join(' · ');
+  for (const [n, stands] of [[1, 'desk · ready'], [2, 'desk · ready'], [3, 'desk · Martin']]) { await runner.pass({ repo: 'memoro' }); assert.equal(where(), stands, `silent session ${n}`); }
+});
+
 test('an amended goal text makes a declined model eligible again; meeting a criterion does not', async () => {
   const f = declineFixture();
   await f.pass(declines(f));
@@ -5098,7 +5120,7 @@ const where = (f, name) => ['stage', 'status'].map((key) => goalField(f.files[`$
 test('only a build routes on the goal\'s class: finish and mend run on their own lists, never on fast, in the goal\'s worktree', async () => {
   const HAIKU_ONLY = { ...structuredClone(TEST_CATALOG), build: [{ tool: 'claude', model: 'haiku', effort: 'high' }] };
   // repair (the finish list): opus high / sol high; mend: sonnet medium / sol medium (TEST_CATALOG), whichever has room.
-  for (const [stage, role, claudeModel] of [['repair', 'build-session:goal', 'opus'], ['merge', 'mend-session', 'opus']]) {
+  for (const [stage, role, claudeModel] of [['repair', 'desk-round', 'opus'], ['merge', 'mend-session', 'opus']]) {
     for (const tool of ['claude', 'codex']) {
       const f = goalFixture({ stuck: stage === 'merge' ? { stage, log: redMerge } : { stage: 'build', verdict: VERDICT, log: rejectedLog() } });
       f.deps.catalog = () => structuredClone(HAIKU_ONLY);
@@ -5148,7 +5170,10 @@ test('a repair whose finish list has no usable subscription never borrows a clas
   assert.equal(off.calls.sessions.length, 0, 'with its API off it waits; no session on haiku');
 });
 
-test('a rejected goal in build starts one repair session: the build role, in the goal\'s worktree, told to read REVIEW.md and the NOT OK ids', async () => {
+/** The goal's stage and status as they were when the first session ran. */
+const during0 = (f, name) => ['stage', 'status'].map((key) => goalField(f.duringSession[0][`${GOALS}/${name}/GOAL.json`], key)).join(' · ');
+
+test('a rejected goal starts one round at the desk: the desk-round role, in the goal\'s worktree, told to read REVIEW.md and the NOT OK ids; one a review left in build is moved to the desk first', async () => {
   const f = goalFixture({ stuck: { stage: 'build', verdict: VERDICT, log: rejectedLog() } });
   const repair = plans(f, 'stuck', 'review');
   f.answer = (call) => {
@@ -5161,45 +5186,45 @@ test('a rejected goal in build starts one repair session: the build role, in the
   assert.equal(r.ran, 1);
   assert.equal(r.name, 'goal:prog/stuck');
   const [call] = f.calls.sessions;
-  assert.equal(call.env.MC_ROLE, 'build-session:goal');
+  assert.equal(call.env.MC_ROLE, 'desk-round');
+  assert.equal(during0(f, 'stuck'), 'desk · ready', 'moved before the session starts');
   assert.equal(call.env.MC_HEADLESS, '1');
   assert.equal(call.env.MC_GOAL, 'prog/stuck');
   assert.equal(call.cwd, `${GOALS}/stuck/memoro`, 'in the goal\'s worktree');
   assert.equal(call.env.MC_WORKAREA, `${GOALS}/stuck/memoro`);
   assert.equal('MC_REVIEW_HEAD' in call.env, false);
-  assert.match(call.prompt, /This is a repair build\. Read \/w\/programs\/prog\/goals\/stuck\/REVIEW\.md\. The NOT OK items are:\ncriterion 1: NOT OK — the case is missing/u);
+  assert.match(call.prompt, /This is the goal's round at the desk\. A review rejected it\. Read \/w\/programs\/prog\/goals\/stuck\/REVIEW\.md\. The NOT OK items are:\ncriterion 1: NOT OK — the case is missing/u);
   assert.doesNotMatch(call.prompt, /change: OK/u, 'only the NOT OK ids');
   const during = JSON.parse(f.duringSession[0]['/w/runner/current-memoro-1.json']);
   assert.deepEqual([during.name, during.kind, during.variant], ['goal:prog/stuck', 'repair', null]);
   assert.equal(runRows(f.files)[0].kind, 'repair');
   assert.equal(where(f, 'stuck'), 'review · ready');
-  assert.equal((await runner.pass({ repo: 'memoro' })).ran, 0, 'the repair ended in review: nothing more starts for a build');
+  assert.equal((await runner.pass({ repo: 'memoro' })).ran, 0, 'the repair ended in review: nothing more starts for the desk');
 });
 
-test('a goal in finish · ready returns to build with a log entry before any session; REVIEW.md makes it a repair, its absence an ordinary build', async () => {
+test('a goal in finish · ready goes to the desk with a log entry before any session, with REVIEW.md or without', async () => {
   const withReview = goalFixture({ stuck: { stage: 'finish', verdict: VERDICT, log: '## 2026-08-28T10:00Z · codex sol · finish · ready\n\nDone: review\n' } });
   withReview.answer = (call) => { withReview.seenWhere = where(withReview, 'stuck'); return plans(withReview, 'stuck', 'review')(call); };
   await createRunner({ deps: withReview.deps }).pass({ repo: 'memoro' });
-  assert.equal(withReview.seenWhere, 'build · ready', 'already in build when the session starts');
+  assert.equal(withReview.seenWhere, 'desk · ready', 'already at the desk when the session starts');
   const entries = goalEntries(withReview, 'stuck');
-  assert.deepEqual([entries.at(-2).tool, entries.at(-2).stage, entries.at(-2).status], ['runner', 'build', 'ready']);
-  assert.match(entries.at(-2).comment, /in finish, a stage no session is started on any more — returns to build to repair what REVIEW\.md names/u);
-  assert.equal(withReview.calls.sessions[0].env.MC_ROLE, 'build-session:goal');
-  assert.match(withReview.calls.sessions[0].prompt, /This is a repair build/u);
+  assert.deepEqual([entries.at(-2).tool, entries.at(-2).stage, entries.at(-2).status], ['runner', 'desk', 'ready']);
+  assert.match(entries.at(-2).comment, /in finish, a stage no session is started on any more — goes to the desk, which repairs what REVIEW\.md names/u);
+  assert.equal(withReview.calls.sessions[0].env.MC_ROLE, 'desk-round');
+  assert.match(withReview.calls.sessions[0].prompt, /This is the goal's round at the desk/u);
   assert.equal(runRows(withReview.files)[0].kind, 'repair');
 
   const old = goalFixture({ stuck: { stage: 'finish', verdict: 'Found: it is slow.\n', log: '## 2026-08-28T10:00Z · codex sol · finish · ready\n\nDone: review\n' } });
   old.answer = plans(old, 'stuck', 'review');
   await createRunner({ deps: old.deps }).pass({ repo: 'memoro' });
-  assert.match(old.calls.sessions[0].prompt, /REVIEW\.md is in the old form or holds no item ids\./u);
+  assert.match(old.calls.sessions[0].prompt, /It came here with this word: in finish, a stage no session/u);
 
   const without = goalFixture({ stuck: { stage: 'finish', log: '## 2026-08-28T10:00Z · codex sol · finish · ready\n\nDone: gone\n' } });
   without.answer = plans(without, 'stuck', 'review');
   await createRunner({ deps: without.deps }).pass({ repo: 'memoro' });
-  assert.equal(goalEntries(without, 'stuck').at(-2).comment, 'in finish, a stage no session is started on any more — returns to build');
-  assert.equal(without.calls.sessions[0].env.MC_ROLE, 'build-session:goal');
-  assert.doesNotMatch(without.calls.sessions[0].prompt, /repair build/u, 'no REVIEW.md: an ordinary build');
-  assert.equal(runRows(without.files)[0].kind, 'build-goal', 'an ordinary goal build, not a repair');
+  assert.equal(goalEntries(without, 'stuck').at(-2).comment, 'in finish, a stage no session is started on any more — goes to the desk');
+  assert.equal(without.calls.sessions[0].env.MC_ROLE, 'desk-round');
+  assert.equal(runRows(without.files)[0].kind, 'repair');
 });
 
 test('one runner applies changed provider priority to finish and mend launches', async () => {
@@ -5211,7 +5236,7 @@ test('one runner applies changed provider priority to finish and mend launches',
   f.deps.capacity.write(capacity);
   const runner = createRunner({ deps: f.deps });
   await runner.pass({ repo: 'memoro' });
-  assert.deepEqual([f.calls.sessions.at(-1).env.MC_ROLE, f.calls.sessions.at(-1).env.MC_TOOL, f.calls.sessions.at(-1).env.MC_MODEL], ['build-session:goal', 'codex', 'gpt-6.2-sol']);
+  assert.deepEqual([f.calls.sessions.at(-1).env.MC_ROLE, f.calls.sessions.at(-1).env.MC_TOOL, f.calls.sessions.at(-1).env.MC_MODEL], ['desk-round', 'codex', 'gpt-6.2-sol']);
   f.files[`${GOALS}/stuck/GOAL.json`] = withGoal(f.files[`${GOALS}/stuck/GOAL.json`], { stage: 'build', status: 'blocked' });
   priority = 'claude';
   assert.equal((await runner.pass({ repo: 'memoro' })).ran, 0, 'legacy blocked work migrates without launching');
@@ -5614,8 +5639,8 @@ function reviewFixture({ log = builtBy('codex gpt-6.2-sol'), pr = 31, head = HEA
 /** A review session that decides, as `mc goal stage merge|build` does: its one-line entry and the stage; a move to build is a rejection, with REVIEW.md left. */
 const judges = (f, stage, inner = okSession()) => (call) => {
   const path = `${GOALS}/judged/LOG.md`;
-  f.files[path] = `${f.files[path]}\n## 2026-08-29T10:00Z · claude opus · ${stage} · ready${stage === 'build' ? ' · by review' : ''}\n\nDone: ${stage}; proposals/2026-08-29-mc-x.md\n`;
-  if (stage === 'build') f.files[`${GOALS}/judged/REVIEW.md`] = VERDICT;
+  f.files[path] = `${f.files[path]}\n## 2026-08-29T10:00Z · claude opus · ${stage} · ready${stage === 'desk' ? ' · by review' : ''}\n\nDone: ${stage}; proposals/2026-08-29-mc-x.md\n`;
+  if (stage === 'desk') f.files[`${GOALS}/judged/REVIEW.md`] = VERDICT;
   f.files[`${GOALS}/judged/GOAL.json`] = withGoal(f.files[`${GOALS}/judged/GOAL.json`], { stage, status: 'ready' });
   return inner(call);
 };
@@ -5700,7 +5725,7 @@ test('the runner skips a review limit stop even if its desk item still says new'
   const at = '2026-08-29T09:00:00Z';
   const log = `## ${at} · claude · review · Martin · by review
 
-Comment: no progress: review repair limit reached on a failed review after automatic repair. Failed: bugs. See REVIEW.md.
+Comment: no progress: review repair limit reached on a failed review after the desk's round. Failed: bugs. See REVIEW.md.
 `;
   const f = goalFixture({ held: { stage: 'review', status: 'Martin', log } });
   const id = deskItemId('goal', 'prog/held', at);
@@ -5711,6 +5736,27 @@ Comment: no progress: review repair limit reached on a failed review after autom
     ran: 0, reason: 'item is not eligible or is already held',
   });
   assert.equal(f.calls.sessions.length, 0);
+});
+
+// Fault protected: the unattended decision pass takes what the desk's round left for Martin, and settles it for him.
+test('the decision pass never takes what the desk\'s round left for Martin, nor a goal without a pull request after it; the same defect in build is still its own', async () => {
+  const at = '2026-08-29T09:00:00Z';
+  const defect = 'goal defect: Solution — the sheet he asked for hides the tool he named';
+  for (const [stage, ran, comment = defect] of [['desk', 0], ['build', 1], ['review', 0, 'in review without an open pull request after its round at the desk — the desk must inspect it']]) {
+    const f = goalFixture({ held: { stage, status: 'Martin', log: `## ${at} · claude · ${stage} · Martin · by desk\n\nComment: ${comment}\n` } });
+    const id = deskItemId('goal', 'prog/held', at);
+    const item = { id, kind: 'goal', reference: 'prog/held', source_at: at, state: 'new' };
+    f.files[join(itemDirectory(item, f.deps.env), 'item.json')] = JSON.stringify(item);
+    wireDesk(f);
+    assert.equal((await createRunner({ deps: f.deps }).decisionOne(id)).ran, ran, stage);
+    assert.equal(f.calls.sessions.length, ran, stage);
+  }
+});
+
+test('a goal in build that the runner returned for want of a pull request, before 2026-12-26, gets the desk\'s round and no build', async () => {
+  const f = goalFixture({ back: { stage: 'build', status: 'ready', log: '## 2026-08-29T08:00Z · claude · review · ready · by build\n\nDone: built\n\n## 2026-08-29T09:00Z · runner · build · ready\n\nComment: in review without an open pull request — goal/back returns to build\n' } });
+  await createRunner({ deps: f.deps }).pass({ repo: 'memoro' });
+  assert.deepEqual(f.calls.sessions.map((call) => call.env.MC_ROLE), ['desk-round']);
 });
 
 test('decision reconsideration can use another enabled reserve, and an explicitly off reserve waits', async () => {
@@ -5906,7 +5952,7 @@ test('a goal in review gets a review session: the goal-review role, the review m
   assert.equal(call.env.MC_REVIEW_HEAD, HEAD, 'the head its mc goal stage merge queues');
   assert.equal(call.env.MC_REVIEW_PR, '31');
   assert.ok(Number.isFinite(Date.parse(call.env.MC_SESSION_STARTED)), 'when it began, for the Stop hook');
-  assert.match(call.prompt.split('\n')[0], /Your role says the rest\.$/u, 'the first line says where; the brief follows');
+  assert.match(call.prompt.split('\n')[0], /Your role says the rest\. The goal has a text and criteria of its own: the section "A goal with criteria of its own" of your role applies\.$/u, 'the first line says where; the brief follows');
   assert.match(call.prompt, /\nCRITERIA 0\/1\n  1 ✗ it works\n      check: a test/u, 'the review is briefed with the goal as mc goal show renders it');
 });
 
@@ -5933,7 +5979,7 @@ test('a review with a PR registered only in the second repository starts there o
   assert.deepEqual({ repo, lane, worktree }, { repo: 'memoro', lane: 1, worktree: cwd });
 });
 
-test('a review with no open PR in its registered repository returns to build, not to another repository', async () => {
+test('a review with no open PR in its registered repository goes to the desk, not to another repository', async () => {
   const f = reviewFixture({
     goal: { repos: 'memoro-cli,memoro', prs: ['memoro#31'] },
     openByRepo: { 'memoro-cli': [{ number: 47, headRefOid: 'def5678abc1234' }] },
@@ -5941,7 +5987,7 @@ test('a review with no open PR in its registered repository returns to build, no
   f.answer = judges(f, 'merge');
   const runner = createRunner({ deps: f.deps });
   await runner.pass();
-  assert.equal(where(f, 'judged'), 'build · ready');
+  assert.equal(where(f, 'judged'), 'desk · ready');
   assert.match(goalEntries(f).at(-1).comment, /^in review without an open pull request/u);
   assert.deepEqual(f.calls.sessions, []);
   assert.deepEqual(f.calls.gh.filter(([, ...args]) => args.includes('--head')).map(([repo]) => repo), ['/home/memoro']);
@@ -6055,19 +6101,19 @@ test('a review decides: merge is the merger\'s — the runner queues nothing and
   assert.equal(f.calls.sessions.length, 1);
 });
 
-test('a review that sends the goal to build hands it to one repair session, never to a second review first', async () => {
+test('a rejected goal gets the desk\'s round next, never to a second review first', async () => {
   const f = reviewFixture();
-  f.answer = judges(f, 'build');
+  f.answer = judges(f, 'desk');
   const runner = createRunner({ deps: f.deps });
   await runner.pass({ repo: 'memoro' });
-  assert.equal(where(f, 'judged'), 'build · ready');
+  assert.equal(where(f, 'judged'), 'desk · ready');
   assert.ok(f.files[`${GOALS}/judged/REVIEW.md`], 'REVIEW.md is left');
   f.answer = plans(f, 'judged', 'review');
   assert.equal((await runner.pass({ repo: 'memoro' })).ran, 1);
   const repair = f.calls.sessions.at(-1);
-  assert.equal(repair.env.MC_ROLE, 'build-session:goal');
-  assert.match(repair.prompt, /This is a repair build/u);
-  assert.deepEqual(f.calls.sessions.map((call) => call.env.MC_ROLE), ['review-session:goal', 'build-session:goal']);
+  assert.equal(repair.env.MC_ROLE, 'desk-round');
+  assert.match(repair.prompt, /A review rejected it\./u);
+  assert.deepEqual(f.calls.sessions.map((call) => call.env.MC_ROLE), ['review-session:goal', 'desk-round']);
   assert.equal(runRows(f.files).at(-1).kind, 'repair');
 });
 
@@ -6458,22 +6504,25 @@ test('a review that dies with its tree left dirty logs the dirty paths in the en
   assert.match(goalEntries(f).at(-1).comment, /^the review ended with the goal still in review \(no-json, 0 s\) — a review runs again; worktree not clean — .*src\/mc\/runner-lock\.js$/u);
 });
 
-test('a review without a pull request returns once to build, then stops for Martin; a review entry resets the count', async () => {
+test('a review without a pull request goes once to the desk, then stops for Martin; a review entry between them gives no second round', async () => {
   const f = reviewFixture({ pr: null });
   const runner = createRunner({ deps: f.deps });
-  const ready = () => { f.files[`${GOALS}/judged/GOAL.json`] = withGoal(f.files[`${GOALS}/judged/GOAL.json`], { stage: 'review', status: 'ready' }); };
+  const ready = () => {
+    f.files[`${GOALS}/judged/GOAL.json`] = withGoal(f.files[`${GOALS}/judged/GOAL.json`], { stage: 'review', status: 'ready' });
+    f.files[`${GOALS}/judged/LOG.md`] += '\n## 2026-08-29T09:59Z · codex model · review · ready · by desk\n\nDone: published\n';
+  };
   await runner.pass({ repo: 'memoro' });
   assert.equal(f.calls.sessions.filter((call) => call.env.MC_ROLE === 'review-session:goal').length, 0);
-  assert.equal(where(f, 'judged'), 'build · ready');
+  assert.equal(where(f, 'judged'), 'desk · ready');
   assert.match(goalEntries(f).at(-1).comment, /^in review without an open pull request/u);
   ready();
   await runner.pass({ repo: 'memoro' });
   assert.equal(where(f, 'judged'), 'review · Martin');
-  assert.match(goalEntries(f).at(-1).comment, /second time/u);
+  assert.match(goalEntries(f).at(-1).comment, /^in review without an open pull request after its round at the desk/u);
   f.files[`${GOALS}/judged/LOG.md`] += '\n## 2026-08-29T10:00Z · codex model · review · ready · by review\n\nDone: reviewed\n';
   ready();
   await runner.pass({ repo: 'memoro' });
-  assert.equal(where(f, 'judged'), 'build · ready');
+  assert.equal(where(f, 'judged'), 'review · Martin');
 });
 
 test('a review after a rejection is told the first review\'s heads and failed items; the first review, and one after an old-form REVIEW.md, is not', async () => {
@@ -6677,10 +6726,10 @@ test('a goal driven through a red review, a red merge and a moved head reaches m
   // 1. The build session ends the task: review.
   f.answer = (call) => { f.files[`${GOALS}/judged/LOG.md`] += `\n${builtBy('codex gpt-6.2-sol')}`; f.files[`${GOALS}/judged/GOAL.json`] = withGoal(f.files[`${GOALS}/judged/GOAL.json`], { stage: 'review' }); return okSession()(call); };
   await runner.pass({ repo: 'memoro' }); note();
-  // 2. The review is red: build, with REVIEW.md.
-  f.answer = judges(f, 'build');
+  // 2. The review is red: the desk, with REVIEW.md.
+  f.answer = judges(f, 'desk');
   await runner.pass({ repo: 'memoro' }); note();
-  // 3. The repair build fixes and publishes: review again.
+  // 3. The desk's round fixes and publishes: review again.
   f.answer = plans(f, 'judged', 'review');
   await runner.pass({ repo: 'memoro' }); note();
   // 3b. The second review is green: merge, queued.
@@ -6699,14 +6748,14 @@ test('a goal driven through a red review, a red merge and a moved head reaches m
   assert.equal(where(f, 'judged'), 'merge · Martin');
   for (let i = 0; i < 5; i += 1) assert.equal((await runner.pass({ repo: 'memoro' })).ran, 0, `pass ${i + 1} after it starts nothing`);
 
-  assert.deepEqual(seen, ['review · ready', 'build · ready', 'review · ready', 'merge · ready', 'merge · ready', 'merge · ready', 'merge · blocked']);
+  assert.deepEqual(seen, ['review · ready', 'desk · ready', 'review · ready', 'merge · ready', 'merge · ready', 'merge · ready', 'merge · blocked']);
   const stages = parseLog(f.files[`${GOALS}/judged/LOG.md`]).map((entry) => entry.stage).filter(Boolean);
-  for (let i = 1; i < stages.length; i += 1) assert.ok(rank(stages[i]) >= rank(stages[i - 1]) || (stages[i - 1] === 'review' && stages[i] === 'build'), `${stages[i - 1]} → ${stages[i]} goes back`);
-  assert.deepEqual(f.calls.sessions.map((call) => call.env.MC_ROLE), ['build-session:goal', 'review-session:goal', 'build-session:goal', 'review-session:goal', 'mend-session', 'mend-session'], 'a repair and two mends; the one step back is the review\'s rejection');
+  for (let i = 1; i < stages.length; i += 1) assert.ok(rank(stages[i]) >= rank(stages[i - 1]) || (stages[i - 1] === 'review' && stages[i] === 'desk'), `${stages[i - 1]} → ${stages[i]} goes back`);
+  assert.deepEqual(f.calls.sessions.map((call) => call.env.MC_ROLE), ['build-session:goal', 'review-session:goal', 'desk-round', 'review-session:goal', 'mend-session', 'mend-session'], 'one round at the desk and two mends; the one step back is the review\'s rejection');
 });
 
 test('legacy pre-merge blocks migrate to Martin; a queued merge block never relaunches', async () => {
-  for (const stage of ['draft', 'build', 'review', 'finish']) {
+  for (const stage of ['draft', 'build', 'desk', 'review', 'finish']) {
     const f = goalFixture({ stuck: { stage, status: 'blocked' } });
     const runner = createRunner({ deps: f.deps });
     assert.equal((await runner.pass({ repo: 'memoro' })).ran, 0, stage);
@@ -7013,7 +7062,7 @@ function repairFixture() {
   return f;
 }
 
-test('a repair that ends on a held goal leaves it in build with no runner entry', async () => {
+test('a round at the desk that ends on a held goal leaves it at the desk with no runner entry', async () => {
   const free = repairFixture();
   free.answer = logsItself(free, 'stuck');
   assert.equal((await createRunner({ deps: free.deps }).pass({ repo: 'memoro' })).ran, 1);
@@ -7026,8 +7075,8 @@ test('a repair that ends on a held goal leaves it in build with no runner entry'
   const before = goalEntries(f, 'stuck').length;
   assert.equal((await createRunner({ deps: f.deps }).pass({ repo: 'memoro' })).ran, 1);
   assert.match(f.calls.sessions[0].prompt, /REVIEW\.md/u, 'a repair session');
-  assert.equal(where(f, 'stuck'), 'build · ready', 'stage and status stay');
-  assert.equal(goalEntries(f, 'stuck').length, before + 1, 'its own entry, and no runner entry');
+  assert.equal(where(f, 'stuck'), 'desk · ready', 'stage and status stay');
+  assert.equal(goalEntries(f, 'stuck').length, before + 2, 'the move to the desk before it, its own entry, and no runner entry after it');
   assert.notEqual(goalEntries(f, 'stuck').at(-1).tool, 'runner');
 });
 
@@ -8177,7 +8226,7 @@ test('the cut: one pass of a ready order of three parts, the third in parallel w
   f.answer = okSession();
   assert.equal((await runner.pass({ repo: 'memoro' })).name, 'goal:prog/prog-documentation');
   const last = f.calls.sessions.at(-1).prompt;
-  assert.ok(last.includes('Your goal is the last goal of an order, Documentation: the section "A goal that is a part" of your role applies, and what the role says about criteria, obligations, evidence records and goal defects does not.'), last);
+  assert.ok(last.includes('The goal is the last goal of an order, Documentation: your role applies as written, and its section "A goal with criteria of its own" does not.'), last);
   assert.ok(last.includes(`This is its task, and after it the order as README.md has it now:\n\nDOCUMENTATION — the last goal of programme prog\n\nEvery part of the order has landed. Read the order below, the LOG.md of every goal of the programme (in ${PROG}/goals/.archive/ and goals/)`), last);
   assert.ok(last.trimEnd().endsWith(three.trimEnd()), 'the order whole, every part in it');
   assert.equal(f.calls.sessions.every((call) => call.env.MC_ROLE === 'build-session:goal'), true, 'every session is a build of a goal');
@@ -8192,7 +8241,7 @@ test('a session on a goal that is a part is given the part byte for byte as READ
   assert.ok(first.prompt.includes(`PART 1 — One, as README.md has it now\n\n${part}\n\n# prog\n\nEnd: Done when it holds.\n\nRepositories: memoro.\n\n## Parts\n`), first.prompt);
   assert.ok(first.prompt.trimEnd().endsWith('## Order\n\nOne, then two.'), 'the sections outside the parts follow, to the end');
   assert.equal(first.prompt.includes('### Part 2'), false, 'no other part is given');
-  assert.ok(first.prompt.includes('Your goal is a part of an order: the section "A goal that is a part" of your role applies, and what the role says about criteria, obligations, evidence records and goal defects does not.'));
+  assert.ok(first.prompt.includes('The goal is a part of an order: your role applies as written, and its section "A goal with criteria of its own" does not.'));
   assert.doesNotMatch(first.prompt, /as `mc goal show` renders it|CRITERIA|none yet/u, 'no rendered goal: it holds no text');
   const edited = 'Solution: the first thing, said better.\n\nDesign: Terminal text.';
   f.files[README_AT] = README_MD.replace('Solution: the first thing.', edited);
@@ -8201,6 +8250,29 @@ test('a session on a goal that is a part is given the part byte for byte as READ
   assert.ok(second.prompt.includes(`PART 1 — One, as README.md has it now\n\n### Part 1 — One\n\n${edited}\n\n# prog`), second.prompt);
   assert.equal(second.prompt.includes('Solution: the first thing.'), false, 'the earlier wording is gone');
   assert.deepEqual(goalsNow(f).map(([name]) => name), ['one', 'prog-documentation', 'two'], 'an edited part gets no second goal');
+});
+
+// Fault protected: the round corrects its order and the review after it has nothing to compare the correction with.
+test('the desk\'s round on a part is told why the goal came there, and README.md as it was is kept beside the goal; a build keeps no copy', async () => {
+  const f = programmeFixture({ record: READY });
+  const runner = createRunner({ deps: f.deps });
+  await runner.pass({ repo: 'memoro' });
+  const before = `${GOALS}/one/ORDER-BEFORE.md`;
+  assert.equal(f.files[before], undefined, 'a build changes no order');
+  f.files[`${GOALS}/one/GOAL.json`] = withGoal(f.files[`${GOALS}/one/GOAL.json`], { stage: 'desk' });
+  f.files[`${GOALS}/one/LOG.md`] += '\n## 2026-08-29T10:00Z · codex sol · desk · ready · by build\n\nComment: goal defect: Solution — it asks for a second store beside the one in src/store.js\n';
+  assert.equal((await runner.pass({ repo: 'memoro' })).name, 'goal:prog/one');
+  const round = f.calls.sessions.at(-1);
+  assert.equal(round.env.MC_ROLE, 'desk-round');
+  assert.match(round.prompt, /This is the goal's round at the desk\. It came here with this word: goal defect: Solution — it asks for a second store/u);
+  const kept = f.files[before];
+  assert.match(kept, /^<!-- README\.md as it was when prog\/one came to the desk, 2026-08-29T10:00Z -->\n/u);
+  assert.equal(kept.split('\n').slice(1).join('\n'), README_MD);
+  // Fault protected: a second session of the round keeps the README the first one changed, and the review sees no change.
+  f.files['/w/programs/prog/README.md'] = README_MD.replace('# ', '# Corrected ');
+  assert.equal((await runner.pass({ repo: 'memoro' })).name, 'goal:prog/one');
+  assert.equal(f.calls.sessions.at(-1).env.MC_ROLE, 'desk-round');
+  assert.equal(f.files[before], kept);
 });
 
 test('a model that declined a goal cut from an order is passed by while the order is unchanged, and is eligible again after a line is added under ## Decided', async () => {

@@ -27,8 +27,8 @@ and its `index.lock` are every session's at once.
   Follow `docs/technical/mc-goals.md`, *Integrating main into a goal*.
   Preserve both intents and history, reconcile generated artefacts deliberately,
   and complete affected final-tree acceptance before publication and handoff.
-  Main advancing alone does not justify synchronization. Reviewers send repairs
-  back to build; integration does not grant them edit authority.
+  Main advancing alone does not justify synchronization. A review does not
+  reject a goal because main moved; the merge settles it.
   New work starts from a fresh `origin/main`. A branch that has merged is
   finished: building on it lands the same content twice under two SHAs. A
   branch stacked on an open one is rebuilt from `main` once its parent lands,

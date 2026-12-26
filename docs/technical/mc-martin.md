@@ -743,8 +743,9 @@ would notice, the options as consequences, one recommendation and reason, what w
 changed afterwards, and the exact act and its effects. `brief --sort … --reversible yes|no` leaves
 the goal in `Martin`.
 
-A goal defect (`goal defect: <part> — <found>`, reported by a build, review or
-finish session) is `technical`; a stop for no progress (`no progress: …`, the
+A goal defect (`goal defect: <part> — <found>`) is `technical`. A build's does not come here: it sends the
+goal to [the desk's round](mc-goals.md#the-desks-round). The one that round leaves in `desk · Martin` is for
+Martin himself, and the decision pass is not given it (`waitsForMartinHimself`); a stop for no progress (`no progress: …`, the
 runner after three build sessions that committed nothing and met no criterion)
 is `mechanical`. The second failed review uses
 `no progress: review repair limit reached`. Its stop opens directly as a
