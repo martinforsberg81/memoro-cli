@@ -2,7 +2,7 @@
  * The move: main's newest commit goes to memoro's `production`, is tested whole
  * once, is repaired there, and what was not green is run again at the new head,
  * at most three runs. A move after one that ended untested goes on from that
- * whole test: its reds, what changed since and the rule check. A move with the
+ * whole test: its reds, what changed since, the core and the rule check. A move with the
  * source `production` takes nothing from main and tests what the branch holds. The runner takes one step at a time from the record
  * (`move-record.js`), so a move continues after a restart. A deploy whose suites
  * or rehearsal are red reopens the same steps under its own record
@@ -17,7 +17,7 @@ import { addClaimGroup, claimFullRun, liveClaims, releaseClaim } from './full-ru
 import { run as runGit } from './git.js';
 import { FINISHED, readMainMends, requestMainRepair } from './main-repair.js';
 import {
-  MOVE_REPO, MOVE_RUNS, isTested, memberList, moveEnded, movesPath, nextSlot, openMove, readMovesRecord, shortSha, slotAt, testCount,
+  MOVE_REPO, MOVE_RUNS, isTested, memberList, redCount, redWords, moveEnded, movesPath, nextSlot, openMove, readMovesRecord, shortSha, slotAt, testCount,
 } from './move-record.js';
 import { fullRun, repairFromRun, runOfReport } from './nightly-loop.js';
 import { appendNightlyLog } from './nightly.js';
@@ -181,11 +181,11 @@ const processAlive = (pid) => {
   try { process.kill(pid, 0); return true; } catch (error) { return error?.code === 'EPERM'; }
 };
 
-/** The merge check's selection for what the repairs changed, the named members and the rule check, at `head`. */
-export async function runAfterRepairs({ repo, head, since, members, root, env, say, signal, onSpawn, onPlan, gate = runGate }) {
+/** The core, the named members and the tests the repairs' changes reach, at `head` (Martin, 2026-12-26); with `rules`, the declared sweep too. */
+export async function runAfterRepairs({ repo, head, since, members, rules = false, root, env, say, signal, onSpawn, onPlan, gate = runGate }) {
   const lanes = Math.min(fullRunLanes({ ...env, MC_FULL_RUN_LANES: env.MC_FULL_RUN_LANES || String(MOVE_LANES) }), Math.max(1, availableParallelism() - 1));
   return gate({
-    repoPath: repo.path, full: true, sweep: { members, since, onPlan }, isolated: true, mode: 'sweep', holdLease: false, signals: false,
+    repoPath: repo.path, full: true, sweep: { members, since, rules, onPlan }, isolated: true, mode: 'sweep', holdLease: false, signals: false,
     lanes, signal, expectedSha: head, onSpawn, root, env: { ...env, MC_TEST_LANES: String(lanes) }, onProgress: say,
   });
 }
@@ -283,12 +283,12 @@ export function advanceMove(repo, options = {}) {
     const from = before && git(repo.path, ['merge-base', '--is-ancestor', before.commit, target]).status === 0 ? before : null;
     change((one) => {
       Object.assign(one, { state: 'testing', commit: target, head: target, ...(own ? {} : { main: state.main }) });
-      if (from) Object.assign(one, { state: 'repairing', commit: from.commit, whole: true, red: [...from.red], members: [...(from.members || from.red)], unanswered: [...from.unanswered] });
+      if (from) Object.assign(one, { state: 'repairing', rules: true, commit: from.commit, whole: true, red: [...from.red], members: [...(from.members || from.red)], unanswered: [...from.unanswered] });
       delete one.waiting;
     });
     // The reds of a check after a deploy are this move's from the start.
     if (move.checks?.length) production({ repo: repo.name, base: target, checks: move.checks }, 'whole');
-    const tests = from ? `only what changed since the whole test of ${shortSha(from.commit)} is tested, with its reds and the rule check` : 'one whole test of it';
+    const tests = from ? `only what changed since the whole test of ${shortSha(from.commit)} is tested, with its reds, the core and the rule check` : 'one whole test of it';
     tell(own ? `mc: ${PRODUCTION_BRANCH} at ${shortSha(target)}, nothing taken from main — ${tests}`
       : `mc: main moved to ${PRODUCTION_BRANCH} at ${shortSha(target)}${changes ? ` (${changes} change${changes === '1' ? '' : 's'})` : ''} — ${tests}; main stays open`);
   }
@@ -346,7 +346,7 @@ export function advanceMove(repo, options = {}) {
       return void end('tested', { line: `mc: whole test of ${shortSha(move.commit)}: GREEN, ${minutes()} min — ${PRODUCTION_BRANCH} holds a tested version` });
     }
     change((one) => { one.state = 'repairing'; one.whole = true; one.red = red; one.members = membersOf(outcome); one.unanswered = unanswered; delete one.test; delete one.unmeasured; });
-    if (red.length) tell(`mc: whole test of ${shortSha(move.commit)}: RED (${red.length}): ${memberList(red)} — repaired on ${PRODUCTION_BRANCH}`);
+    if (red.length) tell(`mc: whole test of ${shortSha(move.commit)}: RED in ${redWords(membersOf(outcome))} — repaired on ${PRODUCTION_BRANCH}`);
     if (unanswered.length) tell(`mc: whole test of ${shortSha(move.commit)}: ${testCount(unanswered.length)} gave no verdict — run with the reds after the repairs`);
   }
 
@@ -365,12 +365,13 @@ export function advanceMove(repo, options = {}) {
       const named = [...new Set([...(move.members || move.red), ...move.unanswered])].filter((member) => !NOT_RUN.test(member));
       const repairs = repairsMade();
       report = await again({
-        repo, head, since: move.commit, members: named, root, env, say: narrate, signal,
+        repo, head, since: move.commit, members: named, ...(move.rules ? { rules: true } : {}), root, env, say: narrate, signal,
         onSpawn: (pgid) => addClaimGroup(taken.claim, pgid, { root, ...claims }),
         onPlan: ({ changed }) => tell(`mc: ${PRODUCTION_BRANCH} at ${shortSha(head)} after ${repairs} repair${repairs === 1 ? '' : 's'} — running again: ${[
-          move.red.length ? `${move.red.length} red${move.red.length === 1 ? '' : 's'}` : null,
+          move.red.length ? `what was red (${redCount(move.members || move.red)})` : null,
           move.unanswered.length ? `${testCount(move.unanswered.length)} without a verdict` : null,
-          `${testCount(changed)} of what the repairs changed`, 'the rule check',
+          `${testCount(changed)} in the core and of what the ${move.rules ? 'changes' : 'repairs'} reach`,
+          move.rules ? 'the rule check' : null,
         ].filter(Boolean).join(', ')}`),
       });
     } finally {
@@ -401,7 +402,7 @@ export function advanceMove(repo, options = {}) {
       });
     }
     if (red.length) {
-      tell(`${label} RED (${red.length}) at ${shortSha(head)}: ${memberList(red)}${n < MOVE_RUNS ? ` — repaired on ${PRODUCTION_BRANCH}` : ''}`);
+      tell(`${label} RED at ${shortSha(head)} in ${redWords(membersOf(measured))}${n < MOVE_RUNS ? ` — repaired on ${PRODUCTION_BRANCH}` : ''}`);
       if (n >= MOVE_RUNS) return void stillRed(red);
       return void change((one) => { one.state = 'repairing'; });
     }

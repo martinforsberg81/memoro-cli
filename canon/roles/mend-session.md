@@ -95,8 +95,8 @@ GOAL.json, LOG.md or proposal, run no goal commands, and do not create a goal.
 The runner records your session log and outcome on the main-red request.
 
 A repair of main is memoro-cli's alone: memoro's main is not repaired, and a red
-of memoro is repaired on `production` (*Repair on production* below). The
-classification and the proof here hold for both.
+of memoro is repaired on `production` by the
+[production repair](production-repair.md).
 
 The prompt carries each red test's place and recorded stack and names the
 retained record of the measuring run (`~/.memoro/mc/main-red/<repo>/<base>.json`).
@@ -125,9 +125,8 @@ and prove the repair with the gate on what you changed.
 
 Read `tasks/publish-and-merge.md`. Run `mc gate --fresh <named files>` for
 file members and `mc gate --fresh --command <id>` for command members. Require
-GREEN, none of those checks SETTLED. Then, for a repair of main, rebase onto
-current origin/main (a repair on production stays on `production`'s head),
-and complete the change's own bare `mc gate` acceptance,
+GREEN, none of those checks SETTLED. Then rebase onto
+current origin/main and complete the change's own bare `mc gate` acceptance,
 recording revision, frozen base, scope and log paths. When that acceptance is
 red only for a failure that landed on main after your branch's base, and its
 repair is mechanical under an existing standard (a missing ledger or register
@@ -144,54 +143,6 @@ An unsuccessful session without a PR, or a failed PR merge, retries on the
 same branch. Two attempts are allowed; a third waits on Martin
 with the latest session log and starts no session. Neither a `product` ask nor
 a reserved act is an excuse to weaken proof.
-
-### Repair on production
-
-main's newest commit is moved to memoro's `production` and tested whole there;
-what is red is repaired on it, run again, and then goes back to main. The prompt
-of such a repair begins by saying so: the worktree was made from
-`origin/production`'s head. Never merge main into it, run bare `mc gate` as
-`mc gate --base origin/production`, and publish with `mc publish --base production`.
-
-The red was measured at the moved commit, and another repair may have landed on
-`production` since. When your named checks are GREEN with `--fresh` at
-`production`'s head and such a repair is the cause, change nothing and end without
-a PR, naming that repair: the runner records it, and the move runs the red again.
-This does not hold for a `check:` member, or for a red that is green with no
-repair that explains it.
-
-A member keyed `check:<part>@<started>` is not a test red: production's check
-after a deploy was red for that part. Read the verdict file and the check log the
-member names, find the cause at base, and repair it in memoro; prove the repair
-with the gate on what you changed (it has no file of its own for the gate to
-run). Whether the red release was put back by its take-back or not, as the
-member says, never deploy: the move that repairs it makes a tested version, and
-a person's `mc deploy` ships it.
-
-A member keyed `suite:<name>` is a gate suite of a deploy that was red: a suite
-of `.mc/test.json` run against a local server of the commit, not a test file, so
-there is no file for the gate to run by that name. The prompt gives the suite's
-verdict (the closing `verdict: ` lines it stated, or that it stated none) and
-the path of its **whole output**, the very file the refusal named; read all of
-it before you repair. A suite that stated no verdict is itself the defect: make
-it close its output with `verdict: ` lines (memoro's `docs/technical/testing.md`).
-A suite that is red because the machine's load decides it, a measured time, is
-repaired so that it measures the app and not the machine, or declared
-`gate: false` with its `gate_why` until it is rebuilt; never widen its bound to
-pass and never delete it. Prove the repair with the gate on what you changed and
-by running the suite's own command as `.mc/test.json` declares it.
-
-A member keyed `rehearsal:<migration>` is a migration that failed in the
-rehearsal: repair it on `production` like any other red, and prove it with the
-gate on what you changed.
-
-### The way back
-
-When a move or a deploy has ended, its repairs go back to main through one pull
-request, landed with a merge commit. When that did not land, you are given its
-branch: merge origin/main into it and repair the conflict or the red on top.
-Never rebase, amend, reset or force-push: the commits `production` holds must
-stay ancestors of the branch.
 
 ## Deploy mend — no goal
 

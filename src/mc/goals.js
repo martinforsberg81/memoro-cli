@@ -667,6 +667,8 @@ export function waitsOnPerson(goal) {
 
 /** The role a goal's mend session runs with: `canon/roles/mend-session.md`. It handles merge failures only. */
 export const MEND_ROLE = 'mend-session';
+/** The one session on the reds of memoro's `production`, and on its way back to main (`canon/roles/production-repair.md`). */
+export const PRODUCTION_ROLE = 'production-repair';
 
 /**
  * The role a goal's round at the desk runs with, `canon/roles/desk-round.md`: one session, unattended, with the desk's
