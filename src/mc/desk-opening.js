@@ -11,7 +11,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { martinDir, mcHome, programsHome } from './paths.js';
-import { FOLLOW_UP_KIND, FULL_ROUND_KIND, itemDirectory, itemStore, listDeskItems, readGoalDeskItem, REPAIR_STOP_KIND, UNTESTED_MOVE_KIND } from './desk-items.js';
+import { RELEASE_TAG_KIND, FOLLOW_UP_KIND, FULL_ROUND_KIND, itemDirectory, itemStore, listDeskItems, readGoalDeskItem, REPAIR_STOP_KIND, UNTESTED_MOVE_KIND } from './desk-items.js';
 import { dueFollowUps, stoppedFollowUps } from './follow-ups.js';
 import { costSum, deskCeiling, deskRunsPath, readDeskText, deskRun } from './desk-budget.js';
 import { ledgerPath, rowAnswer } from './jev.js';
@@ -147,7 +147,7 @@ export function openingTexts({ items, env = process.env, home = programsHome(env
 export function openingActs({ items, env = process.env, home = programsHome(env), goals }) {
   return forMartinItems(items).filter((item) => item.sort === 'reserved').map((item) => ({
     id: item.id, kind: item.kind, reference: item.reference, source_at: item.source_at, sort: item.sort, reversible: item.reversible,
-    ...blocksOf(item, goals, home), brief: readDeskText(join(itemDirectory(item, env), 'brief.md')),
+    ...blocksOf(item, goals, home), ...(item.release_url ? { release_url: item.release_url } : {}), brief: item.kind === RELEASE_TAG_KIND ? item.title : readDeskText(join(itemDirectory(item, env), 'brief.md')),
   })).sort(byWaiting);
 }
 

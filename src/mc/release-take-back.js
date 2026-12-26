@@ -242,6 +242,10 @@ export async function takeBack({
   by = 'verb', started = null, reason = '', despite = false, dryRun = false, holder = '', repoPath,
   env = process.env, deps = {}, say = () => {},
 }) {
+  if (env.MEMORO_RELEASE_BY_TAG === '1') {
+    const { tagTakeBack } = await import('./release-tag.js');
+    return tagTakeBack({ by, started, dryRun, despite, env, deps, say });
+  }
   const readRows = deps.readRows || (() => readDeploys(env));
   const alive = deps.alive || processAlive;
   const first = judge({ rows: readRows(), by, started, despite });

@@ -277,6 +277,7 @@ export const retryHolder = (entry) => `runner for ${requestHolder(entry)}, ${new
 
 /** The holder of a deploy the runner started (`retryHolder`): for whom, and the moment it names. */
 const RUNNER_HOLDER = /^runner for (.*), (\d{4}-\d{2}-\d{2}T[\d:.]+Z)$/su;
+export const runnerHeld = (holder) => RUNNER_HOLDER.test(holder || '');
 
 /**
  * Close every row whose deployer is gone without ending it (killed, the power

@@ -271,16 +271,20 @@ export function deployLines(lines, c, wide, production, expand) {
   // The typed deploy that waits on a round, or why it shipped nothing.
   const standing = p.standing;
   if (standing) {
+    const first = lines.length;
     operationFrame(lines, c, wide, standing.state === 'withdrawn' || standing.state === 'nothing' ? 'yellow' : 'green', (body, room) => {
-      detail(body, c, room, 6, standing.line);
+      detail(body, c, room, 6, standing.link && c('x', 'blue') !== 'x' ? standing.line.replace(standing.link, 'open GitHub') : standing.line);
     });
+    if (standing.link && c('x', 'blue') !== 'x') {
+      for (let i = first; i < lines.length; i++) lines[i] = lines[i].replace('open GitHub', `\u001b]8;;${standing.link}\u001b\\open GitHub\u001b]8;;\u001b\\`);
+    }
   }
   for (const round of p.interrupted || []) {
     detail(lines, c, wide, 4,
       `interrupted gate round · ${round.repo || 'unknown'} ${round.mode || ''} · pid ${round.pid ?? '?'} ended without an end record · started ${age(round.age_seconds)}`.replace(/ {2,}/gu, ' '),
       ['yellow']);
   }
-  if (!attempt && !(prep && prep.state === 'running') && !['waiting', 'preparing'].includes(standing?.state)) operation(lines, c, wide, 'idle', 'no deploy running');
+  if (!attempt && !(prep && prep.state === 'running') && !['waiting', 'preparing', 'release'].includes(standing?.state)) operation(lines, c, wide, 'idle', 'no deploy running');
   if (p.differs) detail(lines, c, wide, 4, 'version mismatch · live and recorded commits differ', ['yellow']);
   if (expand) {
     if (p.build) detail(lines, c, wide, 4, `recorded build ${p.build}${p.at ? ` · ${p.at}` : ''}`);

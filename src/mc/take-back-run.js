@@ -74,6 +74,11 @@ export function deskSteps({ row, rows = [], kind, why = '', mends = [], repairWh
       : `npx wrangler deployments list --name ${worker}   (find the version before ${short(row.sha)}, then npx wrangler rollback <id> --name ${worker} --message "taken back by hand")`;
   });
   const failedRow = takeBackRowsOf(rows, row.started).findLast((one) => one.outcome === FAILED);
+  if (env.MEMORO_RELEASE_BY_TAG === '1') return [
+    `Red: the check of ${short(row.sha)} — ${row.check_why || 'red'}.`,
+    why || 'The take-back did not finish.',
+    ...workers.map(worker => `${worker}: choose ${before.find(one => one.worker === worker)?.id || 'the previous version'} on https://dash.cloudflare.com/?to=/:account/workers/services/view/${worker}/production/deployments`),
+  ];
   const steps = [
     `Red: the check of ${short(row.sha)} (deployed ${row.started}) — ${row.check_why || 'red'}.`,
     kind === 'failed'

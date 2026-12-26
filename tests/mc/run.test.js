@@ -59,6 +59,8 @@ import { run as martinCommand } from '../../src/mc/commands/martin.js';
 import { deskBudget, deskSettingsPath } from '../../src/mc/desk-budget.js';
 import { readCanonRole } from '../../src/mc/roles.js';
 import { deskItemId, itemDirectory, writeDeskItem, listDeskItems, syncDeskItems } from '../../src/mc/desk-items.js';
+import { readStanding } from '../../src/mc/deploy-standing.js';
+import { prepareTag, releaseTick } from '../../src/mc/release-tag.js';
 import { deskItemQuestion } from '../../src/mc/desk-items.js';
 import { addLesson, lessonsDir, listLessons, renderLesson } from '../../src/mc/desk-lessons.js';
 import { run as learningCommand } from '../../src/mc/commands/learning.js';
@@ -3462,6 +3464,36 @@ test('the runs in flight are ended through their signal before the runner leaves
   assert.equal(signal.aborted, true);
   assert.equal(typeof release, 'function');
   assert.equal(running.size, 1, 'the map is the pass\'s to empty, not the runner\'s');
+});
+
+test('a runner tick follows a typed release link without holding the move', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'mc-tag-runner-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const f = fixture({ root });
+  const sha = 'a'.repeat(40);
+  const branches = new Map();
+  let pressed = false, calls = 0;
+  const github = {
+    branch: name => branches.has(name) ? { object: { sha } } : null,
+    makeBranch: name => branches.set(name, sha),
+    tag: () => pressed ? {} : null, mark: () => {},
+    runs: () => { calls++; return [{ id: 1, head_sha: sha, run_attempt: 1, status: 'in_progress', created_at: '2026-12-26T14:00:00Z' }]; },
+  };
+  const env = { MC_HOME: root, MC_WORK_ROOT: root, MEMORO_RELEASE_BY_TAG: '1' };
+  const prepared = prepareTag({ root, path: '/fake/memoro', plan: { sha }, opts: {}, holder: 'test', cells: {}, reading: {}, body: 'tested', deps: { github } });
+  let moves = 0;
+  f.deps.moveTick = () => { moves++; return { step: 'none' }; };
+  f.deps.standingTick = () => releaseTick({ env, deps: { github, beforeReading: async () => {} } });
+  const runner = createRunner({ deps: f.deps });
+  await runner.runStanding();
+  assert.equal(calls, 0);
+  assert.equal(readStanding({ root }).release.tag, prepared.tag);
+  pressed = true;
+  await runner.runStanding();
+  assert.equal(calls, 1);
+  assert.equal(readStanding({ root }).release.state, 'running');
+  await runner.runMove();
+  assert.equal(moves, 1);
 });
 
 test('the chores take the move\'s step, and it starts no full run of memoro', async () => {

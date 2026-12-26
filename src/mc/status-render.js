@@ -34,7 +34,7 @@ export function painter(colour) {
 
 /** Visible width: escape sequences take no columns. */
 export function width(text) {
-  return String(text).replace(/\[[0-9;]*m/gu, '').length;
+  return String(text).replace(/\x1b\[[0-9;]*m/gu, '').replace(/\x1b\]8;;[^\x1b]*\x1b\\/gu, '').length;
 }
 
 export function pad(text, to) {

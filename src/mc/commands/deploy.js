@@ -138,7 +138,7 @@ import { removeShippedChecks } from '../release-checks.js';
 import {
   followStanding, readStanding, redOf, standAgain, standingActive, standOnMove, withdrawStanding,
 } from '../deploy-standing.js';
-import { deployRed, moveNext, startMove } from '../move.js';
+import { closeDeployCycle, deployRed, moveNext, startMove } from '../move.js';
 import { isTested, MOVE_REPO, MOVE_RUNS, openMove, readMoves } from '../move-record.js';
 import { readProductionRepairs } from '../production-repair.js';
 import { pushProduction } from '../production-branch.js';
@@ -148,6 +148,7 @@ import { run as mergeRun } from './merge.js';
 import { scanArgs } from './flags.js';
 import { parseTakeBackArgs, runTakeBack } from './deploy-take-back.js';
 import { commandUsage } from '../command-help.js';
+import { tagMode, tagControl, prepareTag, releaseBusy } from '../release-tag.js';
 
 export {
   deployWorktreePath, isOwnWorktree, leftoverStamps, STAMP_FILES, strayPaths, worktreeState,
@@ -881,9 +882,9 @@ function withRehearsal(measured, rehearsal) {
 }
 
 /** Why `--without-rehearsal` may not go past anything here, or null. It goes past a rehearsal that could not run, and past no red. */
-function withoutRefusal({ root, sha, path, git, deps }) {
-  const { last } = readRehearsal(root);
-  if (standsDown(root, deps)) return null;
+function withoutRefusal({ root, sha, path, git, deps, remote = null }) {
+  const { last } = remote || readRehearsal(root);
+  if (remote ? remote.off || !remote.in_use : standsDown(root, deps)) return null;
   if (last?.state !== COULD_NOT_RUN) {
     return last?.state === RED
       ? `--without-rehearsal does not go past a red — the rehearsal of ${short(last.sha)} was red (${last.step}: ${last.reason})`
@@ -961,22 +962,32 @@ export async function run(argv, deps = {}) {
   if (opts.stopPreparation) return stopPreparation(opts.stopPreparation, { env, stdout, stderr, deps });
   const root = deps.root || workRoot(env);
   const lock = deps.lock || realLock;
+  const byTag = tagMode(env);
+  const controlPath = () => (deps.repos || defaultRepos(env)).find(repo => repo.name === REPO)?.path;
+  const control = (verb, input) => (deps.tagControl || ((area, action, data) => tagControl(controlPath(), env, area, action, data)))('rehearsal', verb, input);
+  let remoteRehearsal = null;
+  if (byTag && (opts.knownScheduleError || opts.rehearsal || opts.rehearseOnly || opts.withoutRehearsal || opts.dryRun)) {
+    try { remoteRehearsal = await control('read'); }
+    catch (error) { stderr.write(`mc: ${error.message}\n`); return 1; }
+  }
   if (opts.knownScheduleError) {
     const { name, reason } = opts.knownScheduleError;
-    addKnownScheduleError(root, { name, reason }, { lock });
+    if (byTag) await control('patch', { known_schedule_errors: [...remoteRehearsal.known_schedule_errors.filter(known => known.name !== name), { name, reason, at: new Date().toISOString() }] });
+    else addKnownScheduleError(root, { name, reason }, { lock });
     stdout.write(`mc: the rehearsal no longer goes red on "${name}" — ${reason}\n`);
     return 0;
   }
   if (opts.rehearsal) {
-    switchRehearsal(root, opts.rehearsal, { lock });
+    if (byTag) await control('patch', { off: opts.rehearsal.on ? null : { reason: opts.rehearsal.reason, at: new Date().toISOString() } });
+    else switchRehearsal(root, opts.rehearsal, { lock });
     if (!opts.rehearsal.on) stdout.write(`mc: the rehearsal is switched off (${opts.rehearsal.reason}) — deploys go to production without it until mc deploy --rehearsal on\n`);
     else {
-      const down = standsDown(root, { ...deps, env });
+      const down = byTag ? null : standsDown(root, { ...deps, env });
       stdout.write(`mc: the rehearsal is switched on\n${down ? `${down.line}\n` : ''}`);
     }
     return 0;
   }
-  if (opts.rehearseOnly) {
+  if (opts.rehearseOnly && !byTag) {
     const missing = (deps.missingStagingKeys || missingStagingKeys)(env);
     const why = readRehearsal(root).off ? standsDown(root, { ...deps, env }).line
       : missing.length ? `mc: staging has no ${missing.join(', ')} — it needs them before it can rehearse` : null;
@@ -997,6 +1008,7 @@ export async function run(argv, deps = {}) {
     stdout.write('mc: it ships by itself when it is tested; mc deploy --follow watches it, --stop-preparation "<reason>" withdraws it\n');
     return 0;
   }
+  if (opts.follow && byTag && readStanding({ root }).deploy?.id && readStanding({ root }).deploy?.id === readStanding({ root }).release?.id) return followStanding(readStanding({ root }).deploy.id, { root, historyRoot: deps.gate?.root ?? mcHome(env), stdout, stderr, sleep: deps.sleep });
   if (opts.follow) return follow({ env, stdout, deps });
 
   const repos = deps.repos || defaultRepos(env);
@@ -1138,8 +1150,11 @@ export async function run(argv, deps = {}) {
     if (!opts.json) {
       for (const line of planLines(plan)) stdout.write(`${line}\n`);
       repairLine({ stdout, root: deps.root || workRoot(env), deps });
-      const down = standsDown(root, { ...deps, env });
-      if (down) stdout.write(`${down.line}\n`);
+      if (byTag) stdout.write(`mc: ${remoteRehearsal.off ? 'the rehearsal is switched off' : remoteRehearsal.in_use ? 'GitHub rehearses after the press if its staging keys are present' : 'the rehearsal is not in use'}\n`);
+      else {
+        const down = standsDown(root, { ...deps, env });
+        if (down) stdout.write(`${down.line}\n`);
+      }
       if (standingActive(stood)) stdout.write(`mc: a deploy stands: ${stood.lines.at(-1)}\n`);
     }
     // Production never moves backwards, and a taken-back commit does not come back: there is nothing to gate, and the reading has said why.
@@ -1214,7 +1229,7 @@ export async function run(argv, deps = {}) {
   const refuseRunning = () => {
     // A language run writes to the same production: the two never overlap
     // (ruling 31), decided from the same records under the same lock.
-    const language = liveRun(env, { alive });
+    const language = byTag ? null : liveRun(env, { alive });
     if (language) {
       const when = String(language.started).slice(0, 16).replace('T', ' ');
       refuse(`a language run of ${language.manifest} is running — started ${language.started} by ${language.holder || 'somebody'}`, 'language');
@@ -1228,6 +1243,9 @@ export async function run(argv, deps = {}) {
     stderr.write(`mc: a deploy of ${short(other.sha)} has been running since ${when} (${other.holder || 'holder unknown'}, pid ${other.pid}) — one deploy at a time; nothing was deployed\n`);
     return true;
   };
+  if (byTag && releaseBusy(readStanding({ root }).release)) {
+    stderr.write('mc: a pressed release is running — mc deploy --follow\n'); return 1;
+  }
   if (refuseRunning()) return 1;
 
   // Production never moves backwards: a pick that is the live commit,
@@ -1261,8 +1279,8 @@ export async function run(argv, deps = {}) {
       return 1;
     }
     // Standing on the repair of a red rehearsal would be a way past it.
-    if (opts.withoutRehearsal && readRehearsal(root).last?.state === RED) {
-      const why = withoutRefusal({ root, sha: plan.tip, path, git, deps: { ...deps, env } });
+    if (opts.withoutRehearsal && (remoteRehearsal || readRehearsal(root)).last?.state === RED) {
+      const why = withoutRefusal({ root, sha: plan.tip, path, git, deps: { ...deps, env }, remote: remoteRehearsal });
       if (why) {
         refuse(why, 'rehearsal');
         stderr.write(`mc: ${why}; nothing was deployed\n`);
@@ -1308,7 +1326,7 @@ export async function run(argv, deps = {}) {
   // after every refusal that costs nothing to make, so a deploy already
   // running or a dirty main is not found out after a full run.
   if (opts.withoutRehearsal) {
-    const why = withoutRefusal({ root, sha: plan.sha, path, git, deps });
+    const why = withoutRefusal({ root, sha: plan.sha, path, git, deps, remote: remoteRehearsal });
     if (why) {
       refuse(why, 'rehearsal');
       stderr.write(`mc: ${why}; nothing was deployed\n`);
@@ -1316,7 +1334,7 @@ export async function run(argv, deps = {}) {
     }
     stdout.write(`mc: --without-rehearsal — ${plan.short} is not rehearsed; reason: ${opts.withoutRehearsal}\n`);
   }
-  opts.rehearse = rehearsalWanted(root, opts, { ...deps, env });
+  opts.rehearse = !byTag && rehearsalWanted(root, opts, { ...deps, env });
   // `production` follows to the version about to ship, and stays there while it is prepared and deployed.
   // It never goes back: an older tested version leaves a newer head where it is.
   const above = heldNow();
@@ -1411,6 +1429,28 @@ export async function run(argv, deps = {}) {
   }
   // The stop is settled: an earlier refused preparation's whole output is no longer wanted (a queued repair keeps its own).
   settleGateOutputs({ root, deps });
+  if (byTag) {
+    try {
+      if (!remoteRehearsal) remoteRehearsal = await control('read');
+      if (opts.rehearseOnly && remoteRehearsal.off) {
+        stderr.write('mc: the rehearsal is switched off — mc deploy --rehearsal on\n'); return 1;
+      }
+      const notRehearsed = opts.withoutRehearsal || (!opts.rehearseOnly && (remoteRehearsal.off?.reason || (!remoteRehearsal.in_use && 'rehearsal not in use')));
+      const body = [
+        ...(notRehearsed ? [`NOT REHEARSED: ${notRehearsed}`] : []),
+        ...planLines(plan).filter(l => /live now|would ship|production holds|tested version is|release can|release cannot|release is read|^mc:   /.test(l)).map(l => l.slice(4)),
+      ].join('\n');
+      const release = prepareTag({ root, path, plan, opts, holder: holder.name, cells, reading: plan.take_back, body, standing: deps.standing,
+        deps: { ...deps, lock, git, ...deps.tag } });
+      if (deps.standing) closeDeployCycle(deps.standing.id, { root: historyRoot, mendRoot: root, env, lock });
+      wake();
+      deps.onStand?.(readStanding({ root }).deploy);
+      if (opts.json) stdout.write(`${JSON.stringify({ sha: release.sha, tag: release.tag, url: release.url, state: release.state })}\n`);
+      else stdout.write(`mc: ${release.lines.at(-1)}\n`);
+      if (deps.follow === false || deps.retry) return 1;
+      return (deps.followStanding || followStanding)(release.id, { root, historyRoot, stdout, stderr, sleep: deps.sleep, said: release.lines });
+    } catch (error) { stderr.write(`mc: ${error.message} — nothing was released\n`); return 1; }
+  }
   if (opts.rehearseOnly) {
     if (rehearsal?.state !== GREEN) { stderr.write('mc: no rehearsal was run — mc deploy --rehearse again\n'); return 1; }
     const first = !readRehearsal(root).in_use;

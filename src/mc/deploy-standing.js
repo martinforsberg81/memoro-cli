@@ -12,11 +12,11 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { readStanding, standingPath, STANDING_SCHEMA } from './deploy-standing-record.js';
+export { readStanding, standingPath, STANDING_SCHEMA } from './deploy-standing-record.js';
 
 import { writeJsonAtomic } from './atomic-write.js';
-import { classifyStop, closeInterrupted, requestDeployRepair } from './deploy-repair.js';
+import { classifyStop, closeInterrupted, requestDeployRepair, runnerHeld } from './deploy-repair.js';
 import { abandonedRow, cameBackNever, DEPLOYED, deployAlive, readDeploys, REFUSED } from './deploys.js';
 import { MOVE_REPO, readMoves, readMovesRecord, shortSha, swedishClock } from './move-record.js';
 import { closeDeployCycle } from './move.js';
@@ -24,29 +24,15 @@ import { mcHome, workRoot } from './paths.js';
 import { readProductionRepairs, recordName } from './production-repair.js';
 import { realLock } from './runner-lock.js';
 
-export const STANDING_SCHEMA = 'mc-deploy-standing';
 /** A refusal that says another run holds production: the standing deploy tries again. */
 const BUSY = ['running', 'language', 'replaced'];
 const STANDING_POLL_MS = 5000;
 
-export const standingPath = (root) => join(root, 'runner', 'deploy-standing.json');
-
-export function readStanding({ root = workRoot() } = {}) {
-  let text;
-  try { text = readFileSync(standingPath(root), 'utf8'); } catch (error) {
-    if (error?.code === 'ENOENT') return { deploy: null };
-    throw error;
-  }
-  const value = JSON.parse(text);
-  if (value?.schema !== STANDING_SCHEMA || value.version !== 1) throw new Error(`invalid standing deploy: ${standingPath(root)}`);
-  return { deploy: value.deploy || null };
-}
-
-function updateStanding({ root, lock = realLock }, change) {
+export function updateStanding({ root, lock = realLock }, change) {
   return lock(root, () => {
     const record = readStanding({ root });
     const result = change(record);
-    writeJsonAtomic(standingPath(root), { schema: STANDING_SCHEMA, version: 1, deploy: record.deploy }, { mode: 0o600 });
+    writeJsonAtomic(standingPath(root), { schema: STANDING_SCHEMA, version: 1, ...record }, { mode: 0o600 });
     return result;
   }, { name: 'deploy-standing', strict: true });
 }
@@ -74,6 +60,9 @@ function tell({ root, lock }, id, line, patch = {}) {
     return structuredClone(record.deploy);
   });
 }
+
+/** The holder a standing deploy ships under: its own, so no earlier row of the person's is read as its deployer. */
+export const standingHolder = (holder, at) => (runnerHeld(holder) ? holder : `runner for ${holder}, ${at}`);
 
 /** Stand on `move` (its id) for the deploy `holder` typed. Returns the standing deploy, `line` said. */
 export function standOnMove({ root, id = randomUUID(), move, line, holder, retry = false, withoutRehearsal = '', now = () => new Date(), lock }) {
@@ -133,13 +122,14 @@ export async function followStanding(id, {
   };
   for (;;) {
     const { deploy } = readStanding({ root });
-    if (deploy?.id !== id) {
+    // A red release goes on under a new id: whoever followed the old one follows the repair.
+    if (deploy?.id !== id && !deploy?.follow_ids?.includes(id)) {
       stderr.write('mc: the deploy followed is no longer recorded — mc deploy --follow reads what stands now\n');
       return 1;
     }
     for (const line of readMoves({ root: historyRoot }).find((one) => one.id === deploy.move)?.lines || []) print(line);
     for (const line of deploy.lines) print(`mc: ${line}`);
-    if (!standingActive(deploy)) return deploy.state === 'shipped' ? 0 : 1;
+    if (!standingActive(deploy) && deploy.state !== 'release') return deploy.state === 'shipped' ? 0 : 1;
     await sleep(pollMs);
   }
 }
