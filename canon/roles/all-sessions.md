@@ -24,14 +24,17 @@ search them when the work touches what they cover; never read one whole.
 Before you decide what no text answers, and before you bring Martin anything, read
 [asking-martin](../tasks/asking-martin.md): it says what reaches him and what you decide yourself.
 
-Design has two places, and no third. What runs — landed functionality — is
+Design has two places, and ideas have a third. What runs — landed functionality — is
 described once, in memoro's (or memoro-cli's) `docs/technical/`: the only
 description of what the app does, with contracts, rules and budgets that hold
 for every programme. What is being built — decisions, findings and design while
 the work is under way — is in `~/mc/programs/<programme>/`: its README and
 goals. The programme's last goal writes the functionality into
 `docs/technical/`, and the programme README drops what `docs/technical/` now
-describes. No session writes `docs/project/`; it is history. Code, comments,
+describes. Ideas for what may be built later stand in the basis of the horizon
+they serve, and bind nothing until an order takes them in (Martin, 2026-12-26:
+"Horisonten är utrymmet där vi håller koll på designidéer; docs technical
+beskriver nuvarande utformning."). No session writes `docs/project/`; it is history. Code, comments,
 tests and live production never reference archived programmes or
 `docs/project/` — they reference `docs/technical/`, where landed functionality
 is described (Martin, 2026-12-10). A goal narrows

@@ -527,7 +527,9 @@ the state is `reached`.
 today, binding decisions, numbered gaps with reading locations, and what is
 not decided. Playback prerequisites cite gap numbers. Anything not yet
 designed (including “polished”) belongs under not decided and is settled in
-a programme document, never by a session that builds it. Horizon show prints the basis
+a programme document, never by a session that builds it. The basis also keeps
+the design ideas for the parts of the app the horizon concerns, until an order
+takes them in or Martin refuses them. Horizon show prints the basis
 path after playback; code does not parse, migrate or automatically read it.
 
 **Changing the wording.** The playback of an open horizon is changed by editing
