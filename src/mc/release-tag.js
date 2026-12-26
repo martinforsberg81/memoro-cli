@@ -11,7 +11,7 @@ import { ghCommand } from './commands/publish.js';
 import { tryGit } from './git.js';
 import { workRoot, mcHome } from './paths.js';
 import { processAlive } from './lease-owner.js';
-import { readStanding, updateStanding, standingActive } from './deploy-standing.js';
+import { readStanding, updateStanding, standingActive, standingHolder } from './deploy-standing.js';
 import { recordEnd, readDeploys, DEPLOYED, FAILED, versionCells } from './deploys.js';
 import { takeBackCells } from './take-back.js';
 import { closeDeployCycle, deployRed, startMove } from './move.js';
@@ -102,7 +102,9 @@ export function prepareTag({ root, path, plan, opts, holder, cells, reading, bod
       record.deploy = { ...record.deploy, id: previous.id, runner_holder: holder, state: 'release', lines: previous.lines };
       return previous;
     }
-    if (previous?.sha === plan.sha && previous.target === target && ['red', 'technical', 'stopped'].includes(previous.state)) throw new Error('the release stopped; a newer tested version or its existing repair is needed');
+    // A repair can leave the commit as it was (the fault was outside it): tested again, it gets a new tag and link.
+    const repaired = previous?.state === 'red' && standing && record.deploy.follow_ids?.includes(previous.id);
+    if (!repaired && previous?.sha === plan.sha && previous.target === target && ['red', 'technical', 'stopped'].includes(previous.state)) throw new Error('the release stopped; a newer tested version or its existing repair is needed');
     if (active(previous)) {
       if (previous.sha === plan.sha && previous.target === target) {
         if (standing && previous.id !== standing.id) {
@@ -258,7 +260,7 @@ export async function releaseTick({ env = process.env, root = workRoot(env), his
       github.mark(release.sha, release.tag, 'failure');
       save((r, record) => {
         r.state = 'red'; line(r, `the release of ${short(r.sha)} stopped: rehearsal red (${why}) — production unchanged, repaired on production`);
-        record.deploy = { ...record.deploy, id: repairId, follow_ids: [...(record.deploy?.follow_ids || []), r.id], move: made.move.id, state: 'waiting', sha: null, lines: r.lines, runner_holder: r.holder };
+        record.deploy = { ...record.deploy, id: repairId, follow_ids: [...(record.deploy?.follow_ids || []), r.id], move: made.move.id, state: 'waiting', sha: null, lines: r.lines, runner_holder: standingHolder(r.holder, new Date().toISOString()) };
       });
       return { step: 'repairing' };
     }

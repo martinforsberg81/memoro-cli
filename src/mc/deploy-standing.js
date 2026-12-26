@@ -16,7 +16,7 @@ import { readStanding, standingPath, STANDING_SCHEMA } from './deploy-standing-r
 export { readStanding, standingPath, STANDING_SCHEMA } from './deploy-standing-record.js';
 
 import { writeJsonAtomic } from './atomic-write.js';
-import { classifyStop, closeInterrupted, requestDeployRepair } from './deploy-repair.js';
+import { classifyStop, closeInterrupted, requestDeployRepair, runnerHeld } from './deploy-repair.js';
 import { abandonedRow, cameBackNever, DEPLOYED, deployAlive, readDeploys, REFUSED } from './deploys.js';
 import { MOVE_REPO, readMoves, readMovesRecord, shortSha, swedishClock } from './move-record.js';
 import { closeDeployCycle } from './move.js';
@@ -60,6 +60,9 @@ function tell({ root, lock }, id, line, patch = {}) {
     return structuredClone(record.deploy);
   });
 }
+
+/** The holder a standing deploy ships under: its own, so no earlier row of the person's is read as its deployer. */
+export const standingHolder = (holder, at) => (runnerHeld(holder) ? holder : `runner for ${holder}, ${at}`);
 
 /** Stand on `move` (its id) for the deploy `holder` typed. Returns the standing deploy, `line` said. */
 export function standOnMove({ root, id = randomUUID(), move, line, holder, retry = false, withoutRehearsal = '', now = () => new Date(), lock }) {
@@ -119,7 +122,8 @@ export async function followStanding(id, {
   };
   for (;;) {
     const { deploy } = readStanding({ root });
-    if (deploy?.id !== id) {
+    // A red release goes on under a new id: whoever followed the old one follows the repair.
+    if (deploy?.id !== id && !deploy?.follow_ids?.includes(id)) {
       stderr.write('mc: the deploy followed is no longer recorded — mc deploy --follow reads what stands now\n');
       return 1;
     }

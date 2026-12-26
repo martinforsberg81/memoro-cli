@@ -55,7 +55,8 @@ import { whyCell } from '../../../src/mc/take-back.js';
 import { bindRehearsal, readRehearsal, startingPoint } from '../../../src/mc/rehearsal.js';
 import { releaseDesk } from '../../../src/mc/deploy-standing-record.js';
 import { prepareTag, releaseTick, tagTakeBack, tagGithub } from '../../../src/mc/release-tag.js';
-import { readStanding, standingPath, standingShips, standingStep, withdrawStanding } from '../../../src/mc/deploy-standing.js';
+import { followStanding, readStanding, standingPath, standingShips, standingStep, withdrawStanding } from '../../../src/mc/deploy-standing.js';
+import { deployRed } from '../../../src/mc/move.js';
 import { movesPath, readMoves, readMovesRecord } from '../../../src/mc/move-record.js';
 import { readChecks, readStagingDeploy } from '../../../src/mc/rehearsal-staging.js';
 
@@ -5805,6 +5806,60 @@ describe('mc deploy — release by tag', () => {
     assert.deepEqual(github.reruns, []);
     assert.deepEqual(readDeploys(env), []);
   });
+  // An earlier release of the same person is on record: it is not this one's outcome.
+  for (const [name, red] of [['a newer commit', MID], ['the same commit, the fault being outside it', SHA]]) {
+    it(`a red rehearsal ends in a new link for the repaired version, and its follower sees it through: ${name}`, async () => {
+      const github = fakeReleaseGithub();
+      const env = { ...process.env, MC_WORK_ROOT: work, MC_HOME: work, MC_HEADLESS: '', MEMORO_RELEASE_BY_TAG: '1' };
+      recordEnd({ started: '2026-12-25T10:00:00.000Z', sha: LIVE }, { outcome: 'deployed', holder: 'martin@mc-server', live_build: '7', build: '7' }, env);
+      const first = prepareTag({ root: work, path: PATH, plan: { sha: red }, opts: {}, holder: 'martin@mc-server',
+        cells: {}, reading: CAN_BE_TAKEN_BACK, body: 'tested', deps: { github } });
+      const pressed = (release, id, conclusion, receipt) => {
+        github.tags.add(release.tag);
+        github.runRows.push({ id, run_attempt: 1, head_sha: release.sha, status: 'completed', conclusion, created_at: `2026-12-26T14:00:${id}Z` });
+        github.setReceipt({ schema_version: 1, tag: release.tag, sha: release.sha, run_id: String(id), attempt: 1, ...receipt });
+      };
+      const tick = () => releaseTick({ env, deps: { github, git: () => red, beforeReading: async () => {}, fetchVersion: async () => ({ commit_full: SHA, build: 813 }),
+        deployRed: (input, at) => deployRed(input, { ...at, repair: () => {} }) } });
+      const runnerIo = io();
+      const step = () => standingStep({ env, root: work, historyRoot: work, repos: REPOS, repair: () => {},
+        deployRun: (argv, given) => run(argv, { ...deps({ env, tag: { github }, tagControl: async () => ({ in_use: true, off: null }),
+          startDeployer: () => assert.fail('the host must never ship in tag mode') }), ...given, ...runnerIo }) });
+      const steps = [
+        async () => {
+          pressed(first, 14, 'failure', { phase: 'production-untouched', ok: false, rehearsal: { state: 'red', step: 'startup limit' } });
+          assert.equal((await tick()).step, 'repairing');
+          assert.equal((await step()).step, 'wait');
+          assert.equal(readStanding({ root: work }).deploy.state, 'waiting');
+        },
+        async () => {
+          const record = readMovesRecord({ root: work });
+          Object.assign(record.moves.at(-1), { state: 'tested', head: SHA, ended_at: '2026-12-26T15:00:00Z' });
+          writeFileSync(movesPath(work), JSON.stringify(record));
+          await step();
+          const { release } = readStanding({ root: work });
+          assert.deepEqual([release.sha, release.state, github.marks.get(SHA)], [SHA, 'waiting', { tag: release.tag, state: 'success' }], runnerIo.out.stderr);
+          assert.notEqual(release.tag, first.tag);
+          assert.equal(readDeploys(env).length, 1, 'nothing ships before the new press');
+        },
+        async () => {
+          github.runRows.length = 0;
+          pressed(readStanding({ root: work }).release, 15, 'success', { phase: 'shipped', ok: true, live_before: LIVE, live_after: SHA,
+            versions_before: { memoro: 'old' }, versions_after: { memoro: 'new' }, rehearsal: { state: 'missing-keys' } });
+          assert.equal((await tick()).step, 'shipped');
+        },
+      ];
+      const watched = io();
+      assert.equal(await followStanding(first.id, { root: work, historyRoot: work, ...watched, sleep: () => steps.shift()() }), 0, watched.out.stderr);
+      const said = watched.out.stdout.split('\n').filter((line) => /press to release|stopped|deployed/u.test(line));
+      assert.deepEqual(said.map((line) => line.replace(/https:.*/u, '<link>')), [
+        `mc: ${red.slice(0, 7)} is tested and ready — press to release: <link>`,
+        `mc: the release of ${red.slice(0, 7)} stopped: rehearsal red (startup limit) — production unchanged, repaired on production`,
+        'mc: 1a2b3c4 is tested and ready — press to release: <link>',
+        'mc: deployed 1a2b3c4 as build 813',
+      ]);
+    });
+  }
   it('an untouched technical stop asks for repair before a retry of the same tag', async () => {
     const github = fakeReleaseGithub(), env = { MC_WORK_ROOT: work, MC_HOME: work, MEMORO_RELEASE_BY_TAG: '1' };
     const prepare = retry => prepareTag({ root: work, path: PATH, plan: { sha: SHA }, opts: {}, holder: 'test',
