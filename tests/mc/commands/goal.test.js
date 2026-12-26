@@ -1642,6 +1642,10 @@ test('the second failed review archives its verdict and waits for Martin', async
     assert.match(decision.err(), /review repair limit waits on Martin/u);
     assert.equal(stateOf(decision), 'review · Martin');
   }
+  // Fault protected: the review that made the stop blocks the goal, and the reason that makes it Martin's is lost.
+  const review = fixture({ files: f.store, env: REVIEW });
+  assert.equal(await run(['blocked', '--reason', 'x'], review.deps), 2);
+  assert.equal(stateOf(review), 'review · Martin');
   const person = fixture({ files: f.store, env: { MC_ROLE: 'martin' } });
   assert.equal(await run(['ready', 'mc/plain'], person.deps), 0, person.err());
   assert.equal(stateOf(person), 'review · ready');
@@ -1664,6 +1668,7 @@ test('the desk\'s round changes its own goal while it is at the desk, and never 
     [['item', 'set', 'mc/plain', 'D2', '--text', 'Corrected.'], null, at('desk')],
     [['item', 'set', 'mc/plain', 'D1', '--text', 'Changed.'], /a decision of Martin's is changed by him alone/u, at('desk')],
     [['item', 'remove', 'mc/plain', 'D1', '--reason', 'x'], /a decision of Martin's is changed by him alone/u, at('desk')],
+    [['phase', 'mc/plain', '2'], /the desk's round changes no phase/u, at('desk')],
     [['set', 'mc/plain', 'title', '--text', 'New'], /only while it is at the desk, and this one is in review/u, at('review')],
     [['set', 'mc/plain', 'title', '--text', 'New'], /the desk's round on mc\/other cannot change mc\/plain/u, at('desk', { MC_GOAL: 'mc/other' })],
   ]) {

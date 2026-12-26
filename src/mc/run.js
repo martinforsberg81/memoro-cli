@@ -74,7 +74,7 @@ import { reap as reapDevServers } from './dev-reap.js';
 import { freeMemoryPercent } from './dev-servers.js';
 import { sweepDocker } from './docker.js';
 import { REVIEW_CLASS } from './plan-schema.js';
-import { addBranchWorktree, addGoalWorktree, appendEntry, DESK_ROLE, FINISHED, GOAL_FILE, goalBranch, goalOfRecord, goalReferences, goalSession, MEND_ROLE, BUILD_SESSION, BUILD_SESSION_LIMIT, BUILD_SESSION_STOP, buildSessionCount, DECLINED_STOP, declinedComment, declinedModels, declineEntry, declinesWork, deskRounds, modelKey, NO_PROGRESS_LIMIT, NO_PROGRESS_SESSION, NO_PROGRESS_STOP, NO_REVIEW_PR, ORDER_BEFORE_FILE, noProgressEntry, noProgressStreak, NOT_COUNTED, WAITS_FOR_MAIN, PROGRESS_AGAIN, mergeAnswered, mergeFailures, prsLanded, prState, goalName, renderGoalText, inStage, lastBuildEntry, LOG_FILE, logStamp, parseGoal, parseLog, programsGoals, phaseOpen, programmeOrder, readHold, remakeUnbuiltBranches, REVIEW_DIED_TEXT, REVIEW_FILE, REVIEW_ROLE, reviewDiedBefore, setGoalState, stageSince, stageWords, WRITING_STAGES } from './goals.js';
+import { addBranchWorktree, addGoalWorktree, appendEntry, DESK_ROLE, FINISHED, GOAL_FILE, goalBranch, goalOfRecord, goalReferences, goalSession, MEND_ROLE, BUILD_SESSION, BUILD_SESSION_LIMIT, BUILD_SESSION_STOP, buildSessionCount, DECLINED_STOP, declinedComment, declinedModels, declineEntry, declinesWork, deskRounds, modelKey, NO_PROGRESS_LIMIT, NO_PROGRESS_SESSION, NO_PROGRESS_STOP, NO_REVIEW_PR, NO_REVIEW_PR_AGAIN, ORDER_BEFORE_FILE, PART_CHANGED, noProgressEntry, noProgressStreak, NOT_COUNTED, WAITS_FOR_MAIN, PROGRESS_AGAIN, mergeAnswered, mergeFailures, prsLanded, prState, goalName, renderGoalText, inStage, lastBuildEntry, LOG_FILE, logStamp, parseGoal, parseLog, programsGoals, phaseOpen, programmeOrder, readHold, remakeUnbuiltBranches, REVIEW_DIED_TEXT, REVIEW_FILE, REVIEW_ROLE, reviewDiedBefore, setGoalState, stageSince, stageWords, WRITING_STAGES } from './goals.js';
 import { liveDocuments } from './origin-home.js';
 import { phaseGoals } from './goal-convert.js';
 import { cutFromOrder } from './goal-parts.js';
@@ -91,7 +91,7 @@ import { realSession as headlessTurn } from './desk-learning.js';
 import { rotateIfLarge } from './logger.js';
 import { readDeps } from './deps.js';
 import { readRecord } from './programme-record.js';
-import { PART_CHANGED, reconcileRepair, repairGoalAdmission } from './repair-reconcile.js';
+import { reconcileRepair, repairGoalAdmission } from './repair-reconcile.js';
 import { programmeRepositories } from './programme-review.js';
 import { repairMergeBinding } from './repair-delivery.js';
 import { RUNNER_DISK, RUNNER_MEMORY, mcHome, planAreaName, programsHome, restrictedProgrammeDir, runnerDir, runnerScratchDir, workRoot } from './paths.js';
@@ -3720,7 +3720,7 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
         if (pr?.error) { say(`${name}: its pull request could not be read (${pr.error}) — skip`); return 'skipped:github'; }
         if (!pr) {
           if (heldBy(goal)) return 'skipped:held';
-          if (deskRounds(parseLog(deps.read(logPath) ?? '')) > 0) goalState(goal, name, { status: 'Martin' }, { comment: `${NO_REVIEW_PR} after its round at the desk — the desk must inspect it` });
+          if (deskRounds(parseLog(deps.read(logPath) ?? '')) > 0) goalState(goal, name, { status: 'Martin' }, { comment: `${NO_REVIEW_PR_AGAIN} — the desk must inspect it` });
           else goalState(goal, name, { stage: 'desk' }, { comment: `${NO_REVIEW_PR} — ${branch} goes to the desk` });
           return 'skipped:no-pr';
         }
@@ -3769,8 +3769,9 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
       // The round may correct its order: the README as it was when the goal came to the desk stays beside the goal, so the
       // review after it reads what was changed. Its first line names that arrival: a later session of the round keeps it.
       if (repair && !release?.snapshot) {
-        const order = orderText({ home: programsHome(deps.env), programme: goal.programme, read: deps.read });
-        const mark = `<!-- README.md as it was when ${name.replace(/^goal:/u, '')} came to the desk, ${stageSince(goal) ?? '—'} -->\n`;
+        // A goal with a text of its own is its own order.
+        const order = cut ? orderText({ home: programsHome(deps.env), programme: goal.programme, read: deps.read }) : brief;
+        const mark = `<!-- ${cut ? 'README.md' : 'The goal'} as it was when ${name.replace(/^goal:/u, '')} came to the desk, ${stageSince(goal) ?? '—'} -->\n`;
         const kept = join(goal.dir, ORDER_BEFORE_FILE);
         if (order && !String(deps.read(kept) ?? '').startsWith(mark)) deps.write(kept, `${mark}${order}`);
       }

@@ -480,11 +480,11 @@ function logEntry(args, fields, ctx) {
     const unfinished = deskDoneRefusal(goal, target, fields.evidence ?? null, ctx, fields.via ?? 'done');
     if (unfinished) { stderr.write(`mc: ${target.name}: ${unfinished.text}\n`); return unfinished.code; }
   }
-  if (env.MC_ROLE === 'decision' && goal.status === 'Martin'
+  if ((env.MC_ROLE === 'decision' || (isSession(env) && env.MC_ROLE !== 'martin')) && goal.status === 'Martin'
       && (fields.stage !== null || (fields.status !== null && fields.status !== 'Martin'))) {
     const log = parseLog(read(join(target.dir, LOG_FILE)) ?? '');
     if (waitsForMartinHimself(goal.stage, currentQuestion(log, goal.status))) {
-      stderr.write('mc: the review repair limit waits on Martin, and so does what the round at the desk left for him; the decision pass cannot resume or move this goal\n');
+      stderr.write('mc: the review repair limit waits on Martin, and so does what the round at the desk left for him; no unattended session resumes or moves this goal\n');
       return 2;
     }
   }
@@ -970,6 +970,7 @@ function phaseHole(phase, programme, self, ctx) {
  */
 function setPhase(args, ctx) {
   const { stdout, stderr, env, home, list, read, write } = ctx;
+  if (writerRole(env) === 'desk') { stderr.write('mc: the desk\'s round changes no phase — the interactive desk sets the order of the parts\n'); return 2; }
   if (args.length < 1 || args.length > 2) { stderr.write(usage()); return 2; }
   const [named, given] = args.length === 2 ? args : [undefined, args[0]];
   const phase = Number(given);

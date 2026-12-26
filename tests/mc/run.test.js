@@ -5739,10 +5739,11 @@ Comment: no progress: review repair limit reached on a failed review after the d
 });
 
 // Fault protected: the unattended decision pass takes what the desk's round left for Martin, and settles it for him.
-test('the decision pass never takes what the desk\'s round left for Martin; the same defect in build is still its own', async () => {
+test('the decision pass never takes what the desk\'s round left for Martin, nor a goal without a pull request after it; the same defect in build is still its own', async () => {
   const at = '2026-08-29T09:00:00Z';
-  for (const [stage, ran] of [['desk', 0], ['build', 1]]) {
-    const f = goalFixture({ held: { stage, status: 'Martin', log: `## ${at} · claude · ${stage} · Martin · by desk\n\nComment: goal defect: Solution — the sheet he asked for hides the tool he named\n` } });
+  const defect = 'goal defect: Solution — the sheet he asked for hides the tool he named';
+  for (const [stage, ran, comment = defect] of [['desk', 0], ['build', 1], ['review', 0, 'in review without an open pull request after its round at the desk — the desk must inspect it']]) {
+    const f = goalFixture({ held: { stage, status: 'Martin', log: `## ${at} · claude · ${stage} · Martin · by desk\n\nComment: ${comment}\n` } });
     const id = deskItemId('goal', 'prog/held', at);
     const item = { id, kind: 'goal', reference: 'prog/held', source_at: at, state: 'new' };
     f.files[join(itemDirectory(item, f.deps.env), 'item.json')] = JSON.stringify(item);

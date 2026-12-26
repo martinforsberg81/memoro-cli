@@ -18,8 +18,8 @@ You may choose how it is constructed. You may not choose what it is.
 
 1. **Read what Martin decided**: `By Martin` under Decided, then `Added by the
    desk` (a line he struck is not built), then `Leave alone`, and any later line under
-   Decisions. In an older order without `By Martin`, his decisions are the lines with
-   his words or his name; the rest of Decided is the desk's. Then read the whole part, its pictures
+   Decisions. In an older order without `By Martin`, his decisions are the lines that
+   quote him or give his answer with a date; the rest of Decided is the desk's. Then read the whole part, its pictures
    in `designs/part-<n>/`, and `LOG.md`, where the last entry's `Next` says what
    remains.
 2. **Find how the app does this today.** Read the code the part touches and the
@@ -28,7 +28,8 @@ You may choose how it is constructed. You may not choose what it is.
 3. **List the cases.** Every step in Solution, every exception it names, every
    place, every picture and every state in Design is one line. That list is what
    you build and what you try before you hand over. Check now that what Proved by
-   names (the fixture, the account, the command) exists and can show the case.
+   names (the fixture, the account) exists and can show the case, unless the part
+   itself delivers it.
 
 **When what you are to build is wrong, stop and say so.** It is wrong when:
 
@@ -37,8 +38,9 @@ You may choose how it is constructed. You may not choose what it is.
 - it goes against something Martin decided, or two of its own statements cannot both
   hold;
 - the order has the list `Added by the desk`, and the part gives the user something
-  new, hidden, moved or limited that neither Martin's words, an answered line of
-  that list nor the running app holds;
+  new, hidden, moved or limited that has no source: Martin's words, an answered line
+  of that list (“left to the desk” covers what the line names), a picture of the part,
+  a standard or the running app. What one of these makes necessary has its source;
 - it rests on something the code shows is not so, and the user therefore cannot
   get what it promises.
 

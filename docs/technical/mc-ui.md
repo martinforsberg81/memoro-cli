@@ -921,7 +921,8 @@ prefix of `RUNS_HEADER` is read with `RUNS_HEADER`, so the appended columns
 (`model` and the rest) are not lost.
 
 **Pipeline.** One small box per stage — proposals, draft, build, desk, review,
-merge — under the hero frame at its indent. Each box is four rows: the stage
+merge — under the hero frame at its indent. (`desk` stands before review, where everything
+at the desk goes next; a goal its build finished passes it by.) Each box is four rows: the stage
 name set into the top border (`┌─ build ──┐`), the count with its flags, the
 marks, and the bottom border. A box is as wide as its widest content — the name
 with its `─ ` and ` ─`, the count, the marks — plus one space each side, and

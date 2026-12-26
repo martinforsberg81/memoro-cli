@@ -387,7 +387,8 @@ test('deskRounds counts every handoff from the desk to review, whatever sent the
   assert.equal(deskRounds(start), 0);
   assert.equal(deskRounds([...start, built(1), entry(2, 'claude', 'desk', 'review')]), 0, 'the round has not ended');
   for (const sent of [entry(1, 'claude', 'desk', 'build'), entry(1, 'runner', 'desk'), entry(1, 'claude', 'desk', 'review')]) assert.equal(deskRounds([...start, ...round(2, sent)]), 1, `${sent.tool} ${sent.role}`);
-  assert.equal(deskRounds([...start, built(1), rejected(2), built(3)]), 1, 'a log from before');
+  for (const back of [rejected(2), entry(2, 'claude', 'build'), { ...entry(2, 'runner', 'build'), comment: 'in review without an open pull request — x' }]) assert.equal(deskRounds([...start, built(1), back, built(3)]), 1, 'a log from before');
+  assert.equal(deskRounds([...start, ...round(2, entry(1, 'claude', 'desk', 'build')), { ...entry(4, 'runner', 'build'), comment: 'its released part changed — back to build' }, built(5)]), 0, 'a changed part is a new text');
   assert.equal(deskRounds([...start, ...round(2, entry(1, 'claude', 'desk', 'build')), entry(4, 'person', 'draft'), entry(5, 'person', 'build')]), 0);
 });
 

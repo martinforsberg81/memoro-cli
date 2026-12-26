@@ -681,10 +681,30 @@ function rejection(entry, prior) {
   return entry.role === 'review' && WRITING_STAGES.includes(entry.stage) && prior?.stage === 'review';
 }
 
-/** The index of the latest entry that moved the goal into draft, or 0: the start of the goal's current count. */
+/** The first words of the runner's entry on a goal in review whose branch has no open pull request. */
+export const NO_REVIEW_PR = 'in review without an open pull request';
+/** The same after the goal's one round at the desk: the stop, which waits for Martin's desk. */
+export const NO_REVIEW_PR_AGAIN = `${NO_REVIEW_PR} after its round at the desk`;
+/** The first words of the runner's entry on a goal it returns to build because a later release changed its part. */
+export const PART_CHANGED = 'its released part changed';
+
+/**
+ * Whether `entry` sent the goal from `prior` back to build as it was done before 2026-12-26, for what the desk's round
+ * does now: a review's rejection (also one that named no role), or the runner's move from finish or for want of a pull
+ * request. A person's move is not one, nor is a released part that changed: that is a new text, built anew.
+ */
+function sentBackToBuild(entry, prior) {
+  if (entry.stage !== 'build') return false;
+  if (entry.tool === 'runner') return prior?.stage === 'finish' || (prior?.stage === 'review' && String(entry.comment ?? '').startsWith(NO_REVIEW_PR));
+  return prior?.stage === 'review' && (entry.role === 'review' || (!entry.role && entry.tool !== 'person'));
+}
+
+/** The index of the latest entry that moved the goal into draft or gave it a changed released part, or 0: the start of the goal's current count. */
 function countStart(log) {
   let from = 0;
-  log.forEach((entry, index) => { if (index > 0 && entry.stage === 'draft' && log[index - 1].stage !== 'draft') from = index; });
+  log.forEach((entry, index) => {
+    if (index > 0 && ((entry.stage === 'draft' && log[index - 1].stage !== 'draft') || (entry.tool === 'runner' && String(entry.comment ?? '').startsWith(PART_CHANGED)))) from = index;
+  });
   return from;
 }
 
@@ -698,8 +718,8 @@ export function rejections(log) {
 }
 
 /**
- * How many rounds the goal has had since its latest move into draft or its creation: each handoff from the desk to
- * review, whatever sent it to the desk, and in a log from before 2026-12-26 each rejection a build repaired. One is
+ * How many rounds the goal has had on its present text (`countStart`): each handoff from the desk to
+ * review, whatever sent it to the desk, and in a log from before 2026-12-26 each return to build. One is
  * what a goal gets (Martin, 2026-12-26).
  */
 export function deskRounds(log) {
@@ -707,12 +727,9 @@ export function deskRounds(log) {
   return log.reduce((count, entry, index) => {
     if (index <= from) return count;
     const before = log[index - 1];
-    return (entry.stage === 'review' && before.stage === 'desk') || (rejection(entry, before) && entry.stage === 'build') ? count + 1 : count;
+    return (entry.stage === 'review' && before.stage === 'desk') || sentBackToBuild(entry, before) ? count + 1 : count;
   }, 0);
 }
-
-/** The first words of the runner's entry on a goal in review whose branch has no open pull request. */
-export const NO_REVIEW_PR = 'in review without an open pull request';
 
 /**
  * Whether a goal in `build` belongs at the desk (a log from before 2026-12-26; the runner moves it): what last brought
@@ -722,10 +739,7 @@ export const NO_REVIEW_PR = 'in review without an open pull request';
 export function isRepair(log) {
   const at = log.findLastIndex((entry, index) => entry.stage === 'build' && log[index - 1]?.stage !== 'build');
   if (at < 1) return false;
-  const entry = log[at];
-  const from = log[at - 1].stage;
-  if (entry.tool === 'runner') return from === 'finish' || (from === 'review' && String(entry.comment ?? '').startsWith(NO_REVIEW_PR));
-  return from === 'review' && (entry.role === 'review' || (!entry.role && entry.tool !== 'person'));
+  return sentBackToBuild(log[at], log[at - 1]);
 }
 
 /**

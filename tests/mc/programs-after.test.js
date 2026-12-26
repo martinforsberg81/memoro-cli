@@ -228,7 +228,7 @@ describe('mc programs after: the usage and which programmes take it', () => {
 // Order mc-parts-are-goals, Part 1: a part waits for the part before it unless it says it runs in parallel with it,
 // and the record is written from that.
 describe('an order gives what its parts wait for', () => {
-  const order = (...lines) => `# prog\n\nRepositories: memoro-cli.\n\n### Added by the desk\n\nNone.\n\n## Parts\n\n${lines.map((line, at) => `### Part ${at + 1} — P${at + 1}\n\n${line}\n`).join('\n')}`;
+  const order = (...lines) => `# prog\n\nRepositories: memoro-cli.\n\n## Decided\n\n### Added by the desk\n\nNone.\n\n## Parts\n\n${lines.map((line, at) => `### Part ${at + 1} — P${at + 1}\n\n${line}\n`).join('\n')}`;
   const desk = (a) => ({ ...a.env, MC_ROLE: 'martin' });
   const DRAFT = { ...STATED, version: 2, state: 'draft' };
   const page = (a) => join(a.home, 'prog', 'README.md');
@@ -321,7 +321,7 @@ describe('an order gives what its parts wait for', () => {
 describe('mc programs state ready refuses an order with a Documentation part', () => {
   const DRAFT = { ...STATED, version: 2, state: 'draft' };
   const desk = (a) => ({ ...a.env, MC_ROLE: 'martin' });
-  const order = (...names) => `# prog\n\nRepositories: memoro-cli.\n\n### Added by the desk\n\nNone.\n\n## Parts\n\n${names.map((name, at) => `### Part ${at + 1} — ${name}\n\nCloses: ${at}.\n`).join('\n')}\n## Order\n\nIn turn.\n`;
+  const order = (...names) => `# prog\n\nRepositories: memoro-cli.\n\n## Decided\n\n### Added by the desk\n\nNone.\n\n## Parts\n\n${names.map((name, at) => `### Part ${at + 1} — ${name}\n\nCloses: ${at}.\n`).join('\n')}\n## Order\n\nIn turn.\n`;
 
   for (const last of ['Documentation', 'Documentation: the deploy pages']) {
     it(`refuses "### Part 4 — ${last}" with the line, exit 1, and the record still reads draft`, async () => {
@@ -393,7 +393,7 @@ describe('mc programs state ready refuses an addition of the desk that Martin ha
     // Fault protected: an addition written another way than a dash, or answered with something else, passes unread.
     const a = area(DRAFT);
     try {
-      for (const line of ['1. Part 1: hide Write. Answer pending.', 'Part 1 hides Write during a call.', '- Part 1: hide Write. Martin 2026-12-26: agreed to discuss it tomorrow.']) {
+      for (const line of ['1. Part 1: hide Write. Answer pending.', 'Part 1 hides Write during a call.', '- Part 1: hide Write. Martin 2026-12-26: agreed to discuss it tomorrow.', '  - Part 1: hide Write.\n  - Part 1: move it. Martin 2026-12-26: agreed']) {
         writeFileSync(join(a.home, 'prog', 'README.md'), listed(line));
         assert.equal((await call(['state', 'prog', 'ready', '--no-acts'], desk(a))).code, 1, line);
       }

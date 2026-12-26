@@ -311,7 +311,7 @@ describe('mc programs create and state', () => {
     try {
       await call(['create', 'alpha', '--end', 'e'], a.env);
       const dir = join(a.home, 'alpha');
-      const readme = '# alpha\n\nRepositories: memoro-cli.\n\n### Added by the desk\n\nNone.\n\n## Parts\n\n### Part 1 — One\n\n### Part 2 — Two\n';
+      const readme = '# alpha\n\nRepositories: memoro-cli.\n\n## Decided\n\n### Added by the desk\n\nNone.\n\n## Parts\n\n### Part 1 — One\n\n### Part 2 — Two\n';
       writeFileSync(join(dir, 'README.md'), readme);
       const martin = { ...a.env, MC_ROLE: 'martin' };
       const at = (iso) => ({ now: new Date(iso) });
@@ -352,7 +352,7 @@ describe('mc programs create and state', () => {
     try {
       await call(['create', 'alpha', '--end', 'e'], a.env);
       answered(a);
-      writeFileSync(join(a.home, 'alpha', 'README.md'), '# alpha\n\nRepositories: memoro-cli.\n\n### Added by the desk\n\nNone.\n\n## Parts\n\n### Part 1 — One\n\nAn example:\n\n```\nLegal text: `only-an-example`.\n```\n\n### Part 2 — Two\n\nLegal text: `calendar-connect`.\n');
+      writeFileSync(join(a.home, 'alpha', 'README.md'), '# alpha\n\nRepositories: memoro-cli.\n\n## Decided\n\n### Added by the desk\n\nNone.\n\n## Parts\n\n### Part 1 — One\n\nAn example:\n\n```\nLegal text: `only-an-example`.\n```\n\n### Part 2 — Two\n\nLegal text: `calendar-connect`.\n');
       const martin = { ...a.env, MC_ROLE: 'martin', MC_LEGAL_MEMORO: memoro.dir };
       const refused = await call(['state', 'alpha', 'ready', '--no-acts'], martin);
       assert.equal(refused.code, 1);

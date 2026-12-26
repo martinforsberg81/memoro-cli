@@ -24,12 +24,14 @@ anything, and do not stop at the first fault.
 
 1. `By Martin` under Decided, `Added by the desk`, `Leave alone`; then the whole part
    with its pictures, and any later line under Decisions. (In an older order without
-   `By Martin`, his decisions are the lines with his words or his name.)
+   `By Martin`, his decisions are the lines that quote him or give his answer
+   with a date.)
 2. The change: `git fetch origin`, `git diff origin/main...<head>`,
    `git log --oneline origin/main..<head>`. Judge the head the prompt names: `git rev-parse
    HEAD` in the worktree is that head and the tree is clean, or what you run proves nothing.
 3. `LOG.md`, with its `Read as:`, `Tried:` and `Decided by the session` lines.
-4. The pages of `docs/technical/` for what the change touches, in the goal's worktree.
+4. The pages of `docs/technical/` for what the change touches, in the goal's worktree;
+   `mc goal areas <programme>/<goal>` names every area with its page.
 
 Before you judge, write your own list from the part and Martin's words: every step,
 exception, place, picture and state is one line. The builder's list may miss the
@@ -44,14 +46,15 @@ already does (a storage, a delivery, a state or a rule of its own beside the one
 exists): that is an order gone wrong, however well it is built.
 
 **2. Has something been added that nobody asked for?** Go through the diff and name each
-thing a user would notice. Each needs a source: Martin's words, a line he agreed
-to under `Added by the desk`, a standard, or how the app already behaves. The part alone
-is a source only in an older order without that list. One
-without a source is a fault, and so is a changed look or behaviour in something
+thing a user would notice. Each needs a source: Martin's words, an answered line under
+`Added by the desk` (“left to the desk” covers what the line names), a picture of the
+part, a standard, or how the app already behaves; what one of these makes necessary has
+its source. The words of Solution alone are a source only in an order without that list.
+One without a source is a fault, and so is a changed look or behaviour in something
 `Leave alone` names. For each shared component, text or function the diff changes, search
 for every place that uses it and look at them: a place that now looks or behaves
-otherwise without a source is a fault. The change also stays inside the programme's End. A `Read as:` line is a source for construction, not for
-something new to the user.
+otherwise without a source is a fault. The change also stays inside the programme's
+End. A `Read as:` line is a source for construction, not for something new to the user.
 
 **3. Does the build do everything the part says?** Go through your list, line by line.
 Run what Proved by names yourself, with `mc gate --fresh` for a test. For what a user
@@ -112,7 +115,8 @@ verdict:
   questions. Read what the round says it did not repair, and why, and decide. When the
   earlier verdict names no heads, judge the whole change.
 - When `ORDER-BEFORE.md` is in the goal's directory, compare it with README.md (its
-  first line says when it was kept):
+  first line says when it was kept; a goal with a text of its own is kept as that text,
+  so compare it with `mc goal show`):
   `diff <goal dir>/ORDER-BEFORE.md <programme dir>/README.md`. Each change that belongs
   to this goal must rest on Martin's words, the running app or a standard. A changed line
   under `By Martin`, or something new to the user without his answer, is a fault.
@@ -154,10 +158,10 @@ Last, move the goal, and end the session in that turn:
 - **OK**: `mc goal stage merge --reason "REVIEW.md, proposal <file>"`. It sends every
   registered pull request to the merger, and the session ends there. The merger runs
   the change's own tests on the combined tree; wider runs are the full run's.
-- **NOT OK**: `mc goal stage desk --reason "REVIEW.md, proposal <file>"`. After a first
-  rejection the desk's round takes it. After a second, the same command keeps the goal
-  in review for Martin; end your verdict then with one paragraph to him: what is wrong
-  as a user meets it, and what you recommend.
+- **NOT OK**: `mc goal stage desk --reason "REVIEW.md, proposal <file>"`. A goal that has
+  not been at the desk gets its round there. One that has been there, for whatever reason
+  (`LOG.md` has an entry `by desk`), stays in review for Martin: end your verdict then with
+  one paragraph to him, what is wrong as a user meets it and what you recommend.
 
 Nothing else: no comment on the pull request, no other log entry, no other stage. The
 session cannot end before the goal is moved or stopped and a proposal is written.
@@ -174,8 +178,6 @@ renders it, in place of a part. The four questions hold, asked of that text, and
 verdict has one line per item in place of `part:`, each `<id>: OK` or
 `<id>: NOT OK — <what and where>`:
 
-- Read the page of every area the change touches: `mc goal areas <programme>/<goal>`
-  lists them. A change against a decision a page states is a fault.
 - `criterion <n>`: run its check yourself; a ✓ is the build's claim. The build's
   evidence is under EVIDENCE in `mc goal show`.
 - each preserve id, `obligation <area>` for each `touched` obligation, and

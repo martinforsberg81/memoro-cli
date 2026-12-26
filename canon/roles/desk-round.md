@@ -65,14 +65,15 @@ It goes straight to Martin. A question of construction is never a reason to stop
 - Change every place the correction touches in the same turn: Solution, Design,
   Proved by, `Added by the desk`, `Leave alone`, the pictures' captions, and other
   parts that say the same thing. Search README.md for the words you are replacing.
-  A part whose goal is being built or reviewed now (`mc goal list`) is not changed:
-  name it in the line under Decisions, which its sessions read.
+  A part whose goal is in build, at the desk or in review now (`mc goal list`) is not
+  changed: name it in the line under Decisions, which its sessions read. Read README.md
+  again right before you write in it, and change only your own lines.
 - A picture that no longer holds is replaced by a new file and a new reference in
   README.md. The old file stays, so that the review can see both.
 - Write a line under `## Decisions` in README.md (add the section when it is
   missing): the date, `the desk's round on <goal>`, what the order said, what it says
   now, and what that rests on: Martin's words, the running app or a standard.
-- `ORDER-BEFORE.md` in the goal's directory is README.md as it was when the goal came here.
+- `ORDER-BEFORE.md` in the goal's directory is the order as it was when the goal came here.
   The next review compares the two. Do not edit it.
 - Never write or change a line under `By Martin`, or an answer of his.
 - A repair programme's order is a released text that cannot be changed here. When it

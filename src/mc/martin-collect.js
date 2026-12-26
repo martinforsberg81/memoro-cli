@@ -2,7 +2,7 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { GOAL_FILE, LOG_FILE, entryHeadings, parseGoal, parseLog, renderGoalText, REVIEW_REPAIR_STOP, waitsOnPerson } from './goals.js';
+import { GOAL_FILE, LOG_FILE, entryHeadings, NO_REVIEW_PR_AGAIN, parseGoal, parseLog, renderGoalText, REVIEW_REPAIR_STOP, waitsOnPerson } from './goals.js';
 import { deployMendPath, deployMendReading } from './deploy-repair.js';
 import { mainMendReading, wayBackHeld } from './main-repair.js';
 import { deskEntries } from './take-back-run.js';
@@ -153,12 +153,12 @@ export function currentQuestion(log, status) {
 
 /**
  * Whether a goal's stop waits for Martin himself, past the unattended decision pass: a review that rejected the goal
- * after its round at the desk (Martin, 2026-12-11), and a round at the desk that found something only he settles
+ * after its round at the desk (Martin, 2026-12-11), or that has no pull request to judge after it, and a round at the desk that found something only he settles
  * (`mc goal defect` there; Martin, 2026-12-26).
  */
 export function waitsForMartinHimself(stage, question) {
   const reason = question?.reason ?? '';
-  return (stage === 'review' && reason.startsWith(REVIEW_REPAIR_STOP)) || (stage === 'desk' && reason.startsWith('goal defect:'));
+  return (stage === 'review' && [REVIEW_REPAIR_STOP, NO_REVIEW_PR_AGAIN].some((stop) => reason.startsWith(stop))) || (stage === 'desk' && reason.startsWith('goal defect:'));
 }
 
 export function renderMartinQueue(result, { json = false } = {}) {

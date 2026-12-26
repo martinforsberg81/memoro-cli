@@ -129,18 +129,22 @@ export function unreadablePartHeadings(text) {
  */
 export function deskAdditions(text) {
   const lines = String(text ?? '').replace(FENCES, (fence) => fence.replace(/[^\n]/gu, ' ')).split(/\r?\n/u);
-  const start = lines.findIndex((line) => /^### Added by the desk\s*$/u.test(line));
+  const decided = lines.findIndex((line) => /^## Decided\s*$/u.test(line));
+  if (decided < 0) return null;
+  const after = lines.findIndex((line, at) => at > decided && /^#{1,2} /u.test(line));
+  const start = lines.findIndex((line, at) => at > decided && (after < 0 || at < after) && /^### Added by the desk\s*$/u.test(line));
   if (start < 0) return null;
   let end = lines.findIndex((line, at) => at > start && /^#{1,3} /u.test(line));
   if (end < 0) end = lines.length;
   const items = [];
-  let open = false;
+  // A list line indented under an open one belongs to it; any other begins a line of its own.
+  let open = null;
   for (const line of lines.slice(start + 1, end)) {
-    const item = /^(?:[-*+]|\d+[.)])\s+(.*)$/u.exec(line);
-    if (item) items.push(item[1].trim());
-    else if (line.trim() && open) items[items.length - 1] += ` ${line.trim()}`;
-    else if (line.trim()) items.push(line.trim());
-    open = Boolean(line.trim());
+    const item = /^(\s*)(?:[-*+]|\d+[.)])\s+(.*)$/u.exec(line);
+    if (item && (open === null || item[1].length <= open)) { items.push(item[2].trim()); open = item[1].length; }
+    else if (line.trim() && open !== null) items[items.length - 1] += ` ${line.trim()}`;
+    else if (line.trim()) { items.push(line.trim()); open = 0; }
+    else open = null;
   }
   return items.filter((item) => !/^None\.?$/iu.test(item))
     .map((item) => ({ text: item, answered: /\bMartin,? \d{4}-\d{2}-\d{2}: (?:agreed|struck|left to the desk)\.?$/u.test(item) }));

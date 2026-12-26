@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { basename, join } from 'node:path';
 
 import { cutFromOrder } from './goal-parts.js';
-import { GOAL_FILE, GOALS_DIR, listDirsOf, parseGoal, readTextOrNull } from './goals.js';
+import { GOAL_FILE, GOALS_DIR, listDirsOf, PART_CHANGED, parseGoal, readTextOrNull } from './goals.js';
 import { workRoot } from './paths.js';
 import { changeProgrammeRecord, normalized, PHASES_ORDER, readRecord } from './programme-record.js';
 import { partsOrder, splitProgrammeParts } from './programme-turn.js';
@@ -14,8 +14,6 @@ const refused = problem => ({ problems: [problem] });
 
 /** The reason the runner's cut records with a reconciliation: no reader compared anything, the goals are the parts. */
 export const CUT_REASON = 'cut by code: one goal per released part';
-/** What the runner writes into a goal it returns to build before a release is reconciled (`reconciledRecord`). */
-export const PART_CHANGED = 'its released part changed';
 
 /**
  * The record change of the runner's cut of a released repair order (mc-run.md, "The cut of a ready order"): the

@@ -1266,12 +1266,14 @@ asked for.
   `mc goal defect`, which sets `desk · Martin`. That stop, like a second rejection, goes to Martin
   himself: the unattended decision pass is never given it (`waitsForMartinHimself`, `martin-collect.js`).
 - **What it changed is seen.** At the round's first launch the runner writes `README.md` as it is to
-  `ORDER-BEFORE.md` beside `GOAL.json` (`ORDER_BEFORE_FILE`), under a line naming when the goal came there; a later session
+  `ORDER-BEFORE.md` beside `GOAL.json` (`ORDER_BEFORE_FILE`; for a goal with a text of its own, that text), under a line naming when the goal came there; a later session
   of the same round keeps it. And the round logs each change under the order's
   `## Decisions` and in LOG.md. The review after it compares the two. Code does not judge the change.
 - **One round, whatever sent the goal there** (`deskRounds`, `goals.js`): a rejection, a build's defect or a missing pull
   request. After it a NOT OK waits for Martin (`MAX_DESK_ROUNDS`), and a pull request missing again stops the goal
-  `review · Martin`. The count starts again only when the goal goes to draft. A round may take more than one session;
+  `review · Martin`. That stop too is Martin's own (`waitsForMartinHimself`), and no unattended
+  session sets such a goal going. The count starts again when the goal goes to draft, or when a later release changes
+  its part (`countStart`): that is a new text. A round may take more than one session;
   each hands on in LOG.md.
 - **The moves.** `desk → review` under the same conditions as a build's, and no other.
 - **The next review** passes by the model of the round, which wrote the change last (`lastBuildEntry`).
@@ -1372,10 +1374,10 @@ fault, when: the file is missing; a repository's head line is missing or does
 not match the judged head; an id is missing, repeated or not
 the goal's; a line is not in form; a `seen` line is not in its form or names a file
 that is not in the goal's directory. `merge` is also refused while a line is NOT
-OK, and `build` while all are OK. Neither the judgement nor the reasons are read.
+OK, and `desk` while all are OK. Neither the judgement nor the reasons are read.
 After either move REVIEW.md stays and `REVIEW-<round>.md` is its copy, the round
 being the count of reviews since the goal's latest move into draft.
-`mc goal stage finish` is refused for every caller, naming `mc goal stage build`.
+`mc goal stage finish` is refused for every caller, naming `mc goal stage desk`.
 
 The judged head for the repository named by `MC_REPO` is `MC_REVIEW_HEAD`.
 For every other repository it is that goal worktree's `HEAD`. The same
