@@ -82,9 +82,8 @@ need and do not find is named in your log entry, not settled in the code.
 
 **Texts of legal weight** in memoro me are not yours to write or change: a
 permission (the user lets the app connect or act), an agreement or attestation
-(the user agrees or declares) and information about the user's data. `mc legal` is
-stopped and must not be run (Martin, 2026-12-26): build what does not depend on the
-text, and name the text that is missing in the log and the pull request. An approved
+(the user agrees or declares) and information about the user's data. Follow
+[asking-martin](../tasks/asking-martin.md) for missing legal texts. An approved
 text stands in the part or in memoro's `docs/legal/approvals/<case>.md`: place its
 words unchanged in all three languages. No receipt is made, and a red `legal:gate`
 that asks for one holds nothing; say so in the pull request. Ordinary interface text
