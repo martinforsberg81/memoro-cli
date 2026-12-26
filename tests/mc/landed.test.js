@@ -108,7 +108,7 @@ describe('the pipeline', () => {
       merges: { repos: [{ landings: [{}] }] },
     });
     const by = Object.fromEntries(stages.map((stage) => [stage.stage, stage]));
-    assert.deepEqual(stages.map((stage) => stage.stage), ['proposals', 'draft', 'build', 'review', 'desk', 'merge']);
+    assert.deepEqual(stages.map((stage) => stage.stage), ['proposals', 'draft', 'build', 'desk', 'review', 'merge']);
     assert.equal(by.proposals.count, 3);
     assert.deepEqual(by.proposals.marks, [], 'proposals carries no session marks');
     // The interactive plan sessions were marks on draft too until `mc plan` went (2026-11-21).
@@ -157,19 +157,19 @@ describe('the pipeline drawn', () => {
 
   it('is one row of boxes with the wide arrow at 160 columns, each box as wide as its content', () => {
     assert.deepEqual(pipelineOf(at(160), 4), [
-      '    ┌─ proposals ─┐     ┌─ draft ─┐     ┌─ build ──┐     ┌─ review ─┐     ┌─ desk ─┐     ┌─ merge ─┐',
-      '    │     148     │ ──▶ │   21    │ ──▶ │  51 ⚑3   │ ──▶ │    1     │ ──▶ │   0    │ ──▶ │    0    │',
-      '    │             │     │    ●    │     │ ●●●●●●●● │     │    ●     │     │        │     │         │',
-      '    └─────────────┘     └─────────┘     └──────────┘     └──────────┘     └────────┘     └─────────┘',
+      '    ┌─ proposals ─┐     ┌─ draft ─┐     ┌─ build ──┐     ┌─ desk ─┐     ┌─ review ─┐     ┌─ merge ─┐',
+      '    │     148     │ ──▶ │   21    │ ──▶ │  51 ⚑3   │ ──▶ │   0    │ ──▶ │    1     │ ──▶ │    0    │',
+      '    │             │     │    ●    │     │ ●●●●●●●● │     │        │     │    ●     │     │         │',
+      '    └─────────────┘     └─────────┘     └──────────┘     └────────┘     └──────────┘     └─────────┘',
     ]);
   });
 
   it('falls back to the narrow arrow at 100 columns, still one row', () => {
     assert.deepEqual(pipelineOf(at(100), 4), [
-      '    ┌─ proposals ─┐   ┌─ draft ─┐   ┌─ build ──┐   ┌─ review ─┐   ┌─ desk ─┐   ┌─ merge ─┐',
-      '    │     148     │ ▶ │   21    │ ▶ │  51 ⚑3   │ ▶ │    1     │ ▶ │   0    │ ▶ │    0    │',
-      '    │             │   │    ●    │   │ ●●●●●●●● │   │    ●     │   │        │   │         │',
-      '    └─────────────┘   └─────────┘   └──────────┘   └──────────┘   └────────┘   └─────────┘',
+      '    ┌─ proposals ─┐   ┌─ draft ─┐   ┌─ build ──┐   ┌─ desk ─┐   ┌─ review ─┐   ┌─ merge ─┐',
+      '    │     148     │ ▶ │   21    │ ▶ │  51 ⚑3   │ ▶ │   0    │ ▶ │    1     │ ▶ │    0    │',
+      '    │             │   │    ●    │   │ ●●●●●●●● │   │        │   │    ●     │   │         │',
+      '    └─────────────┘   └─────────┘   └──────────┘   └────────┘   └──────────┘   └─────────┘',
     ]);
   });
 
@@ -179,10 +179,10 @@ describe('the pipeline drawn', () => {
       '    │     148     │ ──▶ │   21    │ ──▶ │  51 ⚑3   │',
       '    │             │     │    ●    │     │ ●●●●●●●● │',
       '    └─────────────┘     └─────────┘     └──────────┘',
-      '    ┌─ review ─┐     ┌─ desk ─┐     ┌─ merge ─┐',
-      '    │    1     │ ──▶ │   0    │ ──▶ │    0    │',
-      '    │    ●     │     │        │     │         │',
-      '    └──────────┘     └────────┘     └─────────┘',
+      '    ┌─ desk ─┐     ┌─ review ─┐     ┌─ merge ─┐',
+      '    │   0    │ ──▶ │    1     │ ──▶ │    0    │',
+      '    │        │     │    ●     │     │         │',
+      '    └────────┘     └──────────┘     └─────────┘',
     ]);
   });
 
@@ -201,9 +201,9 @@ describe('the pipeline drawn', () => {
 
   it('draws an empty pipeline: each box its name and a grey zero, no marks', () => {
     const [top, counts, marks] = pipelineOf(renderPageLines(NOTHING, { columns: 160, now: NOW }), 3);
-    assert.equal(top, '    ┌─ proposals ─┐     ┌─ draft ─┐     ┌─ build ─┐     ┌─ review ─┐     ┌─ desk ─┐     ┌─ merge ─┐');
-    assert.equal(counts, '    │      0      │ ──▶ │    0    │ ──▶ │    0    │ ──▶ │    0     │ ──▶ │   0    │ ──▶ │    0    │');
-    assert.equal(marks, '    │             │     │         │     │         │     │          │     │        │     │         │');
+    assert.equal(top, '    ┌─ proposals ─┐     ┌─ draft ─┐     ┌─ build ─┐     ┌─ desk ─┐     ┌─ review ─┐     ┌─ merge ─┐');
+    assert.equal(counts, '    │      0      │ ──▶ │    0    │ ──▶ │    0    │ ──▶ │   0    │ ──▶ │    0     │ ──▶ │    0    │');
+    assert.equal(marks, '    │             │     │         │     │         │     │        │     │          │     │         │');
   });
 
   it('paints each border and its marks in the stage colour, an empty stage grey, the name bold, the count bold or grey', () => {

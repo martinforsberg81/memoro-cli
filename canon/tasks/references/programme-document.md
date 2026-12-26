@@ -20,8 +20,8 @@ Repositories: <repositories this programme changes>.
 
 <His decisions, one line each: the date, his words, and what they settle, as wide as
 he said it and no wider. A line without words of his to point to does not stand here.
-A requirement (a consent, a limit, a refusal) names the law, contract or standard
-that demands it.>
+His own words are enough. Only a line that says something else requires it (a law, a
+contract, a standard) names that source.>
 
 ### Added by the desk
 

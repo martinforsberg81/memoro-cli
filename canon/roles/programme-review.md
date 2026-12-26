@@ -21,7 +21,7 @@ Answer these questions, in order, with the evidence you read:
    will look or behave otherwise when it is built, and what does each rest on? A source is a line of `By Martin` that says it in his own
    words, an answered line under `Added by the desk`, or the running app. Name everything a
    user would notice that has none, and every line of `By Martin` that says more than the
-   words it quotes or names a requirement without the law, contract or standard behind it.
+   words it quotes, or that says a law, a contract or a standard requires it without naming which.
    The narrowest fix is a new line under `Added by the desk` for Martin to answer, never
    a sentence that settles it. For a repair reading the source is the settled functionality.
 2. Does a part give the app a second way to do what it already does (a storage, a

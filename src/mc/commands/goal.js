@@ -86,7 +86,7 @@ import { convertGoals, phaseGoals } from '../goal-convert.js';
 import { convertProject } from '../project-convert.js';
 import { readGoalDeskItem } from '../desk-items.js';
 import { currentQuestion, waitsForMartinHimself } from '../martin-collect.js';
-import { addPr, backward, criteriaWords, currentPhase, DESK_ROLE, FINISHED, HOLD_FILE, readDecisionClaim, readHold, goalDirIn, GOAL_FILE, GOALS_DIR, appendEntry, appendLog, goalReferences, inStage, isGoalRef, LOG_FILE, listDirsOf, logStamp, noCriteria, parseGoal, parseLog, rejections, parsePrRef, partProgramme, phaseOpen, phaseStanding, programmeOrder, programsGoals, PROSE_FIELDS, prRef, prState, readTextOrNull, remakeUnbuiltBranches, renderEntry, renderGoal, renderGoalText, renumberPhases, MEND_ROLE, REVIEW_FILE, REVIEW_REPAIR_STOP, REVIEW_ROLE, sessions, setGoalState, STAGES, stageWords, STATUSES, unmetGoalWords, updateGoal, usedGoalNames, waitsOnPerson, WRITING_STAGES } from '../goals.js';
+import { addPr, backward, criteriaWords, currentPhase, DESK_ROLE, deskRounds, FINISHED, HOLD_FILE, readDecisionClaim, readHold, goalDirIn, GOAL_FILE, GOALS_DIR, appendEntry, appendLog, goalReferences, inStage, isGoalRef, LOG_FILE, listDirsOf, logStamp, noCriteria, parseGoal, parseLog, rejections, parsePrRef, partProgramme, phaseOpen, phaseStanding, programmeOrder, programsGoals, PROSE_FIELDS, prRef, prState, readTextOrNull, remakeUnbuiltBranches, renderEntry, renderGoal, renderGoalText, renumberPhases, MEND_ROLE, REVIEW_FILE, REVIEW_REPAIR_STOP, REVIEW_ROLE, sessions, setGoalState, STAGES, stageWords, STATUSES, unmetGoalWords, updateGoal, usedGoalNames, waitsOnPerson, WRITING_STAGES } from '../goals.js';
 import { addItem, cutFromOrder, ITEM_PARTS, ITEM_WORDS, moveGate, partsLacks, PROSE_PARTS, STANDS, V1_PROSE_WORDS, emptyIds, flagOf, itemWords, partOfId, removeItem, removeObligation, setItem, setObligation } from '../goal-parts.js';
 import { checkAgainstMain, conflictReason } from '../main-conflict.js';
 import { buildWaitsForMain } from '../main-repair.js';
@@ -99,6 +99,7 @@ import { pidAlive, readCurrents } from '../status-collect.js';
 import { NAME_RE } from '../plan-schema.js';
 import { readRecord, repairDraftRefusal } from '../programme-record.js';
 import { deskRepairDraft, repairReleaseState } from '../repair-release.js';
+import { repairGoalContract } from '../repair-cut.js';
 import { repairGoalAdmission } from '../repair-reconcile.js';
 import { REPAIR_HANDOFF, repairHandoff } from '../repair-delivery.js';
 import { programsHome } from '../paths.js';
@@ -480,7 +481,7 @@ function logEntry(args, fields, ctx) {
     if (unfinished) { stderr.write(`mc: ${target.name}: ${unfinished.text}\n`); return unfinished.code; }
   }
   if (env.MC_ROLE === 'decision' && goal.status === 'Martin'
-      && (fields.stage !== null || fields.status === 'ready')) {
+      && (fields.stage !== null || (fields.status !== null && fields.status !== 'Martin'))) {
     const log = parseLog(read(join(target.dir, LOG_FILE)) ?? '');
     if (waitsForMartinHimself(goal.stage, currentQuestion(log, goal.status))) {
       stderr.write('mc: the review repair limit waits on Martin, and so does what the round at the desk left for him; the decision pass cannot resume or move this goal\n');
@@ -894,8 +895,8 @@ function reviewMove(goal, target, to, ctx) {
   const ids = checked.failed.map((one) => one.id).join(', ');
   if (to === 'merge' && checked.failed.length) return { refusal: `${REVIEW_FILE} has NOT OK lines (${ids}) — a goal with a rejected item does not merge: mc goal stage desk` };
   if (to === 'desk' && !checked.failed.length) return { refusal: `${REVIEW_FILE} has no NOT OK line — every item is OK, so the goal is moved to merge: mc goal stage merge` };
-  const repairs = rejections(parseLog(read(join(target.dir, LOG_FILE)) ?? ''));
-  let round = repairs + 1;
+  const log = parseLog(read(join(target.dir, LOG_FILE)) ?? '');
+  let round = rejections(log) + 1;
   // A stop at the review limit can archive a verdict without adding a move to the desk.
   const archived = new Set(ctx.listFiles(target.dir));
   while (archived.has(`REVIEW-${round}.md`)) round++;
@@ -904,7 +905,7 @@ function reviewMove(goal, target, to, ctx) {
     heads: found.heads,
     round,
     failed: to === 'desk' ? checked.failed.map((one) => one.id) : [],
-    repairLimit: to === 'desk' && repairs >= MAX_DESK_ROUNDS,
+    repairLimit: to === 'desk' && deskRounds(log) >= MAX_DESK_ROUNDS,
   };
 }
 
@@ -1557,6 +1558,20 @@ function planProbe(goal, target, ctx) {
 }
 
 /**
+ * `next`, the desk's round's change to `goal`, or why it may not be made: the goal has left the desk, the change
+ * rewrites, removes or adds a decision that is Martin's (`by`), or it rewrites the text of a goal under a released
+ * repair order (`released`), whose sessions are admitted on the text released. A mark on a criterion is no text.
+ */
+function deskRoundChange(goal, next, released) {
+  if (goal.stage !== 'desk') return { problems: [`the desk's round changes a goal only while it is at the desk, and this one is in ${goal.stage}`], code: 2 };
+  if (next.problems) return next;
+  const his = (one) => JSON.stringify((one.decisions ?? []).filter((item) => /martin/iu.test(item.by ?? '')));
+  if (his(goal) !== his(next)) return { problems: ['a decision of Martin\'s is changed by him alone — leave it with mc goal defect'], code: 2 };
+  if (released && repairGoalContract(goal) !== repairGoalContract(next)) return { problems: ['it belongs to a released repair order, whose text cannot be changed here — leave it with mc goal defect'], code: 2 };
+  return next;
+}
+
+/**
  * One verb's change to a goal's GOAL.json (`updateGoal`), said on stdout, or why
  * not on stderr. `after(goal, target)` runs once the write is made.
  */
@@ -1566,8 +1581,11 @@ function changeGoal(named, ctx, change, said, after = null) {
   const target = goalNamed(named, ctx);
   if (target.error) { stderr.write(`mc: ${target.error}\n`); return 2; }
   if (read(join(target.dir, GOAL_FILE)) === null) { stderr.write(`mc: no goal ${target.name} — ${target.dir} has no ${GOAL_FILE}\n`); return 1; }
+  const round = writerRole(ctx.env) === 'desk';
+  if (round && target.name !== ctx.env.MC_GOAL) { stderr.write(`mc: the desk's round on ${ctx.env.MC_GOAL} cannot change ${target.name}\n`); return 2; }
   const programmeDir = join(ctx.home, target.programme);
-  const mutate = () => updateGoal({ dir: target.dir, change, read, write });
+  const bound = readRecord(programmeDir, { read }).record?.repair;
+  const mutate = () => updateGoal({ dir: target.dir, change: round ? (goal) => deskRoundChange(goal, change(goal), Boolean(bound)) : change, read, write });
   const check = () => {
     const record = readRecord(programmeDir, { read }).record;
     const current = repairReleaseState(programmeDir, record);
@@ -1576,7 +1594,6 @@ function changeGoal(named, ctx, change, said, after = null) {
     if (deskRepairDraft(env, record)) return null;
     return repairGoalAdmission(programmeDir, target.goal, { read, record, revision: env.MC_REPAIR_REVISION ?? null })?.problems?.[0];
   };
-  const bound = readRecord(programmeDir, { read }).record?.repair;
   const outcome = bound ? ctx.lock(workRoot(ctx.env), () => {
     const problem = check();
     return problem ? { problems: [problem] } : mutate();
@@ -1985,7 +2002,7 @@ function goalLine(goal, ctx, isPhaseOpen) {
   if (waitsOnPerson(goal)) {
     const item = readGoalDeskItem(goal, { env: ctx.env });
     status = item?.state === 'for-martin' ? `${status}, waits on a person` : `${goal.stage} · decision`;
-  } else if (goal.stage === 'build' && noCriteria(goal)) {
+  } else if (WRITING_STAGES.includes(goal.stage) && noCriteria(goal)) {
     status += ', no criteria — not started';
   }
   const held = hold ? `, held by ${hold.by ?? '—'}` : '';
@@ -2224,7 +2241,7 @@ export function refusedMove({ from, to = null, status = null, env }) {
   if (to === 'dropped') return 'only a person drops a goal — set it blocked with the question';
   if (env.MC_ROLE === DESK_ROLE) {
     if (moves && !(from === 'desk' && to === 'review')) return `the desk's round moves a goal only from desk to review, not ${from} → ${to}`;
-    if (status === 'ready') return 'the desk\'s round does not set a goal ready — it ends in review, or leaves what only Martin settles with mc goal defect';
+    if (status !== null && status !== 'Martin') return 'the desk\'s round sets no status — it ends in review, or leaves what only Martin settles with mc goal defect';
     return null;
   }
   if (moves && from === 'build' && to === 'desk') return 'a build session sends a goal to the desk only by saying what is wrong with it: mc goal defect --part "…" --found "…"';

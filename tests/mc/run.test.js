@@ -4749,6 +4749,28 @@ test('with every build candidate declined the goal stops with the no-progress en
   assert.equal(deskItemQuestion(item, { home: '/w/programs', read: (path) => f.files[path] ?? null }), stop.comment);
 });
 
+// Fault protected: a decline, a defect or the runner's own move is charged to the round at the desk, which stops before it has begun.
+test('the round at the desk starts its counts anew: a model that declined the build is asked again, and neither the build\'s last session nor the runner\'s move is one of the round\'s', async () => {
+  const f = declineFixture();
+  await f.pass(declines(f));
+  await f.pass((call) => {
+    f.files[`${GOALS}/stuck/LOG.md`] += '\n## 2026-08-29T11:00Z · codex gpt-6-luna · desk · ready · by build\n\nComment: goal defect: Solution — it names a sheet the app does not have\n';
+    f.files[`${GOALS}/stuck/GOAL.json`] = withGoal(f.files[`${GOALS}/stuck/GOAL.json`], { stage: 'desk', status: 'ready' });
+    return okSession()(call);
+  });
+  assert.equal(stuckWhere(f), 'desk · ready');
+  assert.equal(buildSessionCount(stuckEntries(f), 'desk'), 0, 'the build that reported it is no session of the round');
+  f.deps.catalog = () => ({ ...structuredClone(TEST_CATALOG), providerPriority: 'claude', finish: [TEST_CATALOG.build[0]] });
+  await f.pass(silentSession);
+  assert.deepEqual([f.calls.sessions.at(-1).env.MC_ROLE, f.launched()], ['desk-round', 'claude:opus']);
+
+  const g = goalFixture({ mute: { stage: 'finish', log: goalLog('2026-08-20T10:00Z') } });
+  g.answer = () => ({ status: 1, stdout: '', stderr: '', timedOut: false });
+  const runner = createRunner({ deps: g.deps });
+  const where = () => ['stage', 'status'].map((key) => goalField(g.files[`${GOALS}/mute/GOAL.json`], key)).join(' · ');
+  for (const [n, stands] of [[1, 'desk · ready'], [2, 'desk · ready'], [3, 'desk · Martin']]) { await runner.pass({ repo: 'memoro' }); assert.equal(where(), stands, `silent session ${n}`); }
+});
+
 test('an amended goal text makes a declined model eligible again; meeting a criterion does not', async () => {
   const f = declineFixture();
   await f.pass(declines(f));
@@ -5730,6 +5752,12 @@ test('the decision pass never takes what the desk\'s round left for Martin; the 
   }
 });
 
+test('a goal in build that the runner returned for want of a pull request, before 2026-12-26, gets the desk\'s round and no build', async () => {
+  const f = goalFixture({ back: { stage: 'build', status: 'ready', log: '## 2026-08-29T08:00Z · claude · review · ready · by build\n\nDone: built\n\n## 2026-08-29T09:00Z · runner · build · ready\n\nComment: in review without an open pull request — goal/back returns to build\n' } });
+  await createRunner({ deps: f.deps }).pass({ repo: 'memoro' });
+  assert.deepEqual(f.calls.sessions.map((call) => call.env.MC_ROLE), ['desk-round']);
+});
+
 test('decision reconsideration can use another enabled reserve, and an explicitly off reserve waits', async () => {
   const f = reserveFixture(goalFixture({ held: { status: 'Martin' } }), { decision: [CLAUDE_RESERVE, CODEX_RESERVE] });
   const at = '2026-08-29T09:00:00Z';
@@ -6475,10 +6503,13 @@ test('a review that dies with its tree left dirty logs the dirty paths in the en
   assert.match(goalEntries(f).at(-1).comment, /^the review ended with the goal still in review \(no-json, 0 s\) — a review runs again; worktree not clean — .*src\/mc\/runner-lock\.js$/u);
 });
 
-test('a review without a pull request goes once to the desk, then stops for Martin; a review entry resets the count', async () => {
+test('a review without a pull request goes once to the desk, then stops for Martin; a review entry between them gives no second round', async () => {
   const f = reviewFixture({ pr: null });
   const runner = createRunner({ deps: f.deps });
-  const ready = () => { f.files[`${GOALS}/judged/GOAL.json`] = withGoal(f.files[`${GOALS}/judged/GOAL.json`], { stage: 'review', status: 'ready' }); };
+  const ready = () => {
+    f.files[`${GOALS}/judged/GOAL.json`] = withGoal(f.files[`${GOALS}/judged/GOAL.json`], { stage: 'review', status: 'ready' });
+    f.files[`${GOALS}/judged/LOG.md`] += '\n## 2026-08-29T09:59Z · codex model · review · ready · by desk\n\nDone: published\n';
+  };
   await runner.pass({ repo: 'memoro' });
   assert.equal(f.calls.sessions.filter((call) => call.env.MC_ROLE === 'review-session:goal').length, 0);
   assert.equal(where(f, 'judged'), 'desk · ready');
@@ -6486,11 +6517,11 @@ test('a review without a pull request goes once to the desk, then stops for Mart
   ready();
   await runner.pass({ repo: 'memoro' });
   assert.equal(where(f, 'judged'), 'review · Martin');
-  assert.match(goalEntries(f).at(-1).comment, /second time/u);
+  assert.match(goalEntries(f).at(-1).comment, /^in review without an open pull request after its round at the desk/u);
   f.files[`${GOALS}/judged/LOG.md`] += '\n## 2026-08-29T10:00Z · codex model · review · ready · by review\n\nDone: reviewed\n';
   ready();
   await runner.pass({ repo: 'memoro' });
-  assert.equal(where(f, 'judged'), 'desk · ready');
+  assert.equal(where(f, 'judged'), 'review · Martin');
 });
 
 test('a review after a rejection is told the first review\'s heads and failed items; the first review, and one after an old-form REVIEW.md, is not', async () => {
@@ -8233,7 +8264,14 @@ test('the desk\'s round on a part is told why the goal came there, and README.md
   const round = f.calls.sessions.at(-1);
   assert.equal(round.env.MC_ROLE, 'desk-round');
   assert.match(round.prompt, /This is the goal's round at the desk\. It came here with this word: goal defect: Solution — it asks for a second store/u);
-  assert.equal(f.files[before], README_MD);
+  const kept = f.files[before];
+  assert.match(kept, /^<!-- README\.md as it was when prog\/one came to the desk, 2026-08-29T10:00Z -->\n/u);
+  assert.equal(kept.split('\n').slice(1).join('\n'), README_MD);
+  // Fault protected: a second session of the round keeps the README the first one changed, and the review sees no change.
+  f.files['/w/programs/prog/README.md'] = README_MD.replace('# ', '# Corrected ');
+  assert.equal((await runner.pass({ repo: 'memoro' })).name, 'goal:prog/one');
+  assert.equal(f.calls.sessions.at(-1).env.MC_ROLE, 'desk-round');
+  assert.equal(f.files[before], kept);
 });
 
 test('a model that declined a goal cut from an order is passed by while the order is unchanged, and is eligible again after a line is added under ## Decided', async () => {

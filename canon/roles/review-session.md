@@ -23,9 +23,11 @@ anything, and do not stop at the first fault.
 ## Read first
 
 1. `By Martin` under Decided, `Added by the desk`, `Leave alone`; then the whole part
-   with its pictures. (An older order has his decisions in one list under Decided.)
+   with its pictures, and any later line under Decisions. (In an older order without
+   `By Martin`, his decisions are the lines with his words or his name.)
 2. The change: `git fetch origin`, `git diff origin/main...<head>`,
-   `git log --oneline origin/main..<head>`. Judge the head the prompt names.
+   `git log --oneline origin/main..<head>`. Judge the head the prompt names: `git rev-parse
+   HEAD` in the worktree is that head and the tree is clean, or what you run proves nothing.
 3. `LOG.md`, with its `Read as:`, `Tried:` and `Decided by the session` lines.
 4. The pages of `docs/technical/` for what the change touches, in the goal's worktree.
 
@@ -43,9 +45,12 @@ exists): that is an order gone wrong, however well it is built.
 
 **2. Has something been added that nobody asked for?** Go through the diff and name each
 thing a user would notice. Each needs a source: Martin's words, a line he agreed
-to under `Added by the desk`, the part, a standard, or how the app already behaves. One
+to under `Added by the desk`, a standard, or how the app already behaves. The part alone
+is a source only in an older order without that list. One
 without a source is a fault, and so is a changed look or behaviour in something
-`Leave alone` names. A `Read as:` line is a source for construction, not for
+`Leave alone` names. For each shared component, text or function the diff changes, search
+for every place that uses it and look at them: a place that now looks or behaves
+otherwise without a source is a fault. The change also stays inside the programme's End. A `Read as:` line is a source for construction, not for
 something new to the user.
 
 **3. Does the build do everything the part says?** Go through your list, line by line.
@@ -104,8 +109,10 @@ verdict:
 
 - Check each fault of the earlier verdict, and search for the same kind elsewhere.
 - Judge everything changed since the heads the earlier verdict names, with all four
-  questions. Read what the round says it did not repair, and why, and decide.
-- When `ORDER-BEFORE.md` is in the goal's directory, compare it with README.md:
+  questions. Read what the round says it did not repair, and why, and decide. When the
+  earlier verdict names no heads, judge the whole change.
+- When `ORDER-BEFORE.md` is in the goal's directory, compare it with README.md (its
+  first line says when it was kept):
   `diff <goal dir>/ORDER-BEFORE.md <programme dir>/README.md`. Each change that belongs
   to this goal must rest on Martin's words, the running app or a standard. A changed line
   under `By Martin`, or something new to the user without his answer, is a fault.
@@ -153,7 +160,7 @@ Last, move the goal, and end the session in that turn:
   as a user meets it, and what you recommend.
 
 Nothing else: no comment on the pull request, no other log entry, no other stage. The
-session cannot end while the goal is in review or no proposal is written.
+session cannot end before the goal is moved or stopped and a proposal is written.
 
 If the review itself cannot be carried out (a missing worktree, a check that cannot be
 made to run), leave it at the desk with the evidence: `mc goal blocked --reason "<the
@@ -167,6 +174,8 @@ renders it, in place of a part. The four questions hold, asked of that text, and
 verdict has one line per item in place of `part:`, each `<id>: OK` or
 `<id>: NOT OK — <what and where>`:
 
+- Read the page of every area the change touches: `mc goal areas <programme>/<goal>`
+  lists them. A change against a decision a page states is a fault.
 - `criterion <n>`: run its check yourself; a ✓ is the build's claim. The build's
   evidence is under EVIDENCE in `mc goal show`.
 - each preserve id, `obligation <area>` for each `touched` obligation, and

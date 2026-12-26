@@ -1426,6 +1426,7 @@ test('refusedMove: a person may make other moves; interactive Martin any but don
   for (const env of [REVIEW, BUILD, ROUND]) assert.match(refusedMove({ from: 'review', to: 'build', env }), /does not move a goal back/u, `nothing goes back to build: ${env.MC_ROLE}`);
   assert.equal(refusedMove({ from: 'desk', to: 'review', env: ROUND }), null, 'the desk\'s round hands over to review');
   for (const [from, to] of [['desk', 'merge'], ['desk', 'done'], ['build', 'review']]) assert.match(refusedMove({ from, to, env: ROUND }), /moves a goal only from desk to review|does not set done/u, `${from} → ${to}`);
+  for (const status of ['ready', 'blocked']) assert.match(refusedMove({ from: 'desk', status, env: ROUND }), /sets no status/u, status);
   assert.match(refusedMove({ from: 'build', to: 'desk', env: BUILD }), /only by saying what is wrong with it: mc goal defect/u);
   assert.match(refusedMove({ from: 'merge', to: 'build', env: REVIEW }), /does not move a goal back/u, 'a review moves nothing back from merge');
   assert.equal(refusedMove({ from: 'build', env: BUILD }), null, 'an entry alone');
@@ -1635,7 +1636,7 @@ test('the second failed review archives its verdict and waits for Martin', async
   assert.equal(f.store[REVIEW_FILE], text);
   const goal = parseGoal(f.store[`${DIR}/GOAL.json`]);
   assert.equal(goalSession({ ...goal, log: entries, verdict: text }), null);
-  for (const args of [['stage', 'mc/plain', 'build'], ['ready', 'mc/plain']]) {
+  for (const args of [['stage', 'mc/plain', 'build'], ['ready', 'mc/plain'], ['blocked', 'mc/plain', '--reason', 'x']]) {
     const decision = fixture({ files: f.store, env: { MC_ROLE: 'decision', MC_HEADLESS: '1' } });
     assert.equal(await run(args, decision.deps), 2);
     assert.match(decision.err(), /review repair limit waits on Martin/u);
@@ -1644,6 +1645,33 @@ test('the second failed review archives its verdict and waits for Martin', async
   const person = fixture({ files: f.store, env: { MC_ROLE: 'martin' } });
   assert.equal(await run(['ready', 'mc/plain'], person.deps), 0, person.err());
   assert.equal(stateOf(person), 'review · ready');
+});
+
+// Fault protected: a goal whose order the build reported wrong gets a second round after its first rejection.
+test('a review that rejects a goal the desk has had for its build\'s defect stops it for Martin', async () => {
+  const at = (hour, stage, role) => `## 2026-11-03T${hour}:00Z · claude · ${stage} · ready · by ${role}\n\nDone: ${stage}\n`;
+  const log = withLog(`\n${[at(10, 'desk', 'build'), at(11, 'review', 'desk')].join('\n')}`)[`${DIR}/LOG.md`];
+  const f = await moveOut('desk', reviewFiles(verdictText({ notOk: { 'criterion 1': 'still red' } }), { log }));
+  assert.equal(f.code, 0, f.err());
+  assert.equal(stateOf(f), 'review · Martin');
+});
+
+// Fault protected: the desk's round, which may write the goal's text, writes another goal's, a decision of Martin's, or a goal it has handed over.
+test('the desk\'s round changes its own goal while it is at the desk, and never a decision of Martin\'s', async () => {
+  const at = (stage, env = {}) => ({ files: seededGoal({ [`${DIR}/GOAL.json`]: v2Goal({ stage, decisions: [{ id: 'D1', text: 'His.', by: 'Martin', on: '2026-11-14' }, { id: 'D2', text: 'The desk\'s.', by: 'desk', on: '2026-11-14' }], ids: { B: 1, P: 1, D: 2, C: 1, V: 1, R: 1, X: 1 } }) }), env: { ...ROUND, ...env } });
+  for (const [argv, said, given] of [
+    [['set', 'mc/plain', 'title', '--text', 'New'], null, at('desk')],
+    [['item', 'set', 'mc/plain', 'D2', '--text', 'Corrected.'], null, at('desk')],
+    [['item', 'set', 'mc/plain', 'D1', '--text', 'Changed.'], /a decision of Martin's is changed by him alone/u, at('desk')],
+    [['item', 'remove', 'mc/plain', 'D1', '--reason', 'x'], /a decision of Martin's is changed by him alone/u, at('desk')],
+    [['set', 'mc/plain', 'title', '--text', 'New'], /only while it is at the desk, and this one is in review/u, at('review')],
+    [['set', 'mc/plain', 'title', '--text', 'New'], /the desk's round on mc\/other cannot change mc\/plain/u, at('desk', { MC_GOAL: 'mc/other' })],
+  ]) {
+    const f = fixture(given);
+    const before = f.store[`${DIR}/GOAL.json`];
+    assert.equal(await run(argv, f.deps), said ? 2 : 0, `${argv.join(' ')}: ${f.err()}`);
+    if (said) { assert.match(f.err(), said); assert.equal(f.store[`${DIR}/GOAL.json`], before); }
+  }
 });
 
 test('a move to finish in the log from before, and rejections before the goal\'s latest move into draft, are not counted', async () => {

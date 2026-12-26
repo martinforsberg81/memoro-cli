@@ -430,7 +430,7 @@ describe('the build role', () => {
     assert.ok(text.includes('## A goal with criteria of its own'), 'the section the prompt of the other form names');
     assert.ok(text.includes('mc goal defect --part "<the sentence that is wrong>"'));
     assert.ok(text.includes('write it in the log as a line beginning `Read as:`, and build on it'));
-    assert.match(told(BUILD_ROLES.goal), /Done: Part <n> built and published at <sha>\.\nComment: Proved: <the Proved by sentence it answers> — <command> — <result>\n/u, 'the handover entry, in the order\'s form');
+    assert.match(told(BUILD_ROLES.goal), /Done: Part <n> built and published at <sha>\.\nComment: Proved: <the Proved by sentence it answers> — <command> — <result, and the log's path>\n/u, 'the handover entry, in the order\'s form');
   });
 
   // The review's order of questions, and the lines and verbs mc asks for.

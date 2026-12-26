@@ -127,6 +127,15 @@ describe('the record validator', () => {
   });
 });
 
+/** The page `create` wrote for `alpha`, with its list of the desk's additions filled in: an order is not ready while the template's own line stands there. */
+function answered(a) {
+  const page = join(a.home, 'alpha', 'README.md');
+  const text = readFileSync(page, 'utf8');
+  const filled = text.replace(/(### Added by the desk\n\n)<[\s\S]*?\)\.>\n/u, '$1None.\n');
+  assert.notEqual(filled, text, 'the template asks for the list');
+  writeFileSync(page, filled);
+}
+
 describe('mc programs create and state', () => {
   it('makes the directory, the record, the page and the empty folders, and says what next', async () => {
     const a = area();
@@ -204,6 +213,7 @@ describe('mc programs create and state', () => {
     const a = area();
     try {
       await call(['create', 'alpha', '--end', 'e'], a.env);
+      answered(a);
       assert.equal(recordOf(a.home, 'alpha').state, 'draft');
 
       const callGoal = async () => {
@@ -263,6 +273,7 @@ describe('mc programs create and state', () => {
     const a = area();
     try {
       await call(['create', 'alpha', '--end', 'e'], a.env);
+      answered(a);
       const goals = join(a.home, 'alpha', 'goals');
       const put = (name, fields, hold) => {
         mkdirSync(join(goals, name), { recursive: true });
@@ -300,7 +311,7 @@ describe('mc programs create and state', () => {
     try {
       await call(['create', 'alpha', '--end', 'e'], a.env);
       const dir = join(a.home, 'alpha');
-      const readme = '# alpha\n\nRepositories: memoro-cli.\n\n## Parts\n\n### Part 1 — One\n\n### Part 2 — Two\n';
+      const readme = '# alpha\n\nRepositories: memoro-cli.\n\n### Added by the desk\n\nNone.\n\n## Parts\n\n### Part 1 — One\n\n### Part 2 — Two\n';
       writeFileSync(join(dir, 'README.md'), readme);
       const martin = { ...a.env, MC_ROLE: 'martin' };
       const at = (iso) => ({ now: new Date(iso) });
@@ -340,7 +351,8 @@ describe('mc programs create and state', () => {
     const memoro = makeTempRepo({ name: 'memoro' });
     try {
       await call(['create', 'alpha', '--end', 'e'], a.env);
-      writeFileSync(join(a.home, 'alpha', 'README.md'), '# alpha\n\nRepositories: memoro-cli.\n\n## Parts\n\n### Part 1 — One\n\nAn example:\n\n```\nLegal text: `only-an-example`.\n```\n\n### Part 2 — Two\n\nLegal text: `calendar-connect`.\n');
+      answered(a);
+      writeFileSync(join(a.home, 'alpha', 'README.md'), '# alpha\n\nRepositories: memoro-cli.\n\n### Added by the desk\n\nNone.\n\n## Parts\n\n### Part 1 — One\n\nAn example:\n\n```\nLegal text: `only-an-example`.\n```\n\n### Part 2 — Two\n\nLegal text: `calendar-connect`.\n');
       const martin = { ...a.env, MC_ROLE: 'martin', MC_LEGAL_MEMORO: memoro.dir };
       const refused = await call(['state', 'alpha', 'ready', '--no-acts'], martin);
       assert.equal(refused.code, 1);
@@ -364,6 +376,7 @@ describe('mc programs create and state', () => {
       const a = area();
       try {
         await call(['create', 'alpha', '--end', 'e'], a.env);
+        answered(a);
         const reportAt = join(a.home, 'alpha', 'PROGRAMME-REVIEW.md');
         if (report !== null) writeFileSync(reportAt, report);
         const callGoal = async (name) => {
@@ -430,6 +443,7 @@ describe('mc programs record and show', () => {
     const a = area();
     try {
       await call(['create', 'alpha', '--end', 'Alpha done.', '--horizon', 'mc-autonomy'], a.env);
+      answered(a);
       const text = await call(['show', 'alpha'], a.env);
       assert.equal(text.code, 0);
       assert.match(text.out, /horizon {2}mc-autonomy/u);

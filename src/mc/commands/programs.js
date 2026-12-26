@@ -464,7 +464,7 @@ function stateVerb({ positional, flags = {} }, { env, stdout, stderr, lock, now 
     const readsParts = targetState === 'ready' && found && !found.repair && !oldForm;
     const order = readsParts ? readTextOrNull(join(dir, 'README.md')) ?? '' : '';
     if (readsParts && refusesDocumentationParts(name, order, stderr)) return 1;
-    if (readsParts && refusesUnansweredAdditions(name, order, stderr)) return 1;
+    if (readsParts && refusesUnansweredAdditions(name, order, stderr, { ready: found.state === 'ready', area: Boolean(found.area) })) return 1;
     const given = readsParts ? partsOrder(order) : null;
     const unknown = given?.outside ? unknownOutside(name, given.outside, home) : [];
     if (unknown.length) {
@@ -774,11 +774,17 @@ function refusesDocumentationParts(name, order, stderr) {
 /**
  * What the desk added to an order and Martin has not answered: the list lines of `### Added by the desk` under
  * `## Decided` without `Martin <date>: agreed`, `struck` or `left to the desk`. An order is not ready while one stands
- * (Martin, 2026-12-26). An order with no such list, from before that date, is told so and let through.
+ * (Martin, 2026-12-26), and one without the list is not ready either: a warning only when it already was (`ready`).
+ * A document with no part, and an area's own repair (`area`), which restores what is settled, need no list.
  */
-function refusesUnansweredAdditions(name, order, stderr) {
+function refusesUnansweredAdditions(name, order, stderr, { ready = false, area = false } = {}) {
   const additions = deskAdditions(order);
-  if (!additions) { stderr.write(`mc: warning: ${name} has no list "### Added by the desk" under ## Decided — what a user will notice that neither Martin's words nor the running app gives is unnamed\n`); return false; }
+  if (!additions && (area || !/^### Part [1-9]/mu.test(order))) return false;
+  if (!additions) {
+    // An order that is ready already, set ready again, was decided before the list was asked for (2026-12-26).
+    stderr.write(`mc: ${ready ? 'warning: ' : ''}${name} ${ready ? 'has' : 'is not ready — it has'} no list "### Added by the desk" under ## Decided; name there each thing a user will notice that neither Martin's words nor the running app gives, or write None.\n`);
+    return !ready;
+  }
   for (const line of additions.filter((one) => !one.answered)) stderr.write(`mc: ${name} is not ready — Added by the desk: "${line.text.slice(0, 160)}" has no answer; end the line with "Martin <date>: agreed", "struck" or "left to the desk"\n`);
   return additions.some((one) => !one.answered);
 }

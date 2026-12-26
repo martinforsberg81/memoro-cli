@@ -690,7 +690,7 @@ function countStart(log) {
 
 /**
  * How many times review rejected the goal since its latest move into draft or its creation.
- * Used for numbering review verdicts and bounding the rounds at the desk to one. Moves to the retired `finish` stage are excluded.
+ * Used for numbering review verdicts. Moves to the retired `finish` stage are excluded.
  */
 export function rejections(log) {
   const from = countStart(log);
@@ -698,15 +698,34 @@ export function rejections(log) {
 }
 
 /**
- * Whether a goal in `build` was rejected and belongs at the desk (a log from before 2026-12-26; the runner moves it):
- * REVIEW.md exists, and what last brought the goal to `build` was a review session's rejection, or the runner's move
- * from finish. A goal a person or the runner moved to build for another reason is built there.
+ * How many rounds the goal has had since its latest move into draft or its creation: each handoff from the desk to
+ * review, whatever sent it to the desk, and in a log from before 2026-12-26 each rejection a build repaired. One is
+ * what a goal gets (Martin, 2026-12-26).
  */
-export function isRepair(log, hasVerdict) {
-  if (!hasVerdict) return false;
+export function deskRounds(log) {
+  const from = countStart(log);
+  return log.reduce((count, entry, index) => {
+    if (index <= from) return count;
+    const before = log[index - 1];
+    return (entry.stage === 'review' && before.stage === 'desk') || (rejection(entry, before) && entry.stage === 'build') ? count + 1 : count;
+  }, 0);
+}
+
+/** The first words of the runner's entry on a goal in review whose branch has no open pull request. */
+export const NO_REVIEW_PR = 'in review without an open pull request';
+
+/**
+ * Whether a goal in `build` belongs at the desk (a log from before 2026-12-26; the runner moves it): what last brought
+ * it to `build` was a review, or the runner's move from finish or for want of a pull request. A goal a person moved to
+ * build, or whose released part changed, is built there.
+ */
+export function isRepair(log) {
   const at = log.findLastIndex((entry, index) => entry.stage === 'build' && log[index - 1]?.stage !== 'build');
-  if (at < 0) return false;
-  return rejection(log[at], log[at - 1]) || (log[at].tool === 'runner' && log[at - 1]?.stage === 'finish');
+  if (at < 1) return false;
+  const entry = log[at];
+  const from = log[at - 1].stage;
+  if (entry.tool === 'runner') return from === 'finish' || (from === 'review' && String(entry.comment ?? '').startsWith(NO_REVIEW_PR));
+  return from === 'review' && (entry.role === 'review' || (!entry.role && entry.tool !== 'person'));
 }
 
 /**
@@ -728,7 +747,7 @@ export function goalSession(goal, inLine = []) {
   if (goal.status !== 'ready') return null;
   if (goal.stage === 'build') {
     if (noCriteria(goal)) return null;
-    return isRepair(goal.log ?? [], typeof goal.verdict === 'string') ? 'repair' : 'build';
+    return isRepair(goal.log ?? []) ? 'repair' : 'build';
   }
   if (goal.stage === 'desk') return noCriteria(goal) ? null : 'repair';
   if (goal.stage === 'review') return 'review';

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { BUILD_SESSION, buildSessionCount, noProgressEntry, noProgressStreak, NO_PROGRESS_SESSION, NOT_COUNTED, PROGRESS_AGAIN } from '../../src/mc/goals.js';
-import { appendEntry, backward, entryHeadings, currentPhase, appendLog, criteriaWords, GOAL_FILE, goalDirIn, goalSession, inStage, isRepair, lastBuildEntry, LOG_FILE, mergeAnswered, mergeRetryDue, nextGoal, parseGoal, parseLog, programsGoals, redMergeText, rejections, renderEntry, renderGoal, renderGoalText, REVIEW_DIED_TEXT, reviewDiedBefore, sessions, setGoalState, STAGES, stageWords, STATUSES, unmetGoalWords, updateGoal, validateGoal, phaseMoves, phaseOpen, renumberPhases, waitsOnPerson } from '../../src/mc/goals.js';
+import { appendEntry, backward, entryHeadings, currentPhase, appendLog, criteriaWords, GOAL_FILE, goalDirIn, goalSession, inStage, deskRounds, isRepair, lastBuildEntry, LOG_FILE, mergeAnswered, mergeRetryDue, nextGoal, parseGoal, parseLog, programsGoals, redMergeText, rejections, renderEntry, renderGoal, renderGoalText, REVIEW_DIED_TEXT, reviewDiedBefore, sessions, setGoalState, STAGES, stageWords, STATUSES, unmetGoalWords, updateGoal, validateGoal, phaseMoves, phaseOpen, renumberPhases, waitsOnPerson } from '../../src/mc/goals.js';
 import * as criteria from '../../src/mc/criteria.js';
 import { goalField, goalJson, goalJsonV2, goalMinimalV2, withGoal } from './_helpers/goal-file.js';
 import { addPr, goalOfRecord, readHold } from '../../src/mc/goals.js';
@@ -367,22 +367,34 @@ test('rejections counts a review session\'s moves from review to build since the
   assert.equal(rejections([...redrafted, rejected(8)]), 1);
 });
 
-test('isRepair: a build goal with REVIEW.md after a review\'s rejection or the runner\'s move from finish, later than any merge; not one a person moved to merge and back', () => {
+test('isRepair: a build goal a review sent there, or the runner from finish or for want of a pull request; not one a person moved, or whose released part changed', () => {
   const log = [entry(0, 'person', 'plan'), built(1), rejected(2)];
-  assert.equal(isRepair(log, true), true);
-  assert.equal(isRepair(log, false), false, 'no REVIEW.md: an ordinary build');
-  assert.equal(isRepair([entry(0, 'person', 'plan'), built(1)], true), false, 'no rejection yet');
-  assert.equal(isRepair([...log, built(3), rejected(4)], true), true, 'the second repair');
-  assert.equal(isRepair([...log, built(3), entry(4, 'claude', 'merge', 'review'), entry(5, 'person', 'build')], true), false, 'moved to merge and back by a person after a rejection');
-  assert.equal(isRepair([entry(0, 'person', 'plan'), entry(1, 'claude', 'finish', 'review'), entry(2, 'runner', 'build')], true), true, 'a goal the runner moved from finish to build');
-  assert.equal(isRepair([entry(0, 'person', 'plan'), entry(1, 'claude', 'merge', 'review'), entry(2, 'person', 'finish'), entry(3, 'runner', 'build')], true), true, 'the runner\'s move from finish is later than the merge');
-  assert.equal(isRepair([entry(0, 'person', 'plan'), built(1), entry(2, 'runner', 'build')], true), false, 'a runner\'s return to build that is no recovery from finish');
+  assert.equal(isRepair(log), true);
+  assert.equal(isRepair([entry(0, 'person', 'plan'), built(1)]), false, 'no rejection yet');
+  assert.equal(isRepair([...log, built(3), rejected(4)]), true, 'the second repair');
+  assert.equal(isRepair([...log, built(3), entry(4, 'claude', 'merge', 'review'), entry(5, 'person', 'build')]), false, 'moved to merge and back by a person after a rejection');
+  assert.equal(isRepair([entry(0, 'person', 'plan'), entry(1, 'claude', 'finish', 'review'), entry(2, 'runner', 'build')]), true, 'a goal the runner moved from finish to build');
+  assert.equal(isRepair([entry(0, 'person', 'plan'), entry(1, 'claude', 'merge', 'review'), entry(2, 'person', 'finish'), entry(3, 'runner', 'build')]), true, 'the runner\'s move from finish is later than the merge');
+  const back = (comment) => isRepair([entry(0, 'person', 'plan'), built(1), { ...entry(2, 'runner', 'build'), comment }]);
+  assert.equal(back('in review without an open pull request — goal/x returns to build'), true);
+  assert.equal(back('its released part changed — back to build'), false, 'a changed part is built anew');
 });
 
-test('goalSession: build · ready with REVIEW.md after a rejection is a repair; without a rejection, or moved to merge and back by a person, a build; a review goal with status Martin has none', () => {
+// Fault protected: a goal gets a second round when something else than a review's rejection sent it to the desk the first time.
+test('deskRounds counts every handoff from the desk to review, whatever sent the goal there, and a repair in build from before; a move into draft starts again', () => {
+  const start = [entry(0, 'runner', 'build')];
+  const round = (at, sent) => [sent, entry(at, 'claude', 'desk', 'desk'), entry(at + 1, 'claude', 'review', 'desk')];
+  assert.equal(deskRounds(start), 0);
+  assert.equal(deskRounds([...start, built(1), entry(2, 'claude', 'desk', 'review')]), 0, 'the round has not ended');
+  for (const sent of [entry(1, 'claude', 'desk', 'build'), entry(1, 'runner', 'desk'), entry(1, 'claude', 'desk', 'review')]) assert.equal(deskRounds([...start, ...round(2, sent)]), 1, `${sent.tool} ${sent.role}`);
+  assert.equal(deskRounds([...start, built(1), rejected(2), built(3)]), 1, 'a log from before');
+  assert.equal(deskRounds([...start, ...round(2, entry(1, 'claude', 'desk', 'build')), entry(4, 'person', 'draft'), entry(5, 'person', 'build')]), 0);
+});
+
+test('goalSession: build · ready after a rejection is a repair; without a rejection, or moved to merge and back by a person, a build; a review goal with status Martin has none', () => {
   const log = [entry(0, 'person', 'plan'), built(1), rejected(2)];
   assert.equal(goalSession(staged('build', 'ready', log, { verdict: '...' })), 'repair');
-  assert.equal(goalSession(staged('build', 'ready', log, { verdict: null })), 'build', 'REVIEW.md is gone');
+  assert.equal(goalSession(staged('build', 'ready', log, { verdict: null })), 'repair', 'also when REVIEW.md is gone');
   assert.equal(goalSession(staged('build', 'ready', [entry(0, 'person', 'plan')], { verdict: '...' })), 'build', 'no rejection');
   assert.equal(goalSession(staged('build', 'ready', [...log, entry(3, 'claude', 'merge', 'review'), entry(4, 'person', 'build')], { verdict: '...' })), 'build');
   const held = [...log, built(3), entry(4, 'claude', 'review', 'review', 'Martin')];

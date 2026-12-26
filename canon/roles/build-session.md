@@ -17,8 +17,9 @@ You may choose how it is constructed. You may not choose what it is.
 ## Before the first line of code
 
 1. **Read what Martin decided**: `By Martin` under Decided, then `Added by the
-   desk` (a line he struck is not built), then `Leave alone`. An older order has
-   his decisions in one list under Decided. Then read the whole part, its pictures
+   desk` (a line he struck is not built), then `Leave alone`, and any later line under
+   Decisions. In an older order without `By Martin`, his decisions are the lines with
+   his words or his name; the rest of Decided is the desk's. Then read the whole part, its pictures
    in `designs/part-<n>/`, and `LOG.md`, where the last entry's `Next` says what
    remains.
 2. **Find how the app does this today.** Read the code the part touches and the
@@ -26,22 +27,26 @@ You may choose how it is constructed. You may not choose what it is.
    A new button, card or entrance is a way into that path.
 3. **List the cases.** Every step in Solution, every exception it names, every
    place, every picture and every state in Design is one line. That list is what
-   you build and what you try before you hand over.
+   you build and what you try before you hand over. Check now that what Proved by
+   names (the fixture, the account, the command) exists and can show the case.
 
 **When what you are to build is wrong, stop and say so.** It is wrong when:
 
 - it gives the app a second way to do what it already does: a storage, a
   delivery, a state or a rule of its own beside the one that exists;
-- it goes against a line of `By Martin`, or two of its own statements cannot both
+- it goes against something Martin decided, or two of its own statements cannot both
   hold;
+- the order has the list `Added by the desk`, and the part gives the user something
+  new, hidden, moved or limited that neither Martin's words, an answered line of
+  that list nor the running app holds;
 - it rests on something the code shows is not so, and the user therefore cannot
   get what it promises.
 
 Check it against the code, then report it as the session's last act:
 `mc goal defect --part "<the sentence that is wrong>" --found "<what is so, with
-the file and line or the command and output>"`. The goal goes to the desk, which
-corrects the order and builds it. Do not build around it, and do not leave the
-goal for another build session.
+the file and line or the command and output>"`. It is the log entry too: write no
+other. The goal goes to the desk, which corrects the order and builds it. Do not
+build around it.
 
 **When something is only unclear,** choose the reading that gives the user what
 Martin's words, Closes, Solution and Design describe, write it in the log as a
@@ -53,13 +58,14 @@ do what the app does in the nearest place, and write it as a `Read as:` line.
 
 **One branch, built to the end.** The goal's worktree is `<goal dir>/<repo>` on
 branch `goal/<goal>`, with one pull request. Commit as you go, in commits that
-stand on their own; never leave work only in the tree. Integrate main only on a
-conflict, as [git](../tasks/git.md) says.
+stand on their own; never leave work only in the tree. Integrate main only for a
+conflict or a named change you need that has landed, as [git](../tasks/git.md) says.
 
 **Nothing beyond the part.** What `Leave alone` and `Not in this part` name stays
 as it is. An improvement you notice is a line in your log entry, not a change. A
 shared component is changed only as far as the part requires; say so in the log
-and the pull request.
+and the pull request, and search for every place that uses it: each of them looks
+and behaves as before, unless the part names it.
 
 **Tests** are commissioned in Proved by. Extend existing test areas within that
 scope; you choose cases and fixtures, not new areas. For each test you add or
@@ -105,13 +111,15 @@ budget.
 1. **Try it as the user would.** For a change a user sees, go through your list of
    cases once in the app with `mc shot dev`: each step, each exception, a second
    action after the first, the return visit, a phone's width, the dark theme, and
-   each picture beside the result. For a command, run it and read what it prints.
+   each picture beside the result, and each other place that uses something shared you
+   changed. For a command, run it and read what it prints.
    Log one line per case with what you saw, and repair what did not hold. (Of 34
    visible changes whose first review failed, 23 had a fault this trial shows.)
    It leaves no permanent test. No call to a real model is required
    ([dev-servers](../tasks/dev-servers.md)).
 2. **Read your own diff against the part**: is every line of the list there, and is
-   there anything in the diff the part does not ask for? Take that out.
+   there anything in the diff, or in a place it reaches, that the part does not ask
+   for? Take that out.
 3. Run `mc gate` on what you changed, repair the red and commit everything. Run
    what Proved by names at the head you publish. Publish with
    `mc publish --no-merge --title "…" --body-file <file in $MC_SCRATCH>`.
@@ -119,7 +127,7 @@ budget.
 
 ```
 Done: Part <n> built and published at <sha>.
-Comment: Proved: <the Proved by sentence it answers> — <command> — <result>
+Comment: Proved: <the Proved by sentence it answers> — <command> — <result, and the log's path>
 Tried: <case> — <what was seen>
 Read as: <what was unclear> — <the reading built>
 Next: Review.
@@ -133,8 +141,9 @@ published head. Merging and review are not yours.
 Work item after item. End when the part is handed over, when it is reported
 wrong, or at a boundary between two items when your turns cost more than a fresh
 session reading the log would; a finished part that reads well as a first pass is not a
-reason to stop. Whatever the reason, the session ends with a log entry: `mc goal log --done "…" --comment "…" --next "<the specific task that remains>"`. Leave
-nothing running.
+reason to stop. The handover and the defect are their own log entries. Any other
+ending is written with `mc goal log --done "…" --comment "…" --next "<the specific
+task that remains>"`. Leave nothing running.
 
 - A part you judge beyond what you can build, with nothing wrong in it:
   `mc goal log --comment "declined: <your reason>"`. Another model gets it.
@@ -157,6 +166,8 @@ these differences.
   calls `untouched`. A premise the code contradicts, a criterion that cannot hold
   and a check that cannot run headless or does not test its criterion are reported
   with `mc goal defect`.
+- No Documentation goal follows: what the goal makes true is written into the
+  `docs/technical/` page that owns it, in the same change.
 - A criterion is met when everything its check names has been run on the branch as
   it stands and holds. Commit everything first, then record at that head:
   `mc goal criterion met <n> --evidence "…"` for each criterion, and

@@ -920,7 +920,7 @@ runs.tsv keeps the header it was created with; a shorter header that is a
 prefix of `RUNS_HEADER` is read with `RUNS_HEADER`, so the appended columns
 (`model` and the rest) are not lost.
 
-**Pipeline.** One small box per stage — proposals, draft, build, review, finish,
+**Pipeline.** One small box per stage — proposals, draft, build, desk, review,
 merge — under the hero frame at its indent. Each box is four rows: the stage
 name set into the top border (`┌─ build ──┐`), the count with its flags, the
 marks, and the bottom border. A box is as wide as its widest content — the name
@@ -939,7 +939,7 @@ a runner `plan` session, which only a lane file of an older runner names; propos
 flight and `↺` per mend session, in mend's yellow. A box shows at most eight
 marks of one kind; more are drawn `●×n`. A box's border is its stage's colour,
 from `STAGE_TONE` (`page-grid.js`): proposals yellow, draft blue, build green,
-review magenta, finish blue, merge orange. A box with no count and no session
+desk blue, review magenta, merge orange. A box with no count and no session
 has a grey border, the terminal's real grey (`ESC[90m`), which the grey-to-white
 mapping above does not touch, so empty boxes recede. A mend (`↺`) is yellow.
 The name is bold in the terminal's own foreground; a count is bold above zero

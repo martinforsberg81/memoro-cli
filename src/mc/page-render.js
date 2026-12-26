@@ -512,7 +512,7 @@ function dockerLine(lines, c, wide, docker) {
 }
 
 /** The stages drawn as frames, in the order work moves through them. */
-export const PIPELINE = Object.freeze(['proposals', 'draft', 'build', 'review', 'desk', 'merge']);
+export const PIPELINE = Object.freeze(['proposals', 'draft', 'build', 'desk', 'review', 'merge']);
 
 /** The histogram's bars, lowest to highest. */
 const BARS = '▁▂▃▄▅▆▇█';

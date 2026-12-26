@@ -65,16 +65,18 @@ It goes straight to Martin. A question of construction is never a reason to stop
 - Change every place the correction touches in the same turn: Solution, Design,
   Proved by, `Added by the desk`, `Leave alone`, the pictures' captions, and other
   parts that say the same thing. Search README.md for the words you are replacing.
+  A part whose goal is being built or reviewed now (`mc goal list`) is not changed:
+  name it in the line under Decisions, which its sessions read.
+- A picture that no longer holds is replaced by a new file and a new reference in
+  README.md. The old file stays, so that the review can see both.
 - Write a line under `## Decisions` in README.md (add the section when it is
   missing): the date, `the desk's round on <goal>`, what the order said, what it says
   now, and what that rests on: Martin's words, the running app or a standard.
-- `ORDER-BEFORE.md` in the goal's directory is README.md as it was when you began.
+- `ORDER-BEFORE.md` in the goal's directory is README.md as it was when the goal came here.
   The next review compares the two. Do not edit it.
 - Never write or change a line under `By Martin`, or an answer of his.
 - A repair programme's order is a released text that cannot be changed here. When it
   is what is wrong, leave it with `mc goal defect`.
-- A goal with a text and criteria of its own is corrected with `mc goal set`,
-  `mc goal item`, `mc goal obligation` and `mc goal criterion`, by the same rules.
 
 ## The end
 
@@ -97,3 +99,12 @@ review without a pull request is published and moved to review the same way.
 If you must end before that, log what is done and the specific task that remains;
 the goal stays here and the next session continues the same round. `declined:` works
 as in a build. Move the goal to `review` and nowhere else.
+
+## A goal with criteria of its own
+
+Only when the prompt says so: the goal then has a text of its own in place of a part.
+Correct it with `mc goal set`, `mc goal item`, `mc goal obligation` and `mc goal
+criterion`, by the same rules; mc refuses a change to a decision of Martin's. The
+section of the same name in [build-session](build-session.md) says how each criterion,
+preserve item and touched obligation is run and recorded at the head you publish. The
+move to review is refused without those records.

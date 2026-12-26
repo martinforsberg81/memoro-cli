@@ -123,9 +123,9 @@ export function unreadablePartHeadings(text) {
 }
 
 /**
- * The list lines under an order's `### Added by the desk` (`## Decided`; fenced examples do not count), each as
- * `{ text, answered }`: a line with its continuation lines, and whether it ends in Martin's dated answer. Null when
- * the order has no such list.
+ * What stands under an order's `### Added by the desk` (`## Decided`; fenced examples do not count), each list line or
+ * paragraph as `{ text, answered }`: with its continuation lines, and whether it ends in Martin's dated answer. `None.`
+ * is no line. Null when the order has no such list.
  */
 export function deskAdditions(text) {
   const lines = String(text ?? '').replace(FENCES, (fence) => fence.replace(/[^\n]/gu, ' ')).split(/\r?\n/u);
@@ -134,11 +134,16 @@ export function deskAdditions(text) {
   let end = lines.findIndex((line, at) => at > start && /^#{1,3} /u.test(line));
   if (end < 0) end = lines.length;
   const items = [];
+  let open = false;
   for (const line of lines.slice(start + 1, end)) {
-    if (/^[-*] /u.test(line)) items.push(line.slice(2).trim());
-    else if (items.length && line.trim()) items[items.length - 1] += ` ${line.trim()}`;
+    const item = /^(?:[-*+]|\d+[.)])\s+(.*)$/u.exec(line);
+    if (item) items.push(item[1].trim());
+    else if (line.trim() && open) items[items.length - 1] += ` ${line.trim()}`;
+    else if (line.trim()) items.push(line.trim());
+    open = Boolean(line.trim());
   }
-  return items.map((item) => ({ text: item, answered: /\bMartin,? \d{4}-\d{2}-\d{2}: (?:agreed|struck|left to the desk)\b/u.test(item) }));
+  return items.filter((item) => !/^None\.?$/iu.test(item))
+    .map((item) => ({ text: item, answered: /\bMartin,? \d{4}-\d{2}-\d{2}: (?:agreed|struck|left to the desk)\.?$/u.test(item) }));
 }
 
 /** The name of a part: the text after `### Part n — ` in the heading its section begins with. */

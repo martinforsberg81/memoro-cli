@@ -74,7 +74,7 @@ import { reap as reapDevServers } from './dev-reap.js';
 import { freeMemoryPercent } from './dev-servers.js';
 import { sweepDocker } from './docker.js';
 import { REVIEW_CLASS } from './plan-schema.js';
-import { addBranchWorktree, addGoalWorktree, appendEntry, DESK_ROLE, FINISHED, GOAL_FILE, goalBranch, goalOfRecord, goalReferences, goalSession, MEND_ROLE, BUILD_SESSION, BUILD_SESSION_LIMIT, BUILD_SESSION_STOP, buildSessionCount, DECLINED_STOP, declinedComment, declinedModels, declineEntry, declinesWork, modelKey, NO_PROGRESS_LIMIT, NO_PROGRESS_SESSION, NO_PROGRESS_STOP, ORDER_BEFORE_FILE, noProgressEntry, noProgressStreak, NOT_COUNTED, WAITS_FOR_MAIN, PROGRESS_AGAIN, mergeAnswered, mergeFailures, prsLanded, prState, goalName, renderGoalText, inStage, lastBuildEntry, LOG_FILE, logStamp, parseGoal, parseLog, programsGoals, phaseOpen, programmeOrder, readHold, remakeUnbuiltBranches, REVIEW_DIED_TEXT, REVIEW_FILE, REVIEW_ROLE, reviewDiedBefore, setGoalState, stageSince, stageWords, WRITING_STAGES } from './goals.js';
+import { addBranchWorktree, addGoalWorktree, appendEntry, DESK_ROLE, FINISHED, GOAL_FILE, goalBranch, goalOfRecord, goalReferences, goalSession, MEND_ROLE, BUILD_SESSION, BUILD_SESSION_LIMIT, BUILD_SESSION_STOP, buildSessionCount, DECLINED_STOP, declinedComment, declinedModels, declineEntry, declinesWork, deskRounds, modelKey, NO_PROGRESS_LIMIT, NO_PROGRESS_SESSION, NO_PROGRESS_STOP, NO_REVIEW_PR, ORDER_BEFORE_FILE, noProgressEntry, noProgressStreak, NOT_COUNTED, WAITS_FOR_MAIN, PROGRESS_AGAIN, mergeAnswered, mergeFailures, prsLanded, prState, goalName, renderGoalText, inStage, lastBuildEntry, LOG_FILE, logStamp, parseGoal, parseLog, programsGoals, phaseOpen, programmeOrder, readHold, remakeUnbuiltBranches, REVIEW_DIED_TEXT, REVIEW_FILE, REVIEW_ROLE, reviewDiedBefore, setGoalState, stageSince, stageWords, WRITING_STAGES } from './goals.js';
 import { liveDocuments } from './origin-home.js';
 import { phaseGoals } from './goal-convert.js';
 import { cutFromOrder } from './goal-parts.js';
@@ -207,7 +207,6 @@ export function capacityReaders(env = process.env) {
 
 /** The role each goal session kind runs with (`goalSession`). */
 const GOAL_ROLES = Object.freeze({ build: BUILD_ROLES.goal, repair: DESK_ROLE, review: REVIEW_ROLE, mend: MEND_ROLE });
-const NO_REVIEW_PR = 'in review without an open pull request';
 
 /*
  * Disk: no session starts unless the shared policy admits it
@@ -3490,14 +3489,15 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
    * fails the same way for ever (the loop that ran 2 803 times); there is no
    * attempt counter, only the log. The runner's no-progress entries
    * (`afterBuild`) are not sessions that ended without a word: they are
-   * skipped, so each count reads only what it counts.
+   * skipped, so each count reads only what it counts, and so is the entry
+   * that brought a goal to the desk, which may be the runner's.
    */
   function goalWithoutWord(goal, name, comment) {
     const { dir } = goal;
     const now = stateNow(goal);
     appendEntry({ dir, entry: { at: logStamp(deps.now()), tool: 'runner', model: null, ...now, done: null, comment, next: null }, read: deps.read, write: deps.write });
     say(`${name}: ${comment}`);
-    const last = inStage(parseLog(deps.read(join(dir, LOG_FILE)) ?? ''), now.stage).filter((item) => !noProgressEntry(item) && !declineEntry(item)).slice(-3);
+    const last = inStage(parseLog(deps.read(join(dir, LOG_FILE)) ?? ''), now.stage).filter((item, index) => !(index === 0 && now.stage === 'desk') && !noProgressEntry(item) && !declineEntry(item)).slice(-3);
     if (!WRITING_STAGES.includes(now.stage) || now.status !== 'ready' || last.length < 3 || last.some((item) => item.tool !== 'runner')) return;
     goalState(goal, name, { status: 'Martin' }, { comment: 'three sessions ended without a word — see the logs under runner/log' });
   }
@@ -3539,7 +3539,8 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
    */
   function afterBuild(goal, name, before) {
     const now = stateNow(goal);
-    if (!WRITING_STAGES.includes(now.stage) || now.status !== 'ready') return;
+    // A session that left its stage, as a build whose `mc goal defect` sends the goal to the desk, is not counted in the next one.
+    if (!WRITING_STAGES.includes(now.stage) || now.stage !== goal.stage || now.status !== 'ready') return;
     const after = progressReading(goal);
     const log = parseLog(deps.read(join(goal.dir, LOG_FILE)) ?? '');
     const streak = noProgressStreak(log, now.stage);
@@ -3657,7 +3658,8 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
     const routeList = kind === 'build' ? 'build' : repair ? 'finish' : kind;
     // A build or repair passes by every model that declined the goal's text as it is now (`declinedModels`).
     const textBefore = kind === 'build' || repair ? goalTextDigest(goal, release) : null;
-    const declined = textBefore ? declinedModels(parseLog(deps.read(logPath) ?? ''), textBefore) : [];
+    // The desk's round asks again: a model that declined the build has not seen what the review found.
+    const declined = textBefore ? declinedModels(repair ? inStage(parseLog(deps.read(logPath) ?? ''), 'desk') : parseLog(deps.read(logPath) ?? ''), textBefore) : [];
     const routed = review ? reviewRoute(goal) : { route: routeClass(routeList, { passBy: declined }) };
     if (review && !routed.ok) { say(`${name}: its review waits — ${routed.reason}`); return 'skipped:no-capacity'; }
     const { route } = routed;
@@ -3718,12 +3720,7 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
         if (pr?.error) { say(`${name}: its pull request could not be read (${pr.error}) — skip`); return 'skipped:github'; }
         if (!pr) {
           if (heldBy(goal)) return 'skipped:held';
-          const log = parseLog(deps.read(logPath) ?? '');
-          const review = log.findLastIndex((entry) => entry.role === 'review');
-          const draft = log.findLastIndex((entry, index) => entry.stage === 'draft' && (index === 0 || log[index - 1].stage !== 'draft'));
-          const since = review >= 0 ? review : draft;
-          const returned = log.slice(since + 1).some((entry) => entry.tool === 'runner' && String(entry.comment ?? '').startsWith(NO_REVIEW_PR));
-          if (returned) goalState(goal, name, { status: 'Martin' }, { comment: `${NO_REVIEW_PR} a second time — the desk must inspect it` });
+          if (deskRounds(parseLog(deps.read(logPath) ?? '')) > 0) goalState(goal, name, { status: 'Martin' }, { comment: `${NO_REVIEW_PR} after its round at the desk — the desk must inspect it` });
           else goalState(goal, name, { stage: 'desk' }, { comment: `${NO_REVIEW_PR} — ${branch} goes to the desk` });
           return 'skipped:no-pr';
         }
@@ -3769,10 +3766,13 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
       const verdictBefore = review ? (deps.read(verdictPath) ?? null) : null;
       // What a build session is judged on, read before it starts (`afterBuild`).
       const progressBefore = kind === 'build' || repair ? progressReading(goal) : null;
-      // The round may correct its order: the README as it was stays beside the goal, so the review after it reads what was changed.
-      if (repair && cut && !release?.snapshot) {
+      // The round may correct its order: the README as it was when the goal came to the desk stays beside the goal, so the
+      // review after it reads what was changed. Its first line names that arrival: a later session of the round keeps it.
+      if (repair && !release?.snapshot) {
         const order = orderText({ home: programsHome(deps.env), programme: goal.programme, read: deps.read });
-        if (order) deps.write(join(goal.dir, ORDER_BEFORE_FILE), order);
+        const mark = `<!-- README.md as it was when ${name.replace(/^goal:/u, '')} came to the desk, ${stageSince(goal) ?? '—'} -->\n`;
+        const kept = join(goal.dir, ORDER_BEFORE_FILE);
+        if (order && !String(deps.read(kept) ?? '').startsWith(mark)) deps.write(kept, `${mark}${order}`);
       }
       say(`${name}: ${kind} starting (${describeSettings(launch.shortName, settings)}, ${describeWatch(launch.id, settings)})${picked.billing === 'credits' ? ` · on credits (${picked.why})` : ''} · ${routeList} list: ${route.basis} (${route.why})`);
       const t0 = deps.now().getTime();
