@@ -100,7 +100,7 @@ function keyEnv(env, key) {
   return { ...env, CLOUDFLARE_API_TOKEN: key.token, CLOUDFLARE_ACCOUNT_ID: key.account };
 }
 
-// Part 1's durable exclusion, in the same store as the GitHub workflow.
+// Shared release/dictionary writer exclusion, in the same store as GitHub.
 async function dictionarySlot({ env, key, worktree, deps, alive = deps.alive || processAlive }) {
   const owner = `dictionary:${deps.pid ?? process.pid}:${randomUUID()}`;
   const spawnControl = deps.spawnControl || spawnReadDefault;
