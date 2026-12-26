@@ -198,6 +198,9 @@ written, and a write that would make one is refused with the field named.
 - `documentation` — version 2 only, `true`, and only on the last goal the cut
   of an order makes, the one that writes `docs/technical/`; it carries no
   `part` and is written where `part` would be. Any other value is a problem.
+- `i18n` — version 2 only, `true`, and only on the goal the cut adds to
+  translate an order's texts ([mc-run.md](mc-run.md#the-i18n-goal)); it carries
+  no `part` and is written where `part` would be. Any other value is a problem.
 
 **Version 2.** A GOAL.json of `"version": 2` is what `mc goal new` writes;
 version 1 is what `mc goal new --structure 1` and the converters write, and what
@@ -1186,7 +1189,8 @@ declines match its current text. An amendment makes them eligible; marking
 a criterion met does not. For a goal cut from an order the digest is of the
 brief its session reads (`partBrief`: the part's section and the order's
 shared sections outside its parts), so an edit under `## Decided` or any other
-shared section is a new text; it is of the whole order for Documentation, and
+shared section is a new text; it is of the whole order for Documentation and for
+the i18n goal, and
 of the goal's own text otherwise.
 Other goals are unaffected.
 
@@ -1724,8 +1728,8 @@ land. A goal without `part` keeps every rule on this page.
   `<programme>-documentation`, titled `Documentation`, with
   `"documentation": true` in place of `part`, in the phase after the highest
   part ([mc-run.md](mc-run.md#the-cut-of-a-ready-order)). `cutFromOrder`
-  (`goal-parts.js`) is true for it and for a goal with `part`, and every rule
-  of this section reads that one predicate: it starts and moves to review
+  (`goal-parts.js`) is true for it, for the i18n goal and for a goal with
+  `part`, and every rule of this section reads that one predicate: it starts and moves to review
   with no criterion, and is
   reviewed by the one `part` line, where the question is whether the pages
   describe what the programme built. `mc goal show` prints its fixed text,
@@ -1734,6 +1738,12 @@ land. A goal without `part` keeps every rule on this page.
   this goal writes them, so that they describe what now runs. An order has
   no part named Documentation: `mc programs state ready` refuses one
   (*No Documentation part* in [mc-run.md](mc-run.md#the-cut-of-a-ready-order)).
+- **The i18n goal.** Where a repository of the order has the step, the cut also
+  adds `<programme>-i18n`, titled `i18n`, with `"i18n": true` in place of
+  `part`, in the same phase as Documentation. It holds no text: `mc goal show`
+  prints its task and then the order whole. It is reviewed by the one `part`
+  line, and runs on subscriptions only
+  ([mc-run.md](mc-run.md#the-i18n-goal)).
 
 ## Drafts
 

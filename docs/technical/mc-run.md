@@ -624,7 +624,8 @@ key. A current plan
 window below 100% remains eligible. At 100%, or after that provider refuses a
 plan request, the next launch uses its API key through the local billing gateway.
 This applies to every current MC session path: build, review, repair, mend,
-helper, and interactive sessions. An interactive `mc martin` still lets
+helper, and interactive sessions, with one exception: a programme's i18n goal
+runs on subscriptions only ([The i18n goal](#the-i18n-goal)). An interactive `mc martin` still lets
 Martin choose the tool and model; billing follows that choice. A repair build or
 mend session runs on its own catalog list (finish, mend; `finish` is the list's name, kept), never the
 `build` list, and is billed as any other session. `mc run --billing` shows both providers' next routes, names an agy model
@@ -1236,10 +1237,13 @@ routing rules with the code. These tests start no real coding session.
 Martin, 2026-11-21: a part of an order is a goal, with no rewriting. A
 programme whose record is `ready` is cut into goals by the runner itself, with
 no session and no model: one goal for each part of `README.md` that no goal
-names, and one more, last, Documentation. No plan session is launched, no
+names, one more, last, Documentation, and beside it, where a repository of the
+order has the step, one for the translation ([The i18n goal](#the-i18n-goal)).
+No plan session is launched, no
 model list is routed, no checkout is made and no `runs.tsv` row is written;
 the runner says one line in `runner.log`: `programme:<p>: cut — Part 1 is
-<p>/<goal>, …, Documentation is <p>/<p>-documentation, in build · ready`.
+<p>/<goal>, …, Documentation is <p>/<p>-documentation, in build · ready`,
+with `, i18n is <p>/<p>-i18n` after Documentation when it makes that goal.
 
 **When.** `cutOrders` (`run.js`) runs at every pick, before the goals are read,
 so a goal the cut makes is a candidate of that same pick. `programmeDue`
@@ -1248,12 +1252,13 @@ so a goal the cut makes is a candidate of that same pick. `programmeDue`
 - the record is valid and `ready`, and `README.md` exists and has parts;
 - a part of `README.md` is named by no goal that counts, live or archived
   (`partsCut`; *A dropped goal*, below), or the programme has no documentation
-  goal that counts, live or archived. A programme
+  goal that counts, live or archived, or it is to have an i18n goal. A programme
   whose every part is named and none of whose goals was cut by code is of the
   old form: its goals write `docs/technical/` themselves, it gets no
   documentation goal and it is not due;
 - every parseable goal of the programme, live or archived, names a part of
-  `README.md` or is the documentation goal. A goal that names none, one made by hand or one cut from
+  `README.md` or is one of the goals the cut adds after the last part
+  (documentation, i18n). A goal that names none, one made by hand or one cut from
   another document, means the programme is written by hand: nothing is cut,
   and the programme is silent (*Legacy goals*, below);
 - the record states the order the parts give (below);
@@ -1277,7 +1282,8 @@ of `ready_at` no longer counts. One filter (`countedGoals`,
 `goalsNamingNoPart`, `programmeDue`, `cutParts` and the dependency reading of
 `state ready`, the documentation goal included. So a revised order set ready
 after its old goals were dropped gets a new goal for each such part, and a
-new documentation goal when its old one was dropped. A goal dropped after the
+new documentation goal when its old one was dropped, and likewise a new i18n
+goal. A goal dropped after the
 minute the order was set ready still counts, so dropping a goal of an
 unchanged order never starts replacement work by itself: the desk sets the
 order `draft` and then `ready` to commission its part. Setting an order that
@@ -1302,7 +1308,8 @@ whitespace, letter case and the final full stop; a fenced example is no line).
 with the line joins the group of the part before it and waits for what that
 group waits for, any other part starts a new group and waits for every part of
 the group before it, and the first part waits for nothing. The documentation
-goal is in the phase after the highest part and waits for the last group.
+goal, and the i18n goal beside it, are in the phase after the highest part and
+wait for the last group.
 Parts 1, 2, 3 (parallel) and 4 give `{"2": [1], "3": [1], "4": [2, 3], "5":
 [4]}`. A part also waits for another programme when it holds the line
 ``Waits for `<programme>`.`` (every goal of that programme) or ``Waits for
@@ -1353,8 +1360,9 @@ live or archived, the same cut adds one after the parts: directory
 `Documentation`, the same repositories, `"documentation": true` in place of
 `part`, a `documents` entry labelled `The order`, and the phase after the
 highest part, so it waits for every part. Its log's first entry is `Done: cut
-as the last goal of README.md`. It is in `build · ready` at once and held by
-its phase. A part added to the order later moves a live documentation goal to
+as the last goal of README.md`. An i18n goal is made after it, in the same
+phase ([The i18n goal](#the-i18n-goal)). It is in `build · ready` at once and held by
+its phase. A part added to the order later moves a live documentation or i18n goal to
 the phase after it. Everything that holds for a goal that is a part holds for
 it (`cutFromOrder`, `goal-parts.js`): it starts and goes to review with no
 criterion, and its review writes
@@ -1377,7 +1385,9 @@ reads the parts: not to a repair-owned order, which its own verbs release, nor
 to an old-form programme. An order already ready is not changed, and the cut
 reads no part names. A part that, rather than the documentation goal, takes on
 a `docs/technical/` page is a question of the advisory reading
-(`canon/roles/programme-review.md`, question 8), not a refusal.
+(`canon/roles/programme-review.md`, question 8), not a refusal. A part named for
+the translation is refused in the same way where the order has the i18n step
+([The i18n goal](#the-i18n-goal)).
 
 **What a session is given.** A goal that is a part holds no copy of it. Every
 session on it (build, repair, review and mend) is given the part as
@@ -1387,7 +1397,8 @@ for byte, followed by the order's sections outside its parts, under the line
 part changed while its goal is unbuilt is read as changed. A part whose goal
 has landed is not built again: the cut makes no second goal for a part a goal
 names, whatever the part says now. `mc goal show` prints the same text
-([mc-goals.md](mc-goals.md#a-goal-that-is-a-part)). The documentation goal's
+([mc-goals.md](mc-goals.md#a-goal-that-is-a-part)). The i18n goal's sessions are
+given its own task ([The i18n goal](#the-i18n-goal)). The documentation goal's
 sessions are given a fixed text and then `README.md` whole
 (`documentationBrief`):
 
@@ -1411,7 +1422,7 @@ not from `README.md` as it stands. It is due while its record is `ready`, its
 release is current and not reconciled, no `programme` desk item is open and
 its state file reads; it needs no stated order, and the goals it holds do not
 decide it. Under the one runner lock the cut makes a goal for each released
-part that has none and the documentation goal, their `documents` pointing at
+part that has none and the goals after the last part, their `documents` pointing at
 the programme's `README.md`, and then changes the record once
 (`reconcileRepair`, `repair-reconcile.js`): the release is recorded as
 reconciled (`repair.reconciled`: the revision, the reason `cut by code: one
@@ -1423,7 +1434,7 @@ a cut that failed, counted as below.
 
 A goal cut from the order holds no text, and its sessions read the snapshot of
 the current release, so reconciliation asks less of it than of an authored
-goal. The documentation goal names no part and is accepted. A released part
+goal. The documentation and i18n goals name no part and are accepted. A released part
 that changed needs no change to its goal; where that goal is in review or
 merge the runner first returns it to build with the entry `its released part
 changed — back to build`. A part a later release removed does not refuse: its
@@ -1465,6 +1476,69 @@ gone, and by decision otherwise
 ([mc-martin.md](mc-martin.md#durable-desk-items)). A state file that cannot be
 read cuts nothing and counts nothing; the runner says it once in `runner.log`,
 the desk sync reports it and the item stays open.
+
+## The i18n goal
+
+Development writes English. The other app languages are written from it by one
+goal for each order, which the cut adds beside the documentation goal
+(`src/mc/i18n-step.js`).
+
+**The step.** A repository has it when its `origin/main` holds
+`.mc/i18n.json`, with these keys and no other:
+
+```json
+{ "schema_version": 1, "status": ["node", "scripts/…", "status"], "guide": "docs/technical/i18n.md" }
+```
+
+`status` is run in a checkout of the revision asked about, prints
+`{ "pending": <n>, "languages": { "<tag>": { "missing": <n>, "selectable": <bool> } } }`
+and exits 0. `guide` is the technical document a translating session follows.
+Without the file there is no step. A file that is not valid is no step either,
+and the runner says once `<repo>: .mc/i18n.json on origin/main <why> — it has
+no i18n step until that is corrected`.
+
+**When it is made.** Where a repository on the order's `Repositories:` line has
+the step, the cut makes `<programme>-i18n` (a number added while the name is
+taken): title `i18n`, `"i18n": true` in place of `part`, those repositories
+only, a `documents` entry labelled `The order`, the documentation goal's phase,
+and the first log entry `Done: cut as the translation of README.md`. An order
+that was already cut gets it while a part is uncut or a part's goal unfinished;
+one with only its documentation left, or nothing, ends as it is. A programme
+whose goals are written by hand gets none. A programme has one: an i18n goal
+that counts, live or archived, is the one, and one dropped before the order was
+last set ready is made again. A released repair order gets it as any order.
+
+**No i18n part.** The parts of such an order write English only. `mc programs
+state <programme> ready`, and `mc programs review`, refuse a part whose name is
+`i18n` or `Translation` alone, or followed by a colon or a dash and more words,
+where a repository of the order has the step (exit 1, record unchanged):
+`mc: <programme>: Part <n> is named <name> — the cut adds the i18n goal itself,
+since <repo> has that step; the parts write English only: remove the part`.
+Without the step the name is not refused.
+
+**What it is given.** `mc goal show` and every session on the goal have a fixed
+task and then `README.md` whole (`i18nBrief`). The session reads the guide and
+all the English the order added or changed as one text, and corrects what is
+unclear. It then translates to the app languages the register has open or being
+worked on ([mc-i18n.md](mc-i18n.md)), English (`en-US`) excepted, as the
+register stands when the task is given: in each, everything `status` counts,
+also what other changes than the order's left. There is no other list of
+languages. A language `status` does not name is left and named in the log. With
+no such language it translates to none, and with a register that does not read
+it says so in the log and ends.
+
+**The check is of the texts.** Nothing is missing, the placeholders are the
+English ones, every plural form the language needs is there and no text is too
+long for its place. No screen is opened in any language: in the build and in the
+review this check stands in place of trying the app. A legal text is never
+translated here; it is left out and named. The session translates itself, with
+no paid key and no translation service. It publishes one pull request, and is
+reviewed by the one `part` line, as every goal cut from an order.
+
+**Subscriptions only.** Every session the runner starts on the goal runs on a
+plan. Where the plan cannot take it, the goal waits and `runner.log` says why,
+ending `a translation runs on subscriptions only`. The API reserve and its
+`first` setting do not apply ([Billing](#billing)).
 
 ## Programme archive turn
 
