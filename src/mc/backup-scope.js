@@ -85,6 +85,7 @@ export const BACKUP_SCOPE = Object.freeze({
       programs: copy('programmes: READMEs, goals, logs, designs, evidence text', { pictures: ['*/designs/'] }),
       archive: copy('archived programmes and goals'),
       areas: copy('area information and area proposals'),
+      i18n: copy('the register of languages and markets (mc i18n)'),
       proposals: copy('proposals not yet in an area'),
       brief: copy('the briefs'),
       pm: copy('planning notes'),

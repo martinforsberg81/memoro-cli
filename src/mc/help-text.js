@@ -128,6 +128,8 @@ ${commandReference('keys')}
 
 ${commandReference('language')}
 
+${commandReference('i18n')}
+
 ${commandReference('deps')}
 
 ${commandReference('log')}
