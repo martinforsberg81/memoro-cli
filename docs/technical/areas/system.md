@@ -202,7 +202,7 @@ On main now:
   `~/mc/runner/production-repairs.json` — the [repairs made on `production` and
   their way back](../mc-merge.md#repairs-on-production); all separate from the
   deploy-attempt ledger.
-- `~/mc/runner/rehearsal.json` — the [rehearsal's record](../mc-deploy.md#the-rehearsal): whether it is in use or switched off, known schedule errors, staging's bookmarks and the release checks already green.
+- The [rehearsal's record](../mc-deploy.md#the-rehearsal) — D1 `memoro-staging-control` in release-by-tag mode, `~/mc/runner/rehearsal.json` before cutover: whether it is in use or switched off, known schedule errors, staging's bookmarks and the release checks already green.
 - The [tailnet file server](../mc-server.md#files-on-the-tailnet) exposes the desk's designs,
   design work, horizons, items and lessons beside programme files, not the
   desk worktrees.
