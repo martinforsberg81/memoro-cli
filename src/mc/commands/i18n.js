@@ -2,12 +2,14 @@
  * `mc i18n` — the one place to read and change where a language or a country stands (the register,
  * `../i18n-register.js`). The reading commands print a page or, with `--json`, data; the others write.
  */
+import { readFileSync } from 'node:fs';
 import { commandUsage } from '../command-help.js';
 import {
   SET_ACTIONS, answerOf, findEntry, findPart, kindNoun, ownAnswer, partsFor, planAdd, planEdit, planReadings, planSet, planState,
   readRegister, unknownId, updateRegister, viewAll, viewEntry,
 } from '../i18n-register.js';
 import { freshReadings } from '../i18n-readings.js';
+import { planImport } from '../i18n-import.js';
 import { sessionIdentity } from '../session-role.js';
 import { scanArgs } from './flags.js';
 
@@ -26,6 +28,7 @@ export const ROUTES = {
   '*': reading(1, 'mc i18n <id>'),
   part: reading(1, 'mc i18n part <part>'),
   next: reading(0, 'mc i18n next'),
+  'add --file': writing(0, 'mc i18n add --file <path>', ['--file']),
   'add language': writing(1, 'mc i18n add language <id>', ['--name', '--because']),
   'add taught': writing(1, 'mc i18n add taught <id>', ['--name', '--because']),
   'add market': writing(1, 'mc i18n add market <id>', ['--name', '--because', '--languages', '--rules']),
@@ -197,15 +200,16 @@ function entryPage(register, entry, today) {
       const answer = answered ? answerOf(register, entry, item, today) : null;
       return { phase: item.phase, name: item.name, word: answer ? stateWord(answer.state) : '–', detail: answer ? detail(answer, item) : '' };
     });
-    return [`${entry.name}   rule package   ${markets.length ? `named by ${markets.join(' ')}` : 'no market names it'}`, ...partRows(rows)];
+    return [`${entry.name}   rule package   ${markets.length ? `named by ${markets.join(' ')}` : 'no market names it'}`, ...(entry.source ? [entry.source] : []), ...partRows(rows)];
   }
   const view = viewEntry(register, entry, today);
-  if (!view.parts) return [[view.name, view.state, view.because].filter(Boolean).join('   ')];
+  if (!view.parts) return [[view.name, view.state, view.because, view.source].filter(Boolean).join('   ')];
   const head = [view.name, view.state];
   if (view.languages?.length) head.push(`sold in ${view.languages.join(', ')}`);
   if (view.rules?.length) head.push(`rules: ${view.rules.join(', ')}`);
   const rows = view.parts.map((item) => ({ phase: item.phase, name: item.name, word: answerWord(item), detail: detail(item, item) }));
-  return [head.join('   '), ...partRows(rows), ...wrap(verdict(view), WIDTH)];
+  const record = view.source ? [...(view.because ? wrap(view.because, WIDTH) : []), view.source] : [];
+  return [head.join('   '), ...record, ...partRows(rows), ...wrap(verdict(view), WIDTH)];
 }
 
 /** One part across everything that has it: what is working or open, and the packages that answer it. */
@@ -269,6 +273,7 @@ function nextPage(next) {
 
 function route(argv) {
   const [first, second] = argv;
+  if (first === 'add' && second === '--file') return { key: 'add --file', rest: argv.slice(1) };
   if (first === 'add') return { key: `add ${second}`, rest: argv.slice(2) };
   if (first !== undefined && Object.hasOwn(ROUTES, first) && first !== '*' && first !== '') return { key: first, rest: argv.slice(1) };
   return { key: first !== undefined && !first.startsWith('-') ? '*' : '', rest: argv };
@@ -282,7 +287,7 @@ export function run(argv, deps = {}) {
   const print = (lines) => { stdout.write(`${lines.join('\n')}\n`); return 0; };
 
   const { key, rest } = route(argv);
-  if (!Object.hasOwn(ROUTES, key)) return fail(`add language|taught|market|rules|part <id> --name "…"`);
+  if (!Object.hasOwn(ROUTES, key)) return fail(`add language|taught|market|rules|part <id> --name "…" or add --file <path>`);
   const spec = ROUTES[key];
   const { flags, positional, error } = scanArgs(rest, spec);
   const refused = error ?? spec.check({ flags, positional });
@@ -336,6 +341,14 @@ export function run(argv, deps = {}) {
   }
 
   const by = sessionIdentity({ env, cwd: deps.cwd ?? process.cwd() }).role ?? 'person';
+  if (key === 'add --file') {
+    let file;
+    try { file = JSON.parse(readFileSync(flags.file, 'utf8')); }
+    catch (error) { return fail(`${flags.file}: ${error.message}`); }
+    const written = updateRegister((register) => planImport(register, file, { at, today, by }), { env, lock: deps.lock, at, by });
+    if (written.error) return fail(`${flags.file}: ${written.error} — nothing imported`, written.unreadable ? 1 : 2);
+    return print([`Added ${count(file.entries.length, 'entry', 'entries')} from ${flags.file}.`]);
+  }
   const [id, second, third] = positional;
   const plan = (register) => {
     if (key === 'set') return planSet(register, { id, partId: second, state: third, because: flags.because, source: flags.source, from: flags.from, today, at, by });
