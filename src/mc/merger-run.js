@@ -24,7 +24,7 @@ import { fileURLToPath } from 'node:url';
 import { runTool } from './child-async.js';
 import { runAsync as runGitAsync } from './git.js';
 import { goalReferences } from './goals.js';
-import { landerFor, runsAppender, serve, succeed } from './merger.js';
+import { announceRemaining, landerFor, runsAppender, serve, succeed } from './merger.js';
 import { workRoot } from './paths.js';
 
 const argv = process.argv.slice(2);
@@ -75,4 +75,5 @@ const code = await serve({
   // A pull request that a goal's `prs` name answers to that goal, whoever queued it.
   land: landerFor({ root, say, sleep, gh, appendRun, goalsOf: () => goalReferences() }),
 });
+announceRemaining(root);
 process.exit(code);

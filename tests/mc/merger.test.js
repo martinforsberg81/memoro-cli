@@ -1202,6 +1202,8 @@ describe('the pid file', () => {
     // A runner's session runs at a lower priority, which a merger started from it would keep.
     const headless = { PATH: '/bin', MC_HEADLESS: '1' };
     assert.deepEqual(startMerger({ root, spawn, alive: () => false, env: headless, behind: () => true }), { pid: null, started: false, left: true });
+    // It says so to the runner, which keeps no watch of its own over the queue.
+    assert.equal(existsSync(join(root, 'runner', 'QUEUED')), true);
     assert.equal(spawned.length, 1);
     assert.equal(startMerger({ root, spawn, alive: () => false, env: headless, behind: () => false }).started, true);
   });

@@ -1204,9 +1204,9 @@ first (`src/mc/session-priority.js`).
 
 - **Processes.** A runner session, with every process and thread it starts, runs
   at nice 10. The runner itself and what it starts for itself — the merger, the
-  moves, deploys — keep their priority. The runner also starts a merger that a
-  session left queued, asked every 10 seconds (`SESSION_CARE_MS`), so it does
-  not run at the session's priority.
+  moves, deploys — keep their priority. A session that queues a pull request
+  starts no merger, which would run at the session's priority: it tells the
+  runner, which starts one ([mc-merge.md](mc-merge.md), *A job announces itself*).
 - **Containers.** A session's `PATH` holds `<mc home>/shims/docker`, which adds
   `--cpu-shares=56` to `docker run` and `docker create`; a share the caller
   gives later wins. A command that names the shared `memoro-postgres-test`

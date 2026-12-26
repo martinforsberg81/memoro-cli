@@ -183,6 +183,12 @@ export function nextJob(entries, { now = null, held = () => false } = {}) {
     || null;
 }
 
+/** When the first job put back until later may be taken (epoch ms), or null. */
+export function nextDueAt(entries, { now, held = () => false }) {
+  const later = inLine(entries).filter((entry) => !due(now)(entry) && !held(entry)).map((entry) => Date.parse(entry.not_before));
+  return later.length ? Math.min(...later) : null;
+}
+
 /**
  * The most jobs one round lands: one (ruling 55, 2026-10-24). Measured over
  * `~/.memoro/mc/gate-rounds.jsonl` on memoro's merge rounds 2026-10-17 to

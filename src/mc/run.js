@@ -99,8 +99,8 @@ import { archiveGoal, finalizeDroppedGoal, goalArchiveDue } from './goal-archive
 import {
   DIAGNOSE_TIMEOUT_MS, GITHUB_CAUSES, GITHUB_STATE, diagnoseGithub, failedAsk, mayAsk, nextAskAt,
 } from './github-backoff.js';
-import { inLine, mergesPath, nextJob, parseQueue } from './merge-queue.js';
-import { offlineBackoffMs, queueMerge, readMerger, startMerger } from './merger.js';
+import { heldBy as heldByMerger, inLine, mergesPath, nextDueAt, nextJob, parseQueue } from './merge-queue.js';
+import { offlineBackoffMs, onQueueNotice, queueMerge, readMerger, startMerger } from './merger.js';
 import { pidAlive } from './status-collect.js';
 import { linuxIdentityStatus, readLinuxIdentity, withLifecycleLock } from './linux-runner-service.js';
 import { PR_LIST_ARGS } from './open-prs.js';
@@ -697,6 +697,9 @@ export function realDeps(env = process.env) {
     standingTick: ({ repos, deployRun, say }) => standingStep({ env, root: workRoot(env), deployRun, repos, say }),
     deploys: () => readDeploys(env),
     startMerger: (options) => startMerger({ env, ...options }),
+    onQueueNotice: (root, told) => onQueueNotice(root, told),
+    // One call after `ms`, and a stop: when a job put back in the queue may be taken again.
+    after: (ms, fn) => { const timer = setTimeout(fn, ms); timer.unref?.(); return () => clearTimeout(timer); },
     pendingMerges: (root) => { try { return parseQueue(readFileSync(mergesPath(root), 'utf8')); } catch { return []; } },
     // The session — `streamSession` below. The session's Bash tool gets a
     // ten-minute ceiling instead of claude's two-minute default. Measured
@@ -1464,12 +1467,10 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
 
   /**
    * The runner's own care for its sessions, on a short timer: their browsers'
-   * scopes get the lower weight, and a merger a session left queued is started
-   * here, at the runner's priority and not the session's.
+   * scopes get the lower weight.
    */
   async function sessionCare() {
     try {
-      wakeMerger();
       for (const name of await deps.lowerBrowsers?.() || []) say(`sessions: ${name} at a lower CPU weight`);
     } catch (error) { say(`sessions: care pass failed — ${error?.message || error}`); }
   }
@@ -3932,12 +3933,23 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
    * The merger's side of the world, read with it (ruling 30). A queue with
    * jobs and no merger alive is a merger that was killed — the machine slept,
    * somebody ended it — and one is started here, so a queued pull request
-   * never waits on somebody typing `mc merge` again.
+   * never waits on somebody typing `mc merge` again. Between the rounds a job
+   * announces itself (`onQueueNotice`). A job another live merger holds is not
+   * work for a new one, as `serve` sees it too, and one put back until later
+   * gets one timer for that moment.
    */
+  let stopDue = () => {};
   function wakeMerger() {
     const pending = inLine(deps.pendingMerges ? deps.pendingMerges(root) : []);
-    const mayGo = pending.length && nextJob(pending, { now: deps.now().getTime() });
-    if (!mayGo || !deps.startMerger || readMerger({ root, alive })) return;
+    if (!pending.length || !deps.startMerger || readMerger({ root, alive })) return;
+    const now = deps.now().getTime();
+    const held = heldByMerger({ pid: null, alive });
+    if (!nextJob(pending, { now, held })) {
+      const due = nextDueAt(pending, { now, held });
+      stopDue();
+      stopDue = due != null && deps.after ? deps.after(due - now, () => wakeMerger()) : () => {};
+      return;
+    }
     const started = deps.startMerger({ root });
     say(`merger: ${pending.length} pull request${pending.length === 1 ? '' : 's'} queued and no merger running — ${started.pid ? `started pid ${started.pid}` : `could not start one (${started.error || 'no pid'})`}`);
   }
@@ -4400,7 +4412,7 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
   };
 
   return {
-    paths, repos, say, pass, nextWork, decisionOne, mainMendTicket, deployMendTicket, settleDeployMends, claims, chores, diskTick, disk, runHelperDay, runIntakeDrain, runDepsDaily, runTidyDaily, runNightly, runMove, runStanding, sessionCare, runDeployCheck, runTakeBackFallback, settleFullRuns, fireHandover, fullRunsMeasuring, askGithub, stopRequested, startCapacityTicker,
+    paths, repos, say, wakeMerger, pass, nextWork, decisionOne, mainMendTicket, deployMendTicket, settleDeployMends, claims, chores, diskTick, disk, runHelperDay, runIntakeDrain, runDepsDaily, runTidyDaily, runNightly, runMove, runStanding, sessionCare, runDeployCheck, runTakeBackFallback, settleFullRuns, fireHandover, fullRunsMeasuring, askGithub, stopRequested, startCapacityTicker,
     updateRequested, holdUpdate, replaced, stillHeld, stepsHeld, laneHolder, pid, generation: () => marked?.generation, markRunner, dropPredecessor, clearRunner, retireOwner,
   };
 }
@@ -4656,6 +4668,8 @@ export async function runLoop({
   // The move's next step is taken on its own timer: a repair that lands starts
   // the next test without waiting out the chores' sleep.
   const stopMoves = !once && deps.every && deps.moveTick ? deps.every(MOVE_POLL_MS, () => { runner.runMove(); runner.runStanding(); }) : null;
+  // A job queued by a session, which starts no merger itself, says so. A runner that has handed over leaves it to its successor.
+  const stopNotice = !once && deps.onQueueNotice ? deps.onQueueNotice(workRoot(deps.env), () => { if (!handedOver && !runner.stopRequested()) runner.wakeMerger(); }) : null;
   const stopCare = !once && deps.every && deps.lowerBrowsers ? deps.every(SESSION_CARE_MS, () => runner.sessionCare()) : null;
   try {
     if (!once) {
@@ -4858,6 +4872,7 @@ export async function runLoop({
   } finally {
     stopCapacityTicker();
     stopMonitor?.();
+    stopNotice?.();
     stopMoves?.();
     stopCare?.();
     if (!handedOver) await runner.clearRunner();

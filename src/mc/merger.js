@@ -32,7 +32,7 @@
  * that queue goes on after it. Another repository's lane does not wait for it.
  */
 import { spawn as realSpawn } from 'node:child_process';
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, writeSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, rmSync, watch, writeFileSync, writeSync } from 'node:fs';
 import { getPriority } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -166,7 +166,7 @@ export function releaseMerger({ root, pid = process.pid } = {}) {
  *
  * A runner's session starts none (`left`): it runs at a lower priority
  * (session-priority.js), which a merger started from it would keep for every
- * merge round. The runner starts it within seconds.
+ * merge round. It tells the runner instead (`announceQueue`), which starts it.
  */
 export function startMerger({
   root, env = process.env, spawn = realSpawn, alive = pidAlive, now = () => new Date(),
@@ -174,7 +174,7 @@ export function startMerger({
 } = {}) {
   const running = readMerger({ root, alive });
   if (running) return { pid: running.pid, started: false };
-  if (env.MC_HEADLESS === '1' && behind()) return { pid: null, started: false, left: true };
+  if (env.MC_HEADLESS === '1' && behind()) { announceQueue(root); return { pid: null, started: false, left: true }; }
   const log = mergerLogPath(root);
   let fd = null;
   try {
@@ -194,6 +194,39 @@ export function startMerger({
   } finally {
     if (fd != null) try { closeSync(fd); } catch { /* closed */ }
   }
+}
+
+/** `runner/QUEUED`: written by whoever leaves a job in the queue with no merger to take it. */
+const QUEUE_NOTICE = 'QUEUED';
+
+/**
+ * Tell the runner that a job waits in the queue (Martin, 2026-12-26: the job announces itself; nobody keeps looking).
+ * Best effort: a lost notice is made good by the queue's look at each of the runner's own rounds.
+ */
+export function announceQueue(root, { now = () => new Date() } = {}) {
+  try {
+    mkdirSync(join(root, 'runner'), { recursive: true });
+    writeFileSync(join(root, 'runner', QUEUE_NOTICE), `${now().toISOString()} ${process.pid}\n`);
+  } catch { /* the runner's next round finds it */ }
+}
+
+/** Calls `told` when a job is announced, on the file system's own event. Returns a stop. */
+export function onQueueNotice(root, told) {
+  try {
+    mkdirSync(join(root, 'runner'), { recursive: true });
+    // One write is more than one event: told once for them.
+    let soon = null;
+    const watcher = watch(join(root, 'runner'), { persistent: false }, (_event, name) => {
+      if (name === QUEUE_NOTICE) soon ??= setTimeout(() => { soon = null; told(); }, 100);
+    });
+    watcher.on('error', () => watcher.close());
+    return () => { clearTimeout(soon); watcher.close(); };
+  } catch { return () => {}; }
+}
+
+/** A merger that leaves while jobs remain in line tells the runner, which starts one now or when the first may go. */
+export function announceRemaining(root, { read = realRead, announce = announceQueue } = {}) {
+  if (inLine(parseQueue(read(mergesPath(root)))).length) announce(root);
 }
 
 /** After a merger left for new code: a successor on the installed checkout while jobs remain in line, or nothing. Returns the line it said. */

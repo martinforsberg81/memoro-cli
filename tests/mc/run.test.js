@@ -3529,6 +3529,31 @@ test('memoro\'s main is not repaired: a queued repair is dropped, a running one 
   assert.match(after[0].answered.reason, /main is no longer repaired/u);
 });
 
+test('a queued job starts the merger when it is announced; one another live merger holds starts none', () => {
+  const f = goalFixture({ alpha: {} });
+  const starts = [];
+  const timers = [];
+  let line = [];
+  f.deps.pendingMerges = () => line;
+  f.deps.startMerger = () => { starts.push(1); return { pid: 77 }; };
+  f.deps.after = (ms, fn) => { timers.push({ ms, fn }); return () => {}; };
+  f.deps.alive = (pid) => pid === 4242;
+  const runner = createRunner({ deps: f.deps });
+  line = [{ repo: 'memoro', pr: 31, state: 'landing', merger: 4242 }];
+  runner.wakeMerger();
+  assert.equal(starts.length, 0, 'held by a live merger');
+  line = [{ repo: 'memoro', pr: 31, state: 'landing', merger: 4243 }];
+  runner.wakeMerger();
+  assert.equal(starts.length, 1, 'its merger is dead');
+  line = [{ repo: 'memoro', pr: 32, state: 'queued', not_before: new Date(f.deps.now().getTime() + 60_000).toISOString() }];
+  runner.wakeMerger();
+  assert.equal(starts.length, 1, 'not before its time');
+  assert.deepEqual(timers.map((timer) => timer.ms), [60_000]);
+  line = [{ repo: 'memoro', pr: 32, state: 'queued' }];
+  timers[0].fn();
+  assert.equal(starts.length, 2);
+});
+
 test('the move and the care of the sessions run on timers of their own, stopped with the runner', async () => {
   const f = goalFixture({ alpha: {} });
   f.deps.laneCount = () => ({ lanes: 1 });
