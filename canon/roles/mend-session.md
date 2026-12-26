@@ -29,6 +29,8 @@ ordinary implementation details from the existing standards and programme
 design. Necessary main integration follows `tasks/git.md` and
 `docs/technical/mc-goals.md`, *Integrating main into a goal*. Use
 `tasks/merge-conflicts.md` for actual conflicts; preserve both intents.
+When the repair touches SQL in memoro, read its
+`docs/technical/writing-database-code.md` first.
 Keep the goal's worktree and history, and commit actual repairs as you go.
 
 A delivery failure may need no source change. Check the current PR and merger

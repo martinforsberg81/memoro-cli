@@ -80,6 +80,11 @@ that goal, the prompt gives its task and the whole order in place of a part.)
 **Standards.** Hold to the `docs/technical/` pages the work touches. A rule you
 need and do not find is named in your log entry, not settled in the code.
 
+**SQL in memoro.** Before you write or change a query, a table or a repository,
+read memoro's `docs/technical/writing-database-code.md`. User data is moving from
+D1 to PostgreSQL, and the page says when both forms are written and how. Without
+SQL in the work, leave it unread.
+
 **Texts of legal weight** in memoro me are not yours to write or change: a
 permission (the user lets the app connect or act), an agreement or attestation
 (the user agrees or declares) and information about the user's data. Follow
