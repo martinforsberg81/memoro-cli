@@ -83,7 +83,7 @@
  * headless session; 2 for a bad argument; 130 when the watching was stopped and the deploy goes on. Run in
  * this process (a test), the script's own exit code.
  */
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { closeSync, mkdirSync, openSync, readFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -139,7 +139,7 @@ import {
   followStanding, readStanding, redOf, standAgain, standingActive, standOnMove, withdrawStanding,
 } from '../deploy-standing.js';
 import { closeDeployCycle, deployRed, moveNext, movePicks, startMove } from '../move.js';
-import { isTested, MOVE_REPO, MOVE_RUNS, openMove, readMoves } from '../move-record.js';
+import { isTested, MOVE_REPO, MOVE_RUNS, openMove, readMoves, withMoveVerdicts } from '../move-record.js';
 import { productionHold } from '../production-hold.js';
 import { readProductionRepairs } from '../production-repair.js';
 import { pushProduction } from '../production-branch.js';
@@ -2059,10 +2059,10 @@ const PREPARER_RUN = fileURLToPath(new URL('../deploy-prepare-run.js', import.me
  * — a terminal lost on the way, over SSH or at the page, reaches only the
  * watcher. `{ pid, log }`, or `{ pid: null, error }`.
  */
-export function startPreparerDefault(job, { env = process.env, spawnProcess = spawn } = {}) {
+export function startPreparerDefault(job, { env = process.env, spawnProcess = spawn, priority = deployPriority } = {}) {
   return startDetached(job, {
     script: join('src', 'mc', 'deploy-prepare-run.js'), fallback: PREPARER_RUN, log: job.log || preparationLogPath(job.root, job.started),
-    cwd: job.path, env, spawnProcess,
+    cwd: job.path, env, spawnProcess, before: priority({ env }),
   });
 }
 
@@ -2124,8 +2124,10 @@ async function prepareStage({ plan, opts, env, root, holder, say, stdout, stderr
     // the other way) makes it a measurement of an older state of the same commit.
     let stale = null;
     if (same && state === 'done' && !record.answered && preparationServes(record, opts) && rehearsalStands(record.result, { rehearse: opts.rehearse, live: plan.live })) {
-      const runs = (deps.gate?.history || readNightlyHistory)(plan.path, { root: deps.gate?.root ?? mcHome(env) }).runs;
-      const now = fullRunVerdict(runs, record.sha).state;
+      const historyRoot = deps.gate?.root ?? mcHome(env);
+      const runs = (deps.gate?.history || readNightlyHistory)(plan.path, { root: historyRoot }).runs;
+      // Read as the preparation read it (`measureFull`): a head a move made tested has no whole run of its own.
+      const now = fullRunVerdict(withMoveVerdicts(runs, { root: historyRoot }), record.sha).state;
       const then = record.result?.full?.state;
       if (now === then) return { done: record };
       stale = `mc: the preparation of ${plan.short} read the full run as ${then}, the history says ${now} now — preparing again`;
@@ -2391,11 +2393,25 @@ export { deployLogPath };
  * login stops with its own message in the log — `wrangler login` at a
  * terminal, then `mc deploy` again.
  */
-export function startDeployerDefault(job, { env = process.env, spawnProcess = spawn } = {}) {
+export function startDeployerDefault(job, { env = process.env, spawnProcess = spawn, priority = deployPriority } = {}) {
   return startDetached(job, {
     script: join('src', 'mc', 'deploy-run.js'), fallback: DEPLOYER_RUN, log: deployLogPath(job.root),
-    cwd: job.worktree, env, spawnProcess,
+    cwd: job.worktree, env, spawnProcess, before: priority({ env }),
   });
+}
+
+/**
+ * What puts a deploy ahead of the machine's other work, as words before its
+ * command: a systemd scope whose share of the processor and the disk is a
+ * hundred times the runner's. It takes nothing while the machine is idle. The
+ * startup profile has ten seconds by the clock, and at load 20-36 on 12 cores
+ * it ran out four times in one evening (2026-12-26); ahead of the rest it took 2.8 s.
+ * With `--scope` the command keeps the pid. Empty where systemd does not answer.
+ */
+export function deployPriority({ env = process.env, platform = process.platform, probe = spawnSync } = {}) {
+  if (platform !== 'linux') return [];
+  const words = ['systemd-run', '--user', '--scope', '--quiet', '--slice=mcdeploy.slice', '-p', 'CPUWeight=10000', '-p', 'IOWeight=10000'];
+  return probe(words[0], [...words.slice(1), 'true'], { env, stdio: 'ignore', timeout: 10_000 }).status === 0 ? words : [];
 }
 
 /**
@@ -2405,14 +2421,15 @@ export function startDeployerDefault(job, { env = process.env, spawnProcess = sp
  * `{ pid: null, error }`. The deployer's start, and the iOS builder's.
  */
 export function startDetached(job, {
-  script, fallback, log, cwd, env = process.env, spawnProcess = spawn, direct = false,
+  script, fallback, log, cwd, env = process.env, spawnProcess = spawn, direct = false, before = [],
 }) {
   let fd = null;
   try {
     mkdirSync(dirname(log), { recursive: true });
     fd = openSync(log, 'w', 0o644);
     const run = direct ? { path: fallback } : installedScript(script, fallback, env);
-    const child = spawnProcess(process.execPath, [run.path, JSON.stringify(job)], {
+    const [bin, ...args] = [...before, process.execPath, run.path, JSON.stringify(job)];
+    const child = spawnProcess(bin, args, {
       cwd, detached: true, stdio: ['ignore', fd, fd], env,
     });
     child.unref();

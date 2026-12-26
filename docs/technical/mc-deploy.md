@@ -117,7 +117,10 @@ path through `defaultRepos(env)`, the same reading the page uses.
    next `mc deploy` joins it.
 8. **The deployer.** Under the register's lock — milliseconds, and held by no
    merge round — the record is read once more for a deploy in progress, an
-   abandoned `running` row is closed, the deployer is started detached
+   abandoned `running` row is closed, the deployer is started detached,
+   ahead of the machine's other work (`deployPriority`: a systemd scope in
+   `mcdeploy.slice` with a processor and disk weight of 10000 against 100, as
+   the preparation is; nothing where systemd does not answer)
    (`deploy-run.js`, `ship` in `commands/deploy.js`, its output in
    `~/mc/runner/log/deploy.log`), and its row is written naming its pid. The
    terminal that typed it then follows that log (`followDeploy`) until the

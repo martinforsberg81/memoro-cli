@@ -1049,12 +1049,13 @@ describe('mc deploy — the deployer, beside the merges (ruling 30)', () => {
     const job = { key: { started: 'x', sha: SHA }, sha: SHA, worktree: MAIN_WT, own: false, holder: 'm', json: false, root: work };
     const started = startDeployerDefault(job, {
       env: { PATH: '/bin' },
+      priority: () => ['first', '--scope'],
       spawnProcess: (bin, args, options) => { calls.push({ bin, args, options }); return { pid: 31337, unref() {} }; },
     });
     assert.deepEqual(started, { pid: 31337, log: deployLogPath(work) });
-    assert.equal(calls[0].bin, process.execPath);
-    assert.match(calls[0].args[0], /deploy-run\.js$/u);
-    assert.deepEqual(JSON.parse(calls[0].args[1]), job);
+    assert.deepEqual([calls[0].bin, ...calls[0].args.slice(0, 2)], ['first', '--scope', process.execPath], 'ahead of the machine\'s other work');
+    assert.match(calls[0].args[2], /deploy-run\.js$/u);
+    assert.deepEqual(JSON.parse(calls[0].args[3]), job);
     assert.equal(calls[0].options.detached, true);
     assert.equal(calls[0].options.cwd, MAIN_WT);
     assert.equal(calls[0].options.stdio[0], 'ignore', 'the deployer asks nothing');
@@ -2526,12 +2527,13 @@ describe('mc deploy — the preparation, in a process of its own', () => {
     const job = { root: work, sha: SHA, path: PATH, started: '2026-11-14T10:00:00Z', log: preparationLogPath(work), holder: 'm' };
     const started = startPreparerDefault(job, {
       env: { PATH: '/bin' },
+      priority: () => ['first', '--scope'],
       spawnProcess: (bin, args, options) => { calls.push({ bin, args, options }); return { pid: 31337, unref() {} }; },
     });
     assert.deepEqual(started, { pid: 31337, log: preparationLogPath(work) });
-    assert.equal(calls[0].bin, process.execPath);
-    assert.match(calls[0].args[0], /deploy-prepare-run\.js$/u);
-    assert.deepEqual(JSON.parse(calls[0].args[1]), job);
+    assert.deepEqual([calls[0].bin, ...calls[0].args.slice(0, 2)], ['first', '--scope', process.execPath], 'ahead of the machine\'s other work');
+    assert.match(calls[0].args[2], /deploy-prepare-run\.js$/u);
+    assert.deepEqual(JSON.parse(calls[0].args[3]), job);
     assert.equal(calls[0].options.detached, true, 'its own process group: a lost terminal does not reach it');
     assert.equal(calls[0].options.stdio[0], 'ignore', 'the preparation asks nothing');
   });
@@ -3685,8 +3687,13 @@ describe('mc deploy — a preparation is reused only while the history still say
     assert.deepEqual([state.starts, started.length], [1, 1], 'no second preparation and no second deployer');
   });
 
-  it('while the history says what it recorded, it is reused', async () => {
-    const fake = gateFake({ runs: [fullRunOf(SHA)] });
+  for (const [name, runs, moves] of [
+    ['a whole run of it', [fullRunOf(SHA)], []],
+    ['a move that ended tested after repairs', [], [{ id: 'm', kind: 'move', state: 'tested', commit: OLDER, head: SHA, ended_at: '2026-12-26T21:32:42Z' }]],
+  ]) it(`while the history says what it recorded, it is reused: ${name}`, async () => {
+    mkdirSync(dirname(movesPath(work)), { recursive: true });
+    writeFileSync(movesPath(work), JSON.stringify({ ...readMovesRecord({ root: work }), moves }));
+    const fake = gateFake({ runs });
     const { state, extra } = detachedPreparer(fake);
     for (let round = 0; round < 2; round += 1) {
       const { stdout, stderr } = io();
