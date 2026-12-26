@@ -48,7 +48,11 @@ export function tagGithub(path, gh = args => ghCommand(args, path)) {
       const workflow = act ? 'production-act.yml' : 'release-app.yml';
       const result = api(`actions/workflows/${workflow}/runs?branch=${tag}&event=${act ? 'workflow_dispatch' : 'push'}&per_page=100`);
       if (!Array.isArray(result?.workflow_runs)) throw new Error('GitHub release runs unreadable');
-      return result.workflow_runs.filter(run => run.head_branch === tag);
+      // Part 3 names chapter dispatches "Production act <request>".
+      // An empty request is the take-back; don't attach to a chapter run
+      // simply because it started on the same live tag.
+      return result.workflow_runs.filter(run => run.head_branch === tag &&
+        (!act || !String(run.display_title || '').trim().startsWith('Production act ')));
     },
     receipt(tag, run) {
       const release = api(`releases/tags/${tag}`, [], { missing: true });
@@ -170,7 +174,7 @@ async function clearDictionary(path, env, deps) {
   const control = deps.control || ((area, verb, input, owner) => tagControl(path, env, area, verb, input, owner));
   for (const row of await control('dictionary', 'rows')) {
     const match = /^dictionary:(\d+):[a-zA-Z0-9-]+$/.exec(row.owner);
-    if (match && !(deps.alive || processAlive)(Number(match[1]))) await control('dictionary', 'release', undefined, row.owner);
+    if (match && (deps.alive || processAlive)(Number(match[1])) === false) await control('dictionary', 'release', undefined, row.owner);
   }
   return !(await control('dictionary', 'rows')).some(row => row.kind === 'dictionary');
 }
@@ -203,7 +207,7 @@ export async function releaseTick({ env = process.env, root = workRoot(env), his
     return { step: 'stopped' };
   }
   let receipt = github.receipt(release.tag, run);
-  if (!validReceipt(receipt, release, run)) receipt = null;
+  if (!validReceipt(receipt, release, run) || (receipt.ok && release.target === 'app' && (receipt.phase !== 'shipped' || receipt.live_after !== release.sha))) receipt = null;
   if (receipt?.ok && run.conclusion === 'success') {
     if (release.target === 'app') {
       const version = await (deps.fetchVersion || fetchLive)(env).catch(() => null);

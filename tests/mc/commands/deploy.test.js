@@ -53,7 +53,7 @@ import { realLock } from '../../../src/mc/runner-lock.js';
 import { runSuites } from '../../../src/mc/test-environment.js';
 import { whyCell } from '../../../src/mc/take-back.js';
 import { bindRehearsal, readRehearsal, startingPoint } from '../../../src/mc/rehearsal.js';
-import { prepareTag, releaseTick, releaseDesk, tagTakeBack } from '../../../src/mc/release-tag.js';
+import { prepareTag, releaseTick, releaseDesk, tagTakeBack, tagGithub } from '../../../src/mc/release-tag.js';
 import { readStanding, standingPath, standingShips, standingStep, withdrawStanding } from '../../../src/mc/deploy-standing.js';
 import { movesPath, readMoves, readMovesRecord } from '../../../src/mc/move-record.js';
 import { readChecks, readStagingDeploy } from '../../../src/mc/rehearsal-staging.js';
@@ -5710,6 +5710,15 @@ describe('mc deploy — release by tag', () => {
       runs: () => runs, receipt: () => receipt, rerun: run => reruns.push(run.id),
     };
   }
+  it('an act follower cannot take a chapter dispatch for a take-back', () => {
+    const tag = 'release-app-2026-12-26-1-1234567';
+    const github = tagGithub(PATH, () => ({ ok: true, stdout: JSON.stringify({ workflow_runs: [
+      { id: 2, head_branch: tag, display_title: 'Production act 01234567-1234-1234-1234-0123456789ab' },
+      { id: 1, head_branch: tag, display_title: 'Production act ' },
+      { id: 3, head_branch: 'another-tag', display_title: 'Production act ' },
+    ] }) }));
+    assert.deepEqual(github.runs(tag, true).map(run => run.id), [1]);
+  });
   it('the tested command gives the same branch and link before a press, never the old deployer, then records the shipped version', async () => {
     const github = fakeReleaseGithub();
     const env = { ...process.env, MC_WORK_ROOT: work, MC_HOME: work, MC_HEADLESS: '', MEMORO_RELEASE_BY_TAG: '1' };
