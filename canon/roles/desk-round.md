@@ -45,7 +45,10 @@ It goes straight to Martin. A question of construction is never a reason to stop
    the app already have a way to do it?** A fault inside something that should not
    exist is not repaired; the thing is removed. A delivery, a storage or a rule
    built beside the app's own gives way to the app's own.
-3. **Sort each fault** in `REVIEW.md`, or the report that sent the goal here:
+3. **Read the review as advice from somebody who has used the build**, not as a list to tick
+   off. You decide what makes the build right. What it says must change before the merge is
+   answered; what it calls an improvement you make when it is worth it. Sort each fault in
+   `REVIEW.md`, or the report that sent the goal here:
    - *The build is wrong*: the order is clear and the code does not do it. Repair the code.
    - *The order is wrong or unclear*: correct the order first, then the code.
    - *It should not be there*: take it out of the code, the tests and the order.
