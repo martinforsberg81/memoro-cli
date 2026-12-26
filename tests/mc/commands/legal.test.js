@@ -16,7 +16,7 @@ import { run } from '../../../src/mc/commands/legal.js';
 import { listCases, openCase, parseNeed, readCase } from '../../../src/mc/legal-case.js';
 import { approvalRecord, publishApproval, replaceWording } from '../../../src/mc/legal-publish.js';
 import { legalWork } from '../../../src/mc/legal-runner.js';
-import { askModel } from '../../../src/mc/legal-session.js';
+import { answerTranslationCall, askModel } from '../../../src/mc/legal-session.js';
 import { git, makeTempRepo } from '../_helpers/git-fixture.js';
 
 const NOW = new Date('2026-11-14T10:00:00Z');
