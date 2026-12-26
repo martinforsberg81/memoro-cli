@@ -30,4 +30,3 @@ export function releaseDesk(root) {
   if (act?.state === 'stopped' && act.by !== 'runner' && act.tag === lastRelease?.tag) items.push({ tag: `take-back:${act.tag}`, at: act.started, title: act.why });
   return items;
 }
-
