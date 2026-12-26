@@ -206,12 +206,12 @@ export async function releaseTick({ env = process.env, root = workRoot(env), his
   if (!validReceipt(receipt, release, run)) receipt = null;
   if (receipt?.ok && run.conclusion === 'success') {
     if (release.target === 'app') {
-      const version = await (deps.fetchVersion || fetchLive)(env);
+      const version = await (deps.fetchVersion || fetchLive)(env).catch(() => null);
       const live = version?.commit_full || version?.commit;
-      if (!live || !release.sha.startsWith(live)) throw new Error('released version not yet confirmed live');
+      if (receipt.live_after !== release.sha) throw new Error('the successful receipt does not identify the released commit');
       const key = { started: release.started, sha: release.sha };
-      const build = version.build || version.build_number || '';
-      const note = `deployed ${short(release.sha)} as build ${build || '?'}`;
+      const build = live && release.sha.startsWith(live) ? version.build || version.build_number || '' : '';
+      const note = `deployed ${short(release.sha)} as build ${build || '?'}${build ? '' : ' — live version readback unavailable or differs; the GitHub receipt confirms the ship'}`;
       if (!readDeploys(env).some(row => row.started === key.started && row.sha === key.sha && row.outcome === DEPLOYED)) {
         recordEnd(key, { ...release.cells, ...takeBackCells(release.reading), holder: release.holder, outcome: DEPLOYED,
           live_commit: release.sha, live_build: build, build, rehearsal: receipt.rehearsal?.state || '',
@@ -256,7 +256,7 @@ export async function releaseTick({ env = process.env, root = workRoot(env), his
   const midway = !receipt || receipt.phase !== 'production-untouched';
   const technical = ['no-result', 'release-operation-failed', 'production-deploy-stopped', 'not-started', 'rehearsal-could-not-run', 'rehearsal-state-unavailable'].includes(reason);
   if (technical && !midway && !release.retried && release.target === 'app') {
-    const why = `the release of ${short(release.sha)} stopped: ${reason} — production unchanged; a repair and one retry`;
+    const why = `the release of ${short(release.sha)} stopped: ${reason} — production unchanged; a repair and one retry (https://github.com/${REPO}/actions/runs/${run.id})`;
     const row = recordEnd({ started: release.started, sha: release.sha }, { ...release.cells, holder: release.holder, outcome: FAILED,
       stopped_at: reason, note: why }, env);
     const repair = (deps.requestRepair || requestDeployRepair)({ row, holder: release.holder, root });
@@ -277,7 +277,12 @@ export async function releaseTick({ env = process.env, root = workRoot(env), his
   const why = `the release of ${short(release.sha)} stopped${release.retried ? ' twice' : ''}${midway ? ` after the databases changed — ${observed}` : `: ${reason} — production unchanged`}`;
   if (release.target === 'app') recordEnd({ started: release.started, sha: release.sha }, { ...release.cells, ...takeBackCells(release.reading), holder: release.holder,
     outcome: FAILED, stopped_at: reason, live_commit: receipt?.live_after, note: why, ...versionCells({ before: receipt?.versions_before, made: receipt?.versions_after }) }, env);
-  save(r => { r.state = 'stopped'; line(r, why); });
+  save((r, record) => {
+    r.state = 'stopped'; line(r, why);
+    // Part 1 can take back a partial release that actually replaced the main
+    // Worker. The local receipt names it instead of the earlier successful row.
+    if (release.target === 'app' && live === release.sha && receipt?.versions_before && receipt?.versions_after) record.lastRelease = { ...r, receipt };
+  });
   closeDeployCycle(release.id, { root: historyRoot, mendRoot: root, env, lock });
   say(why);
   return { step: 'stopped' };
@@ -306,7 +311,9 @@ const handTakeBack = release => Object.entries(release.receipt.versions_before |
 export async function tagTakeBack({ by, started, dryRun, despite, env, deps = {}, say = () => {} }) {
   const root = deps.root || workRoot(env);
   const last = readStanding({ root }).lastRelease;
-  const row = readDeploys(env).filter(r => r.outcome === DEPLOYED).at(-1);
+  const rows = readDeploys(env);
+  const deployed = rows.filter(r => r.outcome === DEPLOYED).at(-1);
+  const row = last?.state === 'stopped' && by !== 'runner' ? rows.findLast(r => r.sha === last.sha && r.started === last.started) : deployed;
   const refusal = why => ({ status: 'refused', code: 'reading-no', why });
   if (!last || !row || row.sha !== last.sha || (by === 'runner' && (row.started !== started || row.check !== 'red'))) return refusal('no latest serving release by tag can be taken back');
   if (row.take_back !== 'yes') return refusal('this release cannot be taken back by the approved act');
@@ -317,6 +324,8 @@ export async function tagTakeBack({ by, started, dryRun, despite, env, deps = {}
   const existing = readStanding({ root }).act;
   if (existing?.tag !== last.tag || existing.state === 'stopped') {
     const known = github.runs(last.tag, true).map(run => String(run.id));
+    const actStarted = new Date().toISOString();
+    await (deps.beforeReading || takeBeforeReading)({ path: last.path, sha: returnsTo.sha, started: actStarted, env });
     updateStanding({ root, lock: deps.lock }, record => {
       if (record.lastRelease?.tag !== last.tag) throw new Error('latest release changed');
       if (record.act?.tag === last.tag && record.act.state !== 'stopped') return;
@@ -368,10 +377,9 @@ export async function actTick({ env = process.env, root = workRoot(env), deps = 
     return act;
   }
   if (validReceipt(receipt, release, run, true) && receipt.ok && run.conclusion === 'success') {
-    const version = await (deps.fetchVersion || fetchLive)(env);
+    const version = await (deps.fetchVersion || fetchLive)(env).catch(() => null);
     const sha = release.receipt.live_before;
-    if (!version || !sha.startsWith(version.commit_full || version.commit || '!')) return act;
-    const build = version.build || '';
+    const build = version && sha.startsWith(version.commit_full || version.commit || '!') ? version.build || '' : '';
     const key = { started: act.started, sha };
     const note = `${short(release.sha)} is taken back — ${short(sha)} is live again`;
     const row = recordEnd(key, { outcome: DEPLOYED, holder: 'mc deploy take-back', build, live_commit: sha, live_build: build, note,

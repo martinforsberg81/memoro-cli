@@ -93,7 +93,8 @@ export async function runTakeBack(opts, { stdout, stderr, env, repoPath, deps = 
     } else {
       stderr.write(`mc: nothing was taken back — ${result.why}\n`);
       if (result.status === 'refused' && code !== 'reading-no') {
-        stderr.write('mc: by hand, in the deploy worktree: memoro\'s docs/runbooks/deploy.md (The manual take-back); or ship the repair — mc deploy once a later commit is green. mc martin get names the open desk entry.\n');
+        if (env.MEMORO_RELEASE_BY_TAG === '1') stderr.write('mc: the desk item names the versions to choose on Cloudflare’s own page.\n');
+        else stderr.write('mc: by hand, in the deploy worktree: memoro\'s docs/runbooks/deploy.md (The manual take-back); or ship the repair — mc deploy once a later commit is green. mc martin get names the open desk entry.\n');
       }
     }
     return 2;
