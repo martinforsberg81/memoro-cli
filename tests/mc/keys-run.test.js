@@ -11,7 +11,6 @@ import { runScriptWithKeys, listScriptKeys } from '../../src/mc/keys-run.js';
 import { keysDotenvPath, parseKeysDotenv } from '../../src/mc/keys-dotenv.js';
 import { keyOutputFilter } from '../../src/mc/keys-filter.js';
 import { rememberRuntimeSecretNames, scrubProviderApiKeysFromEnv, scrubRuntimeSecretsFromEnv } from '../../src/mc/runtime-secrets.js';
-import { translateUnits } from '../../src/mc/legal-session.js';
 import { invocationShape } from '../../src/mc/logger.js';
 
 const SECRET = 'fixture-only-å-shared-secret-0123456789';
@@ -262,7 +261,6 @@ test('the API switch withholds the model providers\' keys from scripts and serve
   assert.equal(refused.exit, 2);
   assert.match((await set()).text, /: off\n$/u, 'a headless session changed nothing');
 
-  await assert.rejects(translateUnits({ name: 'case', units: [], env: f.env }), /API is off/u, 'the legal translation is held by the same switch');
 
   assert.equal((await set('on')).exit, 0);
   const second = await f.run(script);

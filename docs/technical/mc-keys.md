@@ -52,7 +52,6 @@ it, never set it. While it is off:
   stderr the ones they held back. A script that needs no model runs
   unchanged; one that does stops on its missing key. A dev server serves the
   app, and its AI functions do not answer.
-- `mc legal translate` is refused before it starts.
 
 The switch is read at each start, so a server already running keeps the keys
 it was given until it is restarted. Not covered: staging's own keys
