@@ -3,7 +3,8 @@
  *
  * A ready programme whose README.md has a part no goal names is cut by the runner itself, with no session and no
  * model: one goal per part (`cutParts`), marked with the part's number and holding no text of its own, and one more,
- * last, that writes `docs/technical/` (`documentationBrief`). Every session
+ * last, that writes `docs/technical/` (`documentationBrief`). Where one of the order's repositories declares the i18n
+ * step (i18n-step.js), a goal beside that last one translates what the order wrote. Every session
  * on a part's goal is given its part as README.md has it at that moment (`partOfOrder`, `partBrief`). A part waits for
  * the part before it unless it says it runs in parallel with it (`partsOrder`), which `mc programs state <programme>
  * ready` writes into the record. A released repair order is cut the same way from its released snapshot, and the
@@ -14,8 +15,9 @@
  */
 import { join, resolve } from 'node:path';
 import { deskItemId } from './desk-items.js';
-import { cutFromOrder } from './goal-parts.js';
+import { cutFromOrder, lastGoal } from './goal-parts.js';
 import { appendLog, ARCHIVE_DIR, FINISHED, GOAL_FILE, GOALS_DIR, LOG_FILE, logStamp, parseGoal, parseLog, renderGoal, usedGoalNames } from './goals.js';
+import { I18N_TITLE, i18nBrief } from './i18n-step.js';
 import { NAME_RE } from './plan-schema.js';
 import { currentHome, livePath, originHomes } from './origin-home.js';
 import { readRecord } from './programme-record.js';
@@ -172,8 +174,8 @@ const PARALLEL_LINE = /^\s*in parallel with the previous part\.?\s*$/iu;
  * a part that waits for nothing left out), or null for a document with no part. A part waits for the part before it,
  * unless its section holds the line `In parallel with the previous part.` (a fenced example is no line): such a part
  * joins the group of the part before it and waits for what that group waits for, and any other part waits for every
- * part of the group before it. The first part waits for nothing. The programme's last goal, Documentation, is in the
- * phase after the highest part and waits for the last group.
+ * part of the group before it. The first part waits for nothing. The programme's last goal, Documentation, and the
+ * i18n goal beside it are in the phase after the highest part and wait for the last group.
  */
 export function partsOrder(text) {
   const parts = [...partSections(text)].sort(([a], [b]) => a - b);
@@ -254,12 +256,13 @@ export function documentationBrief({ programme, dir, text }) {
 
 /**
  * What a session on a goal cut from an order is given in place of a goal's text: its part (`partBrief`), or for the
- * last goal the documentation text (`documentationBrief`), from the order's document `text`. Null when the document
- * is missing or no longer has the part.
+ * last goal the documentation text (`documentationBrief`), for the one beside it the translation text (`i18nBrief`),
+ * from the order's document `text`. Null when the document is missing or no longer has the part.
  */
 export function orderBrief({ goal, programme, home, text }) {
   if (text === null || text === undefined) return null;
   if (goal.documentation === true) return documentationBrief({ programme, dir: join(home, programme), text });
+  if (goal.i18n === true) return i18nBrief({ programme, dir: join(home, programme), text });
   const part = partOfOrder(text, goal.part);
   return part ? partBrief(part) : null;
 }
@@ -372,33 +375,54 @@ export function partsCut({ home, programme, list, read }) {
  * order: `[{ number, name }]`. A part has a goal when one that counts (`countedGoals`) names it, or, for a goal written
  * by hand that names no part, stands in its phase. The last goal, Documentation, is one of them (`documentation: true`,
  * the number after the highest part) where the cut would make it: never beside a goal written by hand, nor in a
- * programme of the old form. A live, unfinished Documentation goal that stands in a part added since is given with the
- * number the cut moves it to, and its name as `goal`.
+ * programme of the old form. A live, unfinished goal after the last part (`lastGoal`) that stands in a part added since
+ * is given with the number the cut moves it to, and its name as `goal`. An i18n goal still to be cut is not among them:
+ * whether there is one is the repository's to say, and the cut reads it.
  */
 export function partsUncut({ home, programme, list, read, text = orderText({ home, programme, read }) }) {
   const parts = partSections(text);
   if (!parts.length) return [];
   const goals = countedGoals({ home, programme, list, read });
-  const isLast = ({ goal }) => goal.documentation === true;
-  const byHand = goals.filter((one) => !one.named.size && !isLast(one));
+  const byHand = goals.filter((one) => !one.named.size && !lastGoal(one.goal));
   const has = new Set([...goals.flatMap(({ named }) => [...named]), ...byHand.map(({ goal }) => goal.phase ?? 1)]);
   const uncut = parts.filter(([number]) => !has.has(number)).map(([number, section]) => ({ number, name: partName(section) }));
   const numbers = parts.map(([number]) => number);
-  const last = { number: Math.max(...numbers) + 1, name: DOCUMENTATION_TITLE, documentation: true };
-  const lasts = goals.filter(isLast);
-  const live = lasts.find(({ archived, goal }) => !archived && !FINISHED.includes(goal.stage) && numbers.includes(goal.phase));
-  if (live) uncut.push({ ...last, goal: live.name });
-  else if (!lasts.length && !byHand.length && (uncut.length || goals.some(({ goal }) => cutFromOrder(goal)))) uncut.push(last);
+  const number = Math.max(...numbers) + 1;
+  const last = { number, name: DOCUMENTATION_TITLE, documentation: true };
+  const documentation = goals.filter(({ goal }) => goal.documentation === true);
+  if (!documentation.length && !byHand.length && (uncut.length || goals.some(({ goal }) => cutFromOrder(goal)))) uncut.push(last);
+  for (const { name, archived, goal } of goals) {
+    if (!lastGoal(goal) || archived || FINISHED.includes(goal.stage) || !numbers.includes(goal.phase)) continue;
+    uncut.push({ ...(goal.i18n ? { number, name: I18N_TITLE, i18n: true } : last), goal: name });
+  }
   return uncut.sort((a, b) => a.number - b.number);
 }
 
 /**
  * The goals, live and archived, that count (`countedGoals`) and name no part of the programme's `README.md`: goals written by hand or cut
- * from another document. A programme holding one is written by hand and is not cut. The programme's last goal,
- * Documentation, is cut from the order and is not one of them.
+ * from another document. A programme holding one is written by hand and is not cut. The goals the cut adds after the
+ * last part (`lastGoal`) are not among them.
  */
 export function goalsNamingNoPart({ home, programme, list, read }) {
-  return countedGoals({ home, programme, list, read }).filter(({ named, goal }) => !named.size && goal.documentation !== true).map(({ name }) => name).sort();
+  return countedGoals({ home, programme, list, read }).filter(({ named, goal }) => !named.size && !lastGoal(goal)).map(({ name }) => name).sort();
+}
+
+/**
+ * The repositories whose texts the order's i18n goal is still to translate, none when the cut adds no such goal.
+ * `translated(text)` names the order's repositories that declare the step (i18n-step.js). The goal is added beside the
+ * order's part goals, never where the goals were written by hand; an order already cut gets it while a part of it is
+ * unfinished, so one that has only its documentation left, or nothing, ends as it is.
+ * One dropped before the order was last set ready is cut again.
+ */
+export function i18nUncut({ home, programme, list, read, text, translated }) {
+  const every = goalParts({ home, programme, list, read });
+  const readyAt = readyAtOf({ home, programme, read });
+  const goals = every.filter((one) => !superseded(one, readyAt, read));
+  if (goals.some(({ goal }) => goal.i18n === true)) return [];
+  const named = new Set(goals.flatMap((one) => [...one.named]));
+  const uncut = documentParts(text).some((number) => !named.has(number));
+  const building = goals.some(({ goal }) => goal.part !== undefined && !FINISHED.includes(goal.stage));
+  return uncut || building || every.some(({ goal }) => goal.i18n === true) ? translated(text) : [];
 }
 
 /**
@@ -420,7 +444,8 @@ export const cuttable = (record, dir) => record?.state === 'ready' && (!record.r
 
 /**
  * Whether `programme` is due the cut now: `{ due: true, record }`, or `{ due: false, reason, notice }`. It is due
- * while its record reads ready, a part of README.md is named by no goal or the programme has no documentation goal,
+ * while its record reads ready, a part of README.md is named by no goal, the programme has no documentation goal or it
+ * is to have an i18n goal (`i18nUncut`),
  * and the record states the order the parts give (`partsOrder`). A programme whose every part is named and none of
  * whose goals was cut from the order is of the old form: its goals write `docs/technical/` themselves, and it gets no
  * documentation goal. A `notice` is what the runner says once while it lasts. A programme
@@ -428,7 +453,7 @@ export const cuttable = (record, dir) => record?.state === 'ready' && (!record.r
  * release is not reconciled, whatever goals it holds and whatever order its record states: the answer then carries
  * `release`, the release and the snapshot it was read with (`repairReleaseState`), which the cut is made from.
  */
-export function programmeDue({ programme, home, list, read, items = [], horizon = () => null, state }) {
+export function programmeDue({ programme, home, list, read, items = [], horizon = () => null, translated = () => [], state }) {
   const dir = join(home, programme);
   const record = readRecord(dir, { read });
   if (record.status === 'none') return { due: false, reason: 'no record', notice: null };
@@ -447,7 +472,8 @@ export function programmeDue({ programme, home, list, read, items = [], horizon 
   } else {
     const goals = countedGoals({ home, programme, list, read }).map(({ goal }) => goal);
     const lastCut = goals.some((goal) => goal.documentation === true) || !goals.some(cutFromOrder);
-    if (lastCut && cutProblems({ home, programme, list, read }).length === 0) return { due: false, reason: 'its goals are already cut', notice: null };
+    if (lastCut && cutProblems({ home, programme, list, read }).length === 0
+      && !i18nUncut({ home, programme, list, read, text: readme, translated }).length) return { due: false, reason: 'its goals are already cut', notice: null };
     const unnamed = goalsNamingNoPart({ home, programme, list, read });
     if (unnamed.length) {
       const named = unnamed.length > 3 ? `${unnamed.slice(0, 3).join(', ')} and ${unnamed.length - 3} more` : unnamed.join(', ');
@@ -507,21 +533,23 @@ export function goalSlug(title, number, taken = new Set()) {
  * `Part <n>`, no criterion and no other text — and LOG.md with the runner's first entry. Then, where the programme has
  * none that counts, live or archived, one more goal, last: `<programme>-documentation`, titled Documentation, marked
  * `documentation` in place of `part`, in the phase after the highest part; one that is live is moved to that phase
- * when a part has been added since. A name is one no goal has used (`usedGoalNames`: the live and archived goals of
+ * when a part has been added since. Beside it, in the same phase and moved the same way, `<programme>-i18n`, titled
+ * i18n and marked `i18n`, in the repositories that declare the step alone (`translated`, `i18nUncut`). A name is one no goal has used (`usedGoalNames`: the live and archived goals of
  * every programme and the goals of every archived programme), since a goal's branch `goal/<goal>` is one per
- * repository; a used name gets a number (`goalSlug`). Returns the goals made as `[{ name, part }]`, the last one as
- * `{ name, documentation: true }`; throws when the cut cannot be made. `text` is the document the parts are read
+ * repository; a used name gets a number (`goalSlug`). Returns the goals made as `[{ name, part }]`, the last ones as
+ * `{ name, documentation: true }` and `{ name, i18n: true }`; throws when the cut cannot be made. `text` is the document the parts are read
  * from when it is not README.md as it stands: the released snapshot of a repair order, whose goals still point at
  * README.md. A programme whose every part is named and none of whose goals was cut from the order is of the old form
  * and gets nothing (`programmeDue`).
  */
-export function cutParts({ programme, home, list, read, write, repositories, now, text = read(join(home, programme, 'README.md')) }) {
+export function cutParts({ programme, home, list, read, write, repositories, translated = () => [], now, text = read(join(home, programme, 'README.md')) }) {
   const dir = join(home, programme);
   const readme = join(dir, 'README.md');
   if (text === null || text === undefined) throw new Error('README.md is missing');
   const found = repositories(text);
   if (found.error) throw new Error(found.error);
   const goals = countedGoals({ home, programme, list, read });
+  const toTranslate = i18nUncut({ home, programme, list, read, text, translated });
   const named = new Set(goals.flatMap((one) => [...one.named]));
   const taken = new Set(usedGoalNames({ home, list }).keys());
   const made = [];
@@ -545,14 +573,19 @@ export function cutParts({ programme, home, list, read, write, repositories, now
   }
   if (!parts.length) return made;
   const phase = Math.max(...parts.map(([number]) => number)) + 1;
-  const last = goals.find(({ goal }) => goal.documentation === true);
-  if (!last) {
+  if (!goals.some(({ goal }) => goal.documentation === true)) {
     const name = goalSlug(`${programme}-documentation`, phase, taken);
     make(name, { phase, documentation: true, title: DOCUMENTATION_TITLE, documents: [{ label: 'The order', path: readme }] }, 'cut as the last goal of README.md');
     made.push({ name, documentation: true });
-  } else if (!last.archived && last.goal.phase !== phase) {
-    // A part added since: the last goal moves to the phase after it, so it still waits for every part.
-    write(join(last.dir, GOAL_FILE), renderGoal({ ...last.goal, phase }));
+  }
+  if (toTranslate.length) {
+    const name = goalSlug(`${programme}-i18n`, phase, taken);
+    make(name, { phase, i18n: true, title: I18N_TITLE, repos: toTranslate, documents: [{ label: 'The order', path: readme }] }, 'cut as the translation of README.md');
+    made.push({ name, i18n: true });
+  }
+  for (const { goal, dir: goalDir, archived } of goals) {
+    // A part added since: a goal after the last part moves to the phase after it, so it still waits for every part.
+    if (lastGoal(goal) && !archived && goal.phase !== phase) write(join(goalDir, GOAL_FILE), renderGoal({ ...goal, phase }));
   }
   return made;
 }

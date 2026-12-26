@@ -96,10 +96,20 @@ export function updateRegister(plan, { env = process.env, lock = realLock, at, b
     if (read.error) return { error: read.error, unreadable: true };
     const planned = plan(read.register);
     if (planned.error) return planned;
-    planned.register.changes.push({ at, by, ...planned.change });
+    if (planned.change) planned.register.changes.push({ at, by, ...planned.change });
     writeJsonAtomic(registerPath(env), planned.register);
     return planned;
   }, { strict: true, name: 'i18n' });
+}
+
+/** Source snapshots, updated independently and never recorded as manual answers. A late older read cannot win. */
+export function planReadings(register, readings) {
+  register.readings ??= {};
+  for (const [source, reading] of Object.entries(readings)) {
+    if (reading.error) continue;
+    if (!register.readings[source] || register.readings[source].at <= reading.at) register.readings[source] = reading;
+  }
+  return { register };
 }
 
 export const findEntry = (register, id) => register.entries.find((entry) => entry.id === id) ?? null;
@@ -132,10 +142,17 @@ function standing(answer, today) {
 
 /**
  * One part's answer for one entry. A country's own answer wins; else its packages', where one that says missing wins
- * over one that does not. A part that is read is not read yet, and `not read` is never done.
+ * over one that does not. A read part uses the last source reading, and `not read` is never done.
  */
 export function answerOf(register, entry, item, today) {
-  if (item.read) return { state: 'missing', unread: true };
+  if (item.read) {
+    const source = register.readings?.[item.id === 'storefront' ? 'storefront' : 'app'];
+    const values = item.id === 'storefront' ? source?.markets : source?.languages;
+    const value = Object.hasOwn(values ?? {}, entry.id) ? values[entry.id] : undefined;
+    if (value === undefined) return { state: 'missing', unread: true };
+    const done = item.id === 'storefront' ? value : item.id === 'selectable' ? value.selectable : value.missing === 0;
+    return { state: done ? 'done' : 'missing', readAt: source.at, ...(item.id === 'app-texts' ? { missing: value.missing } : {}) };
+  }
   const own = ownAnswer(entry, item.id);
   if (own) return standing(own, today);
   const shared = (entry.rules ?? [])

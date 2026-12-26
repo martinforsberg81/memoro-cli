@@ -4,9 +4,10 @@
  */
 import { commandUsage } from '../command-help.js';
 import {
-  SET_ACTIONS, answerOf, findEntry, findPart, kindNoun, ownAnswer, partsFor, planAdd, planEdit, planSet, planState,
+  SET_ACTIONS, answerOf, findEntry, findPart, kindNoun, ownAnswer, partsFor, planAdd, planEdit, planReadings, planSet, planState,
   readRegister, unknownId, updateRegister, viewAll, viewEntry,
 } from '../i18n-register.js';
+import { freshReadings } from '../i18n-readings.js';
 import { sessionIdentity } from '../session-role.js';
 import { scanArgs } from './flags.js';
 
@@ -17,7 +18,7 @@ export function usage() {
 /* --------------------------------------------------------------- the routes */
 
 const takes = (count, form) => ({ positional }) => (positional.length === count ? null : `${form}: ${positional.length < count ? 'a word is missing' : `unexpected ${positional.slice(count).join(' ')}`}`);
-const reading = (count, form) => ({ booleans: ['--json'], check: takes(count, form) });
+const reading = (count, form) => ({ booleans: ['--json', '--fresh'], check: takes(count, form) });
 const writing = (count, form, strictValues, booleans = []) => ({ booleans, strictValues, check: takes(count, form) });
 
 export const ROUTES = {
@@ -77,6 +78,14 @@ const grouped = (items, keyOf) => {
 };
 const count = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 const stateWord = (state) => (state === 'not-needed' ? 'not needed' : state);
+const answerWord = (answer) => answer.missing > 0 ? `missing ${answer.missing}` : stateWord(answer.state);
+const readTime = (at) => {
+  const date = new Date(at);
+  const day = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', ...(date.getUTCFullYear() === new Date().getUTCFullYear() ? {} : { year: 'numeric' }), timeZone: 'UTC' }).format(date);
+  return `read ${day} ${at.slice(11, 16)}`;
+};
+const sourceTimes = (register) => Object.fromEntries(['app', 'storefront'].map((source) => [source, register.readings?.[source]?.at ?? null]));
+const timeLine = (register) => Object.entries(sourceTimes(register)).map(([source, at]) => `${source === 'app' ? 'App texts and selectable' : 'Storefronts'}: ${at ? readTime(at) : 'not read'}`);
 
 /* ------------------------------------------------------------------- pages */
 
@@ -148,6 +157,7 @@ function overviewPage(register, views) {
 /** What the third column says of one answer. */
 function detail(answer, { stops = true } = {}) {
   if (answer.unread) return 'not read';
+  if (answer.readAt) return readTime(answer.readAt);
   const from = answer.package ? [answer.package] : [];
   if (answer.lapsed) return [...from, `to be read again since ${answer.lapsed}`].join(', ');
   const until = answer.from ? [`read again ${answer.from}`] : [];
@@ -194,7 +204,7 @@ function entryPage(register, entry, today) {
   const head = [view.name, view.state];
   if (view.languages?.length) head.push(`sold in ${view.languages.join(', ')}`);
   if (view.rules?.length) head.push(`rules: ${view.rules.join(', ')}`);
-  const rows = view.parts.map((item) => ({ phase: item.phase, name: item.name, word: stateWord(item.state), detail: detail(item, item) }));
+  const rows = view.parts.map((item) => ({ phase: item.phase, name: item.name, word: answerWord(item), detail: detail(item, item) }));
   return [head.join('   '), ...partRows(rows), ...wrap(verdict(view), WIDTH)];
 }
 
@@ -219,7 +229,7 @@ function partPage({ part: item, entries, packages, without }) {
   if (item.read) head.push('read, never set');
   if (!item.stops) head.push('does not stop an opening');
   const order = ['missing', 'done', 'not-needed'];
-  const groups = grouped([...entries].sort((a, b) => order.indexOf(a.state) - order.indexOf(b.state)), (answer) => JSON.stringify([stateWord(answer.state), detail(answer, item)]));
+  const groups = grouped([...entries].sort((a, b) => order.indexOf(a.state) - order.indexOf(b.state)), (answer) => JSON.stringify([answerWord(answer), detail(answer, item)]));
   const rows = groups.map(([key, group]) => {
     const [word, said] = JSON.parse(key);
     return [word, group.map((answer) => answer.id).join(' '), said];
@@ -282,6 +292,18 @@ export function run(argv, deps = {}) {
   const today = at.slice(0, 10);
 
   if (['', '*', 'part', 'next'].includes(key)) {
+    if (flags.fresh) {
+      const checked = readRegister({ env });
+      if (checked.error) return fail(checked.error, 1);
+      return freshReadings({ ...deps, env }).then((readings) => {
+        const written = updateRegister((register) => planReadings(register, readings), { env, lock: deps.lock });
+        if (written.error) return fail(written.error, 1);
+        for (const [source, reading] of Object.entries(readings)) {
+          if (reading.error) stderr.write(`mc: ${source}: ${reading.error} — showing last reading, if any\n`);
+        }
+        return run(argv.filter((arg) => arg !== '--fresh'), deps);
+      });
+    }
     const read = readRegister({ env });
     if (read.error) return fail(read.error, 1);
     const { register } = read;
@@ -289,11 +311,16 @@ export function run(argv, deps = {}) {
     const [id] = positional;
     if (key === '') {
       const views = viewAll(register, today);
-      return flags.json ? json({ entries: views }) : print(overviewPage(register, views));
+      const page = overviewPage(register, views);
+      const times = timeLine(register);
+      const last = page.at(-1);
+      if (last?.startsWith('planned ') || last?.startsWith('closed ')) page.splice(page.length - 1, 0, ...times, '');
+      else page.push('', ...times);
+      return flags.json ? json({ entries: views, readings: sourceTimes(register) }) : print(page);
     }
     if (key === 'next') {
       const next = nextReading(viewAll(register, today));
-      return flags.json ? json({ next }) : print(nextPage(next));
+      return flags.json ? json({ next, readings: sourceTimes(register) }) : print([...nextPage(next), ...timeLine(register)]);
     }
     if (key === 'part') {
       const item = findPart(register, id);

@@ -9301,3 +9301,27 @@ if (process.argv[2] === 'killed') setInterval(() => {}, 1000);
       kind === 'daily' ? [['1'], false] : [[], true], `${kind}: the failed row it owed, or the pause before the next try`);
   })));
 });
+
+// The cut only adds an i18n goal for a declared repository, after its parts; it does not read or translate texts itself.
+test('the cut adds the i18n goal beside documentation only when origin/main declares it', async () => {
+  const f = programmeFixture({ record: recordWith({ phases: { order: 'stated', after: { 2: [1], 3: [2] } } }), capacity: capacityWith({ claude: 0.1 }) });
+  let declared = null;
+  const git = f.deps.git;
+  f.deps.git = (cwd, args) => {
+    if (args[0] !== 'show' || args[1] !== 'origin/main:.mc/i18n.json') return git(cwd, args);
+    return declared === null ? { ok: false, stdout: '', stderr: "fatal: path '.mc/i18n.json' does not exist in 'origin/main'" } : { ok: true, stdout: declared };
+  };
+  const runner = createRunner({ deps: f.deps });
+  runner.nextWork();
+  assert.deepEqual(goalsNow(f).map(([name]) => name), ['one', 'prog-documentation', 'two']);
+  assert.equal(f.calls.sessions.length, 0);
+  declared = JSON.stringify({ schema_version: 1, status: ['node', 'scripts/status.mjs'], guide: 'docs/technical/i18n.md' });
+  runner.nextWork(); runner.nextWork();
+  assert.deepEqual(goalsNow(f), [['one', 'build · ready', 1, 1], ['prog-documentation', 'build · ready', 3, undefined], ['prog-i18n', 'build · ready', 3, undefined], ['two', 'build · ready', 2, 2]]);
+  assert.equal(f.calls.sessions.length, 0);
+  for (const name of ['one', 'two', 'prog-documentation']) f.files[`${GOALS}/${name}/GOAL.json`] = withGoal(f.files[`${GOALS}/${name}/GOAL.json`], { stage: 'done' });
+  f.answer = okSession();
+  assert.equal((await runner.pass({ repo: 'memoro' })).name, 'goal:prog/prog-i18n');
+  assert.match(f.calls.sessions[0].prompt, /The goal is the translation of an order, i18n/u);
+  assert.match(f.calls.sessions[0].prompt, /A legal text is never translated here. Leave it out and name it./u);
+});
