@@ -15,8 +15,11 @@ not a separate server service.
 While `mc keys api` says off, servers and scripts start without the model
 providers' keys: the app runs, but its AI functions do not answer and a probe
 against a real model stops. Turning it on is Martin's. Do not read the keys
-another way; prove what can be proved without a model, and say in the goal's
-log what waits for the switch.
+another way. Nothing in development waits for it (Martin, 2026-12-26: "Normalt
+ska det ALDRIG krävas api anrop under development utan allt ska gå via plan"):
+where a goal or a Proved by asks for a run against a real model, prove the part
+with the model's answers given, say in the goal's log and the pull request what
+was not measured, and go on. Do not ask for the switch or stop for it.
 
 - A URL for this worktree: `mc test dev --here --url`.
 - How the app is now, on main: `mc shot dev --main <target>`. That server is the
