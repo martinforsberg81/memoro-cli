@@ -2664,7 +2664,7 @@ test('mc goal archive --all names each refusal and exits 1, archiving the rest',
 test('mc goal archive refuses a goal a live session owns in every form, --all included, and archives the others', async () => {
   const root = '/work';
   const live = { [`${root}/runner/current-memoro.json`]: JSON.stringify({ name: 'goal:mc/busy', pid: 777, lane: 0 }) };
-  const make = (alive) => archiveFixture([['busy', 'done', 1], ['idle', 'done', 1]], { files: live, env: { MC_WORK_ROOT: root }, alive });
+  const make = (alive) => archiveFixture([['busy', 'done', 1], ['idle', 'done', 1]], { files: live, env: { MC_WORK_ROOT: root }, alive, lock: (_root, fn) => fn() });
   for (const argv of [['archive', 'mc/busy'], ['archive', 'mc'], ['archive', '--all']]) {
     const f = make((pid) => pid === 777);
     const code = await run(argv, f.deps);

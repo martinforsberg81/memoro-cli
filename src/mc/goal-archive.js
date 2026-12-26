@@ -122,9 +122,9 @@ export const GOAL_ARCHIVE_LOCK = 'goal-archive.lock';
  * `run` for one finished goal with every other archiver kept out. Two runners
  * live side by side during a handover, and a person may archive by hand: the
  * second to move a goal would move it while the first removes its worktree, or
- * write a log into a directory that has left. Returns `{ busy }`
- * when another process is archiving, `{ gone: true }` when the goal left since
- * it was listed, and nothing is touched for either; else what `run` returns.
+ * write a log into a directory that has left. Returns `{ busy }` with why when
+ * the lock was not taken, `{ gone: true }` when the goal left since it was
+ * listed, and nothing is touched for either; else what `run` returns.
  */
 export function archiveAlone(goal, { root, lock, exists = existsSync, waitMs }, run) {
   let entered = false;
@@ -135,7 +135,7 @@ export function archiveAlone(goal, { root, lock, exists = existsSync, waitMs }, 
     }, { strict: true, name: 'goal-archive', file: GOAL_ARCHIVE_LOCK, ...(waitMs === undefined ? {} : { waitMs }) });
   } catch (error) {
     if (entered) throw error;
-    return { busy: `another process is archiving goals (${error?.message || error})` };
+    return { busy: `the archive lock was not taken (${error?.message || error})` };
   }
 }
 
