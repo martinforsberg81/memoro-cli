@@ -87,6 +87,7 @@ import { loggedTick, sweepTick } from './nightly-loop.js';
 import { MOVE_POLL_MS, loggedMove } from './move.js';
 import { MOVE_REPO, openMove, readMoves } from './move-record.js';
 import { readStanding, standingActive, standingShips, standingStep } from './deploy-standing.js';
+import { tagMode, releaseTick, actTick } from './release-tag.js';
 import { SESSION_CARE_MS, lowerBrowserScopes, lowerPriority, sessionShims } from './session-priority.js';
 import { realSession as headlessTurn } from './desk-learning.js';
 import { rotateIfLarge } from './logger.js';
@@ -695,7 +696,10 @@ export function realDeps(env = process.env) {
     openMove: () => openMove(readMoves({ root: mcHome(env) })),
     deployRun: async (argv, options) => (await import('./commands/deploy.js')).run(argv, options),
     // The typed deploy that stands on a move (`deploy-standing.js`): it ends, waits or ships what the move tested.
-    standingTick: ({ repos, deployRun, say }) => standingStep({ env, root: workRoot(env), deployRun, repos, say }),
+    standingTick: async ({ repos, deployRun, say }) => {
+      if (tagMode(env)) { await actTick({ env }); await releaseTick({ env, say }); }
+      return standingStep({ env, root: workRoot(env), deployRun, repos, say });
+    },
     deploys: () => readDeploys(env),
     startMerger: (options) => startMerger({ env, ...options }),
     onQueueNotice: (root, told) => onQueueNotice(root, told),
@@ -3109,7 +3113,8 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
     try {
       await deps.deployRun([], {
         env, stdout: sink, stderr: sink, repos, root, holder: { name: holder }, retry: true, onStop: (found) => { stop = found; },
-        ...(needs.length ? { needs, onStand: (deploy) => { stood = deploy; } } : version ? { version } : {}),
+        onStand: (deploy) => { stood = deploy; },
+        ...(needs.length ? { needs } : version ? { version } : {}),
       });
     } catch (error) { text.push(error.message); }
     if (stood) return { result: 'standing', standing: stood.id };
@@ -3173,7 +3178,7 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
     if (entry.state === 'retrying' && !deployMendSettling.has(`retry:${id}`) && (entry.standing || stoodFor)) {
       // The retry stands on a move: the standing deploy's end is the retry's.
       const { outcome } = deployOutcomeOf(retryHolder(entry));
-      if (standingActive(stoodFor) || outcome === 'running') return;
+      if (standingActive(stoodFor) || stoodFor?.state === 'release' || outcome === 'running') return;
       const said = stoodFor?.lines.at(-1) || 'the standing deploy ended without shipping';
       if (outcome === 'deployed') patch((found) => { found.state = 'deployed'; });
       else if (outcome === 'failed' || stoodFor?.technical) patch((found) => retryFailed(found, `the retry stopped: ${said}`));

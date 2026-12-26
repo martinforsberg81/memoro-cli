@@ -39,14 +39,15 @@ export function readStanding({ root = workRoot() } = {}) {
   }
   const value = JSON.parse(text);
   if (value?.schema !== STANDING_SCHEMA || value.version !== 1) throw new Error(`invalid standing deploy: ${standingPath(root)}`);
-  return { deploy: value.deploy || null };
+  return { deploy: value.deploy || null, ...(value.release ? { release: value.release } : {}),
+    ...(value.lastRelease ? { lastRelease: value.lastRelease } : {}), ...(value.act ? { act: value.act } : {}) };
 }
 
-function updateStanding({ root, lock = realLock }, change) {
+export function updateStanding({ root, lock = realLock }, change) {
   return lock(root, () => {
     const record = readStanding({ root });
     const result = change(record);
-    writeJsonAtomic(standingPath(root), { schema: STANDING_SCHEMA, version: 1, deploy: record.deploy }, { mode: 0o600 });
+    writeJsonAtomic(standingPath(root), { schema: STANDING_SCHEMA, version: 1, ...record }, { mode: 0o600 });
     return result;
   }, { name: 'deploy-standing', strict: true });
 }
@@ -139,7 +140,7 @@ export async function followStanding(id, {
     }
     for (const line of readMoves({ root: historyRoot }).find((one) => one.id === deploy.move)?.lines || []) print(line);
     for (const line of deploy.lines) print(`mc: ${line}`);
-    if (!standingActive(deploy)) return deploy.state === 'shipped' ? 0 : 1;
+    if (!standingActive(deploy) && deploy.state !== 'release') return deploy.state === 'shipped' ? 0 : 1;
     await sleep(pollMs);
   }
 }

@@ -53,6 +53,7 @@ import { realLock } from '../../../src/mc/runner-lock.js';
 import { runSuites } from '../../../src/mc/test-environment.js';
 import { whyCell } from '../../../src/mc/take-back.js';
 import { bindRehearsal, readRehearsal, startingPoint } from '../../../src/mc/rehearsal.js';
+import { prepareTag, releaseTick, releaseDesk, tagTakeBack } from '../../../src/mc/release-tag.js';
 import { readStanding, standingPath, standingShips, standingStep, withdrawStanding } from '../../../src/mc/deploy-standing.js';
 import { movesPath, readMoves, readMovesRecord } from '../../../src/mc/move-record.js';
 import { readChecks, readStagingDeploy } from '../../../src/mc/rehearsal-staging.js';
@@ -5693,4 +5694,123 @@ describe('mc deploy — a release brings one check of its own', () => {
     assert.deepEqual(readChecks({ status: 0, out }), { state: 'green', green: [CROP] });
     assert.deepEqual(readChecks({ status: 0, out: 'verdict: rehearsal checks ok' }), { state: 'green' });
   });
+});
+
+describe('mc deploy — release by tag', () => {
+  function fakeReleaseGithub() {
+    const branches = new Map(), marks = new Map(), tags = new Set(), runs = [];
+    let receipt = null;
+    const reruns = [];
+    return {
+      branches, marks, tags, runRows: runs, reruns, setReceipt: value => { receipt = value; },
+      branch: name => branches.has(name) ? { object: { sha: branches.get(name) } } : null,
+      makeBranch: (name, sha) => branches.set(name, sha),
+      tag: tag => tags.has(tag) ? { tag } : null,
+      mark: (sha, tag, state) => marks.set(sha, { tag, state }),
+      runs: () => runs, receipt: () => receipt, rerun: run => reruns.push(run.id),
+    };
+  }
+  it('the tested command gives the same branch and link before a press, never the old deployer, then records the shipped version', async () => {
+    const github = fakeReleaseGithub();
+    const env = { ...process.env, MC_WORK_ROOT: work, MC_HOME: work, MC_HEADLESS: '', MEMORO_RELEASE_BY_TAG: '1' };
+    const f = deps({ env, follow: false, tag: { github }, tagControl: async () => ({ in_use: null, off: null }),
+      startDeployer: () => assert.fail('the host must never ship in tag mode') });
+    const output = io();
+    assert.equal(await run([], { ...f, ...output }), 1);
+    const prepared = readStanding({ root: work }).release;
+    assert.equal(github.branches.get(prepared.branch), SHA);
+    assert.deepEqual(github.marks.get(SHA), { tag: prepared.tag, state: 'success' });
+    assert.equal(new URL(prepared.url).searchParams.get('target'), prepared.branch);
+    assert.equal(new URL(prepared.url).searchParams.get('tag'), prepared.tag);
+    assert.match(output.out.stdout, /press to release:/);
+    assert.equal(await run([], { ...f, ...io() }), 1);
+    assert.equal(readStanding({ root: work }).release.url, prepared.url);
+    assert.equal(github.branches.size, 1);
+    assert.equal(standingShips({ root: work, historyRoot: work }), false);
+    const tick = () => releaseTick({ env, deps: { github, beforeReading: async () => {}, fetchVersion: async () => ({ commit_full: SHA, build: 813 }) } });
+    assert.equal((await tick()).step, 'wait');
+    assert.deepEqual(readDeploys(env), []);
+    github.tags.add(prepared.tag);
+    github.runRows.push({ id: 99, run_attempt: 1, head_sha: SHA, status: 'in_progress', created_at: '2026-12-26T14:00:00Z' });
+    assert.equal((await tick()).step, 'running');
+    assert.deepEqual(readDeploys(env), []);
+    github.runRows[0].status = 'completed'; github.runRows[0].conclusion = 'success';
+    github.setReceipt({ schema_version: 1, tag: prepared.tag, sha: SHA, run_id: '99', attempt: 1, phase: 'shipped', ok: true,
+      live_before: LIVE, live_after: SHA, versions_before: { memoro: 'old', 'memoro-tail': 'old-tail' },
+      versions_after: { memoro: 'new', 'memoro-tail': 'new-tail' }, rehearsal: { state: 'missing-keys' } });
+    assert.equal((await tick()).step, 'shipped');
+    assert.equal(lastDeploy(env).sha, SHA);
+    assert.equal(lastDeploy(env).live_build, '813');
+    assert.equal(lastDeploy(env).check, '');
+    assert.equal((await tick()).step, 'none');
+    assert.equal(readDeploys(env).length, 1);
+    github.takeBack = tag => {
+      assert.equal(tag, prepared.tag);
+      github.runRows.push({ id: 100, run_attempt: 1, head_sha: SHA, status: 'completed', conclusion: 'success' });
+      github.setReceipt({ schema_version: 1, tag, run_id: '100', attempt: 1, phase: 'shipped', act: 'take-back', ok: true,
+        versions_before: { memoro: 'new', 'memoro-tail': 'new-tail' }, versions_after: { memoro: 'old', 'memoro-tail': 'old-tail' } });
+    };
+    const taken = await tagTakeBack({ by: 'verb', env, deps: { github, beforeReading: async () => {}, sleep: async () => {}, fetchVersion: async () => ({ commit_full: LIVE, build: 812 }) } });
+    assert.equal(taken.status, 'taken-back');
+    assert.equal(lastDeploy(env).sha, LIVE);
+    assert.equal(lastDeploy(env).takes_back_sha, SHA);
+  });
+
+  it('a newer prepared version withdraws the old tested mark; a lost run is retried once on its tag and then reported', async () => {
+    const github = fakeReleaseGithub(), env = { MC_WORK_ROOT: work, MC_HOME: work, MEMORO_RELEASE_BY_TAG: '1' };
+    const prepare = sha => prepareTag({ root: work, path: PATH, plan: { sha }, opts: {}, holder: 'test',
+      cells: {}, reading: CAN_BE_TAKEN_BACK, body: 'tested', deps: { github, git: () => '', now: () => new Date('2026-12-26T14:00:00Z') } });
+    const old = prepare(LIVE), newer = prepare(SHA);
+    assert.equal(github.marks.get(LIVE).state, 'failure');
+    assert.equal(github.marks.get(SHA).state, 'success');
+    assert.notEqual(old.url, newer.url);
+    assert.match(newer.lines.at(-1), /was replaced/);
+    const tick = () => releaseTick({ env, deps: { github, beforeReading: async () => {} } });
+    github.tags.add(newer.tag);
+    github.runRows.push({ id: 12, run_attempt: 1, head_sha: SHA, status: 'completed', conclusion: 'failure', created_at: '2026-12-26T14:00:00Z' });
+    assert.equal((await tick()).step, 'rerun');
+    assert.equal((await tick()).step, 'rerunning');
+    github.runRows[0].run_attempt = 2;
+    github.setReceipt({ schema_version: 1, tag: newer.tag, sha: SHA, run_id: '12', attempt: 2, phase: 'databases-changed', ok: false,
+      live_after: LIVE, migrations_applied: ['001.sql'] });
+    assert.equal((await tick()).step, 'stopped');
+    assert.deepEqual(github.reruns, [12]);
+    assert.match(releaseDesk(work)[0].title, /stopped twice.*001.sql/);
+    assert.equal(readDeploys(env).at(-1).outcome, 'failed');
+  });
+
+  it('a red rehearsal requests a production repair, never reruns or publishes another tag', async () => {
+    const github = fakeReleaseGithub(), env = { MC_WORK_ROOT: work, MC_HOME: work, MEMORO_RELEASE_BY_TAG: '1' };
+    const prepared = prepareTag({ root: work, path: PATH, plan: { sha: SHA }, opts: {}, holder: 'test',
+      cells: {}, reading: CAN_BE_TAKEN_BACK, body: 'tested', deps: { github } });
+    github.tags.add(prepared.tag);
+    github.runRows.push({ id: 14, run_attempt: 1, head_sha: SHA, status: 'completed', conclusion: 'failure', created_at: '2026-12-26T14:00:00Z' });
+    github.setReceipt({ schema_version: 1, tag: prepared.tag, sha: SHA, run_id: '14', attempt: 1, phase: 'production-untouched', ok: false,
+      rehearsal: { state: 'red', step: 'startup limit' } });
+    const repairs = [];
+    assert.equal((await releaseTick({ env, deps: { github, deployRed: input => { repairs.push(input); return { move: { id: 'm1' } }; } } })).step, 'repairing');
+    assert.equal(repairs[0].head, SHA);
+    assert.equal(readStanding({ root: work }).deploy.move, 'm1');
+    assert.equal(github.marks.get(SHA).state, 'failure');
+    assert.deepEqual(github.reruns, []);
+    assert.deepEqual(readDeploys(env), []);
+  });
+  it('an untouched technical stop asks for repair before a retry of the same tag', async () => {
+    const github = fakeReleaseGithub(), env = { MC_WORK_ROOT: work, MC_HOME: work, MEMORO_RELEASE_BY_TAG: '1' };
+    const prepare = retry => prepareTag({ root: work, path: PATH, plan: { sha: SHA }, opts: {}, holder: 'test',
+      cells: {}, reading: CAN_BE_TAKEN_BACK, body: 'tested', deps: { github, retry } });
+    const prepared = prepare(false);
+    github.tags.add(prepared.tag);
+    github.runRows.push({ id: 15, run_attempt: 1, head_sha: SHA, status: 'completed', conclusion: 'failure', created_at: '2026-12-26T14:00:00Z' });
+    github.setReceipt({ schema_version: 1, tag: prepared.tag, sha: SHA, run_id: '15', attempt: 1, phase: 'production-untouched',
+      reason: 'release-operation-failed', ok: false });
+    const repairs = [];
+    assert.equal((await releaseTick({ env, deps: { github, requestRepair: input => { repairs.push(input); return { id: 'm1' }; } } })).step, 'repairing');
+    assert.equal(repairs.length, 1);
+    assert.deepEqual(github.reruns, []);
+    assert.equal(prepare(true).tag, prepared.tag);
+    assert.deepEqual(github.reruns, [15]);
+    assert.equal(github.branches.size, 1);
+  });
+
 });

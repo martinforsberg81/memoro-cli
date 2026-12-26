@@ -59,16 +59,16 @@ function removalCommit({ worktree, base, files, sha, env }) {
  * An open one is reused; one never opened, or closed, is opened again.
  */
 export async function removeShippedChecks({
-  root, worktree, sha, green = [], repo, env, git, gh, merge, stdout, stderr, now = () => Date.now(), lock,
+  root, worktree, sha, green = [], repo, env, git, gh, merge, stdout, stderr, now = () => Date.now(), lock, readRecord = () => readRehearsal(root).release_checks,
+  keepRecord = next => updateRehearsal(root, current => ({ ...current, release_checks: next }), { lock }),
 }) {
   try {
-    const record = readRehearsal(root).release_checks;
+    const record = await readRecord();
     const shipped = green.map((path) => ({ path, blob: blobAt(git, worktree, sha, path) })).filter((file) => file.blob);
     const files = [...new Map([...(record?.files || []), ...shipped].map((file) => [file.path, file])).values()];
     if (!files.length) return;
-    const keep = (next) => updateRehearsal(root, (current) => ({ ...current, release_checks: next }), { lock });
     // Recorded first: whatever fails below, they are not run again and the next release retries.
-    keep({ branch: record?.branch || null, files });
+    await keepRecord({ branch: record?.branch || null, files });
 
     if (git(worktree, ['fetch', '--quiet', 'origin', 'main']) === null) throw new Error('origin/main could not be fetched');
     const base = git(worktree, ['rev-parse', '--verify', 'origin/main']);
@@ -76,7 +76,7 @@ export async function removeShippedChecks({
     // A file in neither main nor what shipped has left; one not yet merged back to main stays recorded.
     const recorded = files.filter((file) => standing.includes(file) || blobAt(git, worktree, sha, file.path) === file.blob);
     if (!standing.length) {
-      keep(recorded.length ? { branch: record?.branch || null, files: recorded } : null);
+      await keepRecord(recorded.length ? { branch: record?.branch || null, files: recorded } : null);
       return;
     }
 
@@ -94,7 +94,7 @@ export async function removeShippedChecks({
       covered = standing.every((file) => removed.includes(file.path));
     }
     branch ||= `release-checks/${short(sha)}-${Math.floor(now() / 1000).toString(36)}`;
-    keep({ branch, files: recorded });
+    await keepRecord({ branch, files: recorded });
     if (!covered) {
       const commit = removalCommit({ worktree, base, files: standing, sha, env });
       // The branch is mc's own: it is written anew on today's main.

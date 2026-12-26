@@ -86,7 +86,7 @@ export function readPageDesk({ env = process.env, home = programsHome(env), now 
     return {
       since, last_opened: last, waiting: texts.length + acts.length + followUps.length + untested.length,
       texts: texts.map((item) => ({ ...row(item, now), text: item.text, goal: item.goal, brief_line: briefLineOf(item.brief) })),
-      acts: acts.map((item) => ({ ...row(item, now), brief_line: briefLineOf(item.brief) })),
+      acts: acts.map((item) => ({ ...row(item, now), brief_line: briefLineOf(item.brief), ...(item.release_url ? { release_url: item.release_url } : {}) })),
       untested: untested.map(({ id, title, reference, source_at }) => ({ id, title, reference, source_at })),
       stuck_items: stuckItems,
       // As the desk's opening counts them.

@@ -272,7 +272,10 @@ function section(lines, c, wide, title, rows, { errors = [] } = {}) {
     if (row.error) { lines.push(`  ${c(clip(one(row.error), wide - 2), 'red')}`); continue; }
     const tail = row.tail ? ` · ${row.tail}` : '';
     const label = pad(clip(row.label, labelWidth - 2), labelWidth);
-    lines.push(`  ${label}${clip(row.text, Math.max(1, wide - 2 - labelWidth - width(tail)))}${tail}`);
+    const text = clip(row.link ? row.text.replace(row.link, 'press to release') : row.text, Math.max(1, wide - 2 - labelWidth - width(tail)));
+    // A terminal link stays whole even when the visible row is clipped.
+    const shownText = row.link && c('x', 'blue') !== 'x' ? `\u001b]8;;${row.link}\u001b\\${text}\u001b]8;;\u001b\\` : text;
+    lines.push(`  ${label}${shownText}${tail}`);
   }
   if (all.length > shown.length) lines.push(`  +${all.length - shown.length} more — d opens the desk`);
   return lines;
@@ -286,7 +289,7 @@ function forYou(desk) {
   return [
     ...(legal ? [{ label: 'legal', text: `${plural(legal, 'text')} to approve · mc legal` }] : []),
     ...(desk.texts || []).map((item) => ({ label: of(item.goal || item.reference), text: one(item.brief_line || item.text || 'a text waits') })),
-    ...(desk.acts || []).map((item) => ({ label: of(item.reference), text: one(item.brief_line || 'an act waits') })),
+    ...(desk.acts || []).map((item) => ({ label: of(item.reference), text: one(item.brief_line || 'an act waits'), link: item.release_url })),
     // The opening's line starts with the programme's name, which the label says already.
     ...(desk.follow_ups || []).map((item) => ({ label: item.programme, text: one(item.line).replace(`${item.programme} `, '') })),
   ];

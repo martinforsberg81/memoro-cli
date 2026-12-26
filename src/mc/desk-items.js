@@ -18,6 +18,8 @@ import { cuttable, cutProblems, readTurnState, turnStatePath } from './programme
 import { openActs, readRecord } from './programme-record.js';
 import { archiveStatePath, liveGoals, pendingDestination, readArchiveState } from './archive-turn.js';
 import { readHorizonState } from './manager-pulse.js';
+import { releaseDesk } from './release-tag.js';
+export const RELEASE_TAG_KIND = 'release-tag';
 
 export const ITEM_STATES = ['new', 'prepared', 'for-martin', 'closed'];
 const open = (item) => item.state !== 'closed';
@@ -200,6 +202,26 @@ function syncHeld({ env, home = programsHome(env), root = workRoot(env), mc = mc
       write(join(dir, id, 'item.json'), item); existing.set(id, item);
     }
   }
+  // The standing release is the source; a press or a replacement closes the old item.
+  let releases = null;
+  try { releases = releaseDesk(root); } catch (error) { issues.set(join(root, 'runner', 'deploy-standing.json'), { path: join(root, 'runner', 'deploy-standing.json'), error: error.message }); }
+  if (releases) {
+    const ids = new Set();
+    for (const release of releases) {
+      const reference = `release-tag:${release.tag}`;
+      const id = deskItemId(RELEASE_TAG_KIND, reference, release.at);
+      ids.add(id);
+      const item = { schema: 'mc-desk-item', version: 1, id, kind: RELEASE_TAG_KIND, reference, source_at: release.at,
+        opened_at: existing.get(id)?.opened_at || now().toISOString(), state: 'for-martin', sort: 'reserved',
+        reversible: null, due_at: null, outcome: null, title: release.title, release_url: release.release_url || null };
+      if (JSON.stringify(existing.get(id)) !== JSON.stringify(item)) { write(join(dir, id, 'item.json'), item); existing.set(id, item); }
+    }
+    for (const item of existing.values()) {
+      if (item.kind !== RELEASE_TAG_KIND || !open(item) || ids.has(item.id)) continue;
+      const closed = { ...item, state: 'closed', outcome: { by: 'source', at: now().toISOString(), summary: 'The release no longer waits for this act.' } };
+      write(join(dir, item.id, 'item.json'), closed); existing.set(item.id, closed);
+    }
+  }
   for (const source of opens) {
     const id = deskItemId(source.kind, source.reference, source.source_at);
     const prior = existing.get(id);
@@ -300,7 +322,7 @@ function syncHeld({ env, home = programsHome(env), root = workRoot(env), mc = mc
 
 /** Recover the original label from source history, without extending item.json. */
 export function deskItemQuestion(item, { env = process.env, home = programsHome(env), root = workRoot(env), read = readText } = {}) {
-  if ([REPAIR_STOP_KIND, FULL_ROUND_KIND, UNTESTED_MOVE_KIND].includes(item.kind)) return firstLine(item.title);
+  if ([REPAIR_STOP_KIND, FULL_ROUND_KIND, UNTESTED_MOVE_KIND, RELEASE_TAG_KIND].includes(item.kind)) return firstLine(item.title);
   if (item.kind === FOLLOW_UP_KIND) return firstLine(item.text);
   if (item.kind === 'goal') {
     const [programme, goal] = item.reference.split('/');

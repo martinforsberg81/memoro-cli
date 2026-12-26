@@ -259,7 +259,9 @@ function rehearsalWords(record, state) {
 function standingOf(deploy, attempt) {
   if (!deploy?.lines?.length || deploy.state === 'shipped') return null;
   if (!standingActive(deploy) && Date.parse(attempt?.started) > Date.parse(deploy.ended_at)) return null;
-  return { state: deploy.state, line: deploy.lines.at(-1) };
+  const line = deploy.lines.at(-1);
+  const link = deploy.state === 'release' && /https:\/\/github\.com\/\S+/.exec(line)?.[0];
+  return { state: deploy.state, line, ...(link ? { link } : {}) };
 }
 
 /** A standing record that cannot be read leaves the page its other lines. */
