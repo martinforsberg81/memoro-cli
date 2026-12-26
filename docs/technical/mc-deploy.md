@@ -1,46 +1,36 @@
 # mc deploy — one door to production, and a record of every time it opened
 
-`mc deploy` is the verb a person types to ship memoro. What ships is a
-**tested** version: a commit of the branch [`production`](#production) that
-[a move](#the-move) has tested whole and, where it was red, repaired there. With
-no tested version newer than the live one, the verb
-[stands on a move](#a-deploy-that-stands-on-a-move), and the runner ships what
-the move tests. The runner starts no deploy of its own: it carries the one a
-typed `mc deploy` left standing, and makes a deploy's one retry. The verb is not
-a deploy tool. memoro's own
-`npm run deploy` — `scripts/deploy.mjs`, ending in
-*Verify live version* — is the deploy, and this verb
-reimplements no part of it, passes it no flag it does not already take, and does
-not edit it. The same script deploys the commit to staging first
-([The rehearsal](#the-rehearsal)).
+`mc deploy` prepares a **tested** version of memoro: a commit of the branch
+[`production`](#production) that [a move](#the-move) tested whole and, where
+red, repaired there. With no tested version newer than live, it
+[stands on a move](#a-deploy-that-stands-on-a-move). The runner starts no
+deploy of its own; it carries the one a typed command left standing and its
+one retry.
 
-What the verb adds is everything around the script:
+With `MEMORO_RELEASE_BY_TAG=1`, preparation gives Martin a release link.
+Only his press in GitHub publishes the tag and starts a release. GitHub then
+rehearses it when in use and its keys are available, and ships it. Before the
+switch, typing the verb authorizes the direct deployer as described below
+(Martin, 2026-11-15); the direct path remains for cutover, not as a second
+production path after the old logins are removed. Preparing a deploy needs
+no press; releasing by tag is Martin's act (2026-12-25).
 
-- **the reading**, so the person who typed it sees what ships: the sha, what is live now, the gap between them, whether the nightly
-  ever measured that tree whole, and which worktree it runs in;
-- **a worktree to run it in**, always mc's own deploy worktree, on branch
-  `production`;
-- **the gate**, so the commit that ships is one that was measured whole and
-  exercised: a tested version, and the app's own suites run against a local
-  server of exactly that commit (below);
-- **the rehearsal**, so the commit that ships has first been deployed whole to
-  staging and checked there ([The rehearsal](#the-rehearsal));
-- **no question, and no terminal needed** — typing `mc deploy` is the decision
-  (Martin, 2026-11-15: *"without me and without a question; whoever types
-  deploy wants it"*): once the reading is printed and the gate has passed the
-  deployer starts, and a deploy that stands keeps that authority, so nobody
-  types it again after a repair. `--dry-run` is the reading and ships nothing.
-  An unattended session (`MC_HEADLESS=1`) cannot start a deploy, withdraw or
-  stop one, or take a release back. Deploy is not one of the
-  acts that reach Martin ([canon/tasks/asking-martin.md](../../canon/tasks/asking-martin.md)),
-  and the refusal to an unattended session stays until a release is checked where
-  users meet it and can be taken back (Martin, 2026-11-15);
-- **its own process**, the deployer, so the deploy runs beside the merger and
-  neither waits for the other, and a ^C at the terminal stops only the
-  watching (ruling 30);
-- **the record**, written before the deploy starts and completed after it ends,
-  so a deploy that dies half-way is a row that says so rather than a silence
-  somebody reconstructs from `/admin/deploy/logs` afterwards.
+The verb is not the deploy tool. Memoro's `scripts/deploy.mjs`, ending in
+*Verify live version*, owns the deploy; mc reimplements none of its steps.
+What mc adds:
+
+- **The reading**, of what ships, what is live, the gap, the whole test and
+  the worktree.
+- **The worktree and gate**, always mc's own deploy worktree for exact-commit
+  testing, and the app's suites against a local server of that commit.
+- **Admission and following**, through the [release by tag](#release-by-tag)
+  or, before cutover, the detached host deployer. A closed terminal stops
+  only the watching. `--dry-run` ships nothing. An unattended session
+  (`MC_HEADLESS=1`) cannot initiate, withdraw or stop a deploy, or take it
+  back.
+- **The record** of the standing preparation, result, versions and check,
+  including uncertain halfway stops. In tag mode the GitHub receipt
+  supplies the outcome; in direct mode the process's row and log do.
 
 Before it, mc knew about a deploy only after the fact, and only through that
 webhook log — which had been writing nothing for weeks, and which memoro has
@@ -73,7 +63,7 @@ path through `defaultRepos(env)`, the same reading the page uses.
    taken back. The reading says what `production` holds, when it was tested and
    how many changes on `main` are not in it. Refs are shared by every worktree of
    a repository, so these reads stay here whatever branch this checkout is on.
-2. **Where the script will run.** Always mc's own deploy worktree,
+2. **Where preparation runs.** Always mc's own deploy worktree,
    **`~/.memoro/mc/deploy/memoro`**, made detached when it is absent
    (`git worktree add --detach … origin/main`). Then, in that worktree,
    uncommitted files and commits that neither `origin/main` nor
@@ -115,7 +105,10 @@ path through `defaultRepos(env)`, the same reading the page uses.
    verb first moves `production` to the pick, unless `production` is already past
    it. See *The gate* below. It prints its two readings
    beside the nightly line, and refuses when either is red.
-7. **Nothing is asked.** A passed gate goes straight to the deployer; the one
+7. **The release boundary.** In tag mode the passed gate makes a release link
+   and follows GitHub, as described in [Release by tag](#release-by-tag);
+   steps 8–12 below are the legacy direct-deployer path, not host operations
+   after cutover. In direct mode a passed gate goes straight to the deployer; the one
    line that says so is printed under the register's lock once the deployer has
    started (step 8): `mc: deploying <short sha> to production in its own process
    (pid …) — after the gate round in flight, if any; the merge queue waits for
@@ -207,6 +200,90 @@ The time is Swedish time, with the date before it when it was not today.
 
 `--json` carries the reading, with `on: "production"`, `worktree`, `behind`,
 `ahead` and `dirty`.
+
+## Release by tag
+
+The host switch is `MEMORO_RELEASE_BY_TAG=1` for the typed command and the
+runner. The pick, move (`--from-main`, `--move`), whole test, local suites,
+release reading and red-suite repair still govern admission. Only the
+execution boundary changes. See memoro's
+[production-deploy.md](https://github.com/martinforsberg81/memoro/blob/main/docs/technical/production-deploy.md#release-by-tag)
+for the workflow's admission, authority, writer queue and cutover prerequisites.
+
+1. `src/mc/release-tag.js` reserves a dated sequence tag
+   `release-app-<YYYY-MM-DD>-<n>-<short sha>` and creates a branch
+   `mc-<tag>` at the exact tested full SHA. It verifies the branch and
+   writes commit status context `mc/release` with state `success` and the
+   exact tag as description. It makes **no tag**. The prefilled link is to
+   GitHub's new release form (tag, target branch, title `memoro <short sha>`,
+   body with live build, gap, tested version and rollback reading).
+   A planned waiver or switched-off/not-in-use rehearsal is named first as
+   `NOT REHEARSED: <reason>`.
+2. The terminal, page and one desk item give the same link. Martin opens it
+   from his phone or Mac and presses **Publish release**. Nothing ships
+   until he does. A waiting link is not a running deploy and holds no move,
+   test, merge, or dictionary writer slot; it does not expire or keep asking.
+   The same pick/target gives the same link. A later newer descendant replaces
+   an unpressed link by withdrawing its exact mark (state `failure`) and
+   marking the new commit. Pressing the old link cannot admit production.
+   A pressed/running release cannot be replaced by another preparation.
+3. The runner follows the observed tag and its workflow run for the tested
+   SHA. Ctrl-C or a lost terminal stops only watching;
+   `mc deploy --follow` resumes it. A pressed tag without a matching run
+   stops after five minutes and asks for inspection, not a second release.
+   The terminal reports the run, its verdict and the new live version.
+4. The follower matches `result-<run-id>-<attempt>.json` against schema, tag,
+   run, attempt and SHA. A successful app result also identifies the shipped
+   commit; it records the ordinary deployed row with the before/after
+   Worker IDs, observed build, rehearsal state and compatibility reading,
+   and requests the ordinary post-deploy check. An unavailable build
+   readback is reported, not invented. It handles the returned image pin
+   branch and green release checks through the existing PR/merge path.
+   A staging-only success records no production deployment. Exit 0 means
+   shipped (or successfully rehearsed for `--rehearse`); 1 otherwise.
+
+The standing record `<work root>/runner/deploy-standing.json` holds
+`release` (tag, target, SHA, branch, URL, status, run/attempt identity,
+receipt context and lines), `lastRelease` and the take-back `act` intent
+beside the standing deploy. Its state `release` follows the remote work;
+the existing runner, page and desk read that record, not another deploy
+queue. Waiting and stopped releases project to one desk item. The
+preparation holder is distinct from other deployments by the same person;
+the terminal also follows the repaired record's successor through
+`follow_ids`.
+
+**Stops and retries.**
+
+- A red rehearsal with production untouched withdraws the mark and asks for
+  repair/test on `production`. If production has moved, it tests/repairs
+  what now stands there. The repaired and tested version gets a **new link
+  and press**, even when the fault was outside the code and the SHA is the
+  same. The old tag remains refused. The existing follower keeps watching.
+- A technical stop before production requests the existing repair and one
+  retry: same tested version reruns the same GitHub run/tag, a new tested
+  version needs a new tag and press. A missing result or a stop after
+  production was touched counts as halfway; mc reruns the observed run once,
+  then leaves a desk item with observed live commit and applied/not-applied
+  migrations (or uncertainty). A retry intent is recorded before the
+  request; a lost response is not a reason to send another. No repair or
+  retry can make a tag on Martin's behalf.
+- A `dictionary-run-active` result is a clean deferral. mc reads
+  `dictionary rows` through the D1-only metadata bridge, clears only an
+  owner whose host PID is known dead, and reruns the same tag once the
+  dictionary slot clears. That deferral does not spend the halfway retry.
+- Take-back dispatches the bounded act on the live app tag, automatically
+  after a red check when compatible or via `mc deploy take-back`; see
+  [The take-back](#the-take-back).
+
+For example, the terminal and desk say:
+
+```
+mc: 5d6e7f8 is tested and ready — press to release: <link>
+mc: 5d6e7f8 was replaced by 9a8b7c6 before it was released — press to release: <link>
+mc: the release of 9a8b7c6 stopped: rehearsal red (startup limit) — production unchanged, repaired on production
+mc: the release of 9a8b7c6 stopped after the databases changed — running it again
+mc: deployed 9a8b7c6 as build 29340
+```
 
 ## `production`
 
@@ -338,7 +415,7 @@ A release by tag is not paused: it only prepares a link and waits for a press.
 Since the deploy has ended, the repairs go back to `main` at once and the next move is
 not held.
 
-A second `mc deploy` while one stands reports it, exits 0 and says `mc: it ships
+In direct mode a second `mc deploy` while one stands reports it, exits 0 and says `mc: it ships
 by itself when it is tested, or pauses for the desk when it was repaired; mc deploy
 --follow watches it, --stop-preparation "<reason>" withdraws it`. `--follow` prints the move's lines and the deploy's as
 they come, and exits 0 when the version shipped and 1 otherwise; while the
@@ -362,7 +439,7 @@ It ends with one of:
 
 The record, `<work root>/runner/deploy-standing.json` (schema
 `mc-deploy-standing`), holds the one standing deploy: its holder, move, version,
-state (`waiting`, `preparing`, `shipped`, `paused`, `nothing` or `withdrawn`) and the
+state (`waiting`, `preparing`, `release`, `shipped`, `paused`, `nothing` or `withdrawn`) and the
 lines said.
 
 ## The reading: whether the release can be taken back
@@ -828,10 +905,17 @@ A commit the gate admits is deployed whole to staging and checked there before
 production is touched. Staging is memoro's own environment, with its own Workers,
 data and made-up accounts, and memoro says what it is
 ([staging-setup.md](https://github.com/martinforsberg81/memoro/blob/main/docs/technical/staging-setup.md));
-mc only calls memoro's scripts
+in direct mode mc only calls memoro's scripts
 ([`src/mc/rehearsal.js`](../../src/mc/rehearsal.js) decides,
 [`src/mc/rehearsal-staging.js`](../../src/mc/rehearsal-staging.js) runs them in
 mc's deploy worktree).
+
+In tag mode `--rehearse` makes a `release-staging-…` link after the
+same gate, and requires Martin's press. The GitHub workflow runs the
+rehearsal after the press and stops without production writes. An app tag
+rehearses there too, rather than in host preparation. The same verdict and
+starting-point rules below apply; host-specific commands, file storage and
+key lookup describe the direct path only.
 
 **When it binds.** `mc deploy --rehearse` measures the commit like a deploy,
 rehearses it and ships nothing. The first green one puts the rehearsal in use, and
@@ -846,10 +930,13 @@ deploy says in one line why it was not rehearsed.
 - **The switch.** `mc deploy --rehearsal off --reason "<why>"` turns it off for every
   deploy that starts after it, until `mc deploy --rehearsal on`. It is a person's: an
   unattended session is refused it. On does not put a rehearsal in use that never was.
-- **Missing model keys.** While mc-server's secret store lacks one of staging's own
+- **Missing model keys.** In direct mode, while mc-server's secret store lacks one of staging's own
   keys (`STAGING_OPENAI_API_KEY`, `STAGING_ANTHROPIC_API_KEY`,
   `STAGING_GOOGLE_AI_API_KEY`), nothing is rehearsed; once all three are there it
-  binds again.
+  binds again. In tag mode GitHub reads `STAGING_KEYS` in the
+  `production` environment; missing, empty or unreadable staging keys skip
+  the entire app rehearsal and are named in the receipt. Staging-only
+  releases cannot succeed without them.
 
 In both, `--rehearse` is refused with the reason. A preparation already running keeps the
 rehearsal it started with.
@@ -859,7 +946,7 @@ mc: the rehearsal is switched off since 2026-12-23 (<why>) — mc deploy --rehea
 mc: not rehearsed: staging has no STAGING_GOOGLE_AI_API_KEY
 ```
 
-**Where it sits.** It is the preparation's stage `rehearsal`, after the suites, so
+**Where it sits.** In direct mode it is the preparation's stage `rehearsal`, after the suites, so
 a closed terminal does not stop it; only a commit the gate admits is rehearsed.
 A take-back is not rehearsed. One rehearsal runs at a time.
 
@@ -898,11 +985,12 @@ mc: rehearsal of 1a2b3c4 red: migration <m> (<reason>) — production unchanged;
 rehearsal off as a whole. It is repaired on `production`
 ([A red is repaired on production](#a-red-is-repaired-on-production)), as the
 member `suite:rehearsal`, or `rehearsal:<migration>` for a migration that failed,
-and the repaired commit is rehearsed.
+and the repaired commit is rehearsed (in tag mode only after its new press).
 
 **Could not run** ships nothing. A typed `mc deploy` tries again. `mc deploy --without-rehearsal "<reason>"` goes past it, only after a
 rehearsal of that commit (or one it comes after) was recorded could-not-run; the
-reason goes on the record.
+reason goes on the record and first in the tag link's text; missing keys are
+not a could-not-run waiver.
 
 **Known schedule errors.** `mc deploy --known-schedule-error "<schedule>: <task>"
 --reason "<why>"` puts one scheduled task on the desk's list; the rehearsal no
@@ -926,7 +1014,14 @@ them, queued for the merger. A file that has changed since is a new check. The
 removal changes neither the deploy's outcome nor its exit code; one that could not
 be opened is opened by the next release that ships.
 
-**The record.** `<mc work root>/runner/rehearsal.json` holds whether the rehearsal
+**The record.** In tag mode it lives in the separate D1
+`memoro-staging-control`. mc uses the kept dictionary key in
+`scripts/release/host-control.mjs rehearsal read/patch` for status, the
+on/off switch, known schedule errors and green shipped checks. GitHub
+writes last verdicts, bookmarks and green check blobs there. The desk imports
+the existing record before enabling the path, even without staging keys.
+Unavailable metadata refuses rather than being reset. In direct mode
+`<mc work root>/runner/rehearsal.json` holds whether the rehearsal
 is in use, whether it is switched off, the known schedule errors, staging's bookmarks, the last rehearsal, the
 one running, and the release checks already green. A file
 that cannot be read is not overwritten. The row in `deploys.tsv` carries the
@@ -941,7 +1036,13 @@ from it, only for the fast-forward and the read of the sha; since ruling 30
 any hold made a deploy wait for the merges. A merge landing on
 `origin/main` after the placing changes nothing the build sees.
 
-What keeps two deploys apart is the record: a `running` row whose pid is alive
+In tag mode mc refuses while a pressed release is running, but a waiting
+link holds nothing. The remote queue in `memoro-forms-en` serializes release
+and fixed production acts (take-backs first among waiting jobs), also
+excluding a dictionary writer. The host does not take a deploy worktree
+holder for the remote run.
+
+In direct mode what keeps two deploys apart is the record: a `running` row whose pid is alive
 is a deploy in progress (`runningDeploy`,
 [`src/mc/deploys.js`](../../src/mc/deploys.js)). It is read before the preparation
 — nobody prepares for a deploy that cannot start — and again under the register's lock,
@@ -1047,7 +1148,8 @@ derived commands — is recorded as it starts, and a process standing in the wor
 `worktree` naming it.
 Every suite of a round runs with `MC_TEST_MODE=1`, so a test of mc never reaches the platform keychain.
 
-**The retry.** Once. It follows the normal pick, gate and admission, with the holder
+**The retry.** Once. In tag mode follow the stop/retry contract above;
+a retry of a new version cannot ship without a press. It follows the normal pick, gate and admission, with the holder
 `runner for <holder>, <newest row's started>`, keeps the backwards guard, and the headless refusal does not apply to it:
 it is not a session, the runner is. It starts only when the runner's own code has every landed memoro-cli merge commit as
 an ancestor, and, for a repair in memoro, `origin/main` holds every landed memoro merge commit. It then ships a tested
@@ -1118,9 +1220,9 @@ rows are appended whole and read back by the column names in the file's header.
 | `takes_back_why` | on a take-back row, what asked for it: the runner's — the release's `check_why` — or the verb's, `typed: <reason>`, with `(despite the reading)` when `--despite` was given |
 | `output_path` | where the whole output of what failed is — the full run's file and each failed suite's, joined by commas; empty when no path was recorded and on every row written before the column (2026-11-16) |
 | `release_branch` | only in old rows; written empty |
-| `rehearsal` | `green`, `red`, `could-not-run`, or `skipped` when `--without-rehearsal` went past one; empty on a deploy that did not rehearse |
+| `rehearsal` | `green`, `red`, `could-not-run`, or `skipped` in direct mode; tag receipts also report `not-in-use`, `off`, `waived`, `missing-keys`; empty when unavailable |
 | `rehearsal_min` | the minutes the rehearsal took |
-| `rehearsal_why` | what was red, what could not run, or the reason typed to `--without-rehearsal` |
+| `rehearsal_why` | direct mode: what was red, what could not run, or the waiver reason; tag mode: missing key names from the receipt, when present |
 
 Two properties are the point of it:
 
@@ -1334,8 +1436,22 @@ hand, are memoro's:
 [`docs/technical/release-take-back.md`](../../../memoro/docs/technical/release-take-back.md)
 and its `docs/runbooks/deploy.md`.
 
-**The provider call is memoro's.** mc calls no Wrangler and no Cloudflare API
-itself. It runs memoro's `scripts/release/take-back.mjs`, exported from the
+**In release-by-tag mode** the last serving release receipt and ordinary
+deploy row govern the local reading. `src/mc/release-tag.js` dispatches
+`production-act.yml` at that tag with `act: take-back` and arguments `{}`,
+without another press. The workflow's R2 ledger is authoritative and
+enforces compatibility; neither a version argument nor `--despite` can
+bypass it. Dry run is a local receipt reading, not an interlock admission.
+The durable act intent is followed by the runner, distinguishing take-back
+from chapter dispatches (`Production act <request>`; an empty request
+names the take-back). Success records an ordinary take-back deploy row
+with the restored commit and version IDs and leaves the post-deploy check
+due. A failed act leaves the desk the exact versions and Cloudflare's
+deployments pages; do not restore host Wrangler authority. The repair
+continues on `production` as before. A subsequent release requires a press.
+
+**The direct path before cutover.** The provider call is memoro's; mc calls
+no Wrangler and no Cloudflare API itself. It runs memoro's `scripts/release/take-back.mjs`, exported from the
 release's own sha (`scripts/` as that commit had it) into a scratch directory,
 with the deploy worktree as its working directory, under the holder verb `take
 back`. Its arguments are `--worker <name>=<from>:<to>` once per Worker, `--message`
@@ -1345,7 +1461,7 @@ and 2 on a usage error. A Worker already serving `to` is counted as taken back,
 so a second attempt finishes what a first left. mc reads only that JSON, strictly:
 anything else is a take-back that did not take every Worker back.
 
-**The gate (what is refused, and the reason is said in words).** The release
+**The direct gate (what is refused, and the reason is said in words).** The release
 `R` is the last `deployed` row of the record, and:
 
 - it is not itself a take-back row (*a take-back is not taken back; ship a
@@ -1364,7 +1480,7 @@ again is the earlier row's `live_commit`, else its `sha`. `--despite` overrides
 the reading's `take_back` and nothing above. A `failed` take-back row blocks the
 runner, which takes a release back once, and not the verb, which finishes it.
 
-**The admission is atomic.** The function takes the deploy worktree's holder
+**Direct admission is atomic.** The function takes the deploy worktree's holder
 first (a busy one is waited for, up to 10 minutes, and the take-back is then not
 made and untried), then one `deploys` lock under which it reads the record again,
 asks the gate again, finds no deploy running and writes the take-back's `running`
@@ -1403,7 +1519,7 @@ and read strictly (a file that does not parse is an error said, not an empty
 ledger). `from` is when the ledger began: a red recorded before it is not a
 reaction's to make, and the first chore pass only begins the ledger.
 
-**What reaches the desk.** A red that was not taken back (the reading is `no` or
+**What reaches the desk in direct mode.** A red that was not taken back (the reading is `no` or
 empty, `R` fails the gate, the take-back failed or was partial, the red row is
 itself a take-back, or the holder stayed busy) has `desk: Martin` and `steps`:
 what was red, what serves now, the move that repairs it, and the one path that acts —
@@ -1416,7 +1532,7 @@ read from the ledger, not synced as a desk item). It ends when a later
 `deployed` row ships after it, or when a person ends it with `mc deploy
 take-back --end <started> --reason "…"`.
 
-**The verb.** `mc deploy take-back [--dry-run] [--despite "<reason>"] [--json]`
+**The verb in direct mode.** `mc deploy take-back [--dry-run] [--despite "<reason>"] [--json]`
 calls the same function as the reaction with `by: 'verb'` and takes the last
 `deployed` row back, red or not. A reading that is `no` or empty is refused unless
 `--despite`, whose reason is the row's `takes_back_why`. `--dry-run` runs only the
@@ -1485,7 +1601,12 @@ where they differ.
 
 ## Where `deploy.mjs` ends and mc begins
 
-The boundary is a rule, not a judgement call:
+The boundary is a rule, not a judgement call. In tag mode mc never calls
+the deploy script on the host: the workflow checks out the approved SHA,
+owns rehearsal and provider writes, and supplies the receipt. mc supplies
+the mark and link, follows the run, handles the pin branch, records the
+result and starts the same check. The following describes the direct
+deployer's boundary before cutover:
 
 - **mc does not deploy.** No step of `scripts/deploy.mjs` is reimplemented here,
   no flag is invented for it, and it is not edited from this repository. mc
@@ -1605,6 +1726,12 @@ way back also in `main-repair.test.js`, `merger.test.js`, `publish.test.js` and
 where `main` is checked out (`worktreeOnBranch` in
 [`src/mc/git.js`](../../src/mc/git.js), a pure function over the porcelain text)
 serves `mc language` and keeps its tests.
+
+The tag path has fake GitHub tests in `tests/mc/commands/deploy.test.js`
+and `tests/mc/run.test.js`: waiting, replacement and mark withdrawal,
+receipt-driven ship/check, red rehearsal and same-SHA repair with a new link,
+halfway retry, take-back and chapter-run discrimination; the legacy mode
+remains covered. These are not a live release or a credential cutover.
 
 **The reading half has been run for real** (2026-09-04 and 2026-09-07, and with
 the suites served in mc's own worktree at the pick and the shared checkout's

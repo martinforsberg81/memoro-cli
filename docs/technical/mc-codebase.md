@@ -165,10 +165,61 @@ session-directed executors.
 - A tool that cannot keep its credential out of the model-directed executor is
   unsupported for managed bootstrap and fails closed: no fallback to
   interactive login, a tool-home auth file, a generic token or dotenv.
-- GitHub credentials are not vault material, and a session uses the machine's
-  own `git` and `gh` (`mc github` and its shim went with mc-cut). Never read or
-  print `gh auth token` or any token `gh` holds, and never put one in a file,
-  environment variable, argv, log or PR body.
+- GitHub credentials are not vault material. A session uses the machine's
+  `git` and `gh`, never reads or prints `gh auth token` or any token the
+  helper holds, and never puts one in argv, the session environment, output,
+  logs or a PR body.
+
+## GitHub identity on mc-server
+
+The server uses the owner's installed GitHub App `memoro-mc-server`
+(App ID 6389288) rather than a second person account. The installed
+permissions are Contents, Pull requests, Workflows, Actions, Commit
+statuses and Issues (write), Metadata (read), on `memoro`, `memoro-cli`
+and `mc-state` (the hourly state backup). The app cannot administer the
+repositories, environments, rules or secrets and is not on the bypass list
+for the protected `release-*` tags. It can write code and mark it tested,
+not publish a protected tag on Martin's behalf.
+
+`mc gh-app on|off|status` controls the host sign-in independently of the
+release switch. Use the installed mc for activation, not a goal worktree:
+the shim records the token script's path. Before activation the machine's
+old login is unchanged. `on` first obtains a valid installation token,
+then installs the `gh` shim under `~/.memoro/github-app/bin`, resets
+GitHub's global HTTPS credential helper to that shim's
+`gh auth git-credential`, and points `~/.local/bin/gh` to it. This link is
+used by interactive and login shells too; a PATH entry private to mc is not
+sufficient. Even long-running sessions obtain the current token on each
+new git or gh call. Existing explicitly supplied GH_TOKEN/GITHUB_TOKEN is
+respected by the shim for a caller with its own authority; do not supply a
+personal token to bypass the boundary.
+
+`src/mc/github-app.js` and `github-app-token.js` select the newest PEM in
+`~/.memoro/github-app/`, sign the short app assertion and request the
+installation token from GitHub. It lasts about one hour; a cached token
+(`token.json`, mode 0600) is reused only for the same key with more than ten
+minutes remaining. The token goes into the one real gh child's environment,
+not the session's environment or arguments. Git receives it through the
+credential protocol. The credential cache is not vault custody, and this
+is a separation of release permissions, not an isolation guarantee against
+all same-user inspection.
+
+`mc gh-app status` checks the current key against GitHub and checks that
+the link and helper still point to the app; it prints no token. `on` can
+reinstall displaced wiring. The runner's existing GitHub backoff still
+applies during outage; the page's GitHub line for a refused installation
+key reads `app key refused` — `put a new key in ~/.memoro/github-app/`.
+Do not use `gh auth login -h github.com` on mc-server after cutover.
+`off` restores the prior link/helper and removes the cached app token;
+it does not recreate a removed personal login. Removing the old login is a
+separate operator cutover act, not part of installing the app.
+
+Pull requests and comments made by the server are the app's. Goal-branch
+commits keep Martin's Git author identity. The normal GitHub squash merge
+names the app (the PR opener) as author with Martin as co-author; no second
+merge path or impersonation is used. Fake GitHub tests in
+`tests/mc/github-app.test.js` and `tests/mc/run.test.js` cover renewal for git
+and gh, switch-off, refusal and runner diagnosis without exposing tokens.
 
 ## Critical paths
 

@@ -1,7 +1,8 @@
 # mc language — one door for language data, and a record of every run
 
 `mc language` is the verb a person types to put language data in production,
-the way `mc deploy` is the verb that puts code there (ruling 31). It is not a
+the way `mc deploy` prepares code for release (ruling 31). No GitHub
+release press is needed for language reference writes. It is not a
 language tool. What is read and what is written is memoro's: its cutover
 manifests in `scripts/language-library/cutovers/<name>.json`, validated in full
 by memoro's own `cutover-manifest.js`, and the `--json` scripts those manifests
@@ -52,6 +53,7 @@ Exit codes:
   or a run whose every act held.
 - **1** — a reading with a failed read, a refusal (a deploy or a run going
   on, a dirty or diverged `main`, no wrangler), a deviation, a `no`,
+  a missing kept D1 key in tag mode, an incompatible live lock reader,
   or a keychain that would not write.
 - **2** — a bad argument, a token not piped in, an empty `--word`, or no
   terminal to ask at and no `--word`.
@@ -70,9 +72,11 @@ Exit codes:
 | anchors | `apply-curated-lemma-anchors.mjs --env production` | would update, missing |
 
 A read that exits non-zero but printed its report is a reading and not a
-failure: the anchors script exits 1 whenever anchors are missing. The reads
-need no key. They run on wrangler's login, with every `CLOUDFLARE_*` taken out
-of their environment.
+failure: the anchors script exits 1 whenever anchors are missing. With
+`MEMORO_RELEASE_BY_TAG=1` the production reference reads use the
+kept D1-only key, including status and checks not explicitly credentialed
+in the manifest. In direct mode the reads use Wrangler's login, with every
+`CLOUDFLARE_*` taken out of their environment.
 
 The worktree is a checkout of memoro's `main`: the one that has it checked
 out, or else mc's deploy worktree
@@ -135,7 +139,9 @@ runs an act whose shape it would misread. It is not a second validator.
    - then this run's record is written.
 4. **Preflight**, before anything is written:
    - an act that names a credential mc does not hold refuses;
-   - with no key kept, the writes run on wrangler's login (§ The key);
+   - in tag mode no kept D1 key refuses the command, and the shared
+     dictionary writer slot must be acquired before production work;
+     in direct mode only, no kept key falls back to Wrangler's login (§ The key);
    - the first credentialed act's check is run with the key, to show that
      the key reads;
    - every `local` act is checked;
@@ -191,7 +197,27 @@ relaxed, because that act may have written part of what it was writing.
 
 ## The key
 
-A run's writes use **wrangler's login on this machine**, the authority
+With `MEMORO_RELEASE_BY_TAG=1` the host requires the account **D1-only**
+token for all production reference operations: status, manifest preflights,
+checks, writes and grammar promotion checks. It is not a release token,
+does not provide KV/R2 or Cloud SQL authority and cannot be substituted
+by a Wrangler login. The missing-key refusal (exit 1) is:
+
+```
+mc: no database key is kept — printf %s "<token>" | mc language key set --account <id>
+```
+
+All production reference children use the kept token and account as
+`CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`; local children get neither.
+The grammar readiness count is separately authorized by the existing
+Worker admin-token route; the manifest's learner-reference migration uses
+its existing audited job, not the dictionary token. See memoro's
+[language-curated-content.md](https://github.com/martinforsberg81/memoro/blob/main/docs/technical/language-curated-content.md#grammar-practice-lock-and-readiness).
+The local run record remains the receipt for reference grammar promotion;
+no separate core operational credential is needed.
+
+In direct mode before cutover, a run's writes can use **Wrangler's login
+on this machine**, the authority
 `mc deploy` already uses (Martin, 2026-11-22: the scripts run where the
 authority already is). With no key kept, the child of an act whose
 `credentials` names `cloudflare-d1-edit` gets `MEMORO_D1_WRITE_AUTH=wrangler-login`
@@ -211,7 +237,8 @@ and `cloudflare-account-id`, in the keychain or, on a machine with none, in
 - so `key set` reads the token from stdin and only from there.
 
 Nothing prints the key or writes it to a log. Every child starts with mc's
-environment minus the runtime secrets and minus every `CLOUDFLARE_*`. Only the
+environment minus the runtime secrets and minus every `CLOUDFLARE_*`. In
+direct mode only the
 child of an act whose `credentials` names `cloudflare-d1-edit` gets
 `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` when a key is kept, and the
 login marker otherwise.
@@ -222,20 +249,45 @@ login marker otherwise.
 one-act manifest built in mc (`promoteManifest`) around memoro's
 `language-grammar-promote.mjs`:
 
-- **the check:** it runs on wrangler's login (`check_without_key`), and the
-  act judges what it says itself;
+- **the check:** it runs on the kept D1 key in tag mode (including
+  `check_without_key`), or Wrangler's login in direct mode. The act judges
+  what it says itself;
 - **nothing waiting:** it prints `nothing waiting` and exits 0, asking
   nothing;
 - **rows waiting:** it prints each ready language's counts and asks once;
 - **after the write:** it rewrites the cached reading of every language it
   promoted, so the page stops saying rows are waiting.
 
+Before a change in tag mode the live Worker must announce the new D1
+practice-lock protocol, also after a take-back. It refuses incompatible or
+unreadable live versions with exit 1:
+
+```
+mc: a grammar change needs a live version that reads the new lock — mc deploy
+```
+
+The same active atomic per-language lock protects the readiness count and
+the reference replacement; invalid or nonzero blocking counts refuse.
+
 The record calls the run `grammar-promote`, and `resume` rebuilds the manifest
 the same way.
 
 ## Never at the same time as a deploy
 
-A language run and a deploy write to the same production. Each one reads the
+A language run and a deploy write to the same production. In tag mode the
+local run register and worktree holder are not the cross-machine authority.
+The run additionally claims the shared D1 writer slot in `memoro-forms-en`
+through `scripts/release/host-control.mjs dictionary acquire/release/rows`,
+using the kept key. It holds the slot for the full production operation.
+The same slot covers `status` and dry-run production checks, too. A held
+release/act slot or another dictionary owner refuses before any read/write.
+A release that meets a dictionary owner reports production untouched and mc
+reruns its same tag once the slot clears. Only an owner with a known dead
+host PID is reconciled; uncertain liveness does not clear a mark. A waiting
+release link holds no slot and does not prevent a dictionary run. The same
+night window, Martin's word and per-run confirmations remain.
+
+Before cutover, each direct writer reads the
 other's record under the register's lock before writing its own:
 
 - `mc deploy` refuses while a language run is alive (`liveRun`) and writes a
@@ -265,12 +317,16 @@ Every child is faked:
 - `tests/mc/commands/language.test.js` fakes git, the spawns, the keychain,
   stdin and the prompt. It asserts that the token never appears in a fake
   spawn's argv or in `mc.log`, and appears only in a credentialed act's child
-  env.
+  env in direct mode. The tag-mode cases verify that the kept key reaches
+  every production reference read/check/write, not local children or the
+  parent, a missing key refuses before spawning, and a held release slot
+  excludes a dictionary run.
 - The record, `openGap` across a resume and the check that nothing outside the
   verb names a run had a test until 2026-11-01, removed with the tests that
   never caught anything.
 - The page and the dry-run lines are covered in `tests/mc/page.test.js` and
   `tests/mc/commands/deploy.test.js`.
 
-**Not measured live:** no build session ran an act against production. The
-first live run is Martin's: `mc language run sv-forms-cutover --dry-run`.
+**Tag mode assurance:** these tests fake providers; they do not establish
+the live token provisioning or cutover. No GitHub release or extra press
+is part of a dictionary operation.
