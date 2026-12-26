@@ -195,7 +195,8 @@ place of a part. A test that reads a page and turns red in your change is
 repaired there, as any red test.
 
 Build until the part is done. Then commit everything, run what Proved by names
-once at the head you publish, publish with `mc publish --no-merge`, and write
+(a run against a real model is not required:
+[dev-servers](../tasks/dev-servers.md)) once at the head you publish, publish with `mc publish --no-merge`, and write
 the handover entry with `mc goal log … --stage review`, which moves the goal
 to review:
 

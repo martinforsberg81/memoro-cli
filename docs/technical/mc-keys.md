@@ -39,6 +39,9 @@ to an API key when their plan is spent ([mc-run.md](mc-run.md), *Billing*).
 providers' keys, whoever starts it: a session the runner launched, the desk or
 a person. `mc keys api` alone prints it, and so does `mc run --billing`.
 
+No build, review or acceptance needs it on: development runs on the plans
+(Martin, 2026-12-26), and a part is accepted with the model's answers given.
+
 It is off until Martin turns it on, and off when its file does not read. It is
 stored as `calls` in `~/mc/runner/billing.json`. A headless session may read
 it, never set it. While it is off:
