@@ -159,21 +159,12 @@ Privacy Policy, support articles about data) are written at the desk and
 approved by Martin before they are released. **Ordinary interface text**
 (buttons, errors, status) is not.
 
-Write none of the first three yourself and change none: report the need with
-`mc legal need --file <path|->` and build what does not depend on the text.
-The need waits for the desk; nothing prepares it meanwhile. A text that leaves
-the app together with its feature needs no case: remove its name from
-`docs/legal/register.json` in the same change. An
-approved text stands in memoro's `docs/legal/approvals/<case>.md`. Place its
-words unchanged in all three languages, name their keys or passages in the
-case's entry in `docs/legal/register.json`, commit, then run
-`mc legal check <case>` in the memoro worktree and commit what it wrote, before
-the move to review. A statement that does not hold is corrected in the build;
-when the approved solution itself has to change, report the need again. When
-memoro's `legal:gate` says a file changed under a statement, run the check
-again; it needs no new approval. The check takes a reader on another tool than
-yours while one can run and otherwise a separate session on yours, so a spent
-plan is no reason to wait.
+Write none of the first three yourself and change none. `mc legal` is stopped
+and must not be run (Martin, 2026-12-26): build what does not depend on the
+text, and name the text that is missing in the goal's LOG.md and the pull
+request. An approved text stands in memoro's `docs/legal/approvals/<case>.md`:
+place its words unchanged in all three languages. No receipt is made, and a
+red `legal:gate` that asks for one holds nothing; say it in the pull request.
 
 ## A goal that is a part
 

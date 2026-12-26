@@ -88,10 +88,11 @@ the worktree is yours to change; the route to `main` is the merger's, after you.
 4. **Bugs.** Edge cases, error paths, and regressions in what the diff touches.
    A text the diff adds or changes in memoro me is sorted: a **permission**
    (the user lets the app connect or act), an **agreement or attestation** (the
-   user agrees or declares) and **information** about the user's data need a
-   case approved in `mc legal`, its words unchanged in all three languages, its
-   keys or passages in memoro's `docs/legal/register.json` and a receipt from
-   `mc legal check`; **ordinary interface text** (buttons, errors, status) needs
+   user agrees or declares) and **information** about the user's data need
+   Martin's approval, their words unchanged in all three languages, and their
+   keys or passages in memoro's `docs/legal/register.json`; `mc legal` is
+   stopped and must not be run (Martin, 2026-12-26), so no receipt is asked for
+   and you judge yourself whether the code does what the text says; **ordinary interface text** (buttons, errors, status) needs
    none. `legal:gate` holds registered texts only, so one of the first three
    that the diff adds unregistered or unapproved is a finding. A registered
    text that leaves the app with its feature needs no case, and its name leaves

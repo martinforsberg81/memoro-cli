@@ -152,6 +152,7 @@ export const COMMAND_USAGE = Object.freeze({
     'Lists the last seven days by default, an answer that is not what the asker recommended and an unread one first, then newest first. --since is YYYY-MM-DD; --programme filters one programme; --json prints the same rows as data.\n',
   ].join(''),
   legal: [
+    'STOPPED (Martin, 2026-12-26): no verb of mc legal runs.\n',
     'usage — mc legal [list]   every legal case and where it stands\n',
     '        mc legal <case>   one case: its need, its text, the reading\'s objections and the next step\n',
     '        mc legal need --file <path|->   any session: report that a permission or data text is needed; write no text and ask nobody\n',

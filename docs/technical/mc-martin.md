@@ -58,9 +58,8 @@ per part of a ready programme's page, and the desk meets a goal only when it
 has stopped (waiting in status `Martin`, wrong, or stuck).
 
 The desk also writes memoro me's legal texts (permissions, agreements and
-information about the user's data) with `mc legal`, shows each to Martin in the
-conversation and records his approval; [mc-legal.md](mc-legal.md) describes
-the tool and its stages.
+information about the user's data) and shows each to Martin in the conversation.
+`mc legal` is stopped ([mc-legal.md](mc-legal.md)).
 
 ## Opening
 

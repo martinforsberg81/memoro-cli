@@ -1,5 +1,9 @@
 # mc legal — the desk's tool for a legal text
 
+**Stopped (Martin, 2026-12-26).** No verb of `mc legal` runs, for any session, and the
+runner takes no case (`LEGAL_STOPPED` in `src/mc/legal-stopped.js`). The cases stay as they
+are. What follows describes the tool as it was built.
+
 A text of legal weight in memoro me is a permission (the user lets the app
 connect or act), an agreement or attestation (the user agrees or declares) or
 information about what happens to the user's data. Such a text is written at
