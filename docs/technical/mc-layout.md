@@ -30,6 +30,7 @@ not a migration. `src/mc/commands/layout.js` and `src/mc/paths.js` supply it.
   log/  merges.json  register.lock  runner and merger records
   follow-ups.json                    what the follow-up round keeps between rounds
   programme-turn/<programme>.json   the failures and items of a programme's cut into goals
+~/mc/i18n/register.json             where every language and market stands (mc-i18n.md)
 ~/mc/martin/items/<id>/              durable Martin desk records (outside programmes)
 ~/mc/martin/horizons/<slug>/        the horizons the desk holds: playback and follow-ups
 ~/mc/archive/programs/              programmes archived by the person

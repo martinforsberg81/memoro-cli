@@ -101,8 +101,8 @@ it makes one goal in build per part, by code
 ([mc-run.md](mc-run.md#the-cut-of-a-ready-order)). A part of the order waits
 for the part before it unless it holds the line `In parallel with the previous
 part.`; `mc programs state <programme> ready` writes the record's
-`phases.after` from that, with the phase of the last goal, Documentation,
-after the last parts. A programme with
+`phases.after` from that, with the phase of the goals after the last part,
+Documentation and, where there is one, i18n. A programme with
 no record, or with an invalid one, is never cut; its goals are written by hand
 at the desk.
 
@@ -191,10 +191,13 @@ write of the file (`programme-file`, [mc-hooks.md](mc-hooks.md)).
 `mc programs state <programme> draft|ready [--no-acts]` is available only to interactive Martin:
 exactly `MC_ROLE=martin` and `MC_HEADLESS` not `1`. Every other caller exits 2
 before effects. For ordinary desk orders it sets `draft` or `ready` without
-condition on the directory or any reading, and on the document but for two:
+condition on the directory or any reading, and on the document but for three:
 `ready` refuses an order with a part named Documentation (exit 1, record
 unchanged), since the cut adds the documentation goal itself (*No
-Documentation part* in [mc-run.md](mc-run.md#the-cut-of-a-ready-order)), and
+Documentation part* in [mc-run.md](mc-run.md#the-cut-of-a-ready-order)); one
+with a part named i18n or Translation where a repository of the order has the
+i18n step, since the cut adds that goal itself ([The i18n
+goal](mc-run.md#the-i18n-goal)); and
 an order with a `### ` heading under `## Parts` that is not `### Part <n> —
 <name>`, naming the heading, since the cut reads only that form and would make
 no goal for it (2026-12-15: an order written `### 1. …` stood ready a day with
@@ -308,7 +311,8 @@ For desk orders the reading is advice: Martin's interactive session calls it whe
 beside the programme as `PROGRAMME-REVIEW.md`, and no code reads the report: it gates
 nothing in mc, is bound to no version of the text and never goes stale.
 It records no verdict or currency. Before a desk order's reading it refuses,
-with `ready`'s lines and exit 1, an order with a part named Documentation or a
+with `ready`'s lines and exit 1, an order with a part named Documentation, a
+part named for the translation where the order has the i18n step, or a
 part heading the cut cannot read, and
 launches nothing. [Repair-owned drafts](#repair-drafts) use
 the same command with a fixed snapshot and a receipt required for release.

@@ -33,7 +33,7 @@ and `mc backup status` names it until the table does. A new kind of record is
 therefore a line in that table, not a silent gain or loss.
 
 **Copied:** `programs/`, `archive/`, `areas/`, `proposals/`, `brief/`, `pm/`,
-`helper/`, `manager/` and `queue.md` of the work root; `items/`, `lessons/`,
+`helper/`, `manager/`, `i18n/` and `queue.md` of the work root; `items/`, `lessons/`,
 `horizons/`, `designs/`, `design-work/` and `handoff-*.md` of `martin/`;
 `programme-turn/`, `archive-turn/`, `deploy-releases/`, `manager-turn/`,
 `layout.json`, `models.json`, `billing.json` and `learning.json` of `runner/`;
