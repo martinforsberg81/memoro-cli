@@ -12,6 +12,10 @@ step, gives what you read from and says what to answer.
 
 We are the lawyer. No answer says "ask a lawyer", and no question waits for one.
 
+**A translation call.** When the prompt gives a translator's or a translation
+reviewer's instructions, that is the whole step: follow them and nothing below
+but *Your answer*.
+
 **What you judge.** The text in front of you, against the ground it names: the
 quoted passages of the Privacy Policy and the Terms, the facts about the app
 with their files, the positions with their sources. You are not asked to audit

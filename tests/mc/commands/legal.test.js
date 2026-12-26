@@ -16,7 +16,7 @@ import { run } from '../../../src/mc/commands/legal.js';
 import { listCases, openCase, parseNeed, readCase } from '../../../src/mc/legal-case.js';
 import { approvalRecord, publishApproval, replaceWording } from '../../../src/mc/legal-publish.js';
 import { legalWork } from '../../../src/mc/legal-runner.js';
-import { askModel } from '../../../src/mc/legal-session.js';
+import { answerTranslationCall, askModel } from '../../../src/mc/legal-session.js';
 import { git, makeTempRepo } from '../_helpers/git-fixture.js';
 
 const NOW = new Date('2026-11-14T10:00:00Z');
@@ -376,6 +376,18 @@ describe('approval', () => {
       assert.match(alone.out, /read by claude opus, the same tool as this session: no other could run/u);
       assert.deepEqual(JSON.parse(readFileSync(receipt, 'utf8')).by, { tool: 'claude', model: 'opus', other: false });
     } finally { memoro.cleanup(); a.done(); }
+  });
+
+  it('answers each translation call with a session on the plan of the tool the call names', async () => {
+    const asked = [];
+    const ask = async (call) => { asked.push(call); return { answer: { translations: [] }, tool: call.only, model: 'fixed' }; };
+    const call = { system: 'Translate into sv-SE.', user: 'Connect', schema: { schema: { type: 'object' } } };
+    for (const provider of ['openai', 'anthropic']) {
+      assert.deepEqual(await answerTranslationCall({ ...call, provider }, { name: CASE, env: {}, deps: { ask } }), { data: { translations: [] }, meta: { id: null, model: 'fixed', usage: null } });
+    }
+    assert.deepEqual(asked.map((one) => one.only), ['codex', 'claude']);
+    assert.match(asked[0].prompt.text, /^Translate into sv-SE\.\n\nConnect\n/u);
+    await assert.rejects(answerTranslationCall({ ...call, provider: 'other' }, { name: CASE, env: {}, deps: { ask } }), /no plan answers/u);
   });
 
   it('writes, reads, translates and shows an edit of a shown text as that edit', async () => {

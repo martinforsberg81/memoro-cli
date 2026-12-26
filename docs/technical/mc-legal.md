@@ -141,12 +141,12 @@ reading's own edits.
 
 `mc legal translate` runs when every objection is answered. A translation that
 is not clean after the runtime's attempts, or that rewrites more of an existing
-text than the English edit did, leaves the case as it was. The runtime calls
-its two models through the API keys of memoro's dev environment
-(`OPENAI_API_KEY` and `ANTHROPIC_API_KEY` in `~/mc/self/memoro/.dev.vars`),
-not through a plan session, so it is refused while `mc keys api` is off
-([mc-keys.md](mc-keys.md), *The API switch*); when one of those accounts is out of quota the
-verb says so and nothing changes.
+text than the English edit did, leaves the case as it was. Each of the
+runtime's model calls is a headless session on a plan, never a call to a
+provider's API (Martin, 2026-12-26): Codex translates and Claude reviews
+(`answerTranslationCall` in `legal-session.js`, run by
+`legal-translation-call.js`). When one of the two cannot run, the verb says so
+and nothing changes.
 
 `mc legal page` prints, in Swedish: what the user gets; what happens to their
 data; each unit in English and Swedish; where it stands; what a press means;

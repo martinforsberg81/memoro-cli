@@ -5,10 +5,10 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import { requireCapability, resolveLaunch } from '../adapters/index.js';
 import { writeJsonAtomic } from './atomic-write.js';
-import { readCallsApi } from './billing.js';
 import { billingRouteNow, gatewayLaunch } from './billing-route.js';
 import { runTool } from './child-async.js';
 import { caseDir, legalHome } from './legal-case.js';
@@ -18,7 +18,6 @@ import { readModels } from './model-config.js';
 import { runnerDir } from './paths.js';
 import { profileArgs } from './portrait.js';
 import { appendRun, readerWalk, realSession, walkStop } from './programme-review.js';
-import { readKeysDotenv } from './keys-dotenv.js';
 import { defaultRepos } from './repos.js';
 import { instructionsFor, readCanonRole } from './roles.js';
 import { headlessArgs, readSessionOutput, sessionAnswer, sessionFinished } from './run-plan.js';
@@ -27,8 +26,8 @@ import { withoutSessionIdentity } from './session-role.js';
 
 export const LEGAL_ROLE = 'legal';
 const STEP_LIMIT_MS = 30 * 60_000;
-const TRANSLATION_LIMIT_MS = 20 * 60_000;
-const SNAPSHOT_PATHS = ['src', 'public/js', 'public/lang', 'scripts', 'config', 'migrations', 'tail-worker', 'docs/legal', 'docs/technical', 'package.json', 'wrangler.toml'];
+const TRANSLATION_LIMIT_MS = 90 * 60_000;
+const SNAPSHOT_PATHS = ['src', 'public/js', 'public/lang', 'scripts', 'config', 'cap-config', 'migrations', 'tail-worker', 'docs/legal', 'docs/technical', 'package.json', 'wrangler.toml'];
 
 /**
  * memoro here: `checkout` is mc's own worktree of it on main, which has the installed packages, and `path` what the
@@ -38,14 +37,6 @@ export function memoroRepo(env) {
   if (env.MC_LEGAL_MEMORO) return { checkout: env.MC_LEGAL_MEMORO, path: env.MC_LEGAL_MEMORO };
   const found = defaultRepos(env).find((repo) => repo.name === 'memoro');
   return found?.checkout && existsSync(found.checkout) ? { checkout: found.checkout, path: found.path } : null;
-}
-
-/** The provider keys the translation runtime calls with, from mc's shared dotenv source. */
-function translationKeys(env) {
-  try {
-    const { values } = readKeysDotenv({ env, home: env.HOME || process.env.HOME });
-    return Object.fromEntries(Object.entries(values).filter(([name]) => /^(?:OPENAI_API_KEY|ANTHROPIC_API_KEY|LEGAL_TRANSLATION_[A-Z_]+)$/u.test(name)));
-  } catch { return {}; }
 }
 
 /** The ref the cases are read from: main, or `MC_LEGAL_REF` when a change to the runtime is tried before it lands. */
@@ -127,17 +118,17 @@ export function jsonAnswer(text) {
  * One headless reading in the role `legal`: a separate session, so a text is never read back in the conversation
  * that wrote it. `cls` is the model list it is chosen from. `avoid` names the tool the text was written in,
  * or the one that asks for a build to be checked: a reader on another tool is taken first, and one on the same
- * tool only when no other can run. Returns `{ answer, tool, model, other }`, `other` saying whether the reader
+ * tool only when no other can run. `only` names the one tool that may answer. Returns `{ answer, tool, model, other }`, `other` saying whether the reader
  * ran on another tool than `avoid`, and throws when no model can run or the session gave no answer.
  */
-export async function askModel({ name, step, cls, prompt, avoid = null, env, deps = {} }) {
+export async function askModel({ name, step, cls, prompt, avoid = null, only = null, env, deps = {} }) {
   const now = deps.now ?? (() => new Date());
   const catalog = deps.catalog ?? readModels(env);
   const walk = (candidates) => readerWalk({
     cls, catalog: { ...catalog, [cls]: candidates }, capacity: deps.capacity ?? readCapacity({ root: runnerDir(env) }), now: now(), env,
     choose: deps.choose ?? chooseCandidate, launch: deps.launch ?? resolveLaunch, billing: deps.billingRoute ?? billingRouteNow,
   });
-  const all = catalog[cls] ?? [];
+  const all = (catalog[cls] ?? []).filter((one) => !only || one.tool === only);
   const others = avoid ? all.filter((one) => one.tool !== avoid) : [];
   let walked = others.length ? walk(others) : null;
   if (!walked?.ok) walked = walk(all);
@@ -172,11 +163,24 @@ export async function askModel({ name, step, cls, prompt, avoid = null, env, dep
   return { answer, tool: candidate.tool, model: candidate.model, other: avoid ? candidate.tool !== avoid : null };
 }
 
+/** The tool whose plan answers a call the translation runtime names a provider for. */
+const TRANSLATION_TOOLS = { openai: 'codex', anthropic: 'claude' };
+
+/**
+ * One model call of the translation runtime as a session on a plan. The runtime translates with one provider and
+ * reviews with the other, so each call runs on that provider's own tool and on no other.
+ */
+export async function answerTranslationCall(call, { name, env, deps = {} }) {
+  const only = TRANSLATION_TOOLS[call?.provider];
+  if (!only) throw new Error(`no plan answers for the provider ${call?.provider}`);
+  const text = [call.system, call.user, 'You need no file and no tool for this. Answer with one JSON object in a ```json block, in exactly this shape:',
+    JSON.stringify(call.schema?.schema ?? {})].join('\n\n');
+  const done = await (deps.ask ?? askModel)({ name, step: 'translation', cls: 'review', prompt: { text }, only, env });
+  return { data: done.answer, meta: { id: null, model: done.model, usage: null } };
+}
+
 /** memoro's translation runtime on a case's text: the result it wrote, or an error when the run did not end. */
 export async function translateUnits({ name, units, env, deps = {} }) {
-  if (!deps.keys && !readCallsApi({ root: runnerDir(env) })) {
-    throw new Error('API is off for mc\'s own calls, and the translation runtime calls its models with those keys (mc keys api on is Martin\'s)');
-  }
   const { dir, repo } = memoroSnapshot(env);
   const work = join(caseDir(env, name), 'work');
   mkdirSync(work, { recursive: true });
@@ -185,7 +189,9 @@ export async function translateUnits({ name, units, env, deps = {} }) {
   rmSync(output, { force: true });
   writeJsonAtomic(input, { name, units: units.map(({ id, en, context, previous }) => ({ id, en, ...(context ? { context } : {}), ...(previous ? { previous } : {}) })) });
   const done = await (deps.run ?? runTool)(process.execPath, [join(dir, 'scripts/legal-translate.mjs'), '--text', input, '--out', output],
-    { cwd: repo, env: { ...(deps.keys ?? translationKeys)(env), ...env }, timeoutMs: TRANSLATION_LIMIT_MS, group: true });
+    { cwd: repo, timeoutMs: TRANSLATION_LIMIT_MS, group: true, env: { ...env, MC_LEGAL_CASE: name,
+      LEGAL_TRANSLATION_COMMAND: JSON.stringify([process.execPath, fileURLToPath(new URL('./legal-translation-call.js', import.meta.url))]),
+      LEGAL_TRANSLATION_PROVIDER: 'openai', LEGAL_TRANSLATION_REVIEW_PROVIDER: 'anthropic', LEGAL_TRANSLATION_TIMEOUT_MS: String(STEP_LIMIT_MS) } });
   const written = textOrNull(output);
   if (written === null) throw new Error(`the translation runtime wrote no result (exit ${done.status}): ${String(done.stderr || done.stdout || '').trim().slice(-400)}`);
   return JSON.parse(written);
