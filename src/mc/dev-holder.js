@@ -27,7 +27,7 @@
 import { execFileSync } from 'node:child_process';
 
 import { processNames } from '../adapters/index.js';
-import { DESK_ROLE, MEND_ROLE, REVIEW_ROLE } from './goals.js';
+import { DESK_ROLE, MEND_ROLE, PRODUCTION_ROLE, REVIEW_ROLE } from './goals.js';
 import { BUILD_ROLES } from './run-plan.js';
 
 /**
@@ -99,7 +99,7 @@ export function leaseHolder({ env = process.env, verb = 'mc', pid = process.pid,
   } else if (role === DESK_ROLE) {
     kind = 'desk';
     name = goal;
-  } else if (role === MEND_ROLE) {
+  } else if (role === MEND_ROLE || role === PRODUCTION_ROLE) {
     kind = 'mend';
     name = goal;
   } else if (role && ['brief', 'helper', 'intake'].includes(role)) {

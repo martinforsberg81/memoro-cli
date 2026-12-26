@@ -72,6 +72,7 @@ the session is for; a verb file says how a verb is used). The plan role went wit
 | `desk-round` | opus | `desk-round` | `mc run`, one headless session on a goal in `desk`: a review rejected it, or its build reported the order wrong. A build's work with the desk's authority over one goal and its order ([mc-goals.md](mc-goals.md#the-desks-round)) |
 | `review-session` | opus | `review-session:goal` | `mc run`, the review of a goal in `review` |
 | `mend-session` | opus | `mend-session` | `mc run`, one headless session only after a merge failure (conflict, failed candidate check or moved judged head) ([mc-goals.md](mc-goals.md) § *Repair and mend*) |
+| `production-repair` | opus | `production-repair` | `mc run`, one headless session at a time on the reds of a move or deploy on memoro's `production`, landing straight onto it, and on a way back to main that did not land; the desk's authority within the headless hooks, on the mend's catalog list ([mc-merge.md](mc-merge.md#repairs-on-production)) |
 | `manager` | opus | `manager` | `mc run`, the manager's horizon and curation turns ([mc-run.md](mc-run.md)); `mc manager --headless`, an explicit fresh task; never a conversation |
 | `martin` | opus | `martin` | `mc martin`, foreground in `~/mc/martin/`; also the bounded signals pass launched by the runner or terminal, on the `decision` list with `MC_MARTIN_PASS=signals` and `MC_HEADLESS=1` |
 | `intake` | sonnet | `intake` | only a person's `mc helper --intake`, one headless turn per file; the runner starts none (Martin, 2026-11-21) |

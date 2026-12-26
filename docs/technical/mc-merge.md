@@ -377,31 +377,15 @@ resets. A wrong-branch or dirty checkout is left alone; a failed ancestry
 check is reported after the attempted fast-forward, not repaired by resetting
 the checkout.
 
-### `production` takes only the repairs mc asked for
+### `production` takes no pull request
 
 mc [moves main to memoro's `production` branch](mc-deploy.md#production), tests
-it there and repairs its reds there. The only pull request that branch takes is
-such a repair: its branch is `mend/production-memoro-<digest>`, and the move or
-deploy that asked for it has not ended. Every other pull request on that base is
-refused with `mc: production takes only the repairs mc asked for there — base
-this on main` ([`production-name.js`](../../src/mc/production-name.js)).
-
-- `mc publish` on a repair's branch publishes it with base `production`. It
-  refuses, with exit 2, a repair whose move or deploy has ended or one given
-  another `--base`, and any other branch given `--base production`.
-- The gate round lands an admitted repair as a squash, measured by the merge
-  check like any pull request. It asks again before the merge: a repair whose
-  move or deploy ended during the round is not merged, and its queue entry is
-  dropped.
-- `mc merge --docs` and `mc merge --admin` refuse every pull request on
-  `production`, a repair included.
-- A pull request merged into `production` outside the queue counts as landed
-  only when it is an admitted repair; otherwise the merger reports `merged on
-  GitHub into <branch>, not the authorized base`.
-- The merger records a landed repair's commit and pull request on the move's or
-  deploy's record and says `mc: repair landed on production: memoro#<n>
-  (<files>) — <k> left`. The landing writes no main-red evidence and pulls no
-  installation.
+it there and repairs its reds there, and [the repairs land without a pull
+request](#repairs-on-production). Every pull request on that base is refused with
+`mc: production takes no pull request — base this on main`
+([`production-name.js`](../../src/mc/production-name.js)): by `mc publish` (exit
+2), the gate round, `mc merge --docs` and `mc merge --admin`. One merged into it on
+GitHub is reported `merged on GitHub into production, not the authorized base`.
 
 **The way back.** The repairs return to main as one pull request from
 `mend/back-<first 12 characters of production's head>`. The gate round and
@@ -901,18 +885,34 @@ using ordinary idempotent queueing, and retries safe finished (landed or dropped
 ### Repairs on production
 
 A red of a move or a deploy is queued in the same file and mended by the same
-role, with these differences:
+runner path, by a role of its own, with these differences:
 
 - The entry names its move or deploy (`production`) and the run that found it.
   A member is asked for once per run, never joins or repeats an entry of main's,
   and is refused once the move or deploy has ended. It says `mc: <file> red on
   production (<the move or deploy>) — repair queued`.
-- The branch is `mend/production-memoro-<digest>`, made from
-  `origin/production`'s head. The session never merges main into it, runs its
-  bare gate as `mc gate --base origin/production` and publishes with base
-  `production` ([`production` takes only the repairs mc asked
-  for](#production-takes-only-the-repairs-mc-asked-for)).
-- A second failure drops the entry instead of holding it for Martin, with the
+- **One session at a time, from the first red** (Martin, 2026-12-26: "vi kan starta
+  repair vid första fel, ytterligare fel skickas in i samma session om den
+  fortfarande är igång"). The first red starts it, while the whole test still runs.
+  The runner starts no other on that move or deploy while it lives: what is found
+  meanwhile is queued, and the session takes it with
+  `mc repo mend production reds`. What is queued when it has ended starts the next.
+  It runs as [`production-repair`](../../canon/roles/production-repair.md), with
+  the desk's authority unattended: it repairs whatever the version needs in memoro,
+  and a cause in mc through a pull request of its own. What Martin has decided,
+  approved legal words and his acts are outside it, and the headless hooks refuse
+  it deploys, production data, credentials and `--admin`.
+- **It lands straight onto `production`** (the same day: "Den gör direkt merge med
+  prod. Ingen granskning"). The branch is `mend/production-memoro-<digest>`, made
+  from `origin/production`'s head; main is never merged into it.
+  `mc repo mend production land [<member> …]` pushes its head to `production`,
+  forward only, and writes the commit and the members on the move's or deploy's
+  record: no pull request, no gate round, no review. It refuses a tree with
+  uncommitted changes, a head that does not hold `production`'s, a member that is
+  not the session's, and a move or deploy that has ended. The proof is the
+  session's own run of the reds before it, and the move's run after it. Only the
+  session the runner started has the two verbs.
+- A red its session ends without landing is a failure. A second drops the entry instead of holding it for Martin, with the
   last session log in its reason, and the move ends untested. A session that found
   the red already repaired on `production` is not a failure
   ([mc-run.md](mc-run.md#goal-less-main-red-mend)).
@@ -1706,9 +1706,8 @@ is a full run of the commit `production` was moved to, at **eight lanes**
 (`MOVE_LANES`; `MC_FULL_RUN_LANES` wins), and `main` stays open while it runs.
 [Agent sessions stand back for it](mc-run.md#sessions-run-behind-the-whole-test).
 Its reds are [repaired on `production`](#repairs-on-production). After the
-repairs it runs again what was red or gave no verdict, what the repairs changed
-and the rule check (memoro's [sweep declaration](#the-sweep-after-every-landing)),
-at most three such runs.
+repairs it runs the core, what was red or gave no verdict, and the tests the
+repairs reach ([The move](mc-deploy.md#the-move)), at most three such runs.
 
 `mc test memoro --full` and `mc test memoro --sweep` typed by a person measure
 `origin/main` (or the sweep's named commit) and say `measured main at <sha7>:
@@ -1911,8 +1910,8 @@ at once, through the same door the end of the run uses (`earlyHandoffs` in
 
 A repository may declare a **sweep**: the small, fast part of its suite that has
 found main's reds. memoro declares one, and it is the rule check of a move of
-main to `production`: every run after a move's repairs runs it
-([memoro's whole test](#memoros-whole-test)). memoro's main is not swept after a
+main to `production` that goes on from an earlier whole test
+([The move](mc-deploy.md#the-move)). memoro's main is not swept after a
 landing. Any other repository that declares one has it measured on every new tip
 of main, beside the full run, as a meter: it refuses nothing and changes no
 verdict, merge round, lane or deploy gate.

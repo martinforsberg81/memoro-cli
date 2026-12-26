@@ -74,7 +74,7 @@ import { reap as reapDevServers } from './dev-reap.js';
 import { freeMemoryPercent } from './dev-servers.js';
 import { sweepDocker } from './docker.js';
 import { REVIEW_CLASS } from './plan-schema.js';
-import { addBranchWorktree, addGoalWorktree, appendEntry, DESK_ROLE, FINISHED, GOAL_FILE, goalBranch, goalOfRecord, goalReferences, goalSession, MEND_ROLE, BUILD_SESSION, BUILD_SESSION_LIMIT, BUILD_SESSION_STOP, buildSessionCount, DECLINED_STOP, declinedComment, declinedModels, declineEntry, declinesWork, deskRounds, modelKey, NO_PROGRESS_LIMIT, NO_PROGRESS_SESSION, NO_PROGRESS_STOP, NO_REVIEW_PR, NO_REVIEW_PR_AGAIN, ORDER_BEFORE_FILE, PART_CHANGED, noProgressEntry, noProgressStreak, NOT_COUNTED, WAITS_FOR_MAIN, PROGRESS_AGAIN, mergeAnswered, mergeFailures, prsLanded, prState, goalName, renderGoalText, inStage, lastBuildEntry, LOG_FILE, logStamp, parseGoal, parseLog, programsGoals, phaseOpen, programmeOrder, readHold, remakeUnbuiltBranches, REVIEW_DIED_TEXT, REVIEW_FILE, REVIEW_ROLE, reviewDiedBefore, setGoalState, stageSince, stageWords, WRITING_STAGES } from './goals.js';
+import { addBranchWorktree, addGoalWorktree, appendEntry, DESK_ROLE, FINISHED, GOAL_FILE, goalBranch, goalOfRecord, goalReferences, goalSession, MEND_ROLE, PRODUCTION_ROLE, BUILD_SESSION, BUILD_SESSION_LIMIT, BUILD_SESSION_STOP, buildSessionCount, DECLINED_STOP, declinedComment, declinedModels, declineEntry, declinesWork, deskRounds, modelKey, NO_PROGRESS_LIMIT, NO_PROGRESS_SESSION, NO_PROGRESS_STOP, NO_REVIEW_PR, NO_REVIEW_PR_AGAIN, ORDER_BEFORE_FILE, PART_CHANGED, noProgressEntry, noProgressStreak, NOT_COUNTED, WAITS_FOR_MAIN, PROGRESS_AGAIN, mergeAnswered, mergeFailures, prsLanded, prState, goalName, renderGoalText, inStage, lastBuildEntry, LOG_FILE, logStamp, parseGoal, parseLog, programsGoals, phaseOpen, programmeOrder, readHold, remakeUnbuiltBranches, REVIEW_DIED_TEXT, REVIEW_FILE, REVIEW_ROLE, reviewDiedBefore, setGoalState, stageSince, stageWords, WRITING_STAGES } from './goals.js';
 import { liveDocuments } from './origin-home.js';
 import { phaseGoals } from './goal-convert.js';
 import { cutFromOrder, lastGoal } from './goal-parts.js';
@@ -2582,12 +2582,15 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
       }
       const groups = new Map();
       for (const entry of entries.filter((entry) => entry.state === 'queued' && !entry.release_branch)) {
-        // One batch per member set: a repair on production belongs to its move or deploy and its run.
-        const key = entry.branch || (entry.production ? `${entry.production}:${entry.run}` : entry.finder);
+        // One session at a time on production: a red found while it runs is that session's to take
+        // (`mc repo mend production reds`), and what it left is the next one's.
+        if (entry.production && entries.some((one) => one.production && (one.state === 'running' || claims.has(one.owner) || held.has(one.owner)))) continue;
+        const key = entry.production || entry.branch || entry.finder;
         if (!groups.has(key)) groups.set(key, []);
         groups.get(key).push(entry);
       }
       const work = [...groups.values()].map((batch) => {
+        if (batch[0].production) batch.sort((a, b) => Number(Boolean(b.branch)) - Number(Boolean(a.branch)));
         const branch = mainMendBranch(repo, batch);
         return { name: `main-red:${branch}`, repo, kind: 'mend', variant: null, since: batch[0].created,
           mainMend: batch, branch, priority: 0 };
@@ -2615,7 +2618,8 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
   async function runMainMend(item, { lane }) {
     const { name, repo: repoName, branch } = item;
     const repo = repos.find((repo) => repo.name === repoName);
-    const role = deps.role(MEND_ROLE);
+    const roleName = branch.startsWith('mend/main-') ? MEND_ROLE : PRODUCTION_ROLE;
+    const role = deps.role(roleName);
     if (!role?.overlay) return 'skipped:role-missing';
     const route = routeClass('mend');
     if (!route.ok) return noCapacity(name, route.reason);
@@ -2629,6 +2633,8 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
     let scratch; let marker; let out; let claimed = false; let result; let reserveRefusal; let cutShort = false;
     const ids = new Set(item.mainMend.map((entry) => entry.id));
     const state = mendState(repoName);
+    /** The rows this session has, those it took while it ran included. */
+    const mine = (entry) => entry.owner === name && entry.session_log === `${out}.jsonl`;
     try {
       const picked = await billingFor(launch, route, settings.model);
       if (picked.billing === 'unavailable') return noCapacity(name, picked.why);
@@ -2679,15 +2685,15 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
       const current = { name, kind: 'mend', variant: null, repo: repoName, lane, pid, worktree, started: stamp(), tool: settings.tool, model: settings.model,
         effort: settings.effort, billing: picked.billing,
         ...(marked?.generation ? { generation: marked.generation } : {}), ...(deps.identity?.(pid) || {}),
-        role: roleRecord({ name: MEND_ROLE, source: roleSourceOf(role) || 'canon', overlay: role.overlay, instructions }) };
+        role: roleRecord({ name: roleName, source: roleSourceOf(role) || 'canon', overlay: role.overlay, instructions }) };
       writeJson(currentPath, current);
       say(`${name}: main-red mend starting (${settings.tool} ${settings.model})`);
       const t0 = deps.now().getTime();
       const tool = gatewayLaunch({ provider: providerOf(launch), model: settings.model, bin: launch.spec.bin, args, billing: picked.billing, runnerAdmission: true });
       const pending = runnerSession(tool, { cwd: worktree, logPath: `${out}.jsonl`,
         onSpawn: (childPid) => { current.session_pid = childPid; writeJson(currentPath, current); },
-        ...watchFor(launch, settings, { prompt, name, checkInText: () => 'Continue the mend in this worktree. No goal or LOG.md. Run the gates and publish to the base named in the prompt.' }),
-        env: { MC_HEADLESS: '1', MC_ROLE: MEND_ROLE, MC_REPO: repoName, MC_WORKAREA: worktree, MC_TOOL: settings.tool, MC_MODEL: settings.model, MC_SCRATCH: scratch },
+        ...watchFor(launch, settings, { prompt, name, checkInText: () => 'Continue the mend in this worktree. No goal or LOG.md. Run the gates and land or publish as the prompt says.' }),
+        env: { MC_HEADLESS: '1', MC_ROLE: roleName, MC_REPO: repoName, MC_WORKAREA: worktree, MC_TOOL: settings.tool, MC_MODEL: settings.model, MC_SCRATCH: scratch },
         unsetEnv: ['MC_GOAL', 'MC_PROGRAMME', 'MC_PROJECT', 'MC_STEP', ...dropEnv(launch)] });
       admission.release?.();
       result = await pending;
@@ -2703,7 +2709,7 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
       refuseProvider(read, launch, picked.billing, settings.model);
       // A mend that published nothing and ended on its provider is back in its queue with no attempt spent (`providerCutShort`).
       // A main-red mend published when a row left `running`.
-      const produced = readMainMends(state).some((entry) => ids.has(entry.id) && !(entry.state === 'running' && entry.owner === name && entry.session_log === `${out}.jsonl`));
+      const produced = readMainMends(state).some((entry) => (ids.has(entry.id) || mine(entry)) && !(entry.state === 'running' && entry.owner === name && entry.session_log === `${out}.jsonl`));
       const hostRefused = hostRefusedEnding(name, launch, result, { spoke: produced });
       const cut = providerCutShort({ produced, read, hostRefused });
       const seconds = Math.round((deps.now().getTime() - t0) / 1000);
@@ -2717,17 +2723,20 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
       return 'ran';
     } finally {
       try {
-        const already = claimed && result ? repairedBefore(item, result) : null;
+        const own = claimed ? readMainMends(state).filter(mine) : [];
+        const landed = own.filter((entry) => entry.production && entry.state === 'landed');
+        if (landed.length) say(`mc: repaired on production by one session: ${landed.map((entry) => entry.file.replace(/^command:/u, '')).join(', ')} — production at ${String(landed.at(-1).landed_commit).slice(0, 7)}`);
+        const already = result && !landed.length ? repairedBefore({ mainMend: own.filter((entry) => entry.state === 'running') }, result) : null;
         // mc publish and the merger may already have advanced these rows. Never overwrite them.
         if (claimed) updateMainMends(state, (entries) => {
           for (const entry of entries) {
-            if (!ids.has(entry.id) || entry.state !== 'running' || entry.owner !== name || entry.session_log !== `${out}.jsonl`) continue;
+            if (entry.state !== 'running' || entry.owner !== name || entry.session_log !== `${out}.jsonl`) continue;
             if (reserveRefusal || cutShort) returnMendToQueue(entry);
             else if (already && !entry.check) {
               Object.assign(entry, { state: 'landed', landed_commit: already, reason: `nothing left to repair at ${already.slice(0, 7)}: an earlier repair on production holds it` });
               say(`mc: ${entry.file} needed no repair of its own — production at ${already.slice(0, 7)} holds an earlier one; it is run again there`);
             } else if (result?.spawnError) failMainMend(entry, `could not start the mend session (${result.spawnError}); inspect ${out}.json.err`);
-            else failMainMend(entry, `session ended without a published PR (exit ${result?.status ?? 'unknown'}); inspect ${entry.session_log}`);
+            else failMainMend(entry, `session ended without ${entry.production ? 'landing it' : 'a published PR'} (exit ${result?.status ?? 'unknown'}); inspect ${entry.session_log}`);
           }
         });
       } finally {
@@ -2998,7 +3007,7 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
    */
   function repairedBefore({ mainMend }, result) {
     const [first] = mainMend;
-    if (!first.production || result.status !== 0 || result.timedOut || result.stalled) return null;
+    if (!first?.production || result.status !== 0 || result.timedOut || result.stalled) return null;
     const worktree = readMainMends(mendState(PRODUCTION_REPO)).find((entry) => entry.id === first.id)?.worktree;
     const asked = (args) => { const r = deps.git(worktree, args); return r.ok ? String(r.stdout ?? '').trim() : null; };
     const head = worktree && asked(['rev-parse', 'HEAD']);

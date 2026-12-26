@@ -38,7 +38,7 @@ import { basename, dirname, join } from 'node:path';
 
 import { run as runGit, tryGit } from '../git.js';
 import { addPr, beforeMergeLine, goalDirIn, goalOfPath, GOAL_FILE, isGoalRef, logStamp, parseGoal, programsGoals, prRef, readTextOrNull } from '../goals.js';
-import { productionRepairOf, publishMainMend } from '../main-repair.js';
+import { publishMainMend } from '../main-repair.js';
 import { BACK_PREFIX, isBackBranch } from '../production-repair.js';
 import { BRANCH_PREFIX as DEPLOY_MEND_PREFIX, publishDeployMend } from '../deploy-repair.js';
 import { writeFileAtomic } from '../atomic-write.js';
@@ -51,7 +51,7 @@ import { commandUsage } from '../command-help.js';
 import { checkAgainstMain, conflictReason } from '../main-conflict.js';
 import { AREAS_PATH, checkAreas } from '../areas.js';
 import { repairGoalAdmission } from '../repair-reconcile.js';
-import { NO_PULLS, PRODUCTION_BRANCH, takesNoPulls } from '../production-name.js';
+import { NO_PULLS, takesNoPulls } from '../production-name.js';
 import { realLock } from '../runner-lock.js';
 
 /** Each subcommand and the scan it is read with; '' is the bare verb, '*' a first word that names something. help-routes.test.js walks the help with it. */
@@ -99,15 +99,9 @@ export async function run(argv, deps = {}) {
   const why = refusal({ branch, dirty, remoteHead, localHead, remoteIsAncestor });
   if (why) { stderr.write(`mc: ${why}\n`); return 1; }
   const repo = repoName(git(['remote', 'get-url', 'origin']), root);
-  // A repair mc asked for on production is published there; every other pull request against it is refused,
-  // and so is a repair whose move or deploy has ended.
-  if (branch.startsWith(`mend/production-${repo}-`)) {
-    let repairs = null;
-    try { repairs = productionRepairOf({ root: workRoot(env), repo, branch }); }
-    catch (error) { stderr.write(`mc: production-repair state unreadable: ${error.message}\n`); return 1; }
-    if (!repairs || (flags.base && flags.base !== PRODUCTION_BRANCH)) { stderr.write(`${NO_PULLS}\n`); return 2; }
-    flags.base = PRODUCTION_BRANCH;
-  } else if (takesNoPulls(repo, flags.base || defaultBase(git))) { stderr.write(`${NO_PULLS}\n`); return 2; }
+  // `production` takes no pull request: a repair mc asked for there lands with its own verb.
+  if (branch.startsWith(`mend/production-${repo}-`)) { stderr.write('mc: a repair on production has no pull request — mc repo mend production land puts it there\n'); return 2; }
+  if (takesNoPulls(repo, flags.base || defaultBase(git))) { stderr.write(`${NO_PULLS}\n`); return 2; }
   if (isBackBranch(branch)) {
     const cut = branch.slice(BACK_PREFIX.length);
     if (git(['merge-base', '--is-ancestor', cut, 'HEAD']) === null) {
@@ -216,7 +210,7 @@ export async function run(argv, deps = {}) {
       if (problem) { stderr.write(`mc: ${problem} — the pull request was not handed off\n`); return 1; }
     }
   }
-  if (branch.startsWith(`mend/main-${repo}-`) || branch.startsWith(`mend/production-${repo}-`) || isBackBranch(branch)) {
+  if (branch.startsWith(`mend/main-${repo}-`) || isBackBranch(branch)) {
     try { (deps.publishMainMend || publishMainMend)({ root: workRoot(env), repo, branch, pr: pr.number }); }
     catch (error) { stderr.write(`mc: main-red ownership not recorded: ${error.message}\n`); return 1; }
   }

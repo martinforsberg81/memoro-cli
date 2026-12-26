@@ -45,6 +45,15 @@ export const openMove = (moves) => moves.find((move) => !moveEnded(move)) || nul
 export const shortSha = (sha) => String(sha || '').slice(0, 7);
 export const testCount = (n) => `${n} test${n === 1 ? '' : 's'}`;
 
+/** What is red, counted as what is repaired and run again: test files and commands, never test names. */
+export function redCount(members) {
+  const commands = members.filter((member) => member.startsWith('command:')).length;
+  const files = members.length - commands;
+  return [files ? `${files} test file${files === 1 ? '' : 's'}` : null, commands ? `${commands} command${commands === 1 ? '' : 's'}` : null]
+    .filter(Boolean).join(' and ');
+}
+export const redWords = (members) => `${redCount(members)}: ${memberList(members.map((member) => member.replace(/^command:/u, '')))}`;
+
 export function memberList(members) {
   const named = members.slice(0, MEMBERS_SHOWN);
   const more = members.length - named.length;

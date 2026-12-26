@@ -30,9 +30,8 @@ import { runDocsMerge } from '../../src/mc/docs-merge.js';
 import { runMergeRound } from '../../src/mc/repo-merge.js';
 import { landJob, serve } from '../../src/mc/merger.js';
 import { mergesPath, parseQueue } from '../../src/mc/merge-queue.js';
-import { publishMainMend, requestMainRepair, updateMainMends } from '../../src/mc/main-repair.js';
 import { NO_PULLS } from '../../src/mc/production-name.js';
-import { endRepairRecord, openRepairRecord, productionRepairsPath } from '../../src/mc/production-repair.js';
+import { productionRepairsPath } from '../../src/mc/production-repair.js';
 import { writeJsonAtomic } from '../../src/mc/atomic-write.js';
 
 const AREA = { name: 'klient-guard', kind: 'work-area' };
@@ -1317,21 +1316,20 @@ describe('a gate that regenerated derived artifacts', () => {
   });
 });
 
-describe('production takes the repairs mc asked for, and gives them back with a merge commit', () => {
+describe('production takes no pull request, and gives its repairs back with a merge commit', () => {
   const BRANCH = 'mend/production-memoro-abc123';
   /**
    * The merger's own call of the real round, of `head` into `base`: the runner's state is under the work
    * root the merger hands over, and mc's home is another directory. The gate asks what the real one asks
    * before it measures.
    */
-  function round({ head, base, ancestor = true, during = () => {} }) {
+  function round({ head, base, ancestor = true }) {
     const verdict = green();
     Object.assign(verdict.pr, { head, base });
     const fx = fixture({ verdict, ancestor });
     const gate = async ({ admitPr }) => {
       const denied = admitPr(verdict.pr);
       if (denied.stop) return { ...verdict, ok: false, stopped_at: denied.stop, reason: denied.reason };
-      during(fx);
       return verdict;
     };
     const progress = [];
@@ -1352,35 +1350,14 @@ describe('production takes the repairs mc asked for, and gives them back with a 
     };
     return { fx, merges, progress, run };
   }
-  const published = (root) => {
-    openRepairRecord({ root, id: 'move-1' });
-    requestMainRepair({ root, repo: 'memoro', base: 'head', files: ['tests/a.test.js'], production: { record: 'move-1', run: 'run-1' } });
-    updateMainMends({ root, repo: 'memoro' }, (entries) => { Object.assign(entries[0], { state: 'running', branch: BRANCH }); });
-    publishMainMend({ root, repo: 'memoro', branch: BRANCH, pr: 400 });
-  };
-
-  it('a published repair is squashed onto production, and nothing else is merged there', async () => {
-    const repair = round({ head: BRANCH, base: 'production' });
-    const other = round({ head: 'feature', base: 'production' });
-    try {
-      published(repair.fx.work);
-      published(other.fx.work);
-      const report = await repair.run();
-      assert.deepEqual([report.merged, report.merged_into, report.production], [true, 'production', true], report.reason);
-      assert.deepEqual(repair.merges(), ['--squash']);
-      assert.ok(!repair.progress.some((line) => /WARNING/u.test(line)), repair.progress.join('\n'));
-      const refused = await other.run();
-      assert.deepEqual([refused.merged, refused.reason, other.merges()], [false, NO_PULLS, []]);
-    } finally { repair.fx.cleanup(); other.fx.cleanup(); }
-  });
-
-  it('a repair whose move ends while its round runs is not merged', async () => {
-    const late = round({ head: BRANCH, base: 'production', during: (fx) => endRepairRecord({ root: fx.work, id: 'move-1' }) });
-    try {
-      published(late.fx.work);
-      const report = await late.run();
-      assert.deepEqual([report.merged, late.merges()], [false, []], report.reason);
-    } finally { late.fx.cleanup(); }
+  it('no pull request is merged onto production, a repair\'s own branch included', async () => {
+    for (const head of [BRANCH, 'feature']) {
+      const one = round({ head, base: 'production' });
+      try {
+        const refused = await one.run();
+        assert.deepEqual([refused.merged, refused.reason, one.merges()], [false, NO_PULLS, []]);
+      } finally { one.fx.cleanup(); }
+    }
   });
 
   it('the way back is merged with a merge commit, and not at all once it has lost production\'s head', async () => {

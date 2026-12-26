@@ -46,7 +46,9 @@ import { matchRepo, repoStatus, repoView } from '../repo-status.js';
 import { startWatcher, stopWatcher, watcherState } from '../repo-watch.js';
 import { scanArgs } from './flags.js';
 import { repoNameOf } from '../repos.js';
-import { answerHeldMend, requestMainRepair } from '../main-repair.js';
+import { answerHeldMend, landProductionRepair, mainMendPrompt, requestMainRepair, takeProductionReds } from '../main-repair.js';
+import { PRODUCTION_ROLE } from '../goals.js';
+import { pushProduction } from '../production-branch.js';
 import { answerHeldDeployMend, recordRepaired } from '../deploy-repair.js';
 import { knownRepositories } from '../work-area.js';
 import { writerRole } from './martin.js';
@@ -112,6 +114,7 @@ const MEND_ANSWERERS = ['person', 'martin', 'decision'];
 function mend(opts, { stdout, stderr, env, mend: injected }) {
   const role = writerRole(env);
   if (opts.repo === 'deploy') return mendDeploy(opts, { stdout, stderr, env, injected, role });
+  if (opts.repo === 'production') return mendProduction(opts, { stdout, stderr, env, injected });
   if (!MEND_ANSWERERS.includes(role)) { stderr.write(`mc: role ${role} cannot answer a held main-red repair; the desk and a person can\n`); return 2; }
   if (role === 'martin' && env.MC_HEADLESS === '1') { stderr.write('mc: the Martin role is interactive-only; an unattended session cannot answer a held main-red repair\n'); return 2; }
   const known = () => (injected.known || (() => knownRepositories(env)))();
@@ -124,6 +127,27 @@ function mend(opts, { stdout, stderr, env, mend: injected }) {
   });
   if (!answered.ok) { stderr.write(`mc: ${answered.error}\n`); return answered.code; }
   stdout.write(`mc: ${answered.line}\n`);
+  return 0;
+}
+
+/** `mc repo mend production reds|land`: the running production repair's own two verbs, in the tree it was given. */
+function mendProduction(opts, { stdout, stderr, env, injected }) {
+  if (env.MC_ROLE !== PRODUCTION_ROLE || !env.MC_WORKAREA) { stderr.write('mc: only the production repair the runner started takes and lands these\n'); return 2; }
+  const root = injected.root || workRoot(env);
+  const worktree = env.MC_WORKAREA;
+  const names = (entries) => entries.map((entry) => entry.file).join(', ');
+  if (opts.answer === 'reds') {
+    const got = takeProductionReds({ root, worktree });
+    if (!got.ok) { stderr.write(`mc: ${got.error}\n`); return 1; }
+    if (got.taken.length) stdout.write(`mc: ${got.taken.length} more red — yours now: ${names(got.taken)}\n${mainMendPrompt({ repo: PRODUCTION_REPO, entries: got.taken, membersOnly: true, root })}\n`);
+    else stdout.write('mc: no more reds\n');
+    if (got.left.length) stdout.write(`mc: not landed yet: ${names(got.left)}\n`);
+    return 0;
+  }
+  const landed = landProductionRepair({ root, worktree, members: opts.members,
+    git: injected.git || ((cwd, args) => spawnSync('git', args, { cwd, encoding: 'utf8', timeout: 120_000 })), push: injected.push || pushProduction });
+  if (!landed.ok) { stderr.write(`mc: ${landed.error}\n`); return 1; }
+  stdout.write(`mc: production is at ${landed.head.slice(0, 7)} with the repair of ${names(landed.repaired)}${landed.left.length ? `; not landed yet: ${names(landed.left)}` : ''}\n`);
   return 0;
 }
 
@@ -1002,6 +1026,14 @@ export function parseArgs(argv) {
   }
   if (opts.verb === 'mend') {
     opts.repo = positional.shift() || null;
+    if (opts.repo === 'production') {
+      opts.answer = positional.shift() || null;
+      if (!['reds', 'land'].includes(opts.answer)) return { ...opts, error: 'mc repo mend production reds | land [<member> …]' };
+      if (opts.answer === 'reds' && positional.length) return { ...opts, error: `mc repo mend production reds takes nothing more (${positional[0]})` };
+      if (opts.reason !== null) return { ...opts, error: 'mc repo mend production takes no --reason' };
+      opts.members = positional.splice(0);
+      return opts;
+    }
     opts.id = positional.shift() || null;
     opts.answer = positional.shift() || null;
     if (!opts.repo || !opts.id || !opts.answer) return { ...opts, error: 'mc repo mend <repo> <id> requeue|drop --reason "<text>" — or mc repo mend deploy <id> requeue|drop|repaired --reason "<text>"' };

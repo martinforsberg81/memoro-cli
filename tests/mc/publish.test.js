@@ -10,8 +10,6 @@ import { after, before, describe, it } from 'node:test';
 
 import { describedBody, managerGuard, messageParts, publishLines, readBody, refusal } from '../../src/mc/publish.js';
 import { pushBranch, repoName, run } from '../../src/mc/commands/publish.js';
-import { mainMendBranch, readMainMends, requestMainRepair, updateMainMends } from '../../src/mc/main-repair.js';
-import { openRepairRecord } from '../../src/mc/production-repair.js';
 import { checkAgainstMain } from '../../src/mc/main-conflict.js';
 import { goalField, goalJson } from './_helpers/goal-file.js';
 
@@ -449,34 +447,13 @@ describe('mc publish', () => {
   it('a pull request against memoro\'s production is refused before anything is pushed', async () => {
     const { out, deps } = fixture();
     assert.equal(await run(['--base', 'production'], deps), 2);
-    assert.equal(out.stderr, 'mc: production takes only the repairs mc asked for there — base this on main\n');
+    assert.equal(out.stderr, 'mc: production takes no pull request — base this on main\n');
     assert.deepEqual([out.pushed, out.gh, out.merged], [[], [], []]);
-    // A branch named like a repair that nothing asked for is no repair.
+    // A repair lands with its own verb.
     const named = fixture({ branch: 'mend/production-memoro-abc123' });
     assert.equal(await run(['--base', 'production'], named.deps), 2);
-    assert.equal(named.out.stderr, out.stderr);
+    assert.match(named.out.stderr, /mc repo mend production land/u);
     assert.deepEqual([named.out.pushed, named.out.gh, named.out.merged], [[], [], []]);
-  });
-
-  it('a repair mc asked for is published against production without being told, and against nothing else', async (t) => {
-    const root = mkdtempSync(join(tmpdir(), 'mc-publish-repair-'));
-    t.after(() => rmSync(root, { recursive: true, force: true }));
-    openRepairRecord({ root, id: 'move-1', at: '2027-01-05T13:00:00Z' });
-    requestMainRepair({ root, repo: 'memoro', base: 'production-head', files: ['tests/red.test.js'], production: { record: 'move-1', run: 'run-1' }, say: () => {} });
-    let branch;
-    updateMainMends({ root, repo: 'memoro' }, ([entry]) => {
-      branch = mainMendBranch('memoro', [entry]);
-      Object.assign(entry, { state: 'running', branch });
-    });
-    const elsewhere = fixture({ branch });
-    elsewhere.deps.env = { MC_WORK_ROOT: root };
-    assert.equal(await run(['--base', 'main'], elsewhere.deps), 2);
-    assert.deepEqual([elsewhere.out.pushed, elsewhere.out.gh], [[], []]);
-    const repair = fixture({ branch });
-    repair.deps.env = { MC_WORK_ROOT: root };
-    assert.equal(await run([], repair.deps), 0);
-    assert.deepEqual(repair.out.gh[1].slice(0, 4), ['pr', 'create', '--base', 'production']);
-    assert.deepEqual(readMainMends({ root, repo: 'memoro' }).map((entry) => [entry.state, entry.pr]), [['published', 9]]);
   });
 
   it('the way back is refused once its branch no longer holds production\'s commit', async () => {

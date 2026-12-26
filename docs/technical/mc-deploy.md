@@ -217,9 +217,8 @@ forced. Three things move it:
 - **a move** puts `origin/main`'s tip on it, on schedule or because a deploy or
   the check after one asked ([The move](#the-move));
 - **a repair** of a red lands on it
-  ([mc-merge](mc-merge.md#repairs-on-production)). No other pull request is taken
-  against it
-  ([mc-merge](mc-merge.md#production-takes-only-the-repairs-mc-asked-for));
+  ([mc-merge](mc-merge.md#repairs-on-production)). No pull request is taken against it
+  ([mc-merge](mc-merge.md#production-takes-no-pull-request));
 - **`mc deploy`** moves it to the pick before preparing it, when `production` is
   not already past the pick. A push that fails is one line — `mc: production
   could not be moved to <sha> (<why>) — the deploy goes on with that commit` —
@@ -264,12 +263,20 @@ and the check after a deploy when it is red.
    made, or went on from, stands (`whole` on the record), and this one goes
    straight to step 4 with that test's reds, the tests that gave no verdict and
    what changed on `main` since the commit it measured. It says `— only what
-   changed since the whole test of <sha7> is tested, with its reds and the rule
-   check`. Without a measured whole test to go on from, one is made.
-3. Has each red repaired on `production`.
-4. Runs again, at the new head: the reds, by file and command, the tests that gave no verdict, the
-   tests the repairs' changes select and the rule check (the tests declared as
-   members of the sweep). At most three runs.
+   changed since the whole test of <sha7> is tested, with its reds, the core
+   and the rule check`. Without a measured whole test to go on from, one is made.
+3. Starts one session at the first red, while the test runs. It takes what is found
+   meanwhile and lands each repair straight onto `production`
+   ([Repairs on production](mc-merge.md#repairs-on-production)). The run says what is red
+   by test file and command (`RED in 7 test files and 2 commands: …`).
+4. Runs again, at the new head: the core, the reds by file and command, the tests
+   that gave no verdict, and the tests the repairs reach (Martin, 2026-12-26:
+   "Begränsad mängd tester körs om. Kärnan plus berörda tester"). Reached are the
+   test files a repair changed and those that import a source it changed
+   (`select_reached`). A move that went on from an earlier whole test also runs
+   the rule check (the tests declared as members of the sweep), since changes of
+   main came in after that test. At most three runs; a run that is red has its
+   reds repaired in the same way.
 5. Green: the version is tested, and the repairs go back to `main`.
 
 A move is `waiting`, `testing`, `repairing`, `running`, and ends `tested` or

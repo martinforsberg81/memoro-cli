@@ -203,6 +203,7 @@ export const SHIPPED = Object.freeze({
     select: 'node scripts/testing/ci.mjs --list --json --base-ref origin/main',
     select_whole: 'node scripts/testing/ci.mjs --list --json --whole-selection --base-ref origin/main',
     select_full: 'node scripts/testing/ci.mjs --list --json --full',
+    select_reached: 'node scripts/testing/ci.mjs --list --json --importers --base-ref origin/main',
     select_why: 'measured 2026-08-30: a documentation diff selected 332 files and 6 of them were '
       + 'the diff\'s; 326 were the always-on msr-contract profile. With that profile bound to its '
       + 'own surface and pin-following closing the blindness it covered, the same diff selects 6',
@@ -654,6 +655,9 @@ function normalise(entry, env) {
     // ordinary selector measures only the change; neither is a landing gate.
     select_whole: entry.select_whole ?? null,
     select_full: entry.select_full ?? null,
+    // The change scope and the tests that import a changed source: the run
+    // after repairs on `production` asks for it, and no merge.
+    ...(entry.select_reached ? { select_reached: entry.select_reached } : {}),
     select_why: entry.select_why ?? null,
     // Whether `select` answers for explicit paths: the same command with
     // ` --changed-path <p>` appended once per path, printing the same JSON.
@@ -772,14 +776,14 @@ export function expandSweep(selection, sweep, members = null) {
 }
 
 /**
- * What the run after repairs measures out of the full plan: the members named,
- * the declared sweep (the rule check) and what `changed`, the merge check's
- * selection of the repairs, reaches. A named member the plan no longer has is
+ * What the run after repairs measures out of the full plan: the members named
+ * and `changed`, the core and the tests the difference reaches; and the declared
+ * sweep (the rule check) as `rules`, when changes of main came in after the whole test. A named member the plan no longer has is
  * left out and named.
  */
-export function joinPicked(selection, changed, named, rules) {
-  const files = new Set([...named.files, ...rules.files, ...(changed?.files || [])]);
-  const commands = new Map([...named.commands, ...rules.commands, ...(changed?.commands || [])]
+export function joinPicked(selection, changed, named, rules = null) {
+  const files = new Set([...named.files, ...(rules?.files || []), ...(changed?.files || [])]);
+  const commands = new Map([...named.commands, ...(rules?.commands || []), ...(changed?.commands || [])]
     .map((command) => [command.packageScript, command]));
   const planned = new Map(selection.commands.map((command) => [command.packageScript, command]));
   const picked = { files: selection.files.filter((file) => files.has(file)),

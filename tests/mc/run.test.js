@@ -22,7 +22,7 @@ import { dirname, join } from 'node:path';
 import { attemptDeadline, deployCheckTick, killGroup, statePath as deployCheckState, writeVerdictFile } from '../../src/mc/deploy-check.js';
 import { DEPLOYED as DEPLOY_ROW, readDeploys, recordEnd, recordStart } from '../../src/mc/deploys.js';
 import { answerHeldDeployMend, publishDeployMend, readDeployMends, recordRepaired, requestDeployRepair } from '../../src/mc/deploy-repair.js';
-import { answerHeldMend, answerMainMend, publishMainMend, readMainMends, requestMainRepair, updateMainMends } from '../../src/mc/main-repair.js';
+import { answerHeldMend, answerMainMend, publishMainMend, readMainMends, requestMainRepair, takeProductionReds, updateMainMends } from '../../src/mc/main-repair.js';
 import { endRepairRecord, openRepairRecord } from '../../src/mc/production-repair.js';
 import { MEMORY_MIN_FREE_PERCENT, RUNNER_LOG_MAX_BYTES, createRunner, dockerNote, realDeps, runLoop, UPDATE_POLL_MS } from '../../src/mc/run.js';
 import { newRecord, readRecord, writeRecord } from '../../src/mc/programme-record.js';
@@ -7372,16 +7372,21 @@ function productionRedFixture(...runs) {
   return f;
 }
 
-test('a repair for a move starts from production\'s head and publishes against production, one batch for each run', async () => {
-  const f = productionRedFixture(['run-1', 'tests/red.test.js'], ['run-2', 'tests/other-red.test.js']);
+test('a repair for a move starts from production\'s head and is the only one while it runs: later reds are its own', async () => {
+  const f = productionRedFixture(['run-1', 'tests/red.test.js'], ['run-1', 'tests/other-red.test.js']);
   const runner = createRunner({ deps: f.deps });
   const first = runner.nextWork();
-  assert.deepEqual(first.mainMend.map((entry) => [entry.production, entry.run, entry.file]), [['move-1', 'run-1', 'tests/red.test.js']]);
+  assert.deepEqual(first.mainMend.map((entry) => [entry.production, entry.run, entry.file]), [['move-1', 'run-1', 'tests/red.test.js'], ['move-1', 'run-1', 'tests/other-red.test.js']]);
   f.answer = (call) => {
-    assert.match(call.prompt, /You are a main-red mend session/u);
+    assert.equal(call.env.MC_ROLE, 'production-repair');
     assert.match(call.prompt, /made from origin\/production's head\. Never merge main into it\./u);
-    assert.match(call.prompt, /publish with `--base production`/u);
-    publishMainMend({ ...f.mainState, branch: first.branch, pr: 17301 });
+    assert.match(call.prompt, /mc repo mend production land/u);
+    requestMainRepair({ ...f.mainState, base: 'head-run-1', files: ['tests/later.test.js'], production: { record: 'move-1', run: 'run-1' }, now: f.deps.now });
+    assert.equal(runner.nextWork(), null, 'no second session while this one runs');
+    const { taken } = takeProductionReds({ ...f.mainState, worktree: call.cwd });
+    assert.deepEqual(taken.map((entry) => entry.file), ['tests/later.test.js']);
+    // It lands two and leaves the third.
+    updateMainMends(f.mainState, (entries) => { for (const entry of entries.slice(0, 2)) Object.assign(entry, { state: 'landed', landed_commit: 'abcdef0123' }); });
     return okSession()(call);
   };
   assert.equal((await runner.pass()).ran, 1);
@@ -7389,8 +7394,8 @@ test('a repair for a move starts from production\'s head and publishes against p
   assert.deepEqual(added, ['/home/memoro', 'worktree', 'add', '-q', '-b', first.branch, f.calls.sessions[0].cwd, 'origin/production']);
   assert.match(first.branch, /^mend\/production-memoro-[a-f0-9]+$/u);
   const second = runner.nextWork();
-  assert.deepEqual(second.mainMend.map((entry) => entry.run), ['run-2']);
-  assert.notEqual(second.branch, first.branch);
+  assert.deepEqual(second.mainMend.map((entry) => [entry.file, entry.failures]), [['tests/later.test.js', 1]], 'what it left is the next one\'s');
+  assert.ok(f.log.some((line) => line.includes('mc: repaired on production by one session: tests/red.test.js, tests/other-red.test.js — production at abcdef0')), f.log.join('\n'));
 });
 
 test('a repair for a move that finds its red already repaired on production is no failure, and only then', async () => {

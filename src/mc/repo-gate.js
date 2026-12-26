@@ -1171,20 +1171,23 @@ export async function runGate({
       }));
       if (!selection.ok) return finish('selection', selection.reason);
       if (sweep) {
-        // The run after repairs (`sweep.since`): the named members, the
-        // declared sweep, and the merge check's selection for the whole
-        // difference from `since`.
+        // The run after repairs (`sweep.since`): the named members, and the
+        // core with the tests the whole difference from `since` reaches. A head
+        // from before the selector knew `select_reached` answers its change scope.
         let changed = null;
         if (sweep.since) {
-          const narrow = String(declared.declaration.select || '').replace(/\s--base-ref\s+\S+/u, '');
-          changed = await timed('selection', () => select({ command: `${narrow} --base-ref ${sweep.since}`,
-            cwd: headDir, env, say, mainOnly: [], signal: childSignal(),
-            run: (command, options) => shell(command, { ...options, onSpawn: ownSpawn(options) }) }));
+          for (const selector of [declared.declaration.select_reached, declared.declaration.select].filter(Boolean)) {
+            const command = `${selector.replace(/\s--base-ref\s+\S+/u, '')} --base-ref ${sweep.since}`;
+            changed = await timed('selection', () => select({ command,
+              cwd: headDir, env, say, mainOnly: [], signal: childSignal(),
+              run: (line, options) => shell(line, { ...options, onSpawn: ownSpawn(options) }) }));
+            if (changed.ok) break;
+          }
           if (!changed.ok) return finish('selection', changed.reason);
         }
         const picked = sweep.since
           ? joinPicked(selection, changed, expandSweep(selection, measured.declaration.sweep, sweep.members ?? []),
-            expandSweep(selection, measured.declaration.sweep, null))
+            sweep.rules ? expandSweep(selection, measured.declaration.sweep, null) : null)
           : expandSweep(selection, measured.declaration.sweep, sweep.members ?? null);
         report.sweep.members = picked.members;
         if (sweep.since) sweep.onPlan?.({ changed: (changed.files?.length || 0) + (changed.commands?.length || 0) });

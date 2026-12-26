@@ -1,13 +1,11 @@
 /**
  * The runner's pass over the repairs on `production`: stop what belongs to a
- * move or deploy that has ended, close what was dropped, and bring
- * `production`'s head back into main's history through one merge-commit pull
+ * move or deploy that has ended, and bring `production`'s head back into main's history through one merge-commit pull
  * request. Every step is written before the next is asked of GitHub, so a
  * restart or an unreachable GitHub only defers it to the next pass.
  */
 import { randomUUID } from 'node:crypto';
-import { FINISHED, landOnProduction, readMainMends, updateMainMends } from './main-repair.js';
-import { dequeue, mergesPath, parseQueue } from './merge-queue.js';
+import { FINISHED, readMainMends, updateMainMends } from './main-repair.js';
 import { PRODUCTION_BRANCH, PRODUCTION_REPO } from './production-name.js';
 import { backBranch, readProductionRepairs, recordName, updateProductionRepairs } from './production-repair.js';
 import { explainRed } from './red-explanation.js';
@@ -20,7 +18,6 @@ export function settleProductionRepairs(deps) {
     const value = readProductionRepairs(state);
     if (!value.records.length && !value.backs.length) return;
     stopEnded(deps, state, mends, value);
-    closeDropped(deps, state, mends);
     openBacks(deps, state, mends);
     followBacks(deps, state, mends);
   } catch (error) { say(`${PRODUCTION_REPO}: the repairs on ${PRODUCTION_BRANCH} could not be settled — ${error.message}`); }
@@ -32,7 +29,7 @@ const viewPr = (deps, pr) => {
   return seen.ok ? answer(seen) : null;
 };
 
-/** A repair still under way when its move or deploy ends is stopped; one GitHub has merged is landed. */
+/** A repair still under way when its move or deploy ends is stopped. */
 function stopEnded(deps, state, mends, value) {
   const over = (entry) => {
     const record = value.records.find((one) => one.id === entry.production);
@@ -40,18 +37,9 @@ function stopEnded(deps, state, mends, value) {
   };
   const unfinished = mends().filter((entry) => entry.production && !FINISHED.includes(entry.state) && over(entry));
   if (!unfinished.length) return;
-  const merged = new Map();
-  for (const pr of new Set(unfinished.map((entry) => entry.pr).filter(Boolean))) {
-    const seen = viewPr(deps, pr);
-    if (seen?.state === 'MERGED') merged.set(pr, seen.mergeCommit?.oid || null);
-  }
   const stopped = updateMainMends({ ...state, repo: PRODUCTION_REPO }, (entries) => {
     const due = entries.filter((entry) => unfinished.some((one) => one.id === entry.id) && !FINISHED.includes(entry.state));
-    for (const [pr, commit] of merged) {
-      const landed = due.filter((entry) => entry.pr === pr);
-      if (landed.length) landOnProduction(state, landed, pr, commit, deps.now);
-    }
-    return due.filter((entry) => !merged.has(entry.pr)).map((entry) => {
+    return due.map((entry) => {
       const running = entry.state === 'running';
       const { record } = over(entry);
       entry.state = 'dropped';
@@ -65,43 +53,6 @@ function stopEnded(deps, state, mends, value) {
     try { deps.kill(session.session_pid, 'SIGTERM'); } catch { /* already gone */ }
   }
   for (const one of stopped) deps.say(`mc: ${one.file} was still red when the ${one.kind} ended — the next ${one.kind} finds it`);
-}
-
-/** A dropped repair leaves no open pull request and no row in the merger's queue. */
-function closeDropped(deps, state, mends) {
-  const open = mends().filter((entry) => entry.production && entry.state === 'dropped' && !entry.pr_closed && (entry.pr || entry.branch));
-  for (const branch of new Set(open.map((entry) => entry.branch))) {
-    const batch = open.filter((entry) => entry.branch === branch);
-    let pr = batch.find((entry) => entry.pr)?.pr || null;
-    if (!pr) {
-      const listed = deps.gh(deps.repoPath, ['pr', 'list', '--head', branch, '--state', 'open', '--json', 'number']);
-      const rows = listed.ok ? answer(listed) : null;
-      if (!rows) continue;
-      pr = rows[0]?.number || null;
-    }
-    let seen = pr ? viewPr(deps, pr) : null;
-    if (pr && !seen) continue;
-    if (seen?.state === 'OPEN') {
-      deps.gh(deps.repoPath, ['pr', 'close', String(pr), '--comment', `Closed by mc: ${batch[0].reason}`]);
-      seen = viewPr(deps, pr);
-      if (!seen || seen.state === 'OPEN') { deps.say(`${PRODUCTION_REPO}#${pr}: the dropped repair's pull request could not be closed — tried again at the next pass`); continue; }
-    }
-    if (pr) dequeueRows(state, pr);
-    updateMainMends({ ...state, repo: PRODUCTION_REPO }, (entries) => {
-      const rows = entries.filter((entry) => batch.some((one) => one.id === entry.id));
-      for (const entry of rows) { entry.pr_closed = true; if (pr) entry.pr = pr; }
-      // Merged before it could be closed: it is on production, so the way back carries it.
-      if (seen?.state === 'MERGED') landOnProduction(state, rows, pr, seen.mergeCommit?.oid || null, deps.now);
-    });
-  }
-}
-
-function dequeueRows({ root, read, write, lock }, pr) {
-  lock(root, () => {
-    const queue = parseQueue(read(mergesPath(root)));
-    const left = dequeue(queue, { repo: PRODUCTION_REPO, pr });
-    if (left.length !== queue.length) write(mergesPath(root), left);
-  }, { name: 'merges', strict: true });
 }
 
 const inMain = (deps, head) => deps.git(deps.repoPath, ['merge-base', '--is-ancestor', head, 'origin/main']).ok;
@@ -126,7 +77,7 @@ function openBacks(deps, state, mends) {
     for (const record of records) record.returned = due.find((one) => one.id === record.id).repairs.length;
     if (already || !records.length || value.backs.some((back) => back.head === head)) return;
     value.backs.push({ head, branch: backBranch(head), move: recordName(records.at(-1), { date: true }),
-      repairs: records.flatMap((record) => record.repairs.map((repair) => repair.pr)), pr: null, state: 'open', since: deps.now().toISOString() });
+      repairs: records.flatMap((record) => record.repairs.map((repair) => repair.pr || repair.commit)), pr: null, state: 'open', since: deps.now().toISOString() });
   });
 }
 
@@ -195,7 +146,7 @@ function openPr(deps, back) {
   if (rows[0]?.number) return Number(rows[0].number);
   const made = deps.gh(deps.repoPath, ['pr', 'create', '--base', 'main', '--head', back.branch,
     '--title', `The repairs of ${back.move} go back to main`,
-    '--body', `Repairs landed on ${PRODUCTION_BRANCH}: ${back.repairs.map((pr) => `#${pr}`).join(', ')}.\n\nMerged with a merge commit, so that ${PRODUCTION_BRANCH}'s head becomes part of main. Never squash it.`]);
+    '--body', `Repairs landed on ${PRODUCTION_BRANCH}: ${back.repairs.map((one) => (Number(one) ? `#${one}` : String(one).slice(0, 10))).join(', ')}.\n\nMerged with a merge commit, so that ${PRODUCTION_BRANCH}'s head becomes part of main. Never squash it.`]);
   const number = /\/pull\/(\d+)/u.exec(made.stdout || '')?.[1];
   return made.ok && number ? Number(number) : failed('gh pr create', made);
 }

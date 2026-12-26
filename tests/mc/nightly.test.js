@@ -1707,7 +1707,7 @@ function moveFixture(t) {
   /** Every queued repair lands on `production`, as Part 1's mend does. */
   const land = () => {
     const head = commitOnProduction();
-    updateMainMends({ root: f.root, repo: 'memoro' }, (entries) => landOnProduction({ root: f.root }, entries.filter((entry) => entry.state === 'queued'), 100 + branches, head));
+    updateMainMends({ root: f.root, repo: 'memoro' }, (entries) => landOnProduction({ root: f.root }, entries.filter((entry) => entry.state === 'queued'), head));
     return head;
   };
   return { ...f, repo, said, whole, reruns, outcomes, clock, now, tick, move, scheduled, queued, freed, deployMends, commitOnProduction, land };
@@ -1770,7 +1770,7 @@ describe('a move of main to production', () => {
     const head = f.land();
     assert.equal(await f.tick(), 'run');
     assert.deepEqual(f.reruns, [{ head, since: f.second, members: ['tests/a.test.js', 'tests/b.test.js'] }]);
-    assert.ok(f.said.some((line) => /after 1 repair — running again: 1 red, 1 test without a verdict, 14 tests of what the repairs changed, the rule check$/u.test(line)), f.said.join('\n'));
+    assert.ok(f.said.some((line) => /after 1 repair — running again: what was red \(1 test file\), 1 test without a verdict, 14 tests in the core and of what the repairs reach$/u.test(line)), f.said.join('\n'));
     assert.deepEqual([f.move().state, f.move().head, f.whole.length], ['tested', head, 1]);
     assert.match(f.said.at(-1), /^mc: run 1 of 3 GREEN at [0-9a-f]{7}, 0 min — production holds a tested version; the repairs go back to main$/u);
     assert.ok(readProductionRepairs({ root: f.root }).records.every((record) => record.ended), 'the repairs are free to go back');

@@ -5,8 +5,9 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { answerHeldMend, answerMainMend, attributeMainRepair, mainMendBranch, mainMendPrompt, mainRepairWaits, publishMainMend, readMainMends,
+import { answerHeldMend, answerMainMend, attributeMainRepair, landOnProduction, mainMendBranch, mainMendPrompt, mainRepairWaits, publishMainMend, readMainMends,
   requestMainRepair, shapeMainRedTest, updateMainMends, wayBackHeld } from '../../src/mc/main-repair.js';
+import { run as runRepo } from '../../src/mc/commands/repo.js';
 import { endRepairRecord, openRepairRecord, readProductionRepairs } from '../../src/mc/production-repair.js';
 import { settleProductionRepairs } from '../../src/mc/production-return.js';
 import { mergesPath, parseQueue } from '../../src/mc/merge-queue.js';
@@ -298,54 +299,90 @@ describe('a repair on production', () => {
     assert.match(requestMainRepair({ root, repo: 'memoro-cli', base: 'x', files: [RED], production: { record: 'move-1', run: 'run-1' } }).skipped, /no production/u);
   });
 
-  it('works and publishes against production, never holds main\'s builds, and is dropped after two failures with its log named', (t) => {
-    const { root, ask, entries, publish } = movingRoot(t);
-    const [id] = ask().created;
-    const [queued] = entries();
-    assert.deepEqual(mainRepairWaits({ repos: ['memoro'] }, { root }), [], 'a repair on production holds no build on main');
-    const branch = mainMendBranch('memoro', [queued]);
+  it('never holds main\'s builds, and is told how it takes more reds and lands', (t) => {
+    const { root, ask, entries } = movingRoot(t);
+    ask('run-1', { files: [RED, 'tests/two.test.js'] });
+    assert.deepEqual(mainRepairWaits({ repos: ['memoro'] }, { root }), []);
+    const branch = mainMendBranch('memoro', entries());
     assert.match(branch, /^mend\/production-memoro-[0-9a-f]{12}$/u);
-    const prompt = mainMendPrompt({ repo: 'memoro', entries: [queued], branch, worktree: '/w', root });
-    assert.match(prompt, /origin\/production/u);
-    assert.match(prompt, /--base production/u);
-    publish(id, 17301);
-    answerMainMend({ root, repo: 'memoro', pr: 17301, landed: false, reason: 'the round was red' });
-    assert.equal(entries()[0].state, 'queued');
-    publish(id, 17301, 'mc-run-2');
-    answerMainMend({ root, repo: 'memoro', pr: 17301, landed: false, reason: 'red again' });
-    assert.equal(entries()[0].state, 'dropped');
-    assert.match(entries()[0].reason, /red again — dropped after two failures; last session log: \/logs\/mc-run-2\.log/u);
+    const prompt = mainMendPrompt({ repo: 'memoro', entries: entries(), branch, worktree: '/w', root });
+    for (const file of [RED, 'tests/two.test.js']) assert.ok(prompt.includes(`- ${file}\n`), file);
+    assert.match(prompt, /mc repo mend production reds/u);
+    assert.match(prompt, /mc repo mend production land/u);
   });
 
-  it('records the new head and pull request on its move when it lands', (t) => {
-    const { root, ask, publish } = movingRoot(t);
-    publish(ask().created[0], 17301);
-    answerMainMend({ root, repo: 'memoro', pr: 17301, landed: true, commit: 'new-head' });
-    const [record] = readProductionRepairs({ root }).records;
-    assert.equal(record.head, 'new-head');
-    assert.deepEqual(record.repairs.map((one) => [one.pr, one.commit, one.files]), [[17301, 'new-head', [RED]]]);
+  /** A real origin with a production, and a session's tree on it with its first red running. */
+  function landing(t) {
+    const fix = movingRoot(t);
+    const origin = join(fix.root, 'origin.git'); const tree = join(fix.root, 'tree');
+    const sh = (cwd, ...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.invalid', '-c', 'commit.gpgsign=false', ...args],
+      { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+    const commit = (cwd, file) => { writeFileSync(join(cwd, file), file); sh(cwd, 'add', file); sh(cwd, 'commit', '-qm', file); return sh(cwd, 'rev-parse', 'HEAD'); };
+    sh(fix.root, 'init', '-q', '--bare', '-b', 'production', origin);
+    sh(fix.root, 'clone', '-q', origin, tree);
+    const base = commit(tree, 'start'); sh(tree, 'push', '-q', 'origin', 'HEAD:production');
+    fix.ask('whole', { base });
+    updateMainMends({ root: fix.root, repo: 'memoro' }, (all) => { Object.assign(all[0], { state: 'running', worktree: tree, branch: 'b', owner: 's', session_log: '/l' }); });
+    const outcome = async (...args) => {
+      const said = { out: '', err: '' };
+      const code = await runRepo(['mend', 'production', ...args], { env: { MC_ROLE: 'production-repair', MC_WORKAREA: tree }, mend: { root: fix.root },
+        stdout: { write: (text) => { said.out += text; } }, stderr: { write: (text) => { said.err += text; } } });
+      return { code, ...said };
+    };
+    return { ...fix, origin, tree, sh, commit, base, outcome, production: () => sh(origin, 'rev-parse', 'production'),
+      states: () => fix.entries().map((entry) => [entry.file, entry.state]) };
+  }
+
+  it('takes the reds found while it runs, and lands each repair straight onto production', async (t) => {
+    const f = landing(t);
+    f.ask('whole', { base: f.base, files: ['tests/two.test.js'] });
+    const more = await f.outcome('reds');
+    assert.equal(more.code, 0, more.err);
+    assert.match(more.out, /1 more red — yours now: tests\/two\.test\.js/u);
+    assert.match((await f.outcome('land')).err, /nothing to land/u);
+    const head = f.commit(f.tree, 'repair');
+    assert.equal((await f.outcome('land', 'tests/unknown.test.js')).code, 1);
+    assert.equal(f.production(), f.base);
+    assert.equal((await f.outcome('land', RED)).code, 0);
+    assert.equal(f.production(), head);
+    assert.deepEqual(f.states(), [[RED, 'landed'], ['tests/two.test.js', 'running']]);
+    // The same head holds the second red too: landed, and no repair of its own.
+    assert.equal((await f.outcome('land')).code, 0);
+    const [record] = readProductionRepairs({ root: f.root }).records;
+    assert.deepEqual([record.head, record.repairs.map((one) => [one.commit, one.files])], [head, [[head, [RED]]]]);
+    f.ask('whole', { base: f.base, files: ['tests/three.test.js'] });
+    assert.match((await f.outcome('reds')).out, /tests\/three\.test\.js/u, 'also when all it had is landed');
   });
 
-  it('still unfinished when its move ends, is stopped and its pull request closed', (t) => {
-    const { root, ask, entries, publish } = movingRoot(t);
-    const [id] = ask().created;
-    const branch = publish(id, 17301);
-    updateMainMends({ root, repo: 'memoro' }, (all) => { all[0].state = 'running'; });
-    queueMerge({ root, repo: 'memoro', repoPath: '/repo', pr: 17301, branch, start: () => {} });
+  it('lands nothing uncommitted, nothing that is not ahead of production, and nothing once the move has ended', async (t) => {
+    const f = landing(t);
+    writeFileSync(join(f.tree, 'start'), 'changed');
+    assert.match((await f.outcome('land')).err, /uncommitted/u);
+    writeFileSync(join(f.tree, 'start'), 'start');
+    const other = join(f.root, 'other');
+    f.sh(f.root, 'clone', '-q', f.origin, other);
+    const theirs = f.commit(other, 'theirs'); f.sh(other, 'push', '-q', 'origin', 'HEAD:production');
+    f.commit(f.tree, 'mine');
+    assert.match((await f.outcome('land')).err, /does not hold production's/u);
+    f.sh(f.tree, 'merge', '-q', '--no-edit', 'origin/production');
+    endRepairRecord({ root: f.root, id: 'move-1' });
+    assert.match((await f.outcome('land')).err, /has ended/u);
+    assert.equal(f.production(), theirs);
+    assert.deepEqual(f.states(), [[RED, 'running']]);
+  });
+
+  it('still unfinished when its move ends, is stopped', (t) => {
+    const { root, ask, entries } = movingRoot(t);
+    ask();
+    updateMainMends({ root, repo: 'memoro' }, (all) => { Object.assign(all[0], { state: 'running', owner: 'mc-run-1' }); });
     endRepairRecord({ root, id: 'move-1' });
-    let at = 'OPEN';
-    const killed = []; const closed = []; const said = [];
+    const killed = []; const said = [];
     settleProductionRepairs({ root, repoPath: '/repo', read: readTextOrNull, write: writeJsonAtomic, lock: realLock, now: () => new Date(MOVE),
-      say: (line) => said.push(line), git: () => ({ ok: false, stdout: '', stderr: '' }),
-      gh: (_cwd, args) => {
-        if (args[1] === 'close') { closed.push(args[2]); at = 'CLOSED'; }
-        return { ok: true, stdout: JSON.stringify({ state: at }), stderr: '' };
-      },
+      say: (line) => said.push(line), git: () => ({ ok: false, stdout: '', stderr: '' }), gh: () => assert.fail('GitHub is not asked'),
       sessions: () => [{ name: 'mc-run-1', session_pid: 4242 }, { name: 'another', session_pid: 7 }],
       kill: (pid, signal) => killed.push([pid, signal]) });
     assert.equal(entries()[0].state, 'dropped');
-    assert.deepEqual([killed, closed], [[[4242, 'SIGTERM']], ['17301']]);
-    assert.deepEqual(parseQueue(readTextOrNull(mergesPath(root))), []);
+    assert.deepEqual(killed, [[4242, 'SIGTERM']]);
     assert.deepEqual(said, [`mc: ${RED} was still red when the move ended — the next move finds it`]);
   });
 });
@@ -366,8 +403,8 @@ describe('the way back from production', () => {
     const head = sh(repo, 'rev-parse', 'HEAD');
     sh(repo, 'checkout', '-q', 'main'); commit('newer'); sh(repo, 'push', '-q', 'origin', 'main');
 
-    fix.publish(fix.ask().created[0], 17301);
-    answerMainMend({ root: fix.root, repo: 'memoro', pr: 17301, landed: true, commit: head });
+    fix.ask();
+    updateMainMends({ root: fix.root, repo: 'memoro' }, (entries) => landOnProduction({ root: fix.root, read: readTextOrNull, write: writeJsonAtomic }, entries, head));
 
     const github = { away: false, prs: [], calls: 0 };
     const gh = (_cwd, args) => {
