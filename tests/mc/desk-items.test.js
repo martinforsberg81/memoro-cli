@@ -214,6 +214,28 @@ test('moves that end untested are one item at the desk, closed by the next move 
   assert.deepEqual(items().map((one)=>[one.id,one.state]),[[item.id,'closed']]);
 });
 
+test('a version repaired on production is one item with what each repair says, until a deploy',async()=>{
+  const f=fixture(); const mc=f.env.MC_HOME; const root=f.env.MC_WORK_ROOT; const dep={env:f.env,home:f.home,now:()=>new Date(stamp),read:fixtureRead};
+  mkdirSync(mc,{recursive:true});
+  const move=(id,at,head)=>({id,kind:'move',at,ended_at:at,state:'tested',reason:null,commit:head,head,runs:[],red:[],unanswered:[],lines:[]});
+  const record=(id,at,repairs)=>({id,kind:'move',at,ended:at,head:null,repairs,returned:0});
+  writeJsonAtomic(movesPath(mc),{slot:null,due:null,moves:[move('green','2027-01-05T07:00:00Z','a'.repeat(40)),move('repaired','2027-01-05T13:00:00Z','b'.repeat(40))]});
+  writeJsonAtomic(join(root,'runner','production-repairs.json'),{version:1,backs:[],records:[record('green','2027-01-05T07:00:00Z',[]),
+    record('repaired','2027-01-05T13:00:00Z',[{commit:'b'.repeat(40),files:['tests/money.test.js'],at:stamp,message:'The sum was rounded twice'}])]});
+  const items=()=>syncDeskItems(dep).filter((item)=>item.kind==='production-repaired');
+  const [item,...more]=items();
+  assert.deepEqual([more.length,item.state,item.sort],[0,'for-martin','reserved'],'a move without repairs is no item');
+  assert.match(item.title,/^memoro bbbbbbb is repaired, green and ready to deploy — 1 repair in the move of 2027-01-05 14:00$/u);
+  let out='';
+  assert.equal(await martin(['item',item.id],{env:f.env,home:f.home,stdout:{write:(text)=>{out+=text;}},stderr:{write:()=>{}}}),0);
+  assert.match(JSON.parse(out).brief,/tests\/money\.test\.js[^]*rounded twice/u);
+  const deployed=(started)=>{ mkdirSync(join(deploysPath(f.env),'..'),{recursive:true}); writeFileSync(deploysPath(f.env),`${DEPLOYS_HEADER.join('\t')}\n${tsvRow({started,ended:started,sha:'b'.repeat(40),outcome:'deployed'})}\n`); };
+  deployed('2027-01-05T12:00:00Z');
+  assert.equal(items()[0].state,'for-martin','a deploy from before it is not its deploy');
+  deployed('2027-01-05T15:00:00Z');
+  assert.equal(items()[0].state,'closed');
+});
+
 test('stable item identity includes source time so a later question is a distinct item',()=>{
   assert.notEqual(deskItemId('goal','alpha/one',stamp),deskItemId('goal','alpha/one','2026-11-15T10:00:00Z'));
 });

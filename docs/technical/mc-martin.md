@@ -270,7 +270,7 @@ preparation, decisions and the interactive desk. Its schema is
 `source_at`. Kinds are `goal` (`<programme>/<goal>`), `main-red`
 (`main-red:<repo>/<id>`), `decision` (`decision:<at>`), `lesson`
 (`lesson:<name>`, written only by `mc martin lesson brief`, never by sync), `text`
-(`text:<the text>`, written only by `mc martin propose`, never by sync), `follow-up` (`follow-up:<programme>#<n>` or `follow-up:horizon:<slug>#<n>`, written only by the runner when a follow-up is due, its `source_at` the act's `added`; see [Follow-ups](#follow-ups)), `untested-move` (`untested-move:memoro`, written by sync when a move of memoro's main to `production` ends untested; see below), `full-round` (in old records only, none is made now; see below) and `programme` (`programme:<programme>`, written only by the runner when the cut of a ready programme into goals has failed twice; see below) and `manager` (`manager:<slug>`, written by the manager's removed horizon turn and never now; an old one closes by source, see below) and `archive` (`archive:<programme>`, written only by the runner when a finished programme's write-back reading found a gap, failed twice or found restricted data; see below). A goal's source time
+(`text:<the text>`, written only by `mc martin propose`, never by sync), `follow-up` (`follow-up:<programme>#<n>` or `follow-up:horizon:<slug>#<n>`, written only by the runner when a follow-up is due, its `source_at` the act's `added`; see [Follow-ups](#follow-ups)), `production-repaired` (`production-repaired:memoro/<head>`, written by sync when a move ends tested with repairs; see below), `untested-move` (`untested-move:memoro`, written by sync when a move of memoro's main to `production` ends untested; see below), `full-round` (in old records only, none is made now; see below) and `programme` (`programme:<programme>`, written only by the runner when the cut of a ready programme into goals has failed twice; see below) and `manager` (`manager:<slug>`, written by the manager's removed horizon turn and never now; an old one closes by source, see below) and `archive` (`archive:<programme>`, written only by the runner when a finished programme's write-back reading found a gap, failed twice or found restricted data; see below). A goal's source time
 is the time of its current question: its newest structured ask (`Martin is asked:`), else its newest goal-defect or runner-stop entry (`goal defect:`, `no progress:`), else the entry that set it `Martin`. A later question is a distinct item; a later entry that only carries status `Martin` — an account, a takeover note, a criterion rewrite — is not a question, supersedes nothing and opens nothing. A `decision:<at>` item opens for a new ledger row of `mc ask` whose chosen key differs from the recommendation and for every unread row (`answered_by: "session"`), with the answer's who and why ([mc-jev.md](mc-jev.md), *The ledger*).
 Fields are `schema`, `version`, `id`, `kind`, `reference`, `source_at`,
 `opened_at`, `state`, `sort`, `reversible`, `due_at` and `outcome`; a text item
@@ -337,6 +337,17 @@ an open one left on disk closes by source at the next sync ("The manager's
 horizon turn is removed."), and its state file under
 `runner/manager-turn/horizon/` stays as it was, read only for labels. A
 curation turn that fails opens no item.
+
+A `production-repaired` item says that a version on memoro's `production` was
+repaired, is green and waits for a deploy (Martin, 2026-12-26: "Varje sådan rättning
+blir ett meddelande till desken. Desken avgör om deploy kan göras"). There is one per
+move that ended tested with repairs, `production-repaired:memoro/<head>`, written by
+sync `for-martin` with sort `reserved`, so it stands among his acts. `mc martin item
+<id>` gives each repair with what its session wrote: the cause, what it changed and
+whether the app or the test was wrong. Nothing deploys by it. A deploy started after the
+move closes it by source, and the desk closes it by hand when the version is not to be
+shipped. The repairs' [way back to main](mc-merge.md#repairs-on-production) does not
+wait for it: it starts when the move ends.
 
 An `untested-move` item says that memoro has no tested version since a move of
 main to `production` ended untested ([mc-deploy.md](mc-deploy.md#production)).

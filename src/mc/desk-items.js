@@ -9,6 +9,8 @@ import { readHorizonActs } from './horizon-acts.js';
 import { MOVE_REPO, movesPath, readMoves, untestedItem } from './move-record.js';
 import { collectMartinQueue, currentQuestion, waitsForMartinHimself } from './martin-collect.js';
 import { mainMendPath, readMainMends, wayBackHeld } from './main-repair.js';
+import { readProductionRepairs, recordName } from './production-repair.js';
+import { DEPLOYED, readDeploys } from './deploys.js';
 import { archiveDirIn, entryHeadings, listDirsOf, parseGoal, parseLog, GOAL_FILE, LOG_FILE, waitsOnPerson } from './goals.js';
 import { NAME_RE } from './plan-schema.js';
 import { archivedProgramsHome, mcHome, martinDir, programsHome, workRoot } from './paths.js';
@@ -37,6 +39,23 @@ export const FULL_ROUND_KIND = 'full-round';
 
 /** The last move of main to `production` that ended is untested (move-record.js); the next tested move closes it. */
 export const UNTESTED_MOVE_KIND = 'untested-move';
+
+/** A version repaired on `production`, green and waiting for the desk to say whether it is deployed (Martin, 2026-12-26). */
+export const PRODUCTION_REPAIRED_KIND = 'production-repaired';
+
+/** The repaired versions that are tested and not deployed since: `{ move, line, brief }`, oldest first. */
+function repairedVersions(moves, { env, root }) {
+  const deployed = readDeploys(env).filter((row) => row.outcome === DEPLOYED).map((row) => Date.parse(row.started)).filter(Number.isFinite);
+  const last = deployed.length ? Math.max(...deployed) : 0;
+  const records = readProductionRepairs({ root }).records;
+  return moves.filter((move) => move.state === 'tested' && Date.parse(move.ended_at) > last).flatMap((move) => {
+    const repairs = records.find((record) => record.id === move.id)?.repairs || [];
+    if (!repairs.length) return [];
+    const line = `memoro ${move.head.slice(0, 7)} is repaired, green and ready to deploy — ${repairs.length} repair${repairs.length === 1 ? '' : 's'} in ${recordName(move, { date: true })}`;
+    const told = repairs.map((repair) => `## ${repair.files.join(', ')}\n\n${repair.message || (repair.pr ? `memoro#${repair.pr}` : `commit ${repair.commit}`)}`);
+    return [{ move, line, brief: `${line}\n\n${told.join('\n\n')}` }];
+  });
+}
 
 /** Why `acts` as they read now no longer hold the item of one of them open, or null. */
 function actClosedBy(item, acts) {
@@ -202,6 +221,21 @@ function syncHeld({ env, home = programsHome(env), root = workRoot(env), mc = mc
       write(join(dir, id, 'item.json'), item); existing.set(id, item);
     }
   }
+  let repaired = null;
+  if (moves) {
+    try { repaired = repairedVersions(moves, { env, root }); }
+    catch (error) { const path = join(root, 'runner', 'production-repairs.json'); issues.set(path, { path, error: error.message }); }
+  }
+  const repairedIds = new Set();
+  for (const { move, line, brief } of repaired || []) {
+    const reference = `${PRODUCTION_REPAIRED_KIND}:${MOVE_REPO}/${move.head.slice(0, 12)}`;
+    const id = deskItemId(PRODUCTION_REPAIRED_KIND, reference, move.ended_at);
+    repairedIds.add(id);
+    if (existing.has(id)) continue;
+    const item = { schema: 'mc-desk-item', version: 1, id, kind: PRODUCTION_REPAIRED_KIND, reference, source_at: move.ended_at, opened_at: now().toISOString(),
+      state: 'for-martin', sort: 'reserved', reversible: null, due_at: null, outcome: null, title: line, repairs: brief };
+    write(join(dir, id, 'item.json'), item); existing.set(id, item);
+  }
   // The standing release is the source; a press or a replacement closes the old item.
   let releases = null;
   try { releases = releaseDesk(root); } catch (error) { issues.set(join(root, 'runner', 'deploy-standing.json'), { path: join(root, 'runner', 'deploy-standing.json'), error: error.message }); }
@@ -240,7 +274,7 @@ function syncHeld({ env, home = programsHome(env), root = workRoot(env), mc = mc
     write(join(dir, id, 'item.json'), item); existing.set(id, item);
   }
   for (const item of existing.values()) {
-    if (!open(item) || !['goal', 'main-red', 'programme', 'manager', 'archive', FOLLOW_UP_KIND, FULL_ROUND_KIND, UNTESTED_MOVE_KIND].includes(item.kind)) continue;
+    if (!open(item) || !['goal', 'main-red', 'programme', 'manager', 'archive', FOLLOW_UP_KIND, FULL_ROUND_KIND, UNTESTED_MOVE_KIND, PRODUCTION_REPAIRED_KIND].includes(item.kind)) continue;
     let summary = null;
     if (item.kind === 'goal') {
       const [programme, goal] = item.reference.split('/'); const gd = join(home, programme, 'goals', goal);
@@ -302,6 +336,8 @@ function syncHeld({ env, home = programsHome(env), root = workRoot(env), mc = mc
       summary = followUpClosedBy(item, { env, home, read, exists });
     } else if (item.kind === FULL_ROUND_KIND) {
       summary = "The round of whole tests is removed: memoro's main is moved to production and tested there.";
+    } else if (item.kind === PRODUCTION_REPAIRED_KIND) {
+      if (repaired && !repairedIds.has(item.id)) summary = 'A version was deployed since.';
     } else if (item.kind === UNTESTED_MOVE_KIND) {
       if (testedSince(item.source_at)) summary = 'A later move ended tested.';
     } else if (item.kind === 'manager') {
@@ -322,7 +358,7 @@ function syncHeld({ env, home = programsHome(env), root = workRoot(env), mc = mc
 
 /** Recover the original label from source history, without extending item.json. */
 export function deskItemQuestion(item, { env = process.env, home = programsHome(env), root = workRoot(env), read = readText } = {}) {
-  if ([REPAIR_STOP_KIND, FULL_ROUND_KIND, UNTESTED_MOVE_KIND, RELEASE_TAG_KIND].includes(item.kind)) return firstLine(item.title);
+  if ([REPAIR_STOP_KIND, FULL_ROUND_KIND, UNTESTED_MOVE_KIND, RELEASE_TAG_KIND, PRODUCTION_REPAIRED_KIND].includes(item.kind)) return firstLine(item.title);
   if (item.kind === FOLLOW_UP_KIND) return firstLine(item.text);
   if (item.kind === 'goal') {
     const [programme, goal] = item.reference.split('/');

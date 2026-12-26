@@ -311,7 +311,7 @@ describe('a repair on production', () => {
     assert.match(prompt, /mc repo mend production land/u);
   });
 
-  /** A real origin with a production, and a session's tree on it with its first red running. */
+  /** An origin with a production, and a session's tree on it with its first red running. */
   function landing(t) {
     const fix = movingRoot(t);
     const origin = join(fix.root, 'origin.git'); const tree = join(fix.root, 'tree');

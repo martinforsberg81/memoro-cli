@@ -64,7 +64,7 @@ end by naming it, with what a user would meet and what you propose.
    the named ones not SETTLED. No bare gate, no whole suite and no wide selection: the move
    runs the core, the reds and the tests your repair reaches when you are done.
 5. **Land it at once.** Commit, with a message that gives each red its cause, its repair
-   and which of the kinds above it was, then
+   and which of the kinds above it was: the desk reads it before it deploys. Then
    `mc repo mend production land <member> …` with the members it repairs. It pushes your
    head onto `production`, forward only. Do not collect repairs that are ready.
 6. **Take what has come.** `mc repo mend production reds` gives you what the test has found
