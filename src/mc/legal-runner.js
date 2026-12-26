@@ -4,13 +4,14 @@
  * the desk's work (`legal-desk.js`); the runner starts none of it.
  */
 import { listCases, readCase } from './legal-case.js';
+import { LEGAL_STOPPED } from './legal-stopped.js';
 import { publicationDue, publishApproval } from './legal-publish.js';
 
 export const legalName = (name) => `legal:${name}`;
 
 /** The candidates of one pick, on memoro. `taken` names what is in flight or already passed over. */
-export function legalWork({ repos, taken = new Set(), env = process.env, now = new Date() }) {
-  if (!repos.includes('memoro')) return [];
+export function legalWork({ repos, taken = new Set(), env = process.env, now = new Date(), stopped = LEGAL_STOPPED }) {
+  if (stopped || !repos.includes('memoro')) return [];
   let cases = [];
   try { cases = listCases(env); } catch { return []; }
   return cases.flatMap((found) => {
