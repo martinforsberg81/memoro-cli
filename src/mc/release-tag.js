@@ -179,7 +179,15 @@ export async function releaseTick({ env = process.env, root = workRoot(env), his
   if (!github.tag(release.tag)) return { step: 'wait' };
   const runs = github.runs(release.tag).filter(run => run.head_sha === release.sha);
   const run = release.runId ? runs.find(run => String(run.id) === release.runId) : runs.at(-1);
-  if (!run) return { step: 'wait' };
+  if (!run) {
+    if (!release.pressedAt) {
+      save(r => { r.pressedAt = new Date().toISOString(); r.state = 'running'; line(r, `${r.tag} was made — waiting for GitHub's run`); });
+    } else if (Date.now() - Date.parse(release.pressedAt) > 5 * 60000) {
+      save(r => { r.state = 'stopped'; line(r, `GitHub has no run of ${r.tag} at the tested commit — no release result; inspect the tag before another release`); });
+      return { step: 'stopped' };
+    }
+    return { step: 'wait' };
+  }
   if (!release.runId) {
     release = save(r => {
       r.runId = String(run.id); r.started = run.created_at || r.prepared; r.state = 'running';
@@ -367,11 +375,14 @@ export async function actTick({ env = process.env, root = workRoot(env), deps = 
   }
   if (!act.runId) save({ runId: String(run.id) });
   if (run.status !== 'completed') return act;
-  if (act.retryAttempt && run.run_attempt <= act.retryAttempt) return act;
+  if (act.retryAttempt && run.run_attempt <= act.retryAttempt) {
+    if (Date.now() - Date.parse(act.retryRequestedAt) > 120000) return save({ state: 'stopped', why: `take-back retry not acknowledged — ${handTakeBack(release)}` });
+    return act;
+  }
   const receipt = github.receipt(act.tag, run);
   if (validReceipt(receipt, release, run, true) && receipt.reason === 'dictionary-run-active') {
     if (!await clearDictionary(release.path, env, deps)) return act;
-    if (save({ retryAttempt: run.run_attempt })) github.rerun(run);
+    if (save({ retryAttempt: run.run_attempt, retryRequestedAt: new Date().toISOString() })) github.rerun(run);
     return act;
   }
   if (validReceipt(receipt, release, run, true) && receipt.ok && run.conclusion === 'success') {
