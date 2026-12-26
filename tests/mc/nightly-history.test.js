@@ -135,26 +135,30 @@ it('a whole test with a planned member that gave no verdict is never green', asy
   assert.equal(fullRunVerdict(runs, ran.commit).state, 'unmeasured');
 });
 
-it('the run after repairs measures the named members, what the repairs changed and the declared sweep', async (t) => {
+it('the run after repairs measures the named members, what the repairs changed and the declared sweep when requested', async (t) => {
   const { fx, env } = planned(t, 'run-after-repairs', { sweep: { files: ['tests/rules/*.test.js'], gates: [] }, sweep_why: 'the rule check' });
   const since = git(fx.dir, 'rev-parse HEAD');
-  const selected = [];
-  const ran = [];
-  const report = await runGate({
-    repoPath: fx.dir, root: fx.mcHome, env, full: true, isolated: true, holdLease: false, mode: 'full', expectedSha: since,
-    sweep: { members: ['tests/red.test.js', 'tests/gone.test.js'], since }, candidateCwds: () => [],
-    select: async ({ command }) => {
-      selected.push(command);
-      return { ok: true, classes: {}, commands: [], full: command.endsWith('--full'),
-        files: command.endsWith('--full') ? ['tests/changed.test.js', 'tests/other.test.js', 'tests/red.test.js', 'tests/rules/a.test.js'] : ['tests/changed.test.js'] };
-    },
-    tests: async ({ files }) => { ran.push(...files); return passed(files); },
-  });
-  assert.equal(report.stopped_at, null, report.reason);
-  assert.deepEqual(selected, ['node select.js --full', `node select.js --base-ref ${since}`]);
-  assert.deepEqual(ran, ['tests/changed.test.js', 'tests/red.test.js', 'tests/rules/a.test.js']);
-  assert.deepEqual(report.sweep.left_out, ['tests/gone.test.js']);
-  assert.deepEqual(report.unanswered, { files: [], commands: [] });
+  // An ordinary repair rerun does not include the rule check; a move that
+  // continues from an earlier whole test requests it explicitly.
+  for (const rules of [false, true]) {
+    const selected = [];
+    const ran = [];
+    const report = await runGate({
+      repoPath: fx.dir, root: fx.mcHome, env, full: true, isolated: true, holdLease: false, mode: 'full', expectedSha: since,
+      sweep: { members: ['tests/red.test.js', 'tests/gone.test.js'], since, ...(rules ? { rules: true } : {}) }, candidateCwds: () => [],
+      select: async ({ command }) => {
+        selected.push(command);
+        return { ok: true, classes: {}, commands: [], full: command.endsWith('--full'),
+          files: command.endsWith('--full') ? ['tests/changed.test.js', 'tests/other.test.js', 'tests/red.test.js', 'tests/rules/a.test.js'] : ['tests/changed.test.js'] };
+      },
+      tests: async ({ files }) => { ran.push(...files); return passed(files); },
+    });
+    assert.equal(report.stopped_at, null, report.reason);
+    assert.deepEqual(selected, ['node select.js --full', `node select.js --base-ref ${since}`]);
+    assert.deepEqual(ran, ['tests/changed.test.js', 'tests/red.test.js', ...(rules ? ['tests/rules/a.test.js'] : [])]);
+    assert.deepEqual(report.sweep.left_out, ['tests/gone.test.js']);
+    assert.deepEqual(report.unanswered, { files: [], commands: [] });
+  }
 });
 
 /** One measured run: it reached its summary, and these names were red. */
