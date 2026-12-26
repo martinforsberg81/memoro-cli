@@ -190,8 +190,12 @@ are.
 A text of legal weight in memoro me (a permission, an agreement or attestation,
 information about what happens to the user's data) is changed only when what
 the app says would otherwise be untrue, by the fewest words that make it true.
-Show Martin the English and the Swedish in the conversation; it is approved on
-his word after that, and by nothing else. No text is proved sentence by
+Show Martin the English original in the conversation, and nothing beside it to
+approve; it is approved on his word after that, and by nothing else. Every other
+language is a translation of the approved English and is not brought to him
+(Martin, 2026-12-26: "processen för texter och all i18m är godkännande av
+engelskt original"). Until the i18n step runs, the desk translates it to the
+languages the text stands in today. No text is proved sentence by
 sentence against the code, and no reading by another session is asked for: the
 ordinary review judges that the feature does what the text says.
 
