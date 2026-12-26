@@ -87,8 +87,8 @@ export function readRegister({ env = process.env } = {}) {
 }
 
 /**
- * The one write path: `plan(register)` returns `{error}`, or `{register, change}` to be written with its date and
- * writer. A refused plan and an unreadable register write nothing.
+ * The one write path: `plan(register)` returns `{error}`, or `{register, change}` (or `changes` for a batch)
+ * to be written with its date and writer. A refused plan and an unreadable register write nothing.
  */
 export function updateRegister(plan, { env = process.env, lock = realLock, at, by } = {}) {
   return lock(workRoot(env), () => {
@@ -96,7 +96,9 @@ export function updateRegister(plan, { env = process.env, lock = realLock, at, b
     if (read.error) return { error: read.error, unreadable: true };
     const planned = plan(read.register);
     if (planned.error) return planned;
-    if (planned.change) planned.register.changes.push({ at, by, ...planned.change });
+    for (const change of planned.changes ?? (planned.change ? [planned.change] : [])) {
+      planned.register.changes.push({ at, by, ...change });
+    }
     writeJsonAtomic(registerPath(env), planned.register);
     return planned;
   }, { strict: true, name: 'i18n' });
@@ -169,6 +171,7 @@ export function answerOf(register, entry, item, today) {
  */
 export function viewEntry(register, entry, today) {
   const view = { id: entry.id, kind: entry.kind, name: entry.name };
+  if (entry.source) view.source = entry.source;
   if (entry.kind === 'rules') {
     view.answers = Object.fromEntries(partsFor(register, 'market')
       .filter((item) => ownAnswer(entry, item.id))
@@ -231,7 +234,7 @@ function links(register, { languages, rules }) {
 }
 
 /** `add language|taught|market|rules|part`: a planned entry, an empty package, or a part missing everywhere at once. */
-export function planAdd(register, { what, id, name, because, languages, rules, forKind, phase, doesNotStop }) {
+export function planAdd(register, { what, id, name, because, languages, rules, forKind, phase, doesNotStop, source }) {
   if (![...KINDS, 'rules', 'part'].includes(what)) return { error: `add ${KINDS.join('|')}|rules|part, not \`${what}\`` };
   const refused = newId(register, what, id);
   if (refused) return { error: refused };
@@ -241,13 +244,13 @@ export function planAdd(register, { what, id, name, because, languages, rules, f
     if (!PHASES.includes(phase)) return { error: `add part needs --phase ${PHASES.join('|')}` };
     register.parts.push({ id, for: forKind, phase, name: line(name), stops: !doesNotStop });
   } else if (what === 'rules') {
-    register.entries.push({ id, kind: what, name: line(name), answers: {} });
+    register.entries.push({ id, kind: what, name: line(name), ...(source ? { source: line(source) } : {}), answers: {} });
   } else {
     const linked = what === 'market' ? links(register, { languages: languages ?? '', rules: rules ?? '' }) : {};
     if (linked.error) return linked;
-    register.entries.push({ id, kind: what, name: line(name), state: 'planned', because: line(because) || null, ...linked, answers: {} });
+    register.entries.push({ id, kind: what, name: line(name), state: 'planned', because: line(because) || null, ...(source ? { source: line(source) } : {}), ...linked, answers: {} });
   }
-  return { register, change: { action: 'add', what, id, name: line(name) } };
+  return { register, change: { action: 'add', what, id, name: line(name), ...(source ? { source: line(source) } : {}), ...(because ? { because: line(because) } : {}) } };
 }
 
 /** `set <id> <part> done|missing|not-needed|inherit`: always with a reason, done always with a source. */

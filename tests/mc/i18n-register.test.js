@@ -1,6 +1,6 @@
 /** Commissioned register protection: the real store and verb on a fixture home; no model, no network, no process. */
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, describe, it } from 'node:test';
@@ -247,5 +247,72 @@ it('reads missing text counts, selectable languages and ASC storefronts, retaini
   assert.match(later.stderr, /app: .*unreachable/u);
   assert.match(later.stderr, /storefront: .*unreachable/u);
   assert.equal(later.stdout, first.stdout);
+  assert.equal(readFileSync(registerPath(env), 'utf8'), before);
+});
+
+/** A batch is new entries and their manual answers, not another register or source snapshot. */
+function batchFile(env, entries) {
+  const path = join(env.MC_WORK_ROOT, 'batch.json');
+  writeJsonAtomic(path, { entries });
+  return path;
+}
+
+it('imports a batch as dated additions and answers, with links and country record pointers intact', () => {
+  const env = home();
+  const source = '/evidence/countries.json#/countries/0';
+  const path = batchFile(env, [
+    { kind: 'market', id: 'DE', name: 'Germany', state: 'working', because: 'ready to open', source, languages: ['de-DE'], rules: ['eu'] },
+    { kind: 'market', id: 'AT', name: 'Austria', state: 'planned', because: 'ready to open', source: '/evidence/countries.json#/countries/1', rules: ['eu'] },
+    { kind: 'rules', id: 'eu', name: 'EU', answers: { suppliers: { state: 'done', because: 'covered', source: 'docs/eu.md' }, age: { state: 'missing', because: 'not established' } } },
+    { kind: 'language', id: 'de-DE', name: 'German', state: 'working' },
+    { kind: 'taught', id: 'de', name: 'German', state: 'working', answers: { study: { state: 'done', because: 'available', source: 'docs/study.md' } } },
+  ]);
+  assert.match(ok(env, ['add', '--file', path]), /5 entries/u);
+  const result = view(env, 'DE');
+  assert.equal(result.source, source);
+  assert.equal(result.because, 'ready to open');
+  assert.deepEqual(result.languages, ['de-DE']);
+  assert.equal(answers(env, 'DE').suppliers, 'done eu');
+  assert.equal(answers(env, 'DE').age, 'missing eu');
+  assert.equal(view(env, 'AT').parts, undefined);
+  assert.equal(view(env, 'AT').source, '/evidence/countries.json#/countries/1');
+  assert.equal(view(env, 'de').state, 'open');
+  assert.match(ok(env, ['DE']), /countries\.json#\/countries\/0/u);
+  const stored = readRegister({ env }).register;
+  assert.deepEqual(stored.entries.find((entry) => entry.id === 'DE').answers, {});
+  assert.ok(stored.changes.every((change) => change.at === '2026-12-26T10:00:00.000Z' && change.by));
+  assert.deepEqual(stored.changes.filter((change) => change.action === 'add').map((change) => change.id).sort(), ['AT', 'DE', 'de', 'de-DE', 'eu'].sort());
+});
+
+it('refuses the whole file, preserving a pre-existing store or leaving an empty store unwritten', () => {
+  const env = withPackage();
+  const before = readFileSync(registerPath(env), 'utf8');
+  const first = { kind: 'language', id: 'de-DE', name: 'German', state: 'working' };
+  const market = { kind: 'market', id: 'AT', name: 'Austria', state: 'working', rules: ['eu'] };
+  const cases = [
+    [first, /already/u],
+    [{ ...market, rules: ['unknown'] }, /no rule package/u],
+    [{ ...market, answers: { suppliers: { state: 'done', because: 'finished' } } }, /done needs a source/u],
+    [{ ...market, answers: { storefront: { state: 'done', because: 'open', source: 'docs/source' } } }, /never set by hand/u],
+    [{ ...market, state: 'planned', answers: { age: { state: 'missing', because: 'unknown' } } }, /only what is working or open/u],
+    [{ ...market, state: 'open' }, /open is not set/u],
+    [{ ...market, languages: 'de-DE' }, /languages.*array/u],
+    [{ ...market, answer: {} }, /unknown field answer/u],
+  ];
+  for (const [invalid, reason] of cases) {
+    const result = call(env, ['add', '--file', batchFile(env, [first, invalid])]);
+    assert.equal(result.code, 2);
+    assert.equal(result.stdout, '');
+    assert.match(result.stderr, reason);
+    assert.equal(readFileSync(registerPath(env), 'utf8'), before);
+  }
+  const empty = home();
+  const invalid = { ...market, rules: [], answers: { age: { state: 'done', because: 'unknown' } } };
+  const result = call(empty, ['add', '--file', batchFile(empty, [first, invalid])]);
+  assert.match(result.stderr, /done needs a source/u);
+  assert.equal(existsSync(registerPath(empty)), false);
+  const malformed = batchFile(env, [first]);
+  writeFileSync(malformed, '{"entries": [');
+  assert.equal(call(env, ['add', '--file', malformed]).code, 2);
   assert.equal(readFileSync(registerPath(env), 'utf8'), before);
 });
