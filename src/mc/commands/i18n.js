@@ -28,7 +28,11 @@ export const ROUTES = {
   '*': reading(1, 'mc i18n <id>'),
   part: reading(1, 'mc i18n part <part>'),
   next: reading(0, 'mc i18n next'),
-  'add --file': writing(0, 'mc i18n add --file <path>', ['--file']),
+  add: {
+    strictValues: ['--file'],
+    check: (scanned) => takes(0, 'mc i18n add --file <path>')(scanned)
+      ?? (scanned.flags.file ? null : 'add --file needs a file path'),
+  },
   'add language': writing(1, 'mc i18n add language <id>', ['--name', '--because']),
   'add taught': writing(1, 'mc i18n add taught <id>', ['--name', '--because']),
   'add market': writing(1, 'mc i18n add market <id>', ['--name', '--because', '--languages', '--rules']),
@@ -273,7 +277,7 @@ function nextPage(next) {
 
 function route(argv) {
   const [first, second] = argv;
-  if (first === 'add' && second === '--file') return { key: 'add --file', rest: argv.slice(1) };
+  if (first === 'add' && (second === undefined || second.startsWith('-'))) return { key: 'add', rest: argv.slice(1) };
   if (first === 'add') return { key: `add ${second}`, rest: argv.slice(2) };
   if (first !== undefined && Object.hasOwn(ROUTES, first) && first !== '*' && first !== '') return { key: first, rest: argv.slice(1) };
   return { key: first !== undefined && !first.startsWith('-') ? '*' : '', rest: argv };
@@ -341,7 +345,7 @@ export function run(argv, deps = {}) {
   }
 
   const by = sessionIdentity({ env, cwd: deps.cwd ?? process.cwd() }).role ?? 'person';
-  if (key === 'add --file') {
+  if (key === 'add') {
     let file;
     try { file = JSON.parse(readFileSync(flags.file, 'utf8')); }
     catch (error) { return fail(`${flags.file}: ${error.message}`); }
