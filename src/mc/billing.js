@@ -112,7 +112,7 @@ export function writeBillingApi(provider, enabled, { root = runnerDir() } = {}) 
 }
 
 /**
- * Whether mc's calls outside its sessions (`mc keys run`, `mc keys serve`, `mc legal translate`) get the model
+ * Whether mc's calls outside its sessions (`mc keys run`, `mc keys serve`) get the model
  * providers' keys: `billing.json`'s `calls`, on only when it says `true`. Apart from `api`, which is the
  * sessions' own reserve. Never throws.
  */

@@ -27,7 +27,7 @@ function api(word, { env = process.env, stdout = process.stdout, stderr = proces
     return 2;
   }
   if (word) writeCallsApi(word === 'on', { root });
-  stdout.write(`API for mc's own calls (keys run, keys serve, legal translate): ${readCallsApi({ root }) ? 'on' : 'off'}${word ? ' — applies from the next start; a running server keeps its keys' : ''}\n`);
+  stdout.write(`API for mc's own calls (keys run, keys serve): ${readCallsApi({ root }) ? 'on' : 'off'}${word ? ' — applies from the next start; a running server keeps its keys' : ''}\n`);
   return 0;
 }
 
