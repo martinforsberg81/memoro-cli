@@ -66,6 +66,8 @@ import { addLesson, lessonsDir, listLessons, renderLesson } from '../../src/mc/d
 import { run as learningCommand } from '../../src/mc/commands/learning.js';
 import { run as programmesCommand } from '../../src/mc/commands/programs.js';
 import { run as gitRun } from '../../src/mc/git.js';
+import { diagnoseGithub, githubFailures } from '../../src/mc/github-backoff.js';
+import { githubLine } from '../../src/mc/page-render.js';
 import { lessonsReading } from '../../src/mc/page-maintenance.js';
 import { openFilesIn } from '../../src/mc/standing.js';
 import { fixture as decisionLane, result as decisionResult } from './_helpers/decision-fixture.js';
@@ -2282,6 +2284,23 @@ test('the record a failed ask leaves is what the page reads', () => {
       error: 'gh: not logged in', cause: 'token', next_ask: '2026-08-29T10:01:00Z',
     },
   });
+});
+
+test('a key GitHub refuses gives the page its line, and nobody is told to sign in with gh auth login', () => {
+  const f = fixture();
+  let said = 'mc: app key refused (GitHub answered 401) — put a new key in ~/.memoro/github-app/';
+  const gh = f.deps.gh;
+  f.deps.gh = (cwd, args) => (cwd === '/home/memoro' && args.includes('--limit') ? { ok: false, stdout: '', stderr: `${said}\n` } : gh(cwd, args));
+  f.deps.diagnoseGithub = (error) => diagnoseGithub({ error, app: true, run: () => ({ ok: false }) });
+  const line = () => {
+    createRunner({ deps: f.deps }).askGithub();
+    return githubFailures(JSON.parse(f.files['/w/runner/github.json']), { now: f.deps.now() }).map(githubLine);
+  };
+  assert.deepEqual(line(), ['GitHub unreachable for memoro since 10:00Z (app key refused) — put a new key in ~/.memoro/github-app/']);
+  // GitHub away while the app is on: the error itself, and no command.
+  said = "mc: error connecting to api.github.com for the app's token (ENOTFOUND)";
+  f.deps.now = () => new Date('2026-08-29T10:05:00Z');
+  assert.deepEqual(line(), [`GitHub unreachable for memoro since 10:00Z (${said})`]);
 });
 
 test('the chores ask GitHub once per repository, beside the fetch they already pay for', async () => {

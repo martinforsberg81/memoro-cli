@@ -16,6 +16,7 @@ export const VERB_MODULES = {
   scratch: './mc/commands/scratch.js',
   layout: './mc/commands/layout.js',
   backup: './mc/commands/backup.js',
+  'gh-app': './mc/commands/gh-app.js',
   repos: './mc/commands/repos.js',
   repo: './mc/commands/repo.js',
   merge: './mc/commands/merge.js',

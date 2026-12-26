@@ -216,6 +216,13 @@ export const COMMAND_USAGE = Object.freeze({
     "                                         put the records from mc-state into mc on this\n",
     "                                         machine; --replace moves existing state aside\n",
   ].join(''),
+  'gh-app': [
+    "usage — mc gh-app [status]           on or off, the key, and whether GitHub takes it\n",
+    "        mc gh-app on                 git and gh sign in as the GitHub App, with a token\n",
+    "                                     fetched with the key in ~/.memoro/github-app/ —\n",
+    "                                     git's helper and ~/.local/bin/gh are pointed at it\n",
+    "        mc gh-app off                back to this machine's own login, with both as they were\n",
+  ].join(''),
   layout: [
     "usage — mc layout [--json]               layout 1 or 2, and where the programme directories,\n",
     "                                         step areas and deps areas are\n",
