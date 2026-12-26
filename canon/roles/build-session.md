@@ -82,17 +82,13 @@ need and do not find is named in your log entry, not settled in the code.
 
 **Texts of legal weight** in memoro me are not yours to write or change: a
 permission (the user lets the app connect or act), an agreement or attestation
-(the user agrees or declares) and information about the user's data. Report the
-need with `mc legal need --file <path|->` and build what does not depend on it.
-Ordinary interface text (buttons, errors, status) is yours. An approved text
-stands in memoro's `docs/legal/approvals/<case>.md`: place its words unchanged in
-all three languages, name their keys or passages in the case's entry in
-`docs/legal/register.json`, commit, run `mc legal check <case>` in the memoro
-worktree and commit what it wrote. A statement that does not hold is corrected in
-the build; when the approved solution itself has to change, report the need
-again. When `legal:gate` says a file changed under a statement, run the check
-again. A text that leaves the app with its feature leaves the register in the
-same change, and needs no case.
+(the user agrees or declares) and information about the user's data. `mc legal` is
+stopped and must not be run (Martin, 2026-12-26): build what does not depend on the
+text, and name the text that is missing in the log and the pull request. An approved
+text stands in the part or in memoro's `docs/legal/approvals/<case>.md`: place its
+words unchanged in all three languages. No receipt is made, and a red `legal:gate`
+that asks for one holds nothing; say so in the pull request. Ordinary interface text
+(buttons, errors, status) is yours.
 
 **A question** that neither the order, the standards, the app's own pattern nor
 established practice answers goes to `mc ask` ([asking-martin](../tasks/asking-martin.md)).

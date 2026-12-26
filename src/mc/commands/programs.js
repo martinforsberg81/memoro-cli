@@ -509,7 +509,7 @@ function refusesUnapprovedLegalText(name, order, env, stderr) {
       if (found.read && found.record !== null) continue;
       refused = true;
       stderr.write(found.read
-        ? `mc: ${name} is not ready — Part ${number} needs the approved text ${text}; open it with mc legal ${text}\n`
+        ? `mc: ${name} is not ready — Part ${number} needs the approved text ${text}\n`
         : `mc: ${name} is not ready — Part ${number} needs the approved text ${text}, and memoro's main could not be read: ${found.reason}\n`);
     }
   }

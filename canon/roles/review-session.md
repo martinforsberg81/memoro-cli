@@ -77,11 +77,13 @@ goal Documentation, the question is whether the pages describe what was built.
   mutation, use the [independent fault replay](../tasks/scratch-and-probes.md#independent-fault-replay)
   and leave the worktree exactly at the judged head.
 - A text of legal weight in memoro me (a permission, an agreement or attestation,
-  information about the user's data) has a case approved in `mc legal`, its words
-  unchanged in all three languages, its entry in `docs/legal/register.json` and a
-  receipt from `mc legal check`. One that is missing any of these is a fault, and so
-  is one removed while what it asked for still runs. A text that leaves with its
-  feature leaves the register in the same diff. Ordinary interface text needs none.
+  information about the user's data) has Martin's approval, its words unchanged in all
+  three languages, and its keys or passages in `docs/legal/register.json`. One that is
+  missing any of these is a fault, and so is one removed while what it asked for still
+  runs. `mc legal` is stopped and must not be run (Martin, 2026-12-26): ask for no
+  receipt, and judge yourself whether the code does what the text says. A text that
+  leaves with its feature leaves the register in the same diff. Ordinary interface text
+  needs none.
 
 ## What is a fault, and what is not
 
