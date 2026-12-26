@@ -12,8 +12,8 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { readStanding, standingPath, STANDING_SCHEMA } from './deploy-standing-record.js';
+export { readStanding, standingPath, STANDING_SCHEMA } from './deploy-standing-record.js';
 
 import { writeJsonAtomic } from './atomic-write.js';
 import { classifyStop, closeInterrupted, requestDeployRepair } from './deploy-repair.js';
@@ -24,24 +24,9 @@ import { mcHome, workRoot } from './paths.js';
 import { readProductionRepairs, recordName } from './production-repair.js';
 import { realLock } from './runner-lock.js';
 
-export const STANDING_SCHEMA = 'mc-deploy-standing';
 /** A refusal that says another run holds production: the standing deploy tries again. */
 const BUSY = ['running', 'language', 'replaced'];
 const STANDING_POLL_MS = 5000;
-
-export const standingPath = (root) => join(root, 'runner', 'deploy-standing.json');
-
-export function readStanding({ root = workRoot() } = {}) {
-  let text;
-  try { text = readFileSync(standingPath(root), 'utf8'); } catch (error) {
-    if (error?.code === 'ENOENT') return { deploy: null };
-    throw error;
-  }
-  const value = JSON.parse(text);
-  if (value?.schema !== STANDING_SCHEMA || value.version !== 1) throw new Error(`invalid standing deploy: ${standingPath(root)}`);
-  return { deploy: value.deploy || null, ...(value.release ? { release: value.release } : {}),
-    ...(value.lastRelease ? { lastRelease: value.lastRelease } : {}), ...(value.act ? { act: value.act } : {}) };
-}
 
 export function updateStanding({ root, lock = realLock }, change) {
   return lock(root, () => {

@@ -18,7 +18,7 @@ import { cuttable, cutProblems, readTurnState, turnStatePath } from './programme
 import { openActs, readRecord } from './programme-record.js';
 import { archiveStatePath, liveGoals, pendingDestination, readArchiveState } from './archive-turn.js';
 import { readHorizonState } from './manager-pulse.js';
-import { releaseDesk } from './release-tag.js';
+import { releaseDesk } from './deploy-standing-record.js';
 export const RELEASE_TAG_KIND = 'release-tag';
 
 export const ITEM_STATES = ['new', 'prepared', 'for-martin', 'closed'];

@@ -11,7 +11,7 @@ import { ghCommand } from './commands/publish.js';
 import { tryGit } from './git.js';
 import { workRoot, mcHome } from './paths.js';
 import { processAlive } from './lease-owner.js';
-import { readStanding, updateStanding, standingActive, followStanding } from './deploy-standing.js';
+import { readStanding, updateStanding, standingActive } from './deploy-standing.js';
 import { recordEnd, readDeploys, DEPLOYED, FAILED, versionCells } from './deploys.js';
 import { takeBackCells } from './take-back.js';
 import { closeDeployCycle, deployRed } from './move.js';
@@ -140,16 +140,6 @@ export function prepareTag({ root, path, plan, opts, holder, cells, reading, bod
   });
   if (retryRun) github.rerun(retryRun);
   return prepared;
-}
-
-export function releaseDesk(root) {
-  const { release, act } = readStanding({ root });
-  const items = [];
-  if (release?.state === 'waiting' || release?.state === 'stopped') items.push({ tag: release.tag, at: release.prepared,
-    title: release.state === 'waiting' ? `${short(release.sha)} is tested and waits for your press — ${release.url}` : release.lines.at(-1),
-    ...(release.state === 'waiting' ? { release_url: release.url } : {}) });
-  if (act?.state === 'stopped' && act.by !== 'runner') items.push({ tag: `take-back:${act.tag}`, at: act.started, title: act.why });
-  return items;
 }
 
 function changeRelease(root, release, edit, lock) {
@@ -300,10 +290,6 @@ async function publishPin(release, branch) {
   const pr = await openBranchPr({ worktree: release.path, branch, short: short(release.sha), repo: 'memoro', git: tryGit,
     gh: args => ghCommand(args, release.path), merge: mergeRun, stdout: process.stdout, stderr: process.stderr, recover: true });
   if (!pr.queued) process.stderr.write(`mc: the pin branch ${branch} was not queued — ${pr.error || 'unknown error'}\n`);
-}
-
-export function followTag(release, options) {
-  return followStanding(release.id, options);
 }
 
 const handTakeBack = release => Object.entries(release.receipt.versions_before || {}).map(([worker, id]) =>
