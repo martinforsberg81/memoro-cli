@@ -138,8 +138,9 @@ import { removeShippedChecks } from '../release-checks.js';
 import {
   followStanding, readStanding, redOf, standAgain, standingActive, standOnMove, withdrawStanding,
 } from '../deploy-standing.js';
-import { closeDeployCycle, deployRed, moveNext, startMove } from '../move.js';
+import { closeDeployCycle, deployRed, moveNext, movePicks, startMove } from '../move.js';
 import { isTested, MOVE_REPO, MOVE_RUNS, openMove, readMoves } from '../move-record.js';
+import { productionHold } from '../production-hold.js';
 import { readProductionRepairs } from '../production-repair.js';
 import { pushProduction } from '../production-branch.js';
 import { PRODUCTION_BRANCH } from '../production-name.js';
@@ -562,7 +563,11 @@ export async function deployPlan({
   const ships = (sha) => isTested(sha, { moves: record, runs }) && descends(sha) && !(liveFull && sameContent(liveFull, sha))
     && !floor.covers(sha) && !takenContent(sha) && needs.every((oid) => holds(oid, sha));
   // What a move has to be made of when nothing ships: main, or what `production` holds already.
-  const takesMain = fromMain || !held || !needs.every((oid) => holds(oid, held));
+  // A deploy's repair is put on the version it repairs, which is tested and not live: the rest of main waits (Martin, 2026-12-26).
+  const lacks = needs.filter((oid) => !(held && holds(oid, held)));
+  const onHeld = !fromMain && lacks.length > 0 && Boolean(held) && isTested(held, { moves: record, runs }) && descends(held)
+    && !(liveFull && sameContent(liveFull, held)) && !floor.covers(held) && !takenContent(held);
+  const takesMain = fromMain || !held || (lacks.length > 0 && !onHeld);
   const offered = version ? [version] : [held];
   const green = offered.find((sha) => sha && ships(sha)) || null;
 
@@ -591,7 +596,7 @@ export async function deployPlan({
   const sha = green || (takesMain ? tip : held);
   const made = green ? record.findLast((move) => move.head === green && move.state === 'tested') : null;
   const pick = {
-    tip, green, held: Boolean(green) && green === held, from: takesMain ? 'main' : 'production',
+    tip, green, held: Boolean(green) && green === held, from: takesMain ? 'main' : 'production', ...(onHeld ? { picks: lacks } : {}),
     green_at: green ? made?.ended_at || fullRunVerdict(runs, green).run?.at || null : null,
     behind: !green || sameContent(green, tip) ? 0 : count(green, tip),
   };
@@ -910,6 +915,9 @@ function backAtDesk({ root, deps }) {
  */
 function moveToStandOn({ open, plan, fromMain, needs = [], path, git, now = Date.now() }) {
   const whenTested = 'the deploy ships it when it is tested';
+  if (!open && plan.pick?.picks) {
+    return { join: false, after: false, line: `the repair of the deploy is put on ${short(plan.sha)}, which ${PRODUCTION_BRANCH} holds, with nothing else taken from main; the deploy ships it when it is tested`, would: 'put the repair on what production holds' };
+  }
   if (!open && plan.pick?.from === 'production') {
     return { join: false, after: false, line: `${PRODUCTION_BRANCH} holds ${short(plan.sha)}, which is not tested — it is tested and repaired there now, with nothing taken from main; ${whenTested}`, would: 'test and repair what production holds' };
   }
@@ -1103,7 +1111,18 @@ export async function run(argv, deps = {}) {
   // With nothing tested to ship, a move in progress, or main wanted, this command stands on a move and ships
   // what it makes.
   const direct = !opts.rehearseOnly && !deps.standing && !version;
-  const open = direct ? openMove(moveRecord()) : null;
+  // While a version waits for its answer main is not moved, so a move of main that has not begun is no move to stand on.
+  let hold = null;
+  if (direct) {
+    try { hold = (deps.productionHold || productionHold)({ env, root, historyRoot }); }
+    catch (error) { stderr.write(`mc: whether a version waits for its answer cannot be read (${error.message}) — nothing was moved or deployed\n`); return 1; }
+  }
+  const begun = direct ? openMove(moveRecord()) : null;
+  const open = hold && begun?.state === 'waiting' && begun.source !== 'production' ? null : begun;
+  if (hold && (opts.move || opts.fromMain)) {
+    stderr.write(`mc: main is not moved to ${PRODUCTION_BRANCH} — ${hold.why}; mc deploy ships it, or the desk closes its item\n`);
+    return 1;
+  }
   const newerWanted = opts.fromMain && !(plan.pick.held && git(path, ['diff', '--quiet', plan.sha, plan.tip]) !== null);
   const stands = direct && (Boolean(open) || !plan.pick.green || newerWanted);
   const waited = () => moveToStandOn({ open, plan, fromMain: opts.fromMain, needs: deps.needs || [], path, git });
@@ -1122,7 +1141,8 @@ export async function run(argv, deps = {}) {
     const found = waited();
     const at = { root: historyRoot, lock };
     const asked = { why: 'deploy', source: opts.fromMain ? 'main' : plan.pick.from };
-    const move = found.join ? open.id : found.after ? moveNext(at, asked).id : startMove(at, asked).move.id;
+    const picked = !open && plan.pick.picks ? movePicks(at, { why: 'deploy', picks: plan.pick.picks }) : null;
+    const move = picked ? picked.id : found.join ? open.id : found.after ? moveNext(at, asked).id : startMove(at, asked).move.id;
     return stoodOn(standOnMove({
       root, move, line: found.line, holder: holder.name, retry: Boolean(deps.retry), withoutRehearsal: opts.withoutRehearsal, lock,
     }));

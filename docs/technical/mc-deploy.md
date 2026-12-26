@@ -325,6 +325,21 @@ repairs of the move before are not back on `main`. A move deploys nothing by
 itself. When `main`'s content equals a tested `production`, the scheduled move
 takes `main`'s commit without a test and keeps the verdict.
 
+**While a version waits, main is not moved** (Martin, 2026-12-26: "Main får INTE
+flyttas till prod när vi har en pågående deploy process som är pausad i väntan på
+besked från desken"). [`production-hold.js`](../../src/mc/production-hold.js) says
+whether the last tested version waits:
+
+- it holds repairs and has had no answer: no deploy has started since, and its
+  [item at the desk](mc-martin.md#durable-desk-items) is not closed; or
+- its deploy stopped on a technical fault and [the repair](#a-stop-that-is-repaired)
+  is not finished.
+
+The scheduled move is then passed over, a move of main asked for before stays due
+and starts when the answer has come, and `mc deploy --from-main` and `--move` are
+refused (exit 1) with what is waited for. Repairs still go back to `main`, and
+`mc deploy` ships the version. When what it waits for cannot be read, nothing moves.
+
 **What `production` holds already** can be tested and repaired on its own: a move
 with the source `production` pushes nothing and does not wait for the repairs
 before to reach `main`. `mc deploy` makes one when that version is not tested,
@@ -412,8 +427,8 @@ item](mc-martin.md#durable-desk-items). The answer is `mc deploy`, typed again (
 `--without-rehearsal` again when it was given): it ships the tested version
 `production` then holds. A version that turned green without a repair ships by itself.
 A release by tag is not paused: it only prepares a link and waits for a press.
-Since the deploy has ended, the repairs go back to `main` at once and the next move is
-not held.
+Since the deploy has ended, the repairs go back to `main` at once. `production` stands
+still until the answer ([The move](#the-move)).
 
 In direct mode a second `mc deploy` while one stands reports it, exits 0 and says `mc: it ships
 by itself when it is tested, or pauses for the desk when it was repaired; mc deploy
@@ -1153,7 +1168,11 @@ a retry of a new version cannot ship without a press. It follows the normal pick
 `runner for <holder>, <newest row's started>`, keeps the backwards guard, and the headless refusal does not apply to it:
 it is not a session, the runner is. It starts only when the runner's own code has every landed memoro-cli merge commit as
 an ancestor, and, for a repair in memoro, `origin/main` holds every landed memoro merge commit. It then ships a tested
-version that holds them, or stands on a move under the retry's holder, which the runner does not wait on. It waits
+version that holds them, or stands on a move under the retry's holder, which the runner does not wait on. When
+`production` holds a tested version that is not live, that move takes only the repair: its commits are made anew on
+that version (`pickOnto`), pushed, and tested with the core and the tests they reach; the rest of main waits. They
+count as repairs of the version, so the retry pauses for the desk. A repair that does not apply without the rest of
+main ends the move untested, and `production` is left as it was. It waits
 while a typed deploy stands, or while the move in progress lacks the repair. A repair outside memoro retries the same
 version, while `production` holds it. Until then the request stays `repaired` and the reading says what it waits for. It is not made ("repaired, not
 retried", with its reason) when the request is older than 24 hours — also after waiting — or when a deploy has shipped

@@ -348,7 +348,8 @@ whether the app or the test was wrong. A deploy typed
 before the repairs is [paused](mc-deploy.md#a-deploy-that-stands-on-a-move) for it. Nothing deploys by it. A deploy started after the
 move closes it by source, and the desk closes it by hand when the version is not to be
 shipped. The repairs' [way back to main](mc-merge.md#repairs-on-production) does not
-wait for it: it starts when the move ends.
+wait for it: it starts when the move ends. While the item is open `production` stands still: [main is
+not moved to it](mc-deploy.md#the-move).
 
 An `untested-move` item says that memoro has no tested version since a move of
 main to `production` ended untested ([mc-deploy.md](mc-deploy.md#production)).

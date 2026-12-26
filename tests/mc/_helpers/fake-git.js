@@ -1327,8 +1327,7 @@ export class FakeGit {
   }
 
   /** Three-way merge of two commits by path: the merged tree entries and the paths both sides changed differently. */
-  threeWay(repo, ours, theirs) {
-    const base = this.mergeBase(repo, ours, theirs);
+  threeWay(repo, ours, theirs, base = this.mergeBase(repo, ours, theirs)) {
     const baseTree = base ? repo.trees.get(repo.commits.get(base).tree) : new Map();
     const ourTree = repo.trees.get(repo.commits.get(ours).tree);
     const theirTree = repo.trees.get(repo.commits.get(theirs).tree);
@@ -1346,13 +1345,15 @@ export class FakeGit {
 
   /** `merge-tree --write-tree A B`: the merged tree's id, or exit 1 with it and the conflicted paths. */
   cmd_merge_tree({ dir, gitDir, argv }) {
-    const flags = parse(argv, [], ['write-tree', 'z', 'name-only', 'no-messages']);
+    const flags = parse(argv, { 'merge-base': 1 }, ['write-tree', 'z', 'name-only', 'no-messages']);
     if (!flags['write-tree']) return this.refuse(['merge-tree', ...argv], 'only --write-tree is modelled');
     const { repo, worktree } = this.repoAt(dir, gitDir);
     const state = worktree ? repo.worktrees.get(worktree) : null;
     const [a, b] = flags.rest.map((rev) => this.resolveRev(repo, state, rev));
     if (!a || !b) this.die('fatal: Not a valid commit name');
-    const { merged, conflicts } = this.threeWay(repo, a, b);
+    const base = flags['merge-base'] ? this.resolveRev(repo, state, flags['merge-base']) : this.mergeBase(repo, a, b);
+    if (flags['merge-base'] && !base) this.die(`fatal: could not parse as tree '${flags['merge-base']}'`);
+    const { merged, conflicts } = this.threeWay(repo, a, b, base);
     const tree = this.treeOf(repo, merged);
     if (conflicts.length) {
       const error = new Error('merge conflict');

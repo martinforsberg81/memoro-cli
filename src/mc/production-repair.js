@@ -54,6 +54,17 @@ export function openRepairRecord({ id, kind = 'move', at = new Date().toISOStrin
   });
 }
 
+/** Repairs that came onto `production` without a session of the record's own: a deploy's, taken from main. Written once per commit. */
+export function addRepairs({ id, head, repairs, now = () => new Date(), ...state }) {
+  return updateProductionRepairs(state, (value) => {
+    const record = value.records.find((one) => one.id === id);
+    if (!record) return null;
+    record.head = head;
+    for (const repair of repairs) if (!record.repairs.some((one) => one.from === repair.from)) record.repairs.push({ ...repair, at: now().toISOString() });
+    return record;
+  });
+}
+
 /** The move or deploy is over: no further repair is taken for it, and the runner stops what is unfinished. */
 export function endRepairRecord({ id, now = () => new Date(), ...state }) {
   return updateProductionRepairs(state, (value) => {
