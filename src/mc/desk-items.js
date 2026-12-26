@@ -42,6 +42,7 @@ export const UNTESTED_MOVE_KIND = 'untested-move';
 
 /** A version repaired on `production`, green and waiting for the desk to say whether it is deployed (Martin, 2026-12-26). */
 export const PRODUCTION_REPAIRED_KIND = 'production-repaired';
+export const productionRepairedReference = (head) => `${PRODUCTION_REPAIRED_KIND}:${MOVE_REPO}/${head.slice(0, 12)}`;
 
 /** The repaired versions that are tested and not deployed since: `{ move, line, brief }`, oldest first. */
 function repairedVersions(moves, { env, root }) {
@@ -228,7 +229,7 @@ function syncHeld({ env, home = programsHome(env), root = workRoot(env), mc = mc
   }
   const repairedIds = new Set();
   for (const { move, line, brief } of repaired || []) {
-    const reference = `${PRODUCTION_REPAIRED_KIND}:${MOVE_REPO}/${move.head.slice(0, 12)}`;
+    const reference = productionRepairedReference(move.head);
     const id = deskItemId(PRODUCTION_REPAIRED_KIND, reference, move.ended_at);
     repairedIds.add(id);
     if (existing.has(id)) continue;

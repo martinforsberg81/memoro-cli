@@ -111,6 +111,7 @@ import { mergePrs } from './page-cache.js';
 import { profileArgs } from './portrait.js';
 import { DEFAULT_LANES, readLaneCount } from './lane-count.js';
 import { answerMainMend, buildWaitsForMain, dropQueuedOfMain, failMainMend, mainMendBranch, mainMendPrompt, mainRepairWaits, readMainMends, removeFinishedWorktrees, updateMainMends } from './main-repair.js';
+import { productionHold } from './production-hold.js';
 import { settleProductionRepairs } from './production-return.js';
 import { PRODUCTION_BRANCH, PRODUCTION_REPO } from './production-name.js';
 import { answerDeployMend, deployMendBranch, deployMendPrompt, deployMendRelease, failDeployMend, readDeployMends, REPOS as DEPLOY_REPOS, removeCopies, retryFailed, retryHolder, retryVerdict, updateDeployMends, FINISHED as DEPLOY_MEND_FINISHED } from './deploy-repair.js';
@@ -676,6 +677,7 @@ export function realDeps(env = process.env) {
       env, ...options,
       busy: () => preparationState(readPreparation(workRoot(env))) === 'running' || Boolean(runningDeploy(env))
         || standingShips({ root: workRoot(env), historyRoot: mcHome(env) }),
+      hold: () => productionHold({ env, root: workRoot(env), historyRoot: mcHome(env) }),
     }),
     // The check after a deploy (`deploy-check.js`): started detached for a
     // deployed row without a verdict. A dependency so a test drives the chore

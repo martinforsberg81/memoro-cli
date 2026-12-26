@@ -2015,6 +2015,19 @@ describe('mc deploy — the full run of exactly the commit that would ship', () 
     assert.deepEqual([code, spawned.length, started.length, followed], [0, 0, 0, 0]);
     assert.deepEqual(stood.map((deploy) => [deploy.runner_holder, deploy.retry]), [['runner for x, t', true]]);
     assert.deepEqual(movesNow(), [[stood[0].move, 'deploy', 'waiting']]);
+    const [move] = readMoves({ root: work });
+    assert.deepEqual([move.source, move.picks], ['production', ['0000merge']], 'the repair alone, on the tested version production holds');
+  });
+
+  it('--from-main and --move are refused while a version waits for its answer, and mc deploy ships that version', async () => {
+    const productionHold = () => ({ sha: SHA, why: '1a2b3c4 is repaired and green, and waits for the desk\'s answer' });
+    for (const flag of ['--from-main', '--move']) {
+      const { code, out, started } = await attempt([flag], { extra: { productionHold } });
+      assert.deepEqual([code, started.length, readMoves({ root: work })], [1, 0, []], flag);
+      assert.match(out.stderr, /^mc: main is not moved to production — 1a2b3c4 is repaired and green, and waits for the desk's answer; mc deploy ships it, or the desk closes its item$/mu);
+    }
+    const { code, row } = await attempt([], { extra: { productionHold } });
+    assert.deepEqual([code, row.sha], [0, SHA]);
   });
 
   it('a retry of the same version ships it; when it is not green it ships nothing and stands on no move', async () => {

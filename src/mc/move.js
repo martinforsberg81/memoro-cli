@@ -23,9 +23,9 @@ import { fullRun, repairFromRun, runOfReport } from './nightly-loop.js';
 import { appendNightlyLog } from './nightly.js';
 import { readNightlyHistory } from './nightly-history.js';
 import { mcHome, workRoot } from './paths.js';
-import { pushProduction } from './production-branch.js';
+import { pickOnto, pushProduction } from './production-branch.js';
 import { PRODUCTION_BRANCH } from './production-name.js';
-import { endRepairRecord, openRepairRecord, readProductionRepairs, recordName } from './production-repair.js';
+import { addRepairs, endRepairRecord, openRepairRecord, readProductionRepairs, recordName } from './production-repair.js';
 import { fullRunLanes, runGate } from './repo-gate.js';
 import { realLock } from './runner-lock.js';
 
@@ -51,9 +51,9 @@ const updateMove = (store, id, change) => updateMoves(store, (record) => {
   return structuredClone(move);
 });
 
-const newMove = ({ why, source = 'main', checks = [], now }) => ({
+const newMove = ({ why, source = 'main', checks = [], picks = [], now }) => ({
   id: randomUUID(), kind: 'move', at: now().toISOString(), why, state: 'waiting',
-  commit: null, head: null, red: [], unanswered: [], runs: [], lines: [], ...(source === 'production' ? { source } : {}), ...(checks.length ? { checks } : {}),
+  commit: null, head: null, red: [], unanswered: [], runs: [], lines: [], ...(source === 'production' ? { source } : {}), ...(checks.length ? { checks } : {}), ...(picks.length ? { picks } : {}),
 });
 
 /** What a run after repairs measures again of the reds: files and commands of the plan, never test names. */
@@ -98,6 +98,30 @@ export function startMove({ root, lock } = {}, { why, source = 'main', checks = 
  * none is. `id` is the move's, also before it has started. A check a move or
  * the waiting one already holds is not asked for again: `id` is then null.
  */
+/**
+ * A move of the version `production` holds with `picks`, commits of main, put on
+ * it: the repair of its deploy, without the rest of main. What waits to be moved
+ * from main (`due`) goes on waiting.
+ */
+export function movePicks({ root, lock } = {}, { why, picks, now = () => new Date() }) {
+  return updateMoves({ root, lock }, (record) => {
+    const move = newMove({ why, source: 'production', picks, now });
+    // One that has pushed nothing yet waits its turn; nothing else can be open on a held version.
+    const open = openMove(record.moves);
+    if (open && open.state !== 'waiting') return null;
+    if (open) backToDue(record, open);
+    record.moves.push(move);
+    return structuredClone(move);
+  });
+}
+
+/** A move that has not taken anything yet is one still to start, under the same id. */
+function backToDue(record, move) {
+  record.moves = record.moves.filter((one) => one !== move);
+  const { due } = record;
+  record.due = { id: move.id, why: move.why, source: sourceOf(move.source || 'main', due?.source || move.source || 'main'), checks: onePerKey([...(move.checks || []), ...(due?.checks || [])]) };
+}
+
 export function moveNext({ root, lock } = {}, { why, source = 'main', checks = [], now = () => new Date() }) {
   return updateMoves({ root, lock }, (record) => {
     const held = new Set([...record.moves.flatMap((one) => one.checks || []), ...(record.due?.checks || [])].map((check) => check.key));
@@ -150,7 +174,7 @@ export function carryForward(repo, state, { root = mcHome(), lock, git = runGit,
  * `{ step: 'none' | 'skipped' | 'still' | 'started', move }`.
  */
 export function startScheduledMove(repo, {
-  root = mcHome(), now = () => new Date(), lock, git = runGit, busy = () => false, runs = historyOf(repo, root), say = () => {},
+  root = mcHome(), now = () => new Date(), lock, git = runGit, busy = () => false, hold = () => null, runs = historyOf(repo, root), say = () => {},
 } = {}) {
   const slot = slotAt(now());
   if (!slot) return { step: 'none' };
@@ -163,6 +187,12 @@ export function startScheduledMove(repo, {
     return { step, move: addMove(stored, { why: 'schedule', now }) };
   });
   if (openMove(record.moves) || busy()) return stamp('skipped');
+  const held = hold();
+  if (held) {
+    const skipped = stamp('skipped');
+    if (skipped.step === 'skipped') say(`mc: main is not moved to ${PRODUCTION_BRANCH} — ${held.why}`);
+    return skipped;
+  }
   // A main that cannot be read decides nothing: it is read again within the time.
   if (!fetchOrigin(repo.path, git)) return { step: 'none' };
   const state = productionState(repo.path, { git });
@@ -202,7 +232,7 @@ export function loggedMove({ root = mcHome(), say = () => {}, repo = null, ...re
   const told = (message) => { write(message); say(message); };
   if (!rest.shouldStop?.()) {
     try {
-      startScheduledMove(repo, { root, now: rest.now, lock: rest.lock, busy: rest.busy, say: told });
+      startScheduledMove(repo, { root, now: rest.now, lock: rest.lock, busy: rest.busy, hold: rest.hold, say: told });
     } catch (error) { told(`mc: no move started — ${error?.message || error}`); }
   }
   return advanceMove(repo, { root, ...rest, narrate: write, say: told });
@@ -216,13 +246,19 @@ export function loggedMove({ root = mcHome(), say = () => {}, repo = null, ...re
 export function advanceMove(repo, options = {}) {
   const {
     root = mcHome(), env = process.env, say = () => {}, narrate = say, running = new Map(), signal = null, handover = null,
-    shouldStop = () => false, busy = () => false, run = fullRun, again = runAfterRepairs, repair = requestMainRepair,
+    shouldStop = () => false, busy = () => false, hold = () => null, run = fullRun, again = runAfterRepairs, repair = requestMainRepair,
     repairFullRun = requestDeployRepair, readMends = readMainMends, git = runGit, claims = {}, lock, now = () => new Date(), runs = historyOf(repo, root),
     pid = process.pid, alive = processAlive, bootedAt = Date.now() - uptime() * 1000, mendRoot = workRoot(env),
   } = options;
   const store = { root, lock };
   let record = readMovesRecord({ root });
   let move = openMove(record.moves);
+  // Main waits behind a version that has not had its answer: nothing is pushed over it, and the move is due again.
+  const takesMain = move ? move.state === 'waiting' && move.source !== 'production' : record.due && record.due.source !== 'production';
+  if (takesMain && hold()) {
+    if (move) updateMoves(store, (stored) => { const one = stored.moves.find((entry) => entry.id === move.id); if (one?.state === 'waiting') backToDue(stored, one); });
+    return { step: 'held' };
+  }
   if (!move && record.due) move = startMove(store, { why: record.due.why, source: record.due.source, now }).move;
   if (!move) return { step: 'none' };
   if (running.has(repo.path) || shouldStop()) return { step: 'wait' };
@@ -268,28 +304,44 @@ export function advanceMove(repo, options = {}) {
       }
       return { step: 'wait' };
     }
-    const target = own ? state.production : state.main;
+    if (own && move.picks?.length && !move.put) {
+      const made = pickOnto({ path: repo.path, onto: state.production, picks: move.picks, git });
+      if (made.wait) {
+        if (!move.waiting) {
+          change((one) => { one.waiting = true; });
+          tell(`mc: the repair of the deploy is not on ${PRODUCTION_BRANCH} yet — ${made.why}; tried again`);
+        }
+        return { step: 'wait' };
+      }
+      if (!made.ok) return untested(made.why);
+      // Written before it is pushed: a step cut in between pushes the same commits, never a second set.
+      change((one) => { one.put = { onto: state.production, head: made.head, picked: made.picked }; });
+    }
+    const { put } = move;
+    const target = put?.head || (own ? state.production : state.main);
     const changes = !own && state.production
       ? sha1(git(repo.path, ['rev-list', '--first-parent', '--count', `${state.production}..${state.main}`])) : null;
-    const pushed = own ? { ok: true } : pushProduction({ path: repo.path, sha: state.main, git });
+    const pushed = own && !put ? { ok: true } : pushProduction({ path: repo.path, sha: target, git });
     if (!pushed.ok) {
-      say(`mc: main could not be moved to ${PRODUCTION_BRANCH} — ${pushed.why}`);
+      say(`mc: ${put ? 'the repair of the deploy' : 'main'} could not be moved to ${PRODUCTION_BRANCH} — ${pushed.why}`);
       return { step: 'wait' };
     }
     openRepairRecord({ id: move.id, kind: 'move', at: move.at, root: mendRoot });
     // A version already tested whole is not tested whole again for what came after it (Martin, 2026-12-25).
-    const before = own && isTested(target, { moves: record.moves, runs: runs() })
-      ? { commit: target, red: [], unanswered: [] } : wholeBefore(record.moves, move.id);
+    const tested = own ? put?.onto || state.production : null;
+    const before = tested && isTested(tested, { moves: record.moves, runs: runs() })
+      ? { commit: tested, red: [], unanswered: [] } : wholeBefore(record.moves, move.id);
     const from = before && git(repo.path, ['merge-base', '--is-ancestor', before.commit, target]).status === 0 ? before : null;
     change((one) => {
       Object.assign(one, { state: 'testing', commit: target, head: target, ...(own ? {} : { main: state.main }) });
-      if (from) Object.assign(one, { state: 'repairing', rules: true, commit: from.commit, whole: true, red: [...from.red], members: [...(from.members || from.red)], unanswered: [...from.unanswered] });
+      if (from) Object.assign(one, { state: 'repairing', ...(put ? {} : { rules: true }), commit: from.commit, whole: true, red: [...from.red], members: [...(from.members || from.red)], unanswered: [...from.unanswered] });
       delete one.waiting;
     });
+    if (put?.picked.length) addRepairs({ id: move.id, head: target, repairs: put.picked, root: mendRoot, now });
     // The reds of a check after a deploy are this move's from the start.
     if (move.checks?.length) production({ repo: repo.name, base: target, checks: move.checks }, 'whole');
-    const tests = from ? `only what changed since the whole test of ${shortSha(from.commit)} is tested, with its reds, the core and the rule check` : 'one whole test of it';
-    tell(own ? `mc: ${PRODUCTION_BRANCH} at ${shortSha(target)}, nothing taken from main — ${tests}`
+    const tests = from ? `only what changed since the whole test of ${shortSha(from.commit)} is tested, ${put ? 'and the core' : 'with its reds, the core and the rule check'}` : 'one whole test of it';
+    tell(own ? `mc: ${PRODUCTION_BRANCH} at ${shortSha(target)}, ${put ? 'its deploy\'s repair and nothing else' : 'nothing'} taken from main — ${tests}`
       : `mc: main moved to ${PRODUCTION_BRANCH} at ${shortSha(target)}${changes ? ` (${changes} change${changes === '1' ? '' : 's'})` : ''} — ${tests}; main stays open`);
   }
 

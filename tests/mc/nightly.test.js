@@ -33,11 +33,13 @@ import { nightlyReading, readNightlyHistory, recordNightlyRun } from '../../src/
 import { fullRun, runOfReport, fullRunDue, fullRunTick, loggedTick, repairFromRun, scheduledRound, sweepHistory, sweepRun, sweepRound, sweepStatus, sweepTick } from '../../src/mc/nightly-loop.js';
 import { readDeployMends, requestDeployRepair } from '../../src/mc/deploy-repair.js';
 import { checkMemberKey, landOnProduction, requestMainRepair, readMainMends, updateMainMends } from '../../src/mc/main-repair.js';
-import { advanceMove, closeDeployCycle, deployRed, moveNext, runAfterRepairs, startMove, startScheduledMove } from '../../src/mc/move.js';
+import { advanceMove, closeDeployCycle, deployRed, moveNext, movePicks, runAfterRepairs, startMove, startScheduledMove } from '../../src/mc/move.js';
 import { readMovesRecord, untestedItem } from '../../src/mc/move-record.js';
 import { readProductionRepairs } from '../../src/mc/production-repair.js';
 import { gate } from '../../src/mc/commands/repo.js';
 import { pushProduction } from '../../src/mc/production-branch.js';
+import { listDeskItems, syncDeskItems, writeDeskItem } from '../../src/mc/desk-items.js';
+import { productionHold } from '../../src/mc/production-hold.js';
 import { addClaimGroup, awaitClaim, claimFullRun, liveClaims, releaseClaim } from '../../src/mc/full-run-claim.js';
 import { processAlive } from '../../src/mc/lease-owner.js';
 import { realLock } from '../../src/mc/runner-lock.js';
@@ -1747,6 +1749,65 @@ describe('a move of main to production', () => {
       assert.deepEqual([f.scheduled(at), f.holds()], ['still', same], 'a new commit with tested content is taken without a test');
     }
     assert.equal(f.whole.length, 3);
+  });
+
+  it('is not moved over a repaired version until the desk has answered', async (t) => {
+    const f = moveFixture(t);
+    const env = { MC_WORK_ROOT: f.root, MC_HOME: f.root };
+    const hold = () => productionHold({ env, root: f.root, historyRoot: f.root });
+    startMove({ root: f.root }, { why: 'schedule', now: f.now });
+    f.outcomes.whole.push({ red: ['tests/a.test.js'] });
+    await f.tick({ hold });
+    const head = f.land();
+    assert.deepEqual([await f.tick({ hold }), f.move().state, hold().sha], ['run', 'tested', head]);
+    git(f.dir, 'merge -q -m back origin/production');
+    git(f.dir, 'commit -q --allow-empty -m newer');
+    git(f.dir, 'push -q origin main');
+    assert.equal(f.scheduled('2027-01-06T01:00:00.000Z', { hold }), 'skipped');
+    const asked = moveNext({ root: f.root }, { why: 'typed', now: f.now });
+    assert.deepEqual([await f.tick({ hold }), await f.tick({ hold }), f.holds()], ['held', 'held', head], 'production stands still');
+    assert.deepEqual([readMovesRecord({ root: f.root }).due.id, f.move().head], [asked.id, head], 'what was asked for waits, and no move is open');
+
+    syncDeskItems({ env, home: f.root, root: f.root, mc: f.root });
+    const item = listDeskItems({ env }).find((one) => one.kind === 'production-repaired');
+    assert.ok(hold(), 'an open item is no answer');
+    writeDeskItem({ ...item, state: 'closed' }, { env });
+    assert.equal(hold(), null);
+    assert.equal(await f.tick({ hold }), 'test');
+    assert.deepEqual([f.move().id, f.holds()], [asked.id, git(f.dir, 'rev-parse main')]);
+  });
+
+  it('puts the repair of a deploy alone on the version it repairs, and leaves the rest of main', async (t) => {
+    const f = moveFixture(t);
+    startMove({ root: f.root }, { why: 'schedule', now: f.now });
+    await f.tick();
+    const held = f.holds();
+    git(f.dir, 'config user.name mc');
+    git(f.dir, 'config user.email mc@example.test');
+    const commit = (name) => {
+      writeFileSync(join(f.dir, name), `${name}\n`);
+      git(f.dir, `add ${name}`);
+      git(f.dir, `commit -q -m ${name}`);
+      git(f.dir, 'push -q origin main');
+      return git(f.dir, 'rev-parse HEAD');
+    };
+    commit('newer.txt');
+    const repair = commit('deploy-repair.txt');
+    commit('newest.txt');
+    movePicks({ root: f.root }, { why: 'deploy', picks: [repair], now: f.now });
+    assert.equal(await f.tick({ hold: () => ({ sha: held, why: 'being repaired' }) }), 'run', 'the hold stops main, not the repair');
+    const head = f.holds();
+    assert.equal(git(f.dir, `rev-parse ${head}^`), held);
+    assert.equal(git(f.dir, `diff --name-only ${held} ${head}`), 'deploy-repair.txt');
+    assert.deepEqual([f.move().state, f.move().head, f.reruns, f.whole.length], ['tested', head, [{ head, since: held, members: [] }], 1]);
+    assert.deepEqual(readProductionRepairs({ root: f.root }).records.at(-1).repairs.map((one) => [one.commit, one.from]), [[head, repair]], 'the desk hears of it and it goes back');
+
+    writeFileSync(join(f.dir, 'newest.txt'), 'changed\n');
+    git(f.dir, 'commit -q -a -m needs-more');
+    git(f.dir, 'push -q origin main');
+    movePicks({ root: f.root }, { why: 'deploy', picks: [git(f.dir, 'rev-parse HEAD')], now: f.now });
+    assert.deepEqual([await f.tick(), f.move().state, f.holds()], ['ended', 'untested', head]);
+    assert.match(f.said.at(-1), /does not apply to [0-9a-f]{7} without the rest of main/u);
   });
 
   it('moves production forward to main and calls a green whole test tested', async (t) => {
