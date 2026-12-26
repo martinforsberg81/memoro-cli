@@ -344,7 +344,7 @@ describe('mc programs create and state', () => {
       const martin = { ...a.env, MC_ROLE: 'martin', MC_LEGAL_MEMORO: memoro.dir };
       const refused = await call(['state', 'alpha', 'ready', '--no-acts'], martin);
       assert.equal(refused.code, 1);
-      assert.equal(refused.err, 'mc: alpha is not ready — Part 2 needs the approved text calendar-connect; open it with mc legal calendar-connect\n');
+      assert.equal(refused.err, 'mc: alpha is not ready — Part 2 needs the approved text calendar-connect\n');
       assert.equal(recordOf(a.home, 'alpha').state, 'draft');
 
       mkdirSync(join(memoro.dir, 'docs/legal/approvals'), { recursive: true });
