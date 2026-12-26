@@ -911,6 +911,22 @@ describe('queue: admission in order', () => {
     assert.equal(nextInQueue(tickets, T0 + 5 * MIN).id, 'gate-1', 'the earlier gate ticket stays ahead of the later one');
   });
 
+  it('queue: a deploy waits for one server and is admitted before everyone who asked earlier', async () => {
+    const { base, root, queue } = place();
+    writeQueue(queue, [ticket('shot', T0 - 10 * MIN), ticket('gate', T0 - 5 * MIN, { gate: true })]);
+    const ask = (deploy) => {
+      let now = T0;
+      return admit({
+        service: 'memoro-worker', worktree: `/w/${deploy ? 'deploy' : 'later'}`, waitSeconds: 60, deploy, env: {}, root,
+        now: () => now, sleep: async (ms) => { now += ms; }, freeMemory: () => 50, logEvent: () => {},
+      });
+    };
+    const other = await ask(false);
+    assert.deepEqual([other.ok, other.reason, other.place], [false, 'queue', 3], 'anyone else waits behind them');
+    assertReserved(await ask(true));
+    rmSync(base, { recursive: true, force: true });
+  });
+
   it('queue: a gate ticket that has waited less than two minutes does not move', () => {
     const tickets = [ticket('shot-1', T0), ticket('gate-1', T0 + MIN, { gate: true }), ticket('shot-2', T0 + 2 * MIN)];
     assert.deepEqual(queueOrder(tickets, T0 + 2 * MIN + 59_000).map((item) => item.id), ['shot-1', 'gate-1', 'shot-2']);

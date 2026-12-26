@@ -416,7 +416,7 @@ export function createDiskPressure({
 
   function lockRefusal(error, what) {
     const reason = `disk policy lock unavailable: ${message(error)}`;
-    return { admitted: false, available: null, reason, line: `disk: unknown free — ${what} not started: ${reason}` };
+    return { admitted: false, locked: true, available: null, reason, line: `disk: unknown free — ${what} not started: ${reason}` };
   }
 
   function takeAdmission(trigger, what) {

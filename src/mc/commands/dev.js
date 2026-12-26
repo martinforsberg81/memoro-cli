@@ -185,7 +185,7 @@ function status(opts, { stdout, root, deps }) {
   stdout.write(`mc: ${queue.length} waiting, in the order they will be admitted\n`);
   queue.forEach((ticket, index) => {
     const who = ticket.holder || `pid ${ticket.pid}`;
-    stdout.write(`  ${index + 1}. ${who}${ticket.gate ? ' (gate)' : ''}  ${ticket.service}  ${ticket.worktree_path}  joined ${agoText(Date.parse(ticket.joined_at), at)}\n`);
+    stdout.write(`  ${index + 1}. ${who}${ticket.deploy ? ' (deploy)' : ticket.gate ? ' (gate)' : ''}  ${ticket.service}  ${ticket.worktree_path}  joined ${agoText(Date.parse(ticket.joined_at), at)}\n`);
   });
   return 0;
 }

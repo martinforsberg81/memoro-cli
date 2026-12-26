@@ -1917,6 +1917,27 @@ describe('mc deploy — the disk (disk-pressure.js)', () => {
       } else assert.equal(asked, 4);
     }
   });
+
+  it('the disk policy lock held by another mc process is waited for, not a stopped deploy', async () => {
+    work = mkdtempSync(join(tmpdir(), 'mc-deploy-work-'));
+    let tries = 0;
+    let now = 0;
+    let spawned = 0;
+    // The real policy; its lock is held by the runner at the first ask only.
+    const files = {};
+    const disk = createDiskPressure({
+      path: '/w/runner/scratch', stateDir: '/w/runner', freeBytes: () => 104e9, now: () => now,
+      read: (path) => files[path] ?? null, writeJson: (path, value) => { files[path] = JSON.stringify(value); },
+      lock: (fn) => { tries += 1; if (tries === 1) throw new Error('the runner lock is held by pid 2176231 — try again'); return fn(); },
+    });
+    const { out, stdout, stderr } = io();
+    const code = await run([], {
+      ...deps({ disk, every: () => () => {}, spawnDeploy: async () => { spawned += 1; return { code: 0 }; } }),
+      sleep: async (ms) => { now += ms; }, clock: () => now, stdout, stderr,
+    });
+    assert.deepEqual([code, spawned], [0, 1], out.stderr);
+    assert.match(out.stdout, /waiting for the disk admission — disk policy lock unavailable/u);
+  });
 });
 
 // ---------------------------------------------------------------------------

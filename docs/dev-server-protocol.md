@@ -356,11 +356,12 @@ gate round waited behind sessions that only wanted a screenshot.
 
 Only the ticket at the head is admitted when the rule above says yes; the
 others keep waiting. The order is `nextInQueue(tickets, now)`
-(`src/mc/dev-queue.js`), pure: first come, first served by `joined_at`, except
-that a **gate round's** ticket (`MC_GATE_ROUND` in its environment, which
+(`src/mc/dev-queue.js`), pure. A **deploy's** ticket (`"deploy": true`) is first
+from the moment it is taken. After it: first come, first served by `joined_at`,
+except that a **gate round's** ticket (`MC_GATE_ROUND` in its environment, which
 `mc gate` and the merger's round set) that has waited two minutes goes ahead of
 every non-gate ticket — never ahead of an earlier gate ticket. Priority is a
-place and nothing else: a gate ticket stops no server to take one. A ticket
+place and nothing else: neither stops a server in use to take one. A ticket
 leaves when it is admitted, when it gives up, or when its pid is gone — swept on
 every read, as `list` sweeps a dead server. A request whose worktree and service
 already has a live server is not queued at all (a restart replaces itself), and

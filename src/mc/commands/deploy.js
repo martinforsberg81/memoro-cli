@@ -1903,7 +1903,8 @@ async function shipJob(job, deps = {}) {
       // verdict: the runner holds it through a session's allocation and spawn.
       // The deploy waits for it, bounded, as the runner itself retries; only a
       // lease still held after DISK_BUSY_WAIT_MS refuses (2026-11-14: a deploy
-      // refused at 312 GB free because a lane was starting).
+      // refused at 312 GB free because a lane was starting). The policy's lock
+      // held past its own short wait is the same moment (2026-12-26).
       const sleep = deps.sleep || ((ms) => new Promise((resolve) => { setTimeout(resolve, ms); }));
       const clock = deps.clock || (() => Date.now());
       const asked = { trigger: 'deploy', what: 'the deploy script', hold: true, sleep, clock };
@@ -1912,7 +1913,7 @@ async function shipJob(job, deps = {}) {
       let busySince = null;
       for (;;) {
         admitted = await (disk.admitWaiting || disk.admit)(asked);
-        if (admitted.admitted || !admitted.busy) break;
+        if (admitted.admitted || !(admitted.busy || admitted.locked)) break;
         busySince ??= clock();
         if (clock() - busySince >= DISK_BUSY_WAIT_MS) break;
         if (!waited) { stdout.write(`mc: waiting for the disk admission — ${admitted.reason}\n`); waited = true; }
