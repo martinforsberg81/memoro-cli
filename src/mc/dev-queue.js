@@ -9,11 +9,13 @@
  * fifteen minutes. This file is the order: a waiter takes a ticket, and only
  * the ticket at the head may be admitted when `admission` says yes.
  *
- * Who goes next is `nextInQueue(tickets, now)`, pure. FIFO by `joined_at`,
+ * Who goes next is `nextInQueue(tickets, now)`, pure. A deploy's ticket is
+ * first, from the moment it is taken (Martin, 2026-12-26: "en deploy körning
+ * ska alltid vara först i kön"). After it, FIFO by `joined_at`,
  * except that a gate round's ticket that has waited `GATE_PRIORITY_MS` moves
  * ahead of every non-gate ticket — never ahead of an earlier gate ticket,
  * which has waited longer and so moved first. Priority is a place in the
- * queue and nothing else: a gate ticket stops no server to get one.
+ * queue and nothing else: neither ticket stops a server in use to get one.
  *
  * A ticket whose pid is gone is swept on every read, as `listServers` sweeps a
  * dead server: a waiter killed mid-wait must not hold the head for ever.
@@ -70,13 +72,16 @@ function update(file, change = (tickets) => tickets, { alive = pidAlive } = {}) 
 }
 
 /**
- * The queue in the order it is served at `now`: promoted gate tickets first,
- * by when they joined, then every other ticket by when it joined.
+ * The queue in the order it is served at `now`: deploys first, then promoted
+ * gate tickets, by when they joined, then every other ticket by when it joined.
  */
 export function queueOrder(tickets, now) {
   const byJoin = [...(tickets || [])].sort((a, b) => (Date.parse(a.joined_at) - Date.parse(b.joined_at)) || String(a.id).localeCompare(String(b.id)));
-  const promoted = (ticket) => Boolean(ticket.gate) && now - Date.parse(ticket.joined_at) >= GATE_PRIORITY_MS;
-  return [...byJoin.filter(promoted), ...byJoin.filter((ticket) => !promoted(ticket))];
+  const rank = (ticket) => {
+    if (ticket.deploy) return 0;
+    return ticket.gate && now - Date.parse(ticket.joined_at) >= GATE_PRIORITY_MS ? 1 : 2;
+  };
+  return byJoin.sort((a, b) => rank(a) - rank(b));
 }
 
 /** The ticket that goes next at `now`, or null on an empty queue. */
@@ -106,7 +111,7 @@ export function peekQueue({ file = devQueuePath(), alive = pidAlive } = {}) {
 /** Take a ticket; returns it. */
 export function joinQueue({
   file = devQueuePath(), pid = process.pid, worktree, service, env = process.env, now = Date.now(), alive = pidAlive, id = randomUUID(),
-  session = null,
+  session = null, deploy = false,
 } = {}) {
   const ticket = {
     id,
@@ -117,6 +122,7 @@ export function joinQueue({
     // Who waits, as the page's DEV section names it (`leaseHolder`, dev-holder.js).
     ...(session ? { session } : {}),
     gate: Boolean(env.MC_GATE_ROUND),
+    ...(deploy ? { deploy: true } : {}),
     joined_at: new Date(now).toISOString(),
   };
   update(file, (tickets) => [...tickets, ticket], { alive });
@@ -142,6 +148,7 @@ export function ticketView(ticket, now) {
     worktree_path: ticket.worktree_path ?? null,
     service: ticket.service ?? null,
     gate: Boolean(ticket.gate),
+    ...(ticket.deploy ? { deploy: true } : {}),
     pid: ticket.pid ?? null,
     joined_at: ticket.joined_at ?? null,
     waited_s: Math.max(0, Math.round((now - Date.parse(ticket.joined_at)) / 1000)),

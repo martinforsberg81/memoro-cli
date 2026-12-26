@@ -557,6 +557,7 @@ async function ensureDevServerInner(worktree, declaration, deps, cancellation) {
     main,
     sessionsDir: deps.sessionsDir,
     session: holder,
+    deploy: deps.holderVerb === 'deploy',
     replacing: replaced,
   });
   if (!admitted.ok) return { ok: false, error: refusalText(admitted), refused: admitted, waited_ms: admitted.waited_ms ?? 0 };

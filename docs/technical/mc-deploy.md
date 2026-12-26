@@ -803,8 +803,10 @@ remaining suites cannot-run. The servers take **dev-pool slots** and wait in
 turn. After the exercise, passed or refused, the servers it started are stopped
 and the holder is released; a server that was already there is left running.
 
-An initial server or a revive waits in the dev pool's existing
-order, naming its place and the holders each minute. A deploy preparation does
+An initial server or a revive goes **first** in the dev pool's queue, ahead of
+everyone who asked earlier, gate rounds included (Martin, 2026-12-26: "en deploy
+körning ska alltid vara först i kön"), and names its place and the holders each
+minute. It stops no server in use to get one. A deploy preparation does
 not inherit the interactive 15-minute admission deadline: it stays in the queue
 until the pool admits it or the preparation is stopped. The configured cap, memory
 floor and rules for reclaiming stale servers are unchanged. If the required tiers
@@ -1353,9 +1355,10 @@ lane, preparing the worktree, checking disk capacity or starting the script.
 
 Disk capacity is the shared admission in `disk-pressure.js`, asked at the spawn
 itself. When another mc process holds the admission lease (the runner holds it
-through a session's allocation and spawn), the deploy says once that it is
+through a session's allocation and spawn), or the short lock on the policy's
+state, the deploy says once that it is
 waiting, asks again every second, and refuses with `stopped_at: disk` only if
-the lease is still held after ten minutes. Below 20 GB the deploy waits for the
+it is still held after ten minutes. Below 20 GB the deploy waits for the
 cleanup: it starts one for space in a process of its own when none is going,
 prints `mc: 18.2 GB free, below 20.0 GB — waiting for the cleanup (pid N) to
 make room`, and goes on as soon as a reading is at 20 GB, also while the cleanup

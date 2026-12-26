@@ -594,8 +594,8 @@ export function freeMemoryPercent(run = spawnSync, { platform = process.platform
  * and only the head — stops a holder mc has not used for
  * `MC_DEV_HOLDER_STALE_MINUTES` (5) through its own stop command to make
  * room, one at a time, each tried once, never one a kept browser stepped on
- * within the last minute and never MAIN. A gate round's priority is a place in
- * the queue, never a stopped server.
+ * within the last minute and never MAIN. A deploy's (`deploy`) and a gate
+ * round's priority is a place in the queue, never a stopped server in use.
  *
  * A lock that cannot be taken, or a reservation file that does not parse, is
  * a refusal with reason `lock`: nothing is admitted on a guess.
@@ -603,7 +603,7 @@ export function freeMemoryPercent(run = spawnSync, { platform = process.platform
 export async function admit({
   service, worktree, waitSeconds = 0, env = process.env, root, queueFile, sleep, now, onWaiting,
   freeMemory = freeMemoryPercent, logEvent = log, evict = false, stop = stopServer, pid = process.pid,
-  main = null, sessionsDir = null, session = null, lock = {}, replacing = null, owner = null, alive = pidAlive,
+  main = null, sessionsDir = null, session = null, lock = {}, replacing = null, owner = null, alive = pidAlive, deploy = false,
 } = {}) {
   const clock = now || (() => Date.now());
   const pause = sleep || ((ms) => new Promise((done) => { setTimeout(done, ms); }));
@@ -657,10 +657,10 @@ export async function admit({
       // slot it would wait for is the one it already holds, so there is nothing to queue for.
       let standing = null;
       if (!starting && !mainRequest && !replacing) {
-        if (waits && !ticket) ticket = joinQueue({ file, pid, worktree, service, env, now: startedAt, session });
+        if (waits && !ticket) ticket = joinQueue({ file, pid, worktree, service, env, now: startedAt, session, deploy });
         let tickets = readQueue({ file });
         if (ticket && !tickets.some((item) => item.id === ticket.id)) {
-          joinQueue({ file, pid, worktree, service, env, now: startedAt, id: ticket.id, session });
+          joinQueue({ file, pid, worktree, service, env, now: startedAt, id: ticket.id, session, deploy });
           tickets = readQueue({ file });
         }
         const at = clock();
