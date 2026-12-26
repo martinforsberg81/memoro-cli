@@ -18,15 +18,16 @@ Repositories: <repositories this programme changes>.
 
 ### By Martin
 
-<His decisions, one line each: the date, his words, and what they settle, as wide as
-he said it and no wider. A line without words of his to point to does not stand here.
-His own words are enough. Only a line that says something else requires it (a law, a
-contract, a standard) names that source.>
+<What he decided about what is built, one line each: the date, his words, and what they
+settle, as wide as he said it and no wider. After a “ja”, what the message before it showed.
+A line without words of his does not stand here. Only a line that says something else
+requires it (a law, a contract, a standard) names that source.>
 
 ### Added by the desk
 
-<Every behaviour or look a user will notice that neither his words nor the running app
-gives, one list line each, in this form; “None.” when there is none:
+<What a user will notice that neither his words, a picture he agreed to nor the running app
+gives, and that the part cannot do without. One list line each, in this form; “None.” when
+there is none:
 “- Part <n>: <what the user meets>. Today: <what happens there now>. Why: <the reason>.
 Martin <date>: agreed” (or “struck”, or “left to the desk”).>
 
@@ -53,17 +54,17 @@ the revision read. Attribute any finding drawn from a reader's report.>
 
 Closes: <The gap or gaps.>
 
-Solution: <What the user does and what happens, including relevant existing
-and exceptional cases. Name the chosen approach and the constraints the order
-depends on, such as required reuse, binding limits or migration behaviour.>
+Solution: <What the user does and what happens, in the order they meet it, what it is for,
+and the exceptions that matter. The existing path it takes. No construction the builder
+can choose.>
 
 Design: <For everything a user sees, pictures and the components, tokens and
 assets used; for text in a terminal, each line written out as it will appear;
 otherwise “nothing a user sees”.>
 
-Proved by: <What would fail if the behaviour were wrong and how to check it.
-Name the workspace, prerequisites and usable data or fixtures. For tests,
-name the fault and existing test file. State any new test area explicitly.>
+Proved by: <At most five sentences: what would show that the user did not get what was
+ordered, where one sees it, and the data or fixture it needs. A test names the fault and the
+existing test file. The builder chooses the rest.>
 
 Not in this part: <The nearest thing a builder might add.>
 
@@ -115,18 +116,11 @@ first line of code, and by the review as its first question. `mc programs state 
 refuses while a line under `Added by the desk` has no answer. How the list is made is in
 [writing a programme document](../writing-a-programme-document.md).
 
-Each thing Martin decides is shown, as one picture or as its text; an order
-has at most ten pictures, in the light theme. A state a Solution mentions (a
-refusal, an error, a wait, a notice, an empty result) is said in Design as a
-rule in words that names the app's existing component it follows, or as its
-literal text; it is not pictured. A terminal line is written out whole in
-the established form, `mc: <what is wrong> — <the call that works>`, with its
-exit code. Where an existing line is used again, quote it and say it is reused;
-where a change makes an existing line fire for a new cause or read wrong, say
-whether it stays, is reworded (show the new text) or goes. A Solution that says
-"refused", "says so" or "a line" without the line is not finished. Before the
-document comes to the desk, the writer goes through every Solution sentence that
-changes what a user sees and checks that Design shows or says it.
+A look a builder could not predict has a picture; an order has at most ten, in the light
+theme. A state (a refusal, an error, a wait, an empty result) is not pictured: say what the
+user is told, and name the app's component it follows when that is not evident. The builder
+writes the ordinary interface text in the app's voice; words Martin has chosen, and a line a
+script or an older client depends on, stand in the order as they shall read.
 
 The desk resolves the findings of the advisory reading before offering the
 whole order for readiness. A finding that adds or widens something a user notices is a

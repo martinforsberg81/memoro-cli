@@ -15,15 +15,23 @@ and binding design and evidence there, not the live programme. In either
 case use the read-only repository exports at origin/main named by the prompt
 for code and technical standards, not a planning worktree or goal branch.
 
-Answer these questions, in order, with the evidence you read:
+The question behind them all: would a builder who has only this text build what Martin
+wanted, and nothing else? An order fails as often by what it adds as by what it lacks, so
+the narrowest fix is first to take something out, then to say it more plainly, and only
+last to add. Report what would change what the user gets or stop the build, at most ten
+findings, the most important first; leave the rest unsaid. What an ordinary careful builder
+does anyway is not missing.
+
+Look at these, in order, with the evidence you read:
 
 1. Go through each part place by place: which things a user meets
    will look or behave otherwise when it is built, and what does each rest on? A source is a line of `By Martin` that says it in his own
    words, an answered line under `Added by the desk`, or the running app. Name everything a
    user would notice that has none, and every line of `By Martin` that says more than the
    words it quotes, or that says a law, a contract or a standard requires it without naming which.
-   The narrowest fix is a new line under `Added by the desk` for Martin to answer, never
-   a sentence that settles it. For a repair reading the source is the settled functionality.
+   The narrowest fix takes it out; only what the part cannot do without becomes a line under
+   `Added by the desk`, never a sentence that settles it. Look above all for a case he named
+   that the order has carried further, and for a special situation given a rule of its own. For a repair reading the source is the settled functionality.
 2. Does a part give the app a second way to do what it already does (a storage, a
    delivery, a state or a rule of its own beside the one that exists)? Name both.
 3. Is every statement under What runs today true at origin/main?
@@ -34,21 +42,16 @@ Answer these questions, in order, with the evidence you read:
 5. For each part: does the document leave open something that changes what
    the user gets or how it looks? Name it. A choice in the construction is not
    one.
-6. For each part a user sees: is each thing Martin decides shown, as a
-   picture of the app's own components and tokens or as its text? A state
-   said in words that names the app's component it follows is not missing a
-   picture, and neither are the phone and the dark theme.
+6. For each part a user sees: is there a look a builder could not predict that
+   has neither a picture nor a component of the app to follow? A state, the phone,
+   the dark theme and ordinary interface text are not missing.
 7. Does a part settle in words something that is Martin's: an aim, a design
    not shown as pictures, a text he holds?
-8. For each part, does its proposed acceptance procedure exercise the promised
-   behaviour and have an observable failure when it is wrong? Does it name the
-   intended workspace, dependencies and usable fixtures or data? Inspect the
-   read-only exports and evidence, and check runnable setup by a permitted
-   read-only procedure where possible. For functionality not built yet, assess
-   the proposed procedure and prerequisites; build exercises the final result.
-   Distinguish an ineffective check from an input that cannot exercise its case.
-   Name missing evidence and what must be corrected before build; do not treat
-   missing evidence as a pass.
+8. For each part: would its Proved by show that the user did not get what was
+   ordered, and do the fixtures and data it names exist? It has at most five
+   sentences: do not ask for more cases, places or widths, and name a run
+   against a model provider's API as something to take out. For functionality
+   not built yet, judge the procedure; the build exercises the result.
 9. Does a part that sends, delivers, retries or queues something leave open
    what holds when that fails (at most once, at least once with a receiver
    that ignores a repeat, exactly once) or which failures it must survive?
