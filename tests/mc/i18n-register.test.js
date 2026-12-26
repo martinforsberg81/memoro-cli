@@ -71,10 +71,13 @@ describe('mc i18n — the register and its commands', () => {
     ok(env, ['add', 'market', 'AT', '--name', 'Austria']);
     ok(env, ['add', 'language', 'de-DE', '--name', 'German']);
     for (const id of ['DE', 'AT', 'de-DE']) ok(env, ['state', id, 'working']);
-    ok(env, ['add', 'part', 'vat', '--name', 'value added tax', '--for', 'market', '--phase', 'marketing']);
-    for (const id of ['DE', 'AT']) assert.equal(answers(env, id).vat, 'missing', id);
-    assert.equal(answers(env, 'de-DE').vat, undefined, 'a market part is not an app language\'s');
-    assert.match(ok(env, ['part', 'vat']), /^missing +DE AT$/mu);
+    for (const [part, name] of [['vat', 'value added tax'], ['constructor', 'constructor']]) {
+      ok(env, ['add', 'part', part, '--name', name, '--for', 'market', '--phase', 'marketing']);
+      for (const id of ['DE', 'AT']) assert.equal(answers(env, id)[part], 'missing', `${id}: ${part}`);
+      assert.equal(Object.hasOwn(answers(env, 'de-DE'), part), false, 'a market part is not an app language\'s');
+      assert.match(ok(env, ['part', part]), /^missing +DE AT$/mu);
+      assert.equal(Object.hasOwn(view(env, 'eu').answers, part), false, 'the package has no answer yet');
+    }
   });
 
   it('refuses done without a source, says why, and changes nothing', () => {
@@ -99,9 +102,56 @@ describe('mc i18n — the register and its commands', () => {
     ok(env, ['state', 'DE', 'working']);
     set(env, 'DE', 'other-law', 'done', '--because', 'registered', '--source', 'docs/de.md', '--from', '2027-06-01');
     set(env, 'eu', 'data-protection', 'done', '--because', 'assessed', '--source', 'docs/eu.md', '--from', '2027-06-01');
-    const read = (today) => [answers(env, 'DE', today)['other-law'], answers(env, 'DE', today)['data-protection']];
-    assert.deepEqual(read('2027-05-31'), ['done', 'done eu']);
-    assert.deepEqual(read('2027-06-01'), ['missing', 'missing eu']);
+    set(env, 'eu', 'age', 'not-needed', '--because', 'no limit yet', '--from', '2027-06-01');
+    const before = readFileSync(registerPath(env), 'utf8');
+    assert.deepEqual([answers(env, 'DE', '2027-05-31')['other-law'], answers(env, 'DE', '2027-05-31')['data-protection']], ['done', 'done eu']);
+    assert.equal(answers(env, 'DE', '2027-06-01')['other-law'], 'missing');
+    for (const [part, state] of [['data-protection', 'done'], ['age', 'not-needed']]) {
+      assert.equal(view(env, 'eu', '2027-05-31').answers[part].state, state);
+      assert.equal(answers(env, 'DE', '2027-05-31')[part], `${state} eu`);
+      const expired = view(env, 'eu', '2027-06-01');
+      assert.equal(expired.answers[part].state, 'missing');
+      assert.equal(expired.answers[part].lapsed, '2027-06-01');
+      assert.equal(expired.changes.findLast((change) => change.part === part).state, state);
+      assert.equal(answers(env, 'DE', '2027-06-01')[part], 'missing eu');
+      const across = JSON.parse(ok(env, ['part', part, '--json'], '2027-06-01'));
+      assert.equal(across.packages.find((answer) => answer.id === 'eu').state, 'missing');
+      assert.match(ok(env, ['part', part], '2027-06-01'), /rules eu: missing, to be read again since 2027-06-01/u);
+    }
+    assert.match(ok(env, ['eu'], '2027-06-01').replace(/\s+/gu, ' '), /age missing to be read again since 2027-06-01/u);
+    assert.equal(readFileSync(registerPath(env), 'utf8'), before, 'reading does not rewrite the dated answers');
+  });
+
+  it('takes back a national exception without copying or losing its dated history', () => {
+    const env = withPackage();
+    ok(env, ['state', 'DE', 'working']);
+    set(env, 'DE', 'suppliers', 'missing', '--because', 'national exception');
+    set(env, 'eu', 'suppliers', 'done', '--because', 'exception covered', '--source', 'docs/new-eu.md');
+    assert.equal(answers(env, 'DE').suppliers, 'missing');
+    const previous = view(env, 'DE').changes.at(-1);
+
+    assert.match(set(env, 'DE', 'suppliers', 'inherit', '--because', 'shared answer now covers it'), /done.*eu/u);
+    assert.equal(answers(env, 'DE').suppliers, 'done eu');
+    const inherited = view(env, 'DE');
+    assert.deepEqual(inherited.changes.at(-2), previous);
+    assert.equal(inherited.changes.at(-1).state, 'inherit');
+    assert.equal(inherited.changes.at(-1).at, '2026-12-26T10:00:00.000Z');
+    assert.equal(inherited.changes.at(-1).because, 'shared answer now covers it');
+    assert.equal(readRegister({ env }).register.entries.find((entry) => entry.id === 'DE').answers.suppliers, undefined);
+
+    set(env, 'eu', 'suppliers', 'done', '--because', 'new contract', '--source', 'docs/contract.md', '--from', '2027-06-01');
+    assert.equal(answers(env, 'DE', '2027-05-31').suppliers, 'done eu');
+    assert.equal(answers(env, 'DE', '2027-06-01').suppliers, 'missing eu');
+    set(env, 'DE', 'other-law', 'done', '--because', 'registered', '--source', 'docs/de.md');
+    set(env, 'DE', 'other-law', 'inherit', '--because', 'no separate answer');
+    assert.equal(answers(env, 'DE')['other-law'], 'missing');
+
+    // Neither a package's answer nor an inherited one is a national exception to remove.
+    const before = readFileSync(registerPath(env), 'utf8');
+    for (const [id, part] of [['eu', 'suppliers'], ['DE', 'suppliers'], ['DE', 'storefront']]) {
+      assert.equal(call(env, ['set', id, part, 'inherit', '--because', 'not a national exception']).code, 2);
+    }
+    assert.equal(readFileSync(registerPath(env), 'utf8'), before);
   });
 
   it('keeps the page on one screen with thirty languages and 175 markets, the planned and closed counted', () => {

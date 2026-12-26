@@ -4,7 +4,7 @@
  */
 import { commandUsage } from '../command-help.js';
 import {
-  ANSWERS, answerOf, findEntry, findPart, kindNoun, partsFor, planAdd, planEdit, planSet, planState,
+  SET_ACTIONS, answerOf, findEntry, findPart, kindNoun, ownAnswer, partsFor, planAdd, planEdit, planSet, planState,
   readRegister, unknownId, updateRegister, viewAll, viewEntry,
 } from '../i18n-register.js';
 import { sessionIdentity } from '../session-role.js';
@@ -32,8 +32,8 @@ export const ROUTES = {
   'add part': writing(1, 'mc i18n add part <id>', ['--name', '--for', '--phase'], ['--does-not-stop']),
   set: {
     strictValues: ['--because', '--source', '--from'],
-    check: (scanned) => takes(3, `mc i18n set <id> <part> ${ANSWERS.join('|')}`)(scanned)
-      ?? (ANSWERS.includes(scanned.positional[2]) ? null : `set ${ANSWERS.join('|')}, not \`${scanned.positional[2]}\``),
+    check: (scanned) => takes(3, `mc i18n set <id> <part> ${SET_ACTIONS.join('|')}`)(scanned)
+      ?? (SET_ACTIONS.includes(scanned.positional[2]) ? null : `set ${SET_ACTIONS.join('|')}, not \`${scanned.positional[2]}\``),
   },
   state: writing(2, 'mc i18n state <id> planned|working|closed', ['--because']),
   edit: writing(1, 'mc i18n edit <id>', ['--name', '--languages', '--rules', '--phase']),
@@ -183,7 +183,7 @@ function entryPage(register, entry, today) {
   if (entry.kind === 'rules') {
     const markets = register.entries.filter((other) => other.kind === 'market' && other.rules?.includes(entry.id)).map((other) => other.id);
     const rows = partsFor(register, 'market').filter((item) => !item.read).map((item) => {
-      const answered = entry.answers?.[item.id];
+      const answered = ownAnswer(entry, item.id);
       const answer = answered ? answerOf(register, entry, item, today) : null;
       return { phase: item.phase, name: item.name, word: answer ? stateWord(answer.state) : '–', detail: answer ? detail(answer, item) : '' };
     });
@@ -208,7 +208,7 @@ function partReading(register, item, today) {
       return { id: view.id, name: view.name, entryState: view.state, ...answer };
     }),
     packages: item.for === 'market'
-      ? register.entries.filter((entry) => entry.kind === 'rules' && entry.answers?.[item.id]).map((entry) => ({ id: entry.id, ...answerOf(register, entry, item, today) }))
+      ? register.entries.filter((entry) => entry.kind === 'rules' && ownAnswer(entry, item.id)).map((entry) => ({ id: entry.id, ...answerOf(register, entry, item, today) }))
       : [],
     without: views.filter((view) => !view.parts),
   };
@@ -304,7 +304,7 @@ export function run(argv, deps = {}) {
     const entry = findEntry(register, id);
     if (!entry) return fail(findPart(register, id) ? `${id} is a part: mc i18n part ${id}` : unknownId(register, id));
     if (!flags.json) return print(entryPage(register, entry, today));
-    const view = entry.kind === 'rules' ? { id, kind: entry.kind, name: entry.name, answers: entry.answers } : viewEntry(register, entry, today);
+    const view = viewEntry(register, entry, today);
     return json({ ...view, changes: register.changes.filter((change) => change.id === id) });
   }
 
@@ -329,7 +329,9 @@ function said({ register, change }, today) {
   const entry = findEntry(register, change.id);
   if (change.action === 'set') {
     const item = findPart(register, change.part);
-    const head = `${change.id} · ${item.name}: ${stateWord(change.state)}`;
+    const answer = answerOf(register, entry, item, today);
+    const from = change.state === 'inherit' ? (answer.package ? ` (${detail(answer, item)})` : ' (no shared answer)') : '';
+    const head = `${change.id} · ${item.name}: ${stateWord(answer.state)}${from}`;
     if (entry.kind === 'rules') return [head];
     const view = viewEntry(register, entry, today);
     return [head, ...(view.parts ? wrap(verdict(view), WIDTH) : [])];

@@ -5,7 +5,7 @@
  * and a rule package (`eu`) is the set of answers countries share. The list of parts is in the register too. A part's
  * answer is done, missing or not needed; only what is being worked on or open has parts. `open` is never stored: it
  * is read from the part that opens an entry. Planners are pure and return `{error}` or what to write; the one writer
- * holds a lock. Every change keeps its date, and nothing is ever deleted.
+ * holds a lock. Every change keeps its date, including taking back a national exception.
  */
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -20,6 +20,7 @@ export const KINDS = Object.freeze(['language', 'taught', 'market']);
 export const PHASES = Object.freeze(['prepare', 'content', 'legal', 'marketing', 'open']);
 export const STATES = Object.freeze(['planned', 'working', 'closed']);
 export const ANSWERS = Object.freeze(['done', 'missing', 'not-needed']);
+export const SET_ACTIONS = Object.freeze([...ANSWERS, 'inherit']);
 /** Words the command reads as subcommands, so no entry or part is called one. */
 const RESERVED = Object.freeze(['add', 'edit', 'next', 'part', 'set', 'state']);
 
@@ -120,6 +121,9 @@ export function unknownId(register, id) {
 
 /* ------------------------------------------------------------ the answers */
 
+/** An absent answer (even for a part named like an Object property) is not an override. */
+export const ownAnswer = (entry, partId) => Object.hasOwn(entry?.answers ?? {}, partId) ? entry.answers[partId] : undefined;
+
 /** An answer as it stands on `today`: one whose date has arrived is missing again. */
 function standing(answer, today) {
   if (answer.from && today >= answer.from && answer.state !== 'missing') return { ...answer, state: 'missing', lapsed: answer.from };
@@ -132,10 +136,10 @@ function standing(answer, today) {
  */
 export function answerOf(register, entry, item, today) {
   if (item.read) return { state: 'missing', unread: true };
-  const own = entry.answers?.[item.id];
+  const own = ownAnswer(entry, item.id);
   if (own) return standing(own, today);
   const shared = (entry.rules ?? [])
-    .map((id) => ({ id, answer: findEntry(register, id)?.answers?.[item.id] }))
+    .map((id) => ({ id, answer: ownAnswer(findEntry(register, id), item.id) }))
     .filter(({ answer }) => answer)
     .map(({ id, answer }) => ({ ...standing(answer, today), package: id }));
   return shared.find((answer) => answer.state === 'missing') ?? shared[0] ?? { state: 'missing' };
@@ -148,7 +152,12 @@ export function answerOf(register, entry, item, today) {
  */
 export function viewEntry(register, entry, today) {
   const view = { id: entry.id, kind: entry.kind, name: entry.name };
-  if (entry.kind === 'rules') return view;
+  if (entry.kind === 'rules') {
+    view.answers = Object.fromEntries(partsFor(register, 'market')
+      .filter((item) => ownAnswer(entry, item.id))
+      .map((item) => [item.id, answerOf(register, entry, item, today)]));
+    return view;
+  }
   const items = partsFor(register, entry.kind).map((item) => ({ part: item, ...answerOf(register, entry, item, today) }));
   const open = items.some((item) => item.part.opens && item.state === 'done');
   view.state = open ? 'open' : entry.state;
@@ -224,7 +233,7 @@ export function planAdd(register, { what, id, name, because, languages, rules, f
   return { register, change: { action: 'add', what, id, name: line(name) } };
 }
 
-/** `set <id> <part> done|missing|not-needed`: always with a reason, done always with a source. */
+/** `set <id> <part> done|missing|not-needed|inherit`: always with a reason, done always with a source. */
 export function planSet(register, { id, partId, state, because, source, from, today, at, by }) {
   const entry = findEntry(register, id);
   if (!entry) return { error: unknownId(register, id) };
@@ -233,11 +242,15 @@ export function planSet(register, { id, partId, state, because, source, from, to
   const kind = entry.kind === 'rules' ? 'market' : entry.kind;
   if (item.for !== kind) return { error: `${partId} is a part of ${aKind(item.for)}, and ${id} is ${aKind(entry.kind)}` };
   if (item.read) return { error: `${item.name} is read from where it is true, never set by hand` };
-  if (!ANSWERS.includes(state)) return { error: `set ${ANSWERS.join('|')}, not \`${state}\`` };
+  if (!SET_ACTIONS.includes(state)) return { error: `set ${SET_ACTIONS.join('|')}, not \`${state}\`` };
   if (!line(because)) return { error: `set ${id} ${partId} ${state} needs --because "…"` };
+  if (state === 'inherit') {
+    if (entry.kind !== 'market') return { error: 'inherit takes back a market’s own answer, not a rule package or language answer' };
+    if (source !== null && source !== undefined) return { error: 'inherit takes its source from the shared answer, not --source' };
+  }
   if (state === 'done' && !line(source)) return { error: `done needs a source: --source <url|path> says where it can be read that ${item.name} is finished` };
   if (from !== null && from !== undefined) {
-    if (state === 'missing') return { error: '--from is the date a done or not-needed answer must be read again' };
+    if (!['done', 'not-needed'].includes(state)) return { error: '--from is the date a done or not-needed answer must be read again' };
     if (!/^\d{4}-\d{2}-\d{2}$/u.test(from) || Number.isNaN(Date.parse(`${from}T00:00:00Z`)) || new Date(`${from}T00:00:00Z`).toISOString().slice(0, 10) !== from) {
       return { error: `--from takes a date as YYYY-MM-DD, not \`${from}\`` };
     }
@@ -248,6 +261,12 @@ export function planSet(register, { id, partId, state, because, source, from, to
     if (view.state !== 'working' && view.state !== 'open') {
       return { error: `${id} is ${view.state}: only what is working or open has parts — mc i18n state ${id} working` };
     }
+  }
+  if (state === 'inherit') {
+    const was = ownAnswer(entry, partId);
+    if (!was) return { error: `${id} has no own answer for ${partId} to take back` };
+    delete entry.answers[partId];
+    return { register, change: { action: 'set', id, part: partId, state, because: line(because), was } };
   }
   const answer = { state, because: line(because), source: line(source) || null, from: from ?? null, at, by };
   entry.answers = { ...entry.answers, [partId]: answer };
