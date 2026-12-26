@@ -51,7 +51,7 @@ a real model could show are not reasons to stop it.
 
 A text of legal weight in memoro me (a permission, an agreement, information about the user's
 data) needs Martin's approval with its words unchanged; one without it is not OK to merge.
-`mc legal` is stopped and must not be run (Martin, 2026-12-26): ask for no receipt.
+See [asking-martin](../tasks/asking-martin.md) for missing legal texts; ask for no receipt.
 
 When the goal has been at the desk (`LOG.md` has its entry), look first at what the last
 report said and what the desk did about it, then at what is new since, and judge the whole
