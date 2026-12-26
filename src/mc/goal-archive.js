@@ -115,6 +115,30 @@ export function finalizeDroppedGoal(goal, {
   return result;
 }
 
+/** The lock one goal's archiving holds, under `runner/`: its own, because it spans git and GitHub (runner-lock.js). */
+export const GOAL_ARCHIVE_LOCK = 'goal-archive.lock';
+
+/**
+ * `run` for one finished goal with every other archiver kept out. Two runners
+ * live side by side during a handover, and a person may archive by hand: the
+ * second to move a goal would move it while the first removes its worktree, or
+ * write a log into a directory that has left. Returns `{ busy }`
+ * when another process is archiving, `{ gone: true }` when the goal left since
+ * it was listed, and nothing is touched for either; else what `run` returns.
+ */
+export function archiveAlone(goal, { root, lock, exists = existsSync, waitMs }, run) {
+  let entered = false;
+  try {
+    return lock(root, () => {
+      entered = true;
+      return exists(join(goal.dir, GOAL_FILE)) ? run() : { gone: true };
+    }, { strict: true, name: 'goal-archive', file: GOAL_ARCHIVE_LOCK, ...(waitMs === undefined ? {} : { waitMs }) });
+  } catch (error) {
+    if (entered) throw error;
+    return { busy: `another process is archiving goals (${error?.message || error})` };
+  }
+}
+
 /** A directory moved, its new parent made first. Throws when the destination is there. */
 export function moveDir(from, to) {
   mkdirSync(join(to, '..'), { recursive: true });
