@@ -54,6 +54,7 @@
  * subcommand not built yet; 130 for a run stopped by ^C.
  */
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
@@ -85,6 +86,48 @@ import { commandUsage } from '../command-help.js';
 /** The keychain entries the key is kept under. */
 export const TOKEN_SECRET = 'cloudflare-d1-edit-token';
 export const ACCOUNT_SECRET = 'cloudflare-account-id';
+
+const tagMode = env => env.MEMORO_RELEASE_BY_TAG === '1';
+const MISSING_KEY = 'mc: no database key is kept — printf %s "<token>" | mc language key set --account <id>';
+
+async function keptKey(deps) {
+  const get = deps.getSecret || realGetSecret;
+  const [token, account] = await Promise.all([get(TOKEN_SECRET), get(ACCOUNT_SECRET)]);
+  return token && account ? { token, account } : null;
+}
+
+function keyEnv(env, key) {
+  return { ...env, CLOUDFLARE_API_TOKEN: key.token, CLOUDFLARE_ACCOUNT_ID: key.account };
+}
+
+// Shared release/dictionary writer exclusion, in the same store as GitHub.
+async function dictionarySlot({ env, key, worktree, deps, alive = deps.alive || processAlive }) {
+  const owner = `dictionary:${deps.pid ?? process.pid}:${randomUUID()}`;
+  const spawnControl = deps.spawnControl || spawnReadDefault;
+  const childEnv = keyEnv(withoutCloudflare(scrubRuntimeSecretsFromEnv(env)).env, key);
+  delete childEnv.MEMORO_DICTIONARY_API_TOKEN;
+  delete childEnv[ADMIN_TOKEN_ENV];
+  const call = async (verb, name) => {
+    const result = await spawnControl({ cmd: 'node', args: ['scripts/release/host-control.mjs', 'dictionary', verb, ...(name ? [name] : [])], cwd: worktree, env: childEnv });
+    let data;
+    try { data = JSON.parse(result.stdout); } catch { /* refuse below */ }
+    if (result.code !== 0 || !data) throw new Error('release/dictionary control unavailable');
+    return data;
+  };
+  const rows = await call('rows');
+  if (!Array.isArray(rows)) throw new Error('release/dictionary control unavailable');
+  for (const row of rows) {
+    const match = /^dictionary:([0-9]+):[a-zA-Z0-9-]+$/.exec(row.owner);
+    if (match && !alive(Number(match[1]))) await call('release', row.owner);
+  }
+  try {
+    if ((await call('acquire', owner)).acquired !== true) throw new Error('a release or dictionary run is active — nothing was written');
+  } catch (error) {
+    await call('release', owner).catch(() => {});
+    throw error;
+  }
+  return () => call('release', owner);
+}
 
 const LANG = /^[a-z]{2,3}$/u;
 const ACCOUNT = /^[A-Za-z0-9_-]{1,64}$/u;
@@ -174,7 +217,7 @@ export async function run(argv, deps = {}) {
 
 /* ------------------------------------------------------------------- key */
 
-async function key(argv, { stdout, stderr, deps }) {
+async function key(argv, { stdout, stderr, env, deps }) {
   const scanned = read('key', argv);
   const [what] = scanned.positional;
   if (scanned.error) {
@@ -223,7 +266,7 @@ async function key(argv, { stdout, stderr, deps }) {
   }
   stdout.write(`token    ${token ? 'held' : 'not held'}\n`);
   stdout.write(`account  ${account || 'not held'}\n`);
-  if (!token || !account) stdout.write("mc: no key kept — a run's writes use wrangler's login, the one mc deploy uses\n");
+  if (!token || !account) stdout.write(tagMode(env) ? `${MISSING_KEY}\n` : "mc: no key kept — a run's writes use wrangler's login, the one mc deploy uses\n");
   return 0;
 }
 
@@ -427,13 +470,32 @@ async function statusReads({ lang, worktree, git, stdout, stderr, env, deps }) {
     return 1;
   }
 
-  const { env: childEnv, removed } = withoutCloudflare(env);
+  let { env: childEnv, removed } = withoutCloudflare(env);
   delete childEnv[ADMIN_TOKEN_ENV];
-  if (removed.length) stdout.write(`mc: ${removed.join(', ')} set here — not passed to the reads, which use wrangler's login\n`);
+  let release;
+  let scrub = text => text;
+  if (tagMode(env)) {
+    const key = await keptKey(deps);
+    if (!key) { stderr.write(`${MISSING_KEY}\n`); return 1; }
+    childEnv = keyEnv(withoutCloudflare(scrubRuntimeSecretsFromEnv(env)).env, key);
+    delete childEnv[ADMIN_TOKEN_ENV];
+    delete childEnv[LOGIN_VARIABLE];
+    scrub = scrubber([key.token]);
+    try { release = await dictionarySlot({ env, key, worktree, deps }); }
+    catch (error) { stderr.write(`mc: ${error.message}\n`); return 1; }
+  }
+  if (!tagMode(env) && removed.length) stdout.write(`mc: ${removed.join(', ')} set here — not passed to the reads, which use wrangler's login\n`);
   const spawnRead = deps.spawnRead || spawnReadDefault;
   const reads = {};
-  for (const read of READS) {
-    reads[read.id] = await runRead(read, { lang, cwd: worktree, env: childEnv, spawnRead });
+  try {
+    for (const read of READS) {
+      reads[read.id] = await runRead(read, { lang, cwd: worktree, env: childEnv, spawnRead: async input => {
+        const result = await spawnRead(input);
+        return { ...result, stdout: scrub(result.stdout), stderr: scrub(result.stderr) };
+      } });
+    }
+  } finally {
+    if (release) await release();
   }
 
   const { manifests, unreadable } = readManifests(worktree);
@@ -845,13 +907,19 @@ async function conductHeld({
     stderr.write(`mc: ${name} names a credential mc does not hold — ${unknown.join(', ')}; nothing was run\n`);
     return stop(REFUSED, `unknown credential ${unknown.join(', ')}`, 1);
   }
-  if (needed.length) {
+  const newWay = tagMode(env) && manifest.acts.some(act => act.target === 'production');
+  let release;
+  try {
+  if (newWay || needed.length) {
     const getSecret = deps.getSecret || realGetSecret;
     const [token, account] = [await getSecret(TOKEN_SECRET), await getSecret(ACCOUNT_SECRET)];
     ctx.adminToken = readAdminToken(tokenRoot, env);
     ctx.scrub = scrubber([token, ctx.adminToken]);
     if (token && account) {
       ctx.key = { token, account };
+    } else if (newWay) {
+      stderr.write(`${MISSING_KEY}\n`);
+      return stop(REFUSED, 'no database key is kept', 1);
     } else {
       // No key kept: the writes run on wrangler's login, the authority
       // `mc deploy` already uses on this machine (Martin, 2026-11-22). memoro's
@@ -859,10 +927,14 @@ async function conductHeld({
       ctx.key = { login: true };
       stdout.write("mc: the writes run on wrangler's login, the one mc deploy uses\n");
     }
-    const first = manifest.acts.find((act) => act.credentials.includes(CREDENTIAL));
+    if (newWay) {
+      try { release = await dictionarySlot({ env, key: ctx.key, worktree, deps, alive }); }
+      catch (error) { stderr.write(`mc: ${error.message}\n`); return stop(REFUSED, error.message, 1); }
+    }
+    const first = manifest.acts.find((act) => newWay ? act.target === 'production' : act.credentials.includes(CREDENTIAL));
     // A check that runs without the key (`check_without_key`, the promotion's)
     // cannot show that the key reads: its execute is the first to use it.
-    if (!first.check_without_key) {
+    if (newWay || !first.check_without_key) {
       stdout.write(`mc: preflight — the key reads: ${first.id} check\n`);
       const result = await child(ctx, first, first.check);
       if (result.interrupted) return stop(STOPPED, `interrupted by ${result.interrupted} in preflight`, 130);
@@ -987,6 +1059,9 @@ async function conductHeld({
   }
   stdout.write(dryRun ? 'mc: --dry-run — every exact expectation read held; nothing was written\n' : `mc: ${name} — every act done\n`);
   return stop(DONE, '', 0);
+  } finally {
+    if (release) await release();
+  }
 }
 
 /** The child for one argument array of `act`: the key in its environment only
@@ -995,7 +1070,13 @@ async function conductHeld({
 async function child(ctx, act, argv) {
   const env = { ...ctx.bare };
   delete env[LOGIN_VARIABLE];
-  if (ctx.key && act.credentials.includes(CREDENTIAL) && !(act.check_without_key && argv === act.check)) {
+  const newWay = tagMode(ctx.env);
+  if (newWay && ctx.key && act.target === 'production') {
+    Object.assign(env, keyEnv(env, ctx.key));
+    // Only the learner-store checks and the authorized maintenance job need
+    // the existing operator token; reference-only children never receive it.
+    if (ctx.adminToken && /(?:promote-curated-grammar|language-grammar-promote|language-curated-grammar-apply|language-grammar-key-cutover-readiness|bulk-migrate-language-chunk-references)\.mjs$/.test(argv[1] || '')) env[ADMIN_TOKEN_ENV] = ctx.adminToken;
+  } else if (!newWay && ctx.key && act.credentials.includes(CREDENTIAL) && !(act.check_without_key && argv === act.check)) {
     if (ctx.adminToken) env[ADMIN_TOKEN_ENV] = ctx.adminToken;
     if (ctx.key.login) {
       env[LOGIN_VARIABLE] = LOGIN_VALUE;
