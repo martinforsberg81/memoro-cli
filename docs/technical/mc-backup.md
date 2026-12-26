@@ -52,7 +52,7 @@ Inside a copied entry only text files go, with these exceptions and limits:
   `goals/.archive/`) named after a code repository, with or without a suffix
   such as `memoro.incomplete-<date>`, is a copy of code even when its `.git`
   is gone, and is left out too (`isGoalCodeCopy` in `src/mc/backup-scope.js`).
-- Locks, leases and pid files (`*.lock`, `*.lease`, `*.pid`, `WAKE`, `LOCK`)
+- Locks, leases and pid files (`*.lock`, `*.lease`, `*.pid`, `WAKE`, `QUEUED`, `LOCK`)
   are skipped wherever they are.
 - Three archived evidence files that hold live tokens are left out by name
   (`EXCLUDED_FILES`).

@@ -52,7 +52,7 @@ export function isGoalCodeCopy(rel) {
 export const SKIPPED_DIRECTORIES = Object.freeze(['node_modules', '.wrangler', 'shots']);
 
 /** File names that are runtime state wherever they are: locks and leases. */
-export const RUNTIME_FILE = /(?:\.lock|\.lease|\.pid)$|^(?:WAKE|LOCK)$/u;
+export const RUNTIME_FILE = /(?:\.lock|\.lease|\.pid)$|^(?:WAKE|QUEUED|LOCK)$/u;
 
 /** The extensions a picture has, the only binary files copied, and only where an entry names pictures. */
 export const PICTURE_EXTENSIONS = Object.freeze(['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'avif']);
@@ -182,6 +182,7 @@ export const BACKUP_SCOPE = Object.freeze({
       'register.lock': leave(`${RUNTIME}: a lock`),
       'cleanup.lock': leave(`${RUNTIME}: a lock`),
       WAKE: leave(RUNTIME),
+      QUEUED: leave(RUNTIME),
     },
   },
   'mc-home': {

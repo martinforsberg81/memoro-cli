@@ -1521,6 +1521,18 @@ of every merger reads `merger <pid> started — ~/memoro-cli at <sha>`. On
 session from its workarea and ran that branch's code, with batches and
 without lanes.
 
+## A job announces itself
+
+Nobody keeps looking at the queue for work (Martin, 2026-12-26). `mc merge`
+starts the merger itself; where it may not, in a runner's session at a lower
+priority, it writes `runner/QUEUED` (`announceQueue`), and the runner starts the
+merger on that file's event (`onQueueNotice`). A merger that leaves while jobs
+remain in line writes the same notice. A job put back until later (`not_before`)
+gives the runner one timer for that moment. A job that another live merger holds
+starts nothing: counting it once started a merger with nothing to do every few
+seconds (over 1,500 times by 2026-12-26). A lost notice, or a merger that was killed,
+is made good when the runner asks GitHub in its ordinary round.
+
 ## Repair-owned work
 
 A repair goal in merge needs a handoff for the current, reconciled programme
