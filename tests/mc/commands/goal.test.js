@@ -2625,6 +2625,7 @@ test('mc goal archive of the last goal in phase 1 makes phase 2 phase 1 and phas
 /** An archive fixture: `[name, stage, phase]` goals of `mc`, and the moves the archive makes recorded in the store. */
 function archiveFixture(goals, { files = {}, ...options } = {}) {
   const f = fixture({ files: Object.assign({}, ...goals.map(([name, stage, phase]) => goalAt(name, stage, phase)), files), ...options });
+  f.deps.lock = (_root, fn) => fn();
   f.deps.gh = () => ok('[]');
   f.deps.appendText = (path, text) => { f.store[path] = `${f.store[path] ?? ''}${text}`; };
   f.deps.move = (from, to) => {
@@ -2664,7 +2665,7 @@ test('mc goal archive --all names each refusal and exits 1, archiving the rest',
 test('mc goal archive refuses a goal a live session owns in every form, --all included, and archives the others', async () => {
   const root = '/work';
   const live = { [`${root}/runner/current-memoro.json`]: JSON.stringify({ name: 'goal:mc/busy', pid: 777, lane: 0 }) };
-  const make = (alive) => archiveFixture([['busy', 'done', 1], ['idle', 'done', 1]], { files: live, env: { MC_WORK_ROOT: root }, alive, lock: (_root, fn) => fn() });
+  const make = (alive) => archiveFixture([['busy', 'done', 1], ['idle', 'done', 1]], { files: live, env: { MC_WORK_ROOT: root }, alive });
   for (const argv of [['archive', 'mc/busy'], ['archive', 'mc'], ['archive', '--all']]) {
     const f = make((pid) => pid === 777);
     const code = await run(argv, f.deps);
