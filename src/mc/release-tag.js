@@ -14,7 +14,7 @@ import { processAlive } from './lease-owner.js';
 import { readStanding, updateStanding, standingActive } from './deploy-standing.js';
 import { recordEnd, readDeploys, DEPLOYED, FAILED, versionCells } from './deploys.js';
 import { takeBackCells } from './take-back.js';
-import { closeDeployCycle, deployRed } from './move.js';
+import { closeDeployCycle, deployRed, startMove } from './move.js';
 import { takeBeforeReading } from './deploy-check.js';
 import { requestDeployRepair } from './deploy-repair.js';
 import { removeShippedChecks } from './release-checks.js';
@@ -189,14 +189,15 @@ export async function releaseTick({ env = process.env, root = workRoot(env), his
     if (release.target === 'app' && run.status !== 'completed') await (deps.beforeReading || takeBeforeReading)({ path: release.path, sha: release.sha, started: release.started, env });
   }
   if (run.status !== 'completed') return { step: 'running' };
-  if (release.retryAttempt && run.run_attempt <= release.retryAttempt) {
+  const retryLost = Boolean(release.retryAttempt && run.run_attempt <= release.retryAttempt);
+  if (retryLost) {
     // The intent was persisted before the request. Do not send a second
     // request on a lost response: GitHub's run attempt may not be visible yet.
     if (Date.now() - Date.parse(release.retryRequestedAt) < 120000) return { step: 'rerunning' };
-    save(r => { r.state = 'stopped'; line(r, `the retry of ${short(r.sha)} was not acknowledged by GitHub — ${r.tag}`); });
-    return { step: 'stopped' };
+    // After the grace period the result is unknown. Use the same stopped
+    // path as an interrupted run, including the live/database reading.
   }
-  let receipt = github.receipt(release.tag, run);
+  let receipt = retryLost ? null : github.receipt(release.tag, run);
   if (!validReceipt(receipt, release, run) || (receipt.ok && release.target === 'app' && (receipt.phase !== 'shipped' || receipt.live_after !== release.sha))) receipt = null;
   if (receipt?.ok && run.conclusion === 'success') {
     if (release.target === 'app') {
@@ -226,7 +227,7 @@ export async function releaseTick({ env = process.env, root = workRoot(env), his
     say(readStanding({ root }).release.lines.at(-1));
     return { step: 'shipped' };
   }
-  const reason = receipt?.reason || 'no-result';
+  const reason = retryLost ? 'retry-not-acknowledged' : receipt?.reason || 'no-result';
   if (reason === 'dictionary-run-active') {
     if (!await clearDictionary(release.path, env, deps)) return { step: 'wait-dictionary' };
     if (!save(r => { r.retryAttempt = run.run_attempt; r.retryRequestedAt = new Date().toISOString(); r.state = 'retrying'; })) return { step: 'replaced' };
@@ -237,7 +238,14 @@ export async function releaseTick({ env = process.env, root = workRoot(env), his
     const why = [receipt.rehearsal.step, receipt.rehearsal.migration, ...(receipt.rehearsal.checks || [])].filter(Boolean).join(' — ') || 'checks';
     const check = { key: `rehearsal:${release.tag}`, part: 'rehearsal', why, sha: release.sha, started: release.started, verdict: [why] };
     const repairId = randomUUID();
-    const made = (deps.deployRed || deployRed)({ deploy: repairId, head: release.sha, checks: [check] }, { root: historyRoot, mendRoot: root, env, lock });
+    const git = deps.git || tryGit;
+    git(release.path, ['fetch', 'origin', 'production', '--quiet']);
+    const held = git(release.path, ['rev-parse', '--verify', '--quiet', 'refs/remotes/origin/production']);
+    // A waiting link deliberately does not hold moves. If production has
+    // moved on, test/repair what it holds now, just as the old deploy does.
+    const made = held && held !== release.sha
+      ? (deps.startMove || startMove)({ root: historyRoot, lock }, { why: 'deploy', source: 'production' })
+      : (deps.deployRed || deployRed)({ deploy: repairId, head: release.sha, checks: [check] }, { root: historyRoot, mendRoot: root, env, lock });
     if (!made.refused) {
       github.mark(release.sha, release.tag, 'failure');
       save((r, record) => {
@@ -257,7 +265,7 @@ export async function releaseTick({ env = process.env, root = workRoot(env), his
     save(r => { r.state = repair.skipped ? 'stopped' : 'technical'; line(r, why); });
     return { step: 'repairing' };
   }
-  if ((midway || technical) && !release.retried) {
+  if ((midway || technical) && !release.retried && !retryLost) {
     if (!save(r => { r.state = 'retrying'; r.retried = true; r.retryAttempt = run.run_attempt; r.retryRequestedAt = new Date().toISOString(); r.priorReceipt = receipt;
       line(r, `the release of ${short(r.sha)} stopped${midway ? ' after the databases changed' : `: ${reason}`} — running it again`); })) return { step: 'replaced' };
     github.rerun(run);
@@ -268,7 +276,7 @@ export async function releaseTick({ env = process.env, root = workRoot(env), his
   const live = receipt?.live_after || version?.commit_full || version?.commit;
   const applied = receipt?.migrations_applied || [], remaining = receipt?.migrations_not_applied || [];
   const observed = `${live ? `${short(live)} is live` : 'what is live is unknown'}, ${remaining.length ? `${applied.length} of ${applied.length + remaining.length} migrations are in; not applied: ${remaining.join(', ')}` : applied.length ? `migrations confirmed: ${applied.join(', ')}` : 'no migrations confirmed'}${receipt?.uncertain || !receipt ? '; database state uncertain' : ''}`;
-  const why = `the release of ${short(release.sha)} stopped${release.retried ? ' twice' : ''}${midway ? ` after the databases changed — ${observed}` : `: ${reason} — production unchanged`}`;
+  const why = `the release of ${short(release.sha)} stopped${retryLost ? '; retry not acknowledged' : release.retried ? ' twice' : ''}${midway ? ` after the databases changed — ${observed}` : `: ${reason} — production unchanged`}`;
   if (release.target === 'app') recordEnd({ started: release.started, sha: release.sha }, { ...release.cells, ...takeBackCells(release.reading), holder: release.holder,
     outcome: FAILED, stopped_at: reason, live_commit: receipt?.live_after, note: why, ...versionCells({ before: receipt?.versions_before, made: receipt?.versions_after }) }, env);
   save((r, record) => {

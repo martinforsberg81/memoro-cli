@@ -5798,7 +5798,7 @@ describe('mc deploy — release by tag', () => {
     github.setReceipt({ schema_version: 1, tag: prepared.tag, sha: SHA, run_id: '14', attempt: 1, phase: 'production-untouched', ok: false,
       rehearsal: { state: 'red', step: 'startup limit' } });
     const repairs = [];
-    assert.equal((await releaseTick({ env, deps: { github, deployRed: input => { repairs.push(input); return { move: { id: 'm1' } }; } } })).step, 'repairing');
+    assert.equal((await releaseTick({ env, deps: { github, git: () => SHA, deployRed: input => { repairs.push(input); return { move: { id: 'm1' } }; } } })).step, 'repairing');
     assert.equal(repairs[0].head, SHA);
     assert.equal(readStanding({ root: work }).deploy.move, 'm1');
     assert.equal(github.marks.get(SHA).state, 'failure');

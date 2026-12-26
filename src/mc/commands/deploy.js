@@ -966,7 +966,7 @@ export async function run(argv, deps = {}) {
   const controlPath = () => (deps.repos || defaultRepos(env)).find(repo => repo.name === REPO)?.path;
   const control = (verb, input) => (deps.tagControl || ((area, action, data) => tagControl(controlPath(), env, area, action, data)))('rehearsal', verb, input);
   let remoteRehearsal = null;
-  if (byTag && (opts.knownScheduleError || opts.rehearsal || opts.rehearseOnly || opts.withoutRehearsal)) {
+  if (byTag && (opts.knownScheduleError || opts.rehearsal || opts.rehearseOnly || opts.withoutRehearsal || opts.dryRun)) {
     try { remoteRehearsal = await control('read'); }
     catch (error) { stderr.write(`mc: ${error.message}\n`); return 1; }
   }
@@ -1150,8 +1150,11 @@ export async function run(argv, deps = {}) {
     if (!opts.json) {
       for (const line of planLines(plan)) stdout.write(`${line}\n`);
       repairLine({ stdout, root: deps.root || workRoot(env), deps });
-      const down = standsDown(root, { ...deps, env });
-      if (down) stdout.write(`${down.line}\n`);
+      if (byTag) stdout.write(`mc: ${remoteRehearsal.off ? 'the rehearsal is switched off' : remoteRehearsal.in_use ? 'GitHub rehearses after the press if its staging keys are present' : 'the rehearsal is not in use'}\n`);
+      else {
+        const down = standsDown(root, { ...deps, env });
+        if (down) stdout.write(`${down.line}\n`);
+      }
       if (standingActive(stood)) stdout.write(`mc: a deploy stands: ${stood.lines.at(-1)}\n`);
     }
     // Production never moves backwards, and a taken-back commit does not come back: there is nothing to gate, and the reading has said why.

@@ -22,12 +22,12 @@ export function readStanding({ root = workRoot() } = {}) {
 }
 
 export function releaseDesk(root) {
-  const { release, act } = readStanding({ root });
+  const { release, act, lastRelease } = readStanding({ root });
   const items = [];
   if (release?.state === 'waiting' || release?.state === 'stopped') items.push({ tag: release.tag, at: release.prepared,
     title: release.state === 'waiting' ? `${short(release.sha)} is tested and waits for your press — ${release.url}` : release.lines.at(-1),
     ...(release.state === 'waiting' ? { release_url: release.url } : {}) });
-  if (act?.state === 'stopped' && act.by !== 'runner') items.push({ tag: `take-back:${act.tag}`, at: act.started, title: act.why });
+  if (act?.state === 'stopped' && act.by !== 'runner' && act.tag === lastRelease?.tag) items.push({ tag: `take-back:${act.tag}`, at: act.started, title: act.why });
   return items;
 }
 
