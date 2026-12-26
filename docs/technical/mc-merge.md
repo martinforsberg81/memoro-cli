@@ -677,12 +677,12 @@ things: a clean merge onto current main; the change's own tests; no command
 gates; and the review's verdict on the judged head. Review judges whether the
 change is well written, free of bugs and works as intended.
 
-The change's own tests are every added or modified test file, every test that
-directly imports an added or modified source (one hop, read at head), and, for
-a deleted or renamed source, its direct importer tests at the base. Memoro
-also runs the eight-file mandatory core in `config/testing-registry.mjs`.
-No transitive import closure, pin, scan, area blanket or registry target widens
-this set. Bare `mc gate` and the merge round use the same scope without cost
+The change's own tests are every test file it adds or modifies. Memoro also runs
+the eight-file mandatory core in `config/testing-registry.mjs`. Nothing else widens
+this set: a test that only imports a changed, renamed or deleted source is not
+run before the merge, and neither is any import closure, pin, scan, area blanket
+or registry target. The full run has them all (Martin, 2026-12-26: "Vi ska aldrig
+göra fulla testsviten innan merge. Görs vid flytt till prod."). Bare `mc gate` and the merge round use the same scope without cost
 deferral or command gates.
 
 The full run retains every test, including deferred tests and main-only
@@ -704,11 +704,10 @@ The shipped declarations' `select` commands serve the change scope;
 full plan. All print JSON with `files` and optional `commands`. The full plan
 keeps command-suite membership beside the commands; it never filters the
 six live `main_only` ratchets in `repo-gate-table.js`. Wide selection retains its
-legacy main-only filtering; changed tests and direct importers are not filtered
-out of the change scope. In memoro-cli, a changed version, tarball or
-integrity at the npm lockfile root also selects the tests that directly
-import that package or its subpaths. A package change with no direct test
-importer still reports the manifest and lockfile as unexplained.
+legacy main-only filtering; changed tests are not filtered
+out of the change scope. In memoro-cli the change scope classifies the npm
+manifest and lockfile, so a package change alone is an empty change scope and
+the full run on main tests it.
 Repositories without full-plan declarations retain
 their declared `suite` fallback. Repository `full_tests_imports` apply only to
 full execution; memoro uses them to retain its existing scan-edge recorder
@@ -1012,7 +1011,7 @@ a fact about the gate's command, which the selector owns. A gate without `needs`
 is run exactly as before.
 
 A readable, positively classified change scope can contain no own tests (for
-example, the CLI entrypoint with no direct importer or documentation-only work).
+example, a source change without a changed test, or documentation-only work).
 Only an empty plan with `why.reason: "change"` and an explicit empty
 `why.unexplained` list may complete with no checks executed. The round records
 `selection.empty_change` and `candidate.empty_change`, not a test execution.

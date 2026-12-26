@@ -165,8 +165,8 @@ desk prepares the question.
 A part with several goals is a row for each; a part with no goal yet is a row of
 its heading with what it waits for. It keeps its number in a ready programme,
 where typing it says `mc: part N has no goal yet`, and has none in a draft. The
-Documentation goal of a programme that gained parts is drawn at the number the
-next cut moves it to.
+Documentation and i18n goals of a programme that gained parts are drawn at the
+number the next cut moves them to.
 
 **On no part.** Below the parts stand goals with no part number (their pull
 requests under them), live sessions on no part, and pull requests of the
@@ -347,7 +347,7 @@ names, else null), `horizon_state` (`open`, `reached`, `dropped`, `not held` for
 a slug without a readable horizon record, or null), `record_state`, `aim`,
 `part_numbers`, `part_count`, `open_acts` (`n`, `text`, `after`, `days`,
 `again`), `draft_parts` (`number`, `name`), `uncut_parts` (`number`, `name`,
-`documentation`, `goal`, `after`, `outside`) and `archive`: `null` for ordinary
+`documentation`, `i18n`, `goal`, `after`, `outside`) and `archive`: `null` for ordinary
 work, `{ status: "pending" }` for a due read or archive turn, or `{ status:
 "attention", reason }`. Each phase carries `state` and `after`, a goal's `held`
 is true when it is unfinished and its phase is not open, and `current_phase` is

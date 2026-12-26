@@ -62,8 +62,8 @@ describe('the selector answers --changed-path (scripts/affected-tests.js)', () =
       git('add', '-A');
       git('commit', '-qm', 'base');
       git('branch', 'origin-main');
-      write('src/a.js', 'export const a = 2;\n');
-      write('src/b.js', 'export const b = 2;\n');
+      write('tests/a.test.js', "import '../src/a.js'; // changed\n");
+      write('tests/b.test.js', "import '../src/b.js'; // changed\n");
       git('commit', '-qam', 'both');
       // The command in this process, on the fixture (two node processes took
       // 2 s, 2026-11-03); affected-tests.test.js runs it as a script.
@@ -73,7 +73,7 @@ describe('the selector answers --changed-path (scripts/affected-tests.js)', () =
         return JSON.parse(out);
       };
       assert.deepEqual(run().files, ['tests/a.test.js', 'tests/b.test.js']);
-      assert.deepEqual(run('--changed-path', 'src/b.js').files, ['tests/b.test.js']);
+      assert.deepEqual(run('--changed-path', 'tests/b.test.js').files, ['tests/b.test.js']);
     } finally { rmSync(fx, { recursive: true, force: true }); }
   });
 });
