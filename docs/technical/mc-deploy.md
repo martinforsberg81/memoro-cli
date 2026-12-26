@@ -327,9 +327,20 @@ the version is repaired on `production`
 ([A red is repaired on production](#a-red-is-repaired-on-production)), and the
 deploy waits again.
 
+**A repaired version pauses it** (Martin, 2026-12-26: "meningen är att deploy pausas i
+väntan på besked från desken"). When the tested version holds repairs, the move's own
+or those of the untested moves before it, the deploy typed before them does not ship.
+It ends `paused`, with nothing prepared, and the desk has the repairs as [an
+item](mc-martin.md#durable-desk-items). The answer is `mc deploy`, typed again (with
+`--without-rehearsal` again when it was given): it ships the tested version
+`production` then holds. A version that turned green without a repair ships by itself.
+A release by tag is not paused: it only prepares a link and waits for a press.
+Since the deploy has ended, the repairs go back to `main` at once and the next move is
+not held.
+
 A second `mc deploy` while one stands reports it, exits 0 and says `mc: it ships
-by itself when it is tested; mc deploy --follow watches it, --stop-preparation
-"<reason>" withdraws it`. `--follow` prints the move's lines and the deploy's as
+by itself when it is tested, or pauses for the desk when it was repaired; mc deploy
+--follow watches it, --stop-preparation "<reason>" withdraws it`. `--follow` prints the move's lines and the deploy's as
 they come, and exits 0 when the version shipped and 1 otherwise; while the
 standing deploy's own preparation or deployer runs, it follows that instead.
 `--dry-run` starts nothing: it says `mc: mc deploy would <what> and ship what it
@@ -341,6 +352,7 @@ It ends with one of:
 | line (after `mc: `) | why |
 |---|---|
 | `deployed <sha> as build <n> — main as of HH:MM and N repairs` | the tested version shipped |
+| `the deploy is paused: <sha> is green after N repairs, and the desk says whether it ships — mc deploy ships it` | the version was repaired |
 | `nothing shipped: the move of HH:MM ended untested — <reason>` | the move ended without a tested version |
 | `nothing shipped: the deploy of <sha> failed — <note>` | the deployer ran and failed |
 | `nothing shipped: the deploy of <sha> was interrupted — a repair and one retry are queued` | the deployer died ([A stop that is repaired](#a-stop-that-is-repaired)) |
@@ -350,7 +362,7 @@ It ends with one of:
 
 The record, `<work root>/runner/deploy-standing.json` (schema
 `mc-deploy-standing`), holds the one standing deploy: its holder, move, version,
-state (`waiting`, `preparing`, `shipped`, `nothing` or `withdrawn`) and the
+state (`waiting`, `preparing`, `shipped`, `paused`, `nothing` or `withdrawn`) and the
 lines said.
 
 ## The reading: whether the release can be taken back

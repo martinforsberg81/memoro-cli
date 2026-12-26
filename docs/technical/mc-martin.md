@@ -344,7 +344,8 @@ blir ett meddelande till desken. Desken avgör om deploy kan göras"). There is 
 move that ended tested with repairs, `production-repaired:memoro/<head>`, written by
 sync `for-martin` with sort `reserved`, so it stands among his acts. `mc martin item
 <id>` gives each repair with what its session wrote: the cause, what it changed and
-whether the app or the test was wrong. Nothing deploys by it. A deploy started after the
+whether the app or the test was wrong. A deploy typed
+before the repairs is [paused](mc-deploy.md#a-deploy-that-stands-on-a-move) for it. Nothing deploys by it. A deploy started after the
 move closes it by source, and the desk closes it by hand when the version is not to be
 shipped. The repairs' [way back to main](mc-merge.md#repairs-on-production) does not
 wait for it: it starts when the move ends.

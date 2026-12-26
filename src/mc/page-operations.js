@@ -272,7 +272,7 @@ export function deployLines(lines, c, wide, production, expand) {
   const standing = p.standing;
   if (standing) {
     const first = lines.length;
-    operationFrame(lines, c, wide, standing.state === 'withdrawn' || standing.state === 'nothing' ? 'yellow' : 'green', (body, room) => {
+    operationFrame(lines, c, wide, ['withdrawn', 'nothing', 'paused'].includes(standing.state) ? 'yellow' : 'green', (body, room) => {
       detail(body, c, room, 6, standing.link && c('x', 'blue') !== 'x' ? standing.line.replace(standing.link, 'open GitHub') : standing.line);
     });
     if (standing.link && c('x', 'blue') !== 'x') {

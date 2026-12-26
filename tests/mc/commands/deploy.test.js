@@ -2419,7 +2419,7 @@ describe('mc deploy — the preparation, in a process of its own', () => {
     assert.equal(lastAttempt({ MC_WORK_ROOT: work }).outcome, 'refused');
     const second = await attemptOnce();
     assert.equal(second.code, 0);
-    assert.match(second.out.stdout, /it ships by itself when it is tested; mc deploy --follow watches it/u);
+    assert.match(second.out.stdout, /mc deploy --follow watches it/u);
     assert.deepEqual([second.started.length, state.starts, fake.calls.suites.length], [0, 1, 1]);
   });
 
@@ -5188,6 +5188,27 @@ describe('the standing deploy — the runner carries it, and ships at most once'
     assert.equal(stands().state, 'shipped');
     const after = await pass();
     assert.deepEqual([after.step, after.started.length], ['none', 0]);
+  });
+
+  it('a version repaired on the way pauses it for the desk, and mc deploy typed again ships it', async () => {
+    const repair = { commit: SHA, files: ['tests/a.test.js'], at: '2026-11-14T02:30:00Z' };
+    const typedOn = async (records) => {
+      work = mkdtempSync(join(tmpdir(), 'mc-deploy-work-'));
+      const { move } = await typed();
+      moved();
+      writeProductionRepairs({ root: work }, { version: 1, backs: [], records: records(move) });
+      return pass({ runs: [] });
+    };
+    const paused = await typedOn((id) => [{ id, kind: 'move', at: '2026-11-14T02:00:00Z', ended: '2026-11-14T03:00:00Z', head: SHA, repairs: [repair], returned: 0 }]);
+    assert.deepEqual([paused.state, paused.started.length, readDeploys(env()).length], ['paused', 0, 0]);
+    assert.match(paused.line, /^the deploy is paused: 1a2b3c4 is green after 1 repair, /u);
+    assert.equal(standingShips({ root: work, historyRoot: work }), false, 'it holds no move back');
+    assert.equal((await pass()).step, 'none');
+    const again = await attempt([], { runs: [] });
+    assert.deepEqual([again.code, again.spawned.length], [0, 1], again.out.stderr);
+    // Repairs of an earlier version that shipped are no reason to wait.
+    const other = await typedOn(() => [{ id: 'earlier', kind: 'move', at: '2026-11-13T02:00:00Z', ended: '2026-11-13T03:00:00Z', head: LIVE, repairs: [repair], returned: 1 }]);
+    assert.deepEqual([other.state, other.started.length], ['shipped', 1], other.out.stderr);
   });
 
   it('from its move being tested until its version has shipped, no move may start', async () => {
