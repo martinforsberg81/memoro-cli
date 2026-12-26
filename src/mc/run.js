@@ -101,6 +101,7 @@ import { archiveAlone, archiveGoal, finalizeDroppedGoal, goalArchiveDue } from '
 import {
   DIAGNOSE_TIMEOUT_MS, GITHUB_CAUSES, GITHUB_STATE, diagnoseGithub, failedAsk, mayAsk, nextAskAt,
 } from './github-backoff.js';
+import { appOn } from './github-app.js';
 import { heldBy as heldByMerger, inLine, mergesPath, nextDueAt, nextJob, parseQueue } from './merge-queue.js';
 import { offlineBackoffMs, onQueueNotice, queueMerge, readMerger, startMerger } from './merger.js';
 import { pidAlive } from './status-collect.js';
@@ -569,7 +570,9 @@ export function realDeps(env = process.env) {
     gh: (cwd, args) => sh('gh', args, { cwd }),
     // Why a `gh pr list` failed: a locked keychain or a bad token, two calls
     // of two seconds at most (github-backoff.js).
-    diagnoseGithub: () => diagnoseGithub({ run: (cmd, args) => sh(cmd, args, { timeout: DIAGNOSE_TIMEOUT_MS }) }),
+    diagnoseGithub: (error) => diagnoseGithub({
+      run: (cmd, args) => sh(cmd, args, { timeout: DIAGNOSE_TIMEOUT_MS }), error, app: appOn(env),
+    }),
     exists: existsSync,
     // The runner's lock (runner-lock.js): every write of the merger's queue takes it.
     lock: (root, fn, options) => realLock(root, fn, options),
@@ -4026,11 +4029,11 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
         }
       } catch (error) {
         prsFailed.push(repo.name);
-        const diagnosis = deps.diagnoseGithub ? deps.diagnoseGithub() : null;
+        const diagnosis = deps.diagnoseGithub ? deps.diagnoseGithub(error?.message || error) : null;
         github[repo.name] = failedAsk(held, { at: stamp(), error: error?.message || error, diagnosis });
         writeGithub(github);
         const cause = GITHUB_CAUSES[diagnosis?.cause];
-        say(`${repo.name}: GitHub could not be asked what is open (${error?.message || error})${cause ? ` — ${cause.label}, run: ${cause.fix}` : ''} — next ask at ${github[repo.name].next_ask}`);
+        say(`${repo.name}: GitHub could not be asked what is open (${error?.message || error})${cause ? ` — ${cause.label}, ${cause.command === false ? '' : 'run: '}${cause.fix}` : ''} — next ask at ${github[repo.name].next_ask}`);
       }
     }
     // What GitHub just said is what the page draws, rather than whatever the

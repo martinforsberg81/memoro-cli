@@ -114,6 +114,8 @@ ${commandReference('layout')}
 
 ${commandReference('backup')}
 
+${commandReference('gh-app')}
+
 ${commandReference('repos')}
 
 ${commandReference('repo')}

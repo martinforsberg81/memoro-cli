@@ -4,9 +4,11 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { routeV1Command } from './mc-verbs.js';
+import { appOnPath } from './mc/github-app.js';
 import { forbidCredentialPrompts } from './mc/no-prompts.js';
 
 forbidCredentialPrompts();
+appOnPath();
 
 const rawArgv = process.argv.slice(2);
 const argv = [];

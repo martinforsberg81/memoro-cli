@@ -232,7 +232,7 @@ export function githubLine(failure) {
     ? when(failure.since).replace(/^\d{2}-\d{2} /u, '')
     : when(failure.since);
   const why = failure.label || failure.error || 'gh pr list failed';
-  return `GitHub unreachable for ${failure.repo} since ${since} (${why})${failure.fix ? ` — run: ${failure.fix}` : ''}`;
+  return `GitHub unreachable for ${failure.repo} since ${since} (${why})${failure.fix ? ` — ${failure.command === false ? '' : 'run: '}${failure.fix}` : ''}`;
 }
 
 /**

@@ -15,6 +15,8 @@
  * why the page reads it rather than asking GitHub itself.
  */
 
+import { KEY_REFUSED, NEW_KEY } from './github-app.js';
+
 /** The file under `~/mc/runner/`. */
 export const GITHUB_STATE = 'github.json';
 
@@ -28,6 +30,8 @@ export const DIAGNOSE_TIMEOUT_MS = 2_000;
 export const GITHUB_CAUSES = Object.freeze({
   keychain: Object.freeze({ label: 'keychain locked', fix: 'security unlock-keychain' }),
   token: Object.freeze({ label: 'gh token invalid', fix: 'gh auth login -h github.com' }),
+  // What to do, not a command to run: the page says it without "run:".
+  app_key: Object.freeze({ label: KEY_REFUSED, fix: NEW_KEY, command: false }),
 });
 
 /** Milliseconds to wait after `attempts` failures in a row. */
@@ -75,7 +79,11 @@ export function failedAsk(record, { at, error, diagnosis = null }) {
  * shows. `run(cmd, args)` answers `{ ok, stdout, stderr }` and stops the tool
  * after `DIAGNOSE_TIMEOUT_MS`.
  */
-export function diagnoseGithub({ run, platform = process.platform }) {
+export function diagnoseGithub({ run, platform = process.platform, error = '', app = false }) {
+  if (String(error).includes(KEY_REFUSED)) return { cause: 'app_key' };
+  // Signed in as the GitHub App there is no `gh auth login` to suggest: it would sign the
+  // machine in as a person again. Anything but the key is shown as the error it is.
+  if (app) return { cause: null };
   if (platform === 'darwin') {
     const keychain = run('security', ['show-keychain-info']);
     if (!keychain.ok) return { cause: 'keychain' };
@@ -102,6 +110,7 @@ export function githubFailures(state, { now = new Date() } = {}) {
         cause: record.cause || null,
         label: cause?.label || null,
         fix: cause?.fix || null,
+        command: cause ? cause.command !== false : null,
         next_ask: record.next_ask || nextAskAt(record),
       };
     })
