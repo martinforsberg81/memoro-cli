@@ -494,6 +494,16 @@ export const COMMAND_USAGE = Object.freeze({
     "the keychain as MEMORO_DIAGNOSTICS_TOKEN and is never printed. A dry run prints its plan\n",
     "and exits 0; each refusal is one line on stderr, exit 2.\n",
   ].join(''),
+  admin: [
+    "usage — mc admin login [--code <code>]    open administration for four hours\n",
+    "        mc admin logout                  end the sign-in\n",
+    "        mc admin setup-value             print a new value for Cloudflare (person only)\n",
+    "        mc admin setup-phone             set up or replace the authenticator (person only)\n",
+    "        mc admin user --case <n> | --account <account> [--reason <reason>] [--code <code>]\n",
+    "        mc admin credits deposit <amount> --case <n> | --account <account> [--reason <reason>] [--code <code>]\n",
+    "        mc admin approve <approval> [--code <code>]\n",
+    "--code opens one account for ten minutes; a deposit is shown first and approved with a new code. A case leads to the\naccount that signs in with the address its sender wrote from, which is not proof of who wrote; with --account it is the\nreason only. --account needs --reason or --case.\n",
+  ].join(''),
   hook: [
     "usage — mc hook session-start [--tool <name>]   for a SessionStart hook: the worktrees' branch, how far behind\n",
     "                                origin/main, changed files, dev server, the warnings, the mc toolbox\n",

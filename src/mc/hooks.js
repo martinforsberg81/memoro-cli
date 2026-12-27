@@ -691,8 +691,9 @@ export const HEADLESS_RULES = [
   {
     id: 'headless-admin',
     act: 'admin',
-    reason: '--admin (a landing past the gate)',
-    test: (command) => (begins(command, 'mc', 'merge') || begins(command, 'gh', 'pr', 'merge')) && command.words.includes('--admin'),
+    reason: 'administration (mc admin or a landing past the gate with --admin)',
+    test: (command) => (begins(command, 'mc', 'admin') && !command.words.includes('--help') && !command.words.includes('-h'))
+      || (begins(command, 'mc', 'merge') || begins(command, 'gh', 'pr', 'merge')) && command.words.includes('--admin'),
   },
   {
     id: 'headless-production-data',
@@ -746,7 +747,7 @@ export const HEADLESS_RULES = [
  */
 const UNPARSED_LINE_PATTERNS = [
   ['headless-deploy', /(^|[;&|(]\s*|\s)mc\s+deploy\b(?![^\n;&|]*--dry-run)/u],
-  ['headless-admin', /(^|[;&|(]\s*|\s)(mc\s+merge|gh\s+pr\s+merge)\b[^\n;&|]*--admin\b/u],
+  ['headless-admin', /(^|[;&|(]\s*|\s)(?:(mc\s+merge|gh\s+pr\s+merge)\b[^\n;&|]*--admin\b|mc\s+admin\b(?![^\n;&|]*--help))/u],
   ['headless-production-data', /\bCLAUDE_ALLOW_PROD_WRANGLER\s*=/u],
   ['headless-credentials', /(^|[;&|(]\s*|\s)mc\s+test\s+token\s+--(set|rm)\b/u],
   ['headless-deploy-check', /deploy-(?:check|evaluation)-run\.js/u],

@@ -99,6 +99,7 @@ ${commandReference('dev')}
 ${commandReference('shot')}
 
 ${commandReference('me')}
+${commandReference('admin')}
 
 ${commandReference('image')}
 
