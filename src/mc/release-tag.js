@@ -192,7 +192,7 @@ export async function releaseTick({ env = process.env, root = workRoot(env), his
   if (!release.runId) {
     release = save(r => {
       r.runId = String(run.id); r.started = run.created_at || r.prepared; r.state = 'running';
-      line(r, `${r.tag} made by Martin ${r.started.slice(11, 16)} — rehearsing on staging`);
+      line(r, `${r.tag} made by Martin ${r.started.slice(11, 16)} — ${r.target === 'staging' ? 'rehearsing on staging' : 'GitHub is releasing it'}`);
     });
     if (!release) return { step: 'replaced' };
     if (release.target === 'app' && run.status !== 'completed') await (deps.beforeReading || takeBeforeReading)({ path: release.path, sha: release.sha, started: release.started, env });
@@ -237,6 +237,8 @@ export async function releaseTick({ env = process.env, root = workRoot(env), his
     return { step: 'shipped' };
   }
   const reason = retryLost ? 'retry-not-acknowledged' : receipt?.reason || 'no-result';
+  const step = receipt?.stopped_step ? `${receipt.stopped_step}${receipt.stopped_migration ? ` (${receipt.stopped_migration})` : ''}` : '';
+  const at = step ? ` at ${step}` : '';
   if (reason === 'dictionary-run-active') {
     if (!await clearDictionary(release.path, env, deps)) return { step: 'wait-dictionary' };
     if (!save(r => { r.retryAttempt = run.run_attempt; r.retryRequestedAt = new Date().toISOString(); r.state = 'retrying'; })) return { step: 'replaced' };
@@ -267,16 +269,16 @@ export async function releaseTick({ env = process.env, root = workRoot(env), his
   const midway = !receipt || receipt.phase !== 'production-untouched';
   const technical = ['no-result', 'release-operation-failed', 'production-deploy-stopped', 'not-started', 'rehearsal-could-not-run', 'rehearsal-state-unavailable'].includes(reason);
   if (technical && !midway && !release.retried && release.target === 'app') {
-    const why = `the release of ${short(release.sha)} stopped: ${reason} — production unchanged; a repair and one retry (https://github.com/${REPO}/actions/runs/${run.id})`;
+    const why = `the release of ${short(release.sha)} stopped: ${reason}${at} — production unchanged; a repair and one retry (https://github.com/${REPO}/actions/runs/${run.id})`;
     const row = recordEnd({ started: release.started, sha: release.sha }, { ...release.cells, holder: release.holder, outcome: FAILED,
-      stopped_at: reason, note: why }, env);
+      stopped_at: step || reason, note: why }, env);
     const repair = (deps.requestRepair || requestDeployRepair)({ row, holder: release.holder, root });
     save(r => { r.state = repair.skipped ? 'stopped' : 'technical'; line(r, why); });
     return { step: 'repairing' };
   }
   if ((midway || technical) && !release.retried && !retryLost) {
     if (!save(r => { r.state = 'retrying'; r.retried = true; r.retryAttempt = run.run_attempt; r.retryRequestedAt = new Date().toISOString(); r.priorReceipt = receipt;
-      line(r, `the release of ${short(r.sha)} stopped${midway ? ' after the databases changed' : `: ${reason}`} — running it again`); })) return { step: 'replaced' };
+      line(r, `the release of ${short(r.sha)} stopped${midway ? `${at} after the databases changed` : `: ${reason}${at}`} — running it again`); })) return { step: 'replaced' };
     github.rerun(run);
     return { step: 'rerun' };
   }
@@ -285,9 +287,9 @@ export async function releaseTick({ env = process.env, root = workRoot(env), his
   const live = receipt?.live_after || version?.commit_full || version?.commit;
   const applied = receipt?.migrations_applied || [], remaining = receipt?.migrations_not_applied || [];
   const observed = `${live ? `${short(live)} is live` : 'what is live is unknown'}, ${remaining.length ? `${applied.length} of ${applied.length + remaining.length} migrations are in; not applied: ${remaining.join(', ')}` : applied.length ? `migrations confirmed: ${applied.join(', ')}` : 'no migrations confirmed'}${receipt?.uncertain || !receipt ? '; database state uncertain' : ''}`;
-  const why = `the release of ${short(release.sha)} stopped${retryLost ? '; retry not acknowledged' : release.retried ? ' twice' : ''}${midway ? ` after the databases changed — ${observed}` : `: ${reason} — production unchanged`}`;
+  const why = `the release of ${short(release.sha)} stopped${retryLost ? '; retry not acknowledged' : release.retried ? ' twice' : ''}${midway ? `${at} after the databases changed — ${observed}` : `: ${reason}${at} — production unchanged`}`;
   if (release.target === 'app') recordEnd({ started: release.started, sha: release.sha }, { ...release.cells, ...takeBackCells(release.reading), holder: release.holder,
-    outcome: FAILED, stopped_at: reason, live_commit: receipt?.live_after, note: why, ...versionCells({ before: receipt?.versions_before, made: receipt?.versions_after }) }, env);
+    outcome: FAILED, stopped_at: step || reason, live_commit: receipt?.live_after, note: why, ...versionCells({ before: receipt?.versions_before, made: receipt?.versions_after }) }, env);
   save((r, record) => {
     r.state = 'stopped'; line(r, why);
     // Part 1 can take back a partial release that actually replaced the main

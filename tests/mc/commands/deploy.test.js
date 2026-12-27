@@ -5846,11 +5846,12 @@ describe('mc deploy — release by tag', () => {
     assert.equal((await tick()).step, 'rerunning');
     github.runRows[0].run_attempt = 2;
     github.setReceipt({ schema_version: 1, tag: newer.tag, sha: SHA, run_id: '12', attempt: 2, phase: 'databases-changed', ok: false,
-      live_after: LIVE, migrations_applied: ['001.sql'] });
+      live_after: LIVE, migrations_applied: ['001.sql'], stopped_step: 'Pending migrations preflight', stopped_migration: '002.sql' });
     assert.equal((await tick()).step, 'stopped');
     assert.deepEqual(github.reruns, [12]);
-    assert.match(releaseDesk(work)[0].title, /stopped twice.*001.sql/);
+    assert.match(releaseDesk(work)[0].title, /stopped twice at Pending migrations preflight \(002\.sql\) after the databases changed.*001\.sql/);
     assert.equal(readDeploys(env).at(-1).outcome, 'failed');
+    assert.equal(readDeploys(env).at(-1).stopped_at, 'Pending migrations preflight (002.sql)');
   });
 
   it('a red rehearsal requests a production repair, never reruns or publishes another tag', async () => {
