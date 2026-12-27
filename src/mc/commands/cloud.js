@@ -79,6 +79,11 @@ export async function run(argv, deps = {}) {
   if (verb === 'reply') {
     const message = readDeskMessage(positional[0], env);
     const session = readCloudSession(message?.session ?? positional[0], env);
+    if (message && (!session || session.state === 'ended')) {
+      answerDeskMessage(message.id, text().trim(), { env });
+      say(`noted — ${message.goal}'s cloud session has ended, so nothing was sent`);
+      return 0;
+    }
     if (!session?.cloud_session) return fail(`no message or cloud session ${positional[0]}`);
     if (session.state === 'ended') return fail(`${session.goal}'s cloud session has ended (${session.reason}) — nothing was sent`);
     const said = text().trim();

@@ -22,7 +22,7 @@ same work in the same order, narrowed to goals whose kind is allowed, that have 
 repair, and a candidate in the kind's model list whose adapter declares `CLOUD_SESSION`. It waits for no memory; disk
 admission holds as for every session. A slot there and a slot here never count against each other.
 
-Before the start the runner pushes the goal's branch, makes a record in `~/mc/runner/cloud/<id>.json`, and writes the
+The runner installs no dependencies in the goal's worktree for it. Before the start it pushes the goal's branch, makes a record in `~/mc/runner/cloud/<id>.json`, and writes the
 prompt: what differs in the cloud (`cloud-prompt.js`), then the role and the task word for word as a session here gets
 them. Its child is `mc cloud watch`, which runs `claude --cloud` in the environment and waits for the record to end.
 It ends when the session says so (`mc cloud end`), when the goal has moved on and nothing was heard for 5 minutes, when
@@ -44,7 +44,7 @@ mc-server, the branch, dependencies, a browser, and a throwaway encryption key f
   there with the session's identity.
 - **Run on the cloud machine:** `mc gate`, `mc shot`, `mc dev`.
 - **To the desk:** `mc cloud message` there; `mc cloud messages` and `mc cloud reply <id>` here. A reply is sent into the
-  running session.
+  running session; when it has ended, the reply is noted and the message is closed.
 
 ## The door
 

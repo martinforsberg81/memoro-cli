@@ -3822,7 +3822,8 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
       // made true is checked against docs/technical goal by goal (mc-goals.md, "The verdict"). The prompt and
       // MC_REVIEW_WRITE_BACK carry the same fact.
       const writeBack = review && !cut && goal.version === 2 && readRecord(join(programsHome(deps.env), goal.programme), { read: (path) => deps.read(path) }).status === 'valid';
-      const attached = await deps.attachDeps(worktree);
+      // A session in the cloud installs its own on its machine; nothing is run in the worktree here.
+      const attached = cloud ? { ok: true } : await deps.attachDeps(worktree);
       if (!attached.ok) say(`${name}: dependencies could not be attached — ${attached.why}`);
       // The brief is the goal as `mc goal show` renders it; a record from a test without one has none. A goal cut from
       // an order holds no text: its brief is its part and the order's shared sections, or for the last goal the
