@@ -32,7 +32,7 @@ test('the client refuses an unattended session and a case-only selector before c
 
 test('user, preview and replay use fixed routes; print no code, address or credential', async () => {
   const h = fixture([
-    [200, { ok: true, account, status: 'active', created: '2026-10-02', lastActive: '2026-12-22', credits: 412, monthlyPurchase: 2000, deposits: [{ date: '2026-12-02', kind: 'purchase', amount: 2000 }], items: { done: 1204, waiting: 3, failed: 1 } }],
+    [200, { ok: true, account, status: 'active', created: '2026-10-02T00:00:00Z', lastActive: '2026-12-22T00:00:00Z', credits: 412, monthlyPurchase: 2000, deposits: [{ date: '2026-12-02T00:00:00Z', kind: 'purchase', amount: 2000 }], items: { done: 1204, waiting: 3, failed: 1 } }],
     [200, { ok: true, outcome: 'not done', account, before: 412, after: 912, approval, expiresAt: '2026-12-27T20:24:00Z', openUntil: '2026-12-27T20:24:00Z' }],
     [200, { ok: true, outcome: 'done', account, credits: 912, approval }],
     [200, { ok: true, outcome: 'done', account, credits: 912, approval }],
@@ -50,6 +50,10 @@ test('user, preview and replay use fixed routes; print no code, address or crede
   assert.ok(h.calls.every(x => x.init.redirect === 'error'));
   const { out } = h.output();
   assert.match(out, /credits 412 → 912/);
+  assert.match(out, /created 2026-10-02   last active 2026-12-22/);
+  assert.match(out, /buys 2,000 a month/);
+  assert.match(out, /2026-12-02 \+2,000 purchase/);
+  assert.match(out, /1,204 done   3 waiting   1 failed/);
   assert.match(out, /Nothing changed. To do it/);
   assert.match(out, /Done. usr_customer001 has 912 credits/);
   assert.doesNotMatch(out, /193047|771520|mem_fixture/);

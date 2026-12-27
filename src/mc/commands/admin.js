@@ -77,8 +77,12 @@ function until(value) {
   return typeof value === 'string' ? value.slice(11, 16) + ' UTC' : 'unknown';
 }
 
+const number = new Intl.NumberFormat('en-US', { maximumFractionDigits: 6 });
+const day = value => typeof value === 'string' ? value.slice(0, 10) : 'unknown';
+const quantity = value => typeof value === 'number' && Number.isFinite(value) ? number.format(value) : 'unknown';
+
 function printPreview(body, stdout) {
-  stdout.write(`  ${body.account}   credits ${body.before} → ${body.after}   (the account is open until ${until(body.openUntil)})\n`);
+  stdout.write(`  ${body.account}   credits ${quantity(body.before)} → ${quantity(body.after)}   (the account is open until ${until(body.openUntil)})\n`);
   stdout.write(`  Nothing changed. To do it: mc admin approve ${body.approval} --code <code>   (until ${until(body.expiresAt)})\n`);
 }
 
@@ -98,13 +102,13 @@ function say(kind, result, stdout, stderr) {
   if (kind === 'logout') stdout.write('Signed out. The device approval remains under your account’s devices.\n');
   if (kind === 'setup') stdout.write(body.noticeOnly ? 'Done. The setup notice was recovered; keep the authenticator already enrolled.\n' : 'Done. Earlier administration sign-ins are closed. Sign in with the new authenticator.\n');
   if (kind === 'user') {
-    stdout.write(`  ${body.account}   ${body.status}   created ${body.created || 'unknown'}   last active ${body.lastActive || 'unknown'}\n`);
-    stdout.write(`  credits ${body.credits}   buys ${body.monthlyPurchase} a month\n`);
-    stdout.write(`  deposits   ${body.deposits.map(d => `${d.date} +${d.amount} ${d.kind}`).join('   ') || 'none'}\n`);
-    stdout.write(`  items      ${body.items.done} done   ${body.items.waiting} waiting   ${body.items.failed} failed\n`);
+    stdout.write(`  ${body.account}   ${body.status}   created ${day(body.created)}   last active ${day(body.lastActive)}\n`);
+    stdout.write(`  credits ${quantity(body.credits)}   buys ${quantity(body.monthlyPurchase)} a month\n`);
+    stdout.write(`  deposits   ${body.deposits.map(d => `${day(d.date)} +${quantity(d.amount)} ${d.kind}`).join('   ') || 'none'}\n`);
+    stdout.write(`  items      ${quantity(body.items.done)} done   ${quantity(body.items.waiting)} waiting   ${quantity(body.items.failed)} failed\n`);
   }
   if (kind === 'deposit') printPreview(body, stdout);
-  if (kind === 'approve') stdout.write(`Done. ${body.account} has ${body.credits} credits.\n`);
+  if (kind === 'approve') stdout.write(`Done. ${body.account} has ${quantity(body.credits)} credits.\n`);
   return 0;
 }
 
