@@ -1,0 +1,209 @@
+/** The CLI is only a client of the server's admission and fixed projections. */
+import { randomBytes } from 'node:crypto';
+import { runDeviceFlow } from '../../lib/device-flow.js';
+import { memoroFetchAnon } from '../../lib/api.js';
+import { getSecret, setSecret } from '../../lib/keychain.js';
+import { promptSecret } from '../../lib/prompt.js';
+import { commandUsage } from '../command-help.js';
+import { scanArgs } from './flags.js';
+import { personCommandRefusal } from '../session-role.js';
+
+const URL_ROOT = 'https://meetmemoro.app';
+const TOKEN = 'MEMORO_ADMIN_DEVICE_TOKEN';
+const ACCOUNT = /^usr_[a-zA-Z0-9]{6,64}$/;
+const noWords = ({ positional }) => positional.length ? 'no positional arguments' : null;
+const namedAccount = ({ flags }) => ACCOUNT.test(flags.account || '') ? null : 'give an independently established account number with --account';
+export function usage() { return commandUsage('admin'); }
+
+export const ROUTES = {
+  login: { strictValues: ['--code'], check: noWords },
+  logout: { check: noWords },
+  'setup-value': { check: noWords },
+  'setup-phone': { check: noWords },
+  user: {
+    strictValues: ['--account', '--reason', '--code'],
+    check: input => noWords(input) || namedAccount(input) ||
+      (input.flags.code && !input.flags.reason ? 'opening an account needs --reason' : null),
+  },
+  'credits deposit': {
+    strictValues: ['--account', '--reason', '--code'],
+    check: input => namedAccount(input) ||
+      (input.positional.length !== 1 || !/^[1-9]\d*$/.test(input.positional[0]) || !Number.isSafeInteger(Number(input.positional[0])) ? 'give a positive whole number of credits' : null) ||
+      (input.flags.code && !input.flags.reason ? 'opening an account needs --reason' : null),
+  },
+  approve: {
+    strictValues: ['--code'],
+    check: ({ positional }) => positional.length !== 1 ? 'give one approval number' : null,
+  },
+};
+
+function base32Secret() {
+  const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+  const bytes = randomBytes(20);
+  let buffer = 0, bits = 0, result = '';
+  for (const byte of bytes) {
+    buffer = (buffer << 8) | byte;
+    bits += 8;
+    while (bits >= 5) { bits -= 5; result += alphabet[(buffer >> bits) & 31]; }
+  }
+  return result;
+}
+
+const errors = {
+  personal_sign_in_required: 'your device approval is not accepted — mc admin login',
+  sign_in_expired: 'the four-hour sign-in is not open — mc admin login',
+  phone_not_set_up: 'the phone is not set up — mc admin setup-value, then mc admin setup-phone',
+  phone_unavailable: 'the phone cannot be checked — repair the server configuration',
+  setup_value_required: 'the Cloudflare setup value is not accepted',
+  setup_value_used: 'the Cloudflare setup value has already been used',
+  new_phone_secret_required: 'use a new authenticator entry',
+  code_required: 'a code is needed — add --code <code>',
+  wrong_or_used_code: 'wrong or used code, nothing changed — wait for the next code and try again',
+  locked: 'the door is locked for fifteen minutes after five wrong codes',
+  account_not_open: 'the account is not open — add --code <code> and --reason "<why>"',
+  account_and_reason_required: 'give one independently established account number and a reason',
+  parameters_refused: 'only the documented parameters are accepted',
+  account_not_found: 'that account does not exist',
+  account_not_active: 'that account has no active credit wallet',
+  approval_expired: 'open the account and make a new preview',
+  approval_not_found: 'that approval does not belong to this sign-in',
+  preview_changed: 'the account changed after the preview',
+  audit_record_required: 'the audit could not be written — repair audit storage before retrying',
+  phone_changed: 'the phone changed — mc admin login',
+  try_again: 'a concurrent request changed the authorization — try again',
+};
+
+function until(value) {
+  return typeof value === 'string' ? value.slice(11, 16) + ' UTC' : 'unknown';
+}
+
+function printPreview(body, stdout) {
+  stdout.write(`  ${body.account}   credits ${body.before} → ${body.after}   (the account is open until ${until(body.openUntil)})\n`);
+  stdout.write(`  Nothing changed. To do it: mc admin approve ${body.approval} --code <code>   (until ${until(body.expiresAt)})\n`);
+}
+
+function say(kind, result, stdout, stderr) {
+  const body = result.body;
+  if (!result.ok || !body?.ok) {
+    if (body?.outcome === 'not known' || body?.outcome === 'partly done' || !body) {
+      stderr.write(`mc: ${body?.outcome === 'partly done' ? 'partly done' : 'not known'} — ${body?.check || 'the reply did not arrive; read the operation status before trying again'}\n`);
+      return 1;
+    }
+    const message = errors[body.error] || 'the request was refused';
+    stderr.write(`mc: ${message}${message.includes('nothing changed') ? '' : ', nothing changed'}\n`);
+    if (body.preview) printPreview(body.preview, stdout);
+    return 2;
+  }
+  if (kind === 'login') stdout.write(`Signed in until ${until(body.expiresAt)}.\n`);
+  if (kind === 'logout') stdout.write('Signed out. The device approval remains under your account’s devices.\n');
+  if (kind === 'setup') stdout.write(body.noticeOnly ? 'Done. The setup notice was recovered; keep the authenticator already enrolled.\n' : 'Done. Earlier administration sign-ins are closed. Sign in with the new authenticator.\n');
+  if (kind === 'user') {
+    stdout.write(`  ${body.account}   ${body.status}   created ${body.created || 'unknown'}   last active ${body.lastActive || 'unknown'}\n`);
+    stdout.write(`  credits ${body.credits}   buys ${body.monthlyPurchase} a month\n`);
+    stdout.write(`  deposits   ${body.deposits.map(d => `${d.date} +${d.amount} ${d.kind}`).join('   ') || 'none'}\n`);
+    stdout.write(`  items      ${body.items.done} done   ${body.items.waiting} waiting   ${body.items.failed} failed\n`);
+  }
+  if (kind === 'deposit') printPreview(body, stdout);
+  if (kind === 'approve') stdout.write(`Done. ${body.account} has ${body.credits} credits.\n`);
+  return 0;
+}
+
+async function request(kind, body, token, deps) {
+  try {
+    const response = await (deps.fetch || fetch)(`${URL_ROOT}/api/admin/operator/${kind}`, {
+      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(30_000),
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+      body: JSON.stringify(body),
+    });
+    const data = await response.json().catch(() => null);
+    return { ok: response.ok, status: response.status, body: data };
+  } catch { return { ok: false, status: 0, body: null }; }
+}
+
+async function deviceToken(deps, stdout, stderr) {
+  let token = await (deps.getSecret || getSecret)(TOKEN);
+  if (token) {
+    // No code, no grant, no account lookup: check that this device is still
+    // approved before prompting for an authenticator code.
+    const probe = await request('login', {}, token, deps);
+    if (probe.body?.error !== 'personal_sign_in_required') return token;
+  }
+  const exit = await (deps.runDeviceFlow || runDeviceFlow)({
+    apiUrl: URL_ROOT, client: 'mc-admin', account: TOKEN, launchBrowser: false,
+    setSecret: deps.setSecret || setSecret,
+    memoroFetchAnon: (url, path, options) => memoroFetchAnon(url, path, {
+      ...options, fetchImpl: (requestUrl, init) => (deps.fetch || fetch)(requestUrl, { ...init, redirect: 'error' }),
+      curlFallback: false,
+    }),
+    startMessage: ({ url, code, minutes }) => `Open ${url} where you are signed in, check mc admin and ${code}, and press Allow. Waiting (${minutes} min)…`,
+    successMessage: 'Device approved.', stdout, stderr,
+  });
+  return exit === 0 ? (deps.getSecret || getSecret)(TOKEN) : null;
+}
+
+export async function run(argv, deps = {}) {
+  const stdout = deps.stdout || process.stdout;
+  const stderr = deps.stderr || process.stderr;
+  const env = deps.env || process.env;
+  const fail = line => { stderr.write(`mc: ${line}\n`); return 2; };
+  if (argv.length === 0 || argv.length === 1 && ['--help', '-h'].includes(argv[0])) {
+    stdout.write(commandUsage('admin')); return 0;
+  }
+  const route = argv[0] === 'credits' ? argv.slice(0, 2).join(' ') : argv[0];
+  const spec = ROUTES[route];
+  if (!spec || !Object.hasOwn(ROUTES, route)) return fail('unknown admin command — mc admin --help');
+  const scanned = scanArgs(argv.slice(route === 'credits deposit' ? 2 : 1), spec);
+  const error = scanned.error || spec.check(scanned);
+  if (error) return fail(error);
+  if (route === 'approve' && !/^[0-9a-f-]{36}$/.test(scanned.positional[0])) return fail('give one approval number');
+  if (env.MC_HEADLESS === '1') return fail('administration is refused to an unattended session');
+  const personOnly = ['setup-value', 'setup-phone'].includes(route);
+  const tty = deps.isTTY ?? process.stdin.isTTY;
+  if (personOnly) {
+    const refused = personCommandRefusal('mc admin ' + route, { env, cwd: deps.cwd || process.cwd() });
+    if (refused || !tty) return fail(refused || 'phone setup requires a person at the terminal');
+    if (route === 'setup-value') {
+      stdout.write(`Set MC_ADMIN_SETUP_VALUE in Cloudflare to this new value, then run mc admin setup-phone:\n${randomBytes(32).toString('hex')}\n`);
+      return 0;
+    }
+  }
+  const { flags, positional } = scanned;
+  const prompt = deps.promptSecret || promptSecret;
+  try {
+    const token = ['login', 'setup-phone'].includes(route)
+      ? await deviceToken(deps, stdout, stderr) : await (deps.getSecret || getSecret)(TOKEN);
+    if (!token) return fail('your device is not approved — mc admin login');
+    if (route === 'setup-phone') {
+      const setupValue = await prompt('Cloudflare setup value: ');
+      const check = await request('setup', { setupValue }, token, deps);
+      if (check.body?.error !== 'code_required') return say('setup', check, stdout, stderr);
+      const secret = base32Secret();
+      stdout.write(`Add an authenticator entry named Memoro administration, time-based, six digits, using this key:\n${secret}\n`);
+      const code = await prompt('Code from your authenticator app: ');
+      return say('setup', await request('setup', { setupValue, secret, code }, token, deps), stdout, stderr);
+    }
+    if (route === 'login') {
+      if (!flags.code && !tty) return fail('add --code <code> or sign in at a terminal');
+      const code = flags.code || await prompt('Code from your authenticator app: ');
+      return say('login', await request('login', { code }, token, deps), stdout, stderr);
+    }
+    let kind = route;
+    let body = {};
+    if (route === 'user' || route === 'credits deposit') {
+      body = { account: flags.account, ...(flags.reason ? { reason: flags.reason } : {}), ...(flags.code ? { code: flags.code } : {}) };
+      if (route === 'credits deposit') {
+        kind = 'deposit';
+        body.amount = Number(positional[0]);
+      }
+    }
+    if (route === 'approve') body = { approval: positional[0], ...(flags.code ? { code: flags.code } : {}) };
+    const result = await request(kind, body, token, deps);
+    if (kind === 'approve' && (!result.body || result.body.outcome === 'not known')) {
+      stderr.write(`mc: not known — read the same approval with mc admin approve ${body.approval} (no code).\n`);
+      return 1;
+    }
+    return say(kind, result, stdout, stderr);
+  } catch {
+    return fail('the command could not finish — no secret is printed');
+  }
+}

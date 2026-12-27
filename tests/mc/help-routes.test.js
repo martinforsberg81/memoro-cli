@@ -136,6 +136,7 @@ export function parses(verb, argv) {
 
 /** Samples for placeholders a parser checks; any other is `x`. */
 const SAMPLE = {
+  account: 'usr_example001', amount: '500',
   pr: '7', n: '3', m: '2', s: '5', seconds: '5', min: '5', h: '2', ms: '600', build: '12', sha: 'abc1234',
   phase: '2', date: '2026-01-01', iso: '2026-01-01T00:00:00Z', lang: 'sv', verb: 'status', list: 'sv,fr', 't,r,b,l': '47,0,34,0', v: 'iphone',
 };

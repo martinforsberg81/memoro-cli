@@ -614,6 +614,8 @@ describe('a headless session is refused Martin\'s acts, and only it', () => {
     'mc deploy': 'headless-deploy',
     'cd ~/mc && mc deploy --yes': 'headless-deploy',
     'mc merge memoro 14721 --admin': 'headless-admin',
+    'mc admin login': 'headless-admin',
+    'mc admin approve 0e126ecd-0921-484a-92e9-5ffd2f284f61': 'headless-admin',
     'gh pr merge 12 --squash --admin': 'headless-admin',
     'CLAUDE_ALLOW_PROD_WRANGLER=1 npx wrangler d1 execute memoro --remote': 'headless-production-data',
     'mc test token --set': 'headless-credentials',
@@ -647,7 +649,7 @@ describe('a headless session is refused Martin\'s acts, and only it', () => {
   });
 
   it('lets a headless session do the rest of its work', () => {
-    for (const command of ['mc deploy --dry-run', 'mc merge memoro 14721', 'mc publish --no-merge', 'git branch -D probe/x', 'mc test token']) {
+    for (const command of ['mc deploy --dry-run', 'mc merge memoro 14721', 'mc publish --no-merge', 'git branch -D probe/x', 'mc test token', 'mc admin --help']) {
       const decision = preToolDecision(bash(command), headless);
       assert.ok(!decision || !decision.id.startsWith('headless-'), command);
     }
