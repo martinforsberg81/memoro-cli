@@ -496,10 +496,10 @@ export const COMMAND_USAGE = Object.freeze({
     "        mc admin logout                  end the sign-in\n",
     "        mc admin setup-value             print a new value for Cloudflare (person only)\n",
     "        mc admin setup-phone             set up or replace the authenticator (person only)\n",
-    "        mc admin user --account <account> [--reason <reason> --code <code>]\n",
-    "        mc admin credits deposit --account <account> <amount> [--reason <reason> --code <code>]\n",
+    "        mc admin user --case <n> | --account <account> [--reason <reason>] [--code <code>]\n",
+    "        mc admin credits deposit <amount> --case <n> | --account <account> [--reason <reason>] [--code <code>]\n",
     "        mc admin approve <approval> [--code <code>]\n",
-    "A case number can be the reason, never the account selector. Open one independently established account, preview a deposit and approve with a new code.\n",
+    "--code opens one account for ten minutes; a deposit is shown first and approved with a new code. A case leads to the\naccount whose confirmed address its sender wrote from, which is not proof of who wrote; with --account it is the\nreason only. --account needs --reason or --case.\n",
   ].join(''),
   hook: [
     "usage — mc hook session-start [--tool <name>]   for a SessionStart hook: the worktrees' branch, how far behind\n",

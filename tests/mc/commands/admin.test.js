@@ -20,13 +20,15 @@ function fixture(responses, env = {}) {
 const account = 'usr_customer001';
 const approval = '0e126ecd-0921-484a-92e9-5ffd2f284f61';
 
-test('the client refuses an unattended session and a case-only selector before credential access', async () => {
+test('the client refuses an unattended session, and a request that names no account, before credential access', async () => {
   const h = fixture([], { MC_HEADLESS: '1' });
   assert.equal(await h.run(['login', '--code', '123456']), 2);
   assert.equal(h.output().lookups, 0);
   assert.equal(h.calls.length, 0);
   const c = fixture([]);
-  assert.equal(await c.run(['user', '--case', '214', '--code', '123456']), 2);
+  for (const args of [['--code', '123456'], ['--case', '0'], ['--case', 'usr_customer001'], ['--account', account, '--code', '123456']]) {
+    assert.equal(await c.run(['user', ...args]), 2, args.join(' '));
+  }
   assert.equal(c.output().lookups, 0);
 });
 
@@ -69,4 +71,25 @@ test('an uncertain result never says nothing changed; a definite refusal does', 
   assert.doesNotMatch(h.output().err, /nothing changed/);
   assert.equal(await h.run(['approve', approval, '--code', '771520']), 2);
   assert.match(h.output().err, /wrong or used code, nothing changed/);
+});
+
+test('a case names the account, says it is no proof of who wrote, and beside an account number is the reason', async () => {
+  const items = { done: 1, waiting: 0, failed: 0 };
+  const h = fixture([
+    [200, { ok: true, account, status: 'active', credits: 412, monthlyPurchase: 0, deposits: [], items, chosenByCase: 214 }],
+    [200, { ok: true, account, before: 412, after: 912, approval, chosenByCase: 214 }],
+    [200, { ok: true, account, status: 'active', credits: 412, monthlyPurchase: 0, deposits: [], items }],
+    [404, { ok: false, outcome: 'not done', error: 'case_has_several_senders' }],
+  ]);
+  assert.equal(await h.run(['user', '--case', '214', '--code', '193047']), 0);
+  assert.equal(await h.run(['credits', 'deposit', '--case', '214', '500']), 0);
+  assert.equal(h.output().out.match(/Chosen by case 214\. The sender's address is not proof of who wrote\./g).length, 2);
+  assert.equal(await h.run(['user', '--account', account, '--case', '214', '--code', '193047']), 0);
+  assert.equal(h.output().out.match(/Chosen by case/g).length, 2);
+  assert.equal(await h.run(['user', '--case', '215', '--code', '193047']), 2);
+  assert.match(h.output().err, /more than one address has written in the case .*nothing changed/);
+  assert.deepEqual(h.calls.map(x => x.body), [
+    { case: 214, code: '193047' }, { case: 214, amount: 500 },
+    { account, case: 214, code: '193047' }, { case: 215, code: '193047' },
+  ]);
 });

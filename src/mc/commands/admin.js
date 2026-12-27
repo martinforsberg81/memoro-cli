@@ -12,7 +12,14 @@ const URL_ROOT = 'https://meetmemoro.app';
 const TOKEN = 'MEMORO_ADMIN_DEVICE_TOKEN';
 const ACCOUNT = /^usr_[a-zA-Z0-9]{6,64}$/;
 const noWords = ({ positional }) => positional.length ? 'no positional arguments' : null;
-const namedAccount = ({ flags }) => ACCOUNT.test(flags.account || '') ? null : 'give an independently established account number with --account';
+const CASE = /^[1-9]\d{0,14}$/;
+const namedAccount = ({ flags }) => {
+  if (flags.case !== null && !CASE.test(flags.case)) return 'give the number of one case with --case';
+  if (flags.account === null) return flags.case === null ? 'name the account with --case <n> or --account <account>' : null;
+  return ACCOUNT.test(flags.account) ? null : 'give one account number with --account';
+};
+// A case is a reason in itself; an account number needs one said.
+const openingReason = ({ flags }) => flags.code && !flags.reason && !flags.case ? 'opening an account by its number needs --reason or --case' : null;
 export function usage() { return commandUsage('admin'); }
 
 export const ROUTES = {
@@ -21,15 +28,14 @@ export const ROUTES = {
   'setup-value': { check: noWords },
   'setup-phone': { check: noWords },
   user: {
-    strictValues: ['--account', '--reason', '--code'],
-    check: input => noWords(input) || namedAccount(input) ||
-      (input.flags.code && !input.flags.reason ? 'opening an account needs --reason' : null),
+    strictValues: ['--account', '--case', '--reason', '--code'],
+    check: input => noWords(input) || namedAccount(input) || openingReason(input),
   },
   'credits deposit': {
-    strictValues: ['--account', '--reason', '--code'],
+    strictValues: ['--account', '--case', '--reason', '--code'],
     check: input => namedAccount(input) ||
       (input.positional.length !== 1 || !/^[1-9]\d*$/.test(input.positional[0]) || !Number.isSafeInteger(Number(input.positional[0])) ? 'give a positive whole number of credits' : null) ||
-      (input.flags.code && !input.flags.reason ? 'opening an account needs --reason' : null),
+      openingReason(input),
   },
   approve: {
     strictValues: ['--code'],
@@ -60,8 +66,13 @@ const errors = {
   code_required: 'a code is needed — add --code <code>',
   wrong_or_used_code: 'wrong or used code, nothing changed — wait for the next code and try again',
   locked: 'the door is locked for fifteen minutes after five wrong codes',
-  account_not_open: 'the account is not open — add --code <code> and --reason "<why>"',
-  account_and_reason_required: 'give one independently established account number and a reason',
+  account_not_open: 'the account is not open — add --code <code>, and --reason "<why>" with --account',
+  account_and_reason_required: 'name one account by --case, or by --account with a reason',
+  case_not_found: 'no case with that number is in an inbox you can open',
+  case_has_no_account: 'no account has the address the case came from as its confirmed address',
+  case_has_several_senders: 'more than one address has written in the case — name the account with --account',
+  case_has_several_accounts: 'more than one account has the address the case came from — name the account with --account',
+  case_in_several_inboxes: 'more than one of your inboxes has a case with that number — name the account with --account',
   parameters_refused: 'only the documented parameters are accepted',
   account_not_found: 'that account does not exist',
   account_not_active: 'that account has no active credit wallet',
@@ -81,9 +92,14 @@ const number = new Intl.NumberFormat('en-US', { maximumFractionDigits: 6 });
 const day = value => typeof value === 'string' ? value.slice(0, 10) : 'unknown';
 const quantity = value => typeof value === 'number' && Number.isFinite(value) ? number.format(value) : 'unknown';
 
+function printChoice(body, stdout) {
+  if (Number.isSafeInteger(body.chosenByCase)) stdout.write(`  Chosen by case ${body.chosenByCase}. The sender's address is not proof of who wrote.\n`);
+}
+
 function printPreview(body, stdout) {
   stdout.write(`  ${body.account}   credits ${quantity(body.before)} → ${quantity(body.after)}   (the account is open until ${until(body.openUntil)})\n`);
   stdout.write(`  Nothing changed. To do it: mc admin approve ${body.approval} --code <code>   (until ${until(body.expiresAt)})\n`);
+  printChoice(body, stdout);
 }
 
 function say(kind, result, stdout, stderr) {
@@ -106,6 +122,7 @@ function say(kind, result, stdout, stderr) {
     stdout.write(`  credits ${quantity(body.credits)}   buys ${quantity(body.monthlyPurchase)} a month\n`);
     stdout.write(`  deposits   ${body.deposits.map(d => `${day(d.date)} +${quantity(d.amount)} ${d.kind}`).join('   ') || 'none'}\n`);
     stdout.write(`  items      ${quantity(body.items.done)} done   ${quantity(body.items.waiting)} waiting   ${quantity(body.items.failed)} failed\n`);
+    printChoice(body, stdout);
   }
   if (kind === 'deposit') printPreview(body, stdout);
   if (kind === 'approve') stdout.write(`Done. ${body.account} has ${quantity(body.credits)} credits.\n`);
@@ -194,7 +211,7 @@ export async function run(argv, deps = {}) {
     let kind = route;
     let body = {};
     if (route === 'user' || route === 'credits deposit') {
-      body = { account: flags.account, ...(flags.reason ? { reason: flags.reason } : {}), ...(flags.code ? { code: flags.code } : {}) };
+      body = { ...(flags.account ? { account: flags.account } : {}), ...(flags.case ? { case: Number(flags.case) } : {}), ...(flags.reason ? { reason: flags.reason } : {}), ...(flags.code ? { code: flags.code } : {}) };
       if (route === 'credits deposit') {
         kind = 'deposit';
         body.amount = Number(positional[0]);
