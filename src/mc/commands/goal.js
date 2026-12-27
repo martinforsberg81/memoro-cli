@@ -1861,7 +1861,8 @@ function areasVerb(args, flags, ctx) {
   const given = args[0] ?? ctx.env.MC_GOAL;
   if (!given) { stderr.write(usage()); return 2; }
   const at = flags.at === null ? 'origin/main' : flags.at.trim();
-  if (!at) { stderr.write('mc: --at needs a revision\n'); return 2; }
+  // A value git would read as an option (`--output=…`) is no revision.
+  if (!at || at.startsWith('-')) { stderr.write('mc: --at needs a revision\n'); return 2; }
   return given.includes('/') ? goalAreas(given, at, ctx) : repoAreas(given, at, ctx);
 }
 

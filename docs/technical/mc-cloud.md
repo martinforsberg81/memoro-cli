@@ -25,9 +25,10 @@ admission holds as for every session. A slot there and a slot here never count a
 Before the start the runner pushes the goal's branch, makes a record in `~/mc/runner/cloud/<id>.json`, and writes the
 prompt: what differs in the cloud (`cloud-prompt.js`), then the role and the task word for word as a session here gets
 them. Its child is `mc cloud watch`, which runs `claude --cloud` in the environment and waits for the record to end.
-It ends when the session says so (`mc cloud end`), when it has not reached mc-server in 30 minutes, when nothing was
-heard for 100, or after 6 hours. Then every rule for a session's end holds as for one here. A session that could not be
-started, or a worktree with uncommitted changes, writes nothing on the goal, which another lane takes.
+It ends when the session says so (`mc cloud end`), when the goal has moved on and nothing was heard for 5 minutes, when
+nothing was heard for 100, or after 6 hours. Then every rule for a session's end holds as for one here. A session that
+could not be started, or has not reached mc-server in 30 minutes, writes nothing on the goal, which another lane takes;
+the cloud lanes then start nothing for 30 minutes. A worktree with uncommitted changes is left to the lanes here.
 
 Sessions in the cloud run in the permission mode `auto`, because nobody is there to approve. Sessions on this server and
 the desk do not (Martin, 2026-12-03 and 2026-12-27). They are billed to the plan.
@@ -52,7 +53,8 @@ public address to it; turning Funnel on or off needs `sudo` and is Martin's. It 
 
 A request is answered only with both the environment's key, which the cloud adds outside the session's machine so the
 session never sees it, and the session's ticket. The ticket is made for one session, kept here as a hash, and worth
-nothing once the session has ended. Everything else gets the same 404, counted once a minute in the log.
+nothing once the session has ended, or when the runner's child has not said for 5 minutes that it waits for it. Before
+any session starts on a goal, what the goal still has in the cloud is ended and its pushed work taken in. Everything else gets the same 404, counted once a minute in the log.
 
 What a session may run is a closed list (`cloud-policy.js`):
 
@@ -60,6 +62,7 @@ What a session may run is a closed list (`cloud-policy.js`):
 - it publishes with `--no-merge`; only a review's or a mend's own verdict (`mc goal stage merge`) reaches the merger, and
   only where those kinds are allowed. The merger runs its own checks as for any goal;
 - deploy, production, keys, the runner and free commands are not on the list;
+- a pushed branch with a symlink that leads out of the repository is not taken in;
 - its files land only inside the goal's directory, never over `GOAL.json` or `LOG.md`; the order is changed only by the
   desk's round; a file flag is given as text and never opens a file of this server.
 

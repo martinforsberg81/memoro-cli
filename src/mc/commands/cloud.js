@@ -120,6 +120,8 @@ export async function run(argv, deps = {}) {
   let head;
   try { head = forwarding.pushHead(client); } catch (error) { return fail(error.message); }
   const got = await forwarding.curl(client, 'POST', 'end', {}, { seconds: 180 });
+  // The runner ends a review or a mend itself once its verdict is given.
+  if (got.status === 404) { say('ended already'); return 0; }
   if (!got.ok) return fail(forwarding.doorTrouble(got));
   say(`ended — mc-server has ${head.slice(0, 10)}`);
   return 0;

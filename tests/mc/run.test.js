@@ -7578,6 +7578,7 @@ test('the cloud takes only the kinds that are allowed, and a goal it could not s
   assert.equal((await cloudPass(runner)).ran, 0);
   assert.equal(f.files[`${GOALS}/far/LOG.md`], '', 'nothing is written on the goal');
   f.answer = okSession();
+  assert.equal((await cloudPass(runner)).ran, 0, 'an outage is not tried on goal after goal');
   assert.equal((await runner.pass({ lane: 0, tag: 'lane 1' })).name, 'goal:prog/far');
 });
 

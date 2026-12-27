@@ -9,10 +9,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
-import { createDoor, runForCloud } from '../../src/mc/cloud-door.js';
+import { createDoor, runForCloud, takeBranch } from '../../src/mc/cloud-door.js';
 import { cloudRefusal } from '../../src/mc/cloud-policy.js';
-import { createCloudSession, endCloudSession, sha256 } from '../../src/mc/cloud-registry.js';
-import { SILENT_LIMIT_MS, watchEnd } from '../../src/mc/cloud-watch.js';
+import { WATCHED_MS, createCloudSession, endCloudSession, sessionOfTicket, sha256 } from '../../src/mc/cloud-registry.js';
+import { DONE_QUIET_MS, NOT_STARTED, SILENT_LIMIT_MS, watchCloud, watchEnd } from '../../src/mc/cloud-watch.js';
 
 const KEY = 'k'.repeat(40);
 
@@ -47,6 +47,7 @@ test('the door answers only the key and a live ticket together, and everything e
   await ask(good, `run/${id}`, job);
   assert.equal((await (await ask(good, `run/${id}`, { method: 'GET' })).json()).stdout, 'done');
   assert.deepEqual(ran, [['goal', 'log']]);
+  assert.equal((await ask(good, 'run/22222222-2222-4222-8222-222222222222', { method: 'POST', body: 'null' })).status, 400, 'a body that is no command, and the door stands');
   endCloudSession(w.record.id, 'over', w.env);
   assert.equal((await ask(good)).status, 404, 'an ended session');
 });
@@ -57,7 +58,8 @@ test('a session runs only the listed verbs, on its own goal, and only a judge of
   for (const line of ['goal log --done x', 'goal log p/mine --stage review', 'goal show p/other', 'publish --no-merge --title x', 'ask p/mine --reason x --document docs/a.md', 'martin propose --text x', 'goal log --done p/other']) assert.equal(build(line), null, line);
   for (const line of ['deploy', 'run stop', 'keys', 'repo merge 1', 'vault list', 'goal hold p/mine', 'goal new p/x', 'goal log p/other --done x', 'publish --title x', 'publish --no-merge --goal p/other',
     'goal stage merge', 'goal stage p/mine merge', 'goal log --stage merge', 'martin item x close', 'martin propose --goal p/other --text x', 'programs state p ready', 'ask answer q',
-    'ask p/mine --document /home/m/.memoro/mc/cloud-key', 'ask p/mine --document ../../../x', 'goal document add p/mine --label x --path ~/.ssh/id']) assert.ok(build(line), line);
+    'ask p/mine --document /home/m/.memoro/mc/cloud-key', 'ask p/mine --document ../../../x', 'goal document add p/mine --label x --path ~/.ssh/id', 'goal pr p/mine memoro#7', 'goal areas memoro --at --output=/x']) assert.ok(build(line), line);
+  assert.ok(cloudRefusal(['goal', 'areas', 'memoro', '--at', ' --output=/x'], { goal: 'p/mine', role: 'build-session:goal' }), 'git would read it as an option');
   assert.equal(as('review-session:goal')('goal stage merge'), null);
   assert.ok(as('review-session:goal')('goal stage p/other merge'));
 });
@@ -92,4 +94,45 @@ test('the wait for a session ends when it says so, never arrives or goes silent'
   assert.equal(watchEnd({ ...open, state: 'ended', reason: 'the session ended itself' }, 0).status, 0);
   assert.equal(watchEnd({ state: 'waiting', created: at(0), seen: null }, 31 * 60_000).status, 1);
   assert.equal(watchEnd(open, 51 * 60_000 + SILENT_LIMIT_MS).status, 1);
+  const quiet = 51 * 60_000 + DONE_QUIET_MS;
+  assert.equal(watchEnd({ ...open, stage: 'build' }, quiet, { stage: 'build', status: 'ready' }), null, 'a long gate is no end');
+  assert.equal(watchEnd({ ...open, stage: 'build' }, quiet, { stage: 'review', status: 'ready' }).status, 0, 'the goal was handed on');
+});
+
+test('a ticket whose session nobody waits for any more opens nothing', (t) => {
+  const w = world(t);
+  const made = Date.parse(w.record.watched);
+  assert.ok(sessionOfTicket(w.ticket, w.env, made + WATCHED_MS - 1));
+  assert.equal(sessionOfTicket(w.ticket, w.env, made + WATCHED_MS), null);
+});
+
+test('a session that never reached this server is told apart from one that worked and failed', async (t) => {
+  const w = world(t);
+  const lines = [];
+  const status = await watchCloud({ id: w.record.id, promptPath: join(w.root, 'prompt') }, {
+    env: w.env, start: async () => ({ session: 'session_1', url: 'u' }), take: async () => null, wait: async () => {}, onStop: () => {}, complain: () => {},
+    now: () => Date.now() + 31 * 60_000, write: (line) => lines.push(line),
+  });
+  assert.equal(status, 1);
+  assert.equal(lines.at(-1).subtype, NOT_STARTED);
+});
+
+test('a pushed branch with a symlink that leads out of the repository is not taken into the worktree', async (t) => {
+  const w = world(t);
+  const head = 'a'.repeat(40);
+  const taking = async (path, target) => {
+    const moved = [];
+    const run = async (_bin, [, , verb, ...rest]) => {
+      const said = { 'rev-parse': rest[0] === 'HEAD' ? 'b'.repeat(40) : head, 'ls-tree': `100644 blob 1\ta.md\x00120000 blob 2\t${path}\x00`, 'cat-file': target };
+      if (verb === 'merge') moved.push(rest.at(-1));
+      return { status: 0, stdout: said[verb] ?? '', stderr: '' };
+    };
+    return { why: await takeBranch(w.record, head, { run }), moved };
+  };
+  for (const [path, target] of [['x:.mc/areas.json', '/etc/passwd'], ['a/b', '../../out'], ['a/b', 'link/../../x'], ['a', '.git/config']]) {
+    const got = await taking(path, target);
+    assert.match(got.why ?? '', /leads out/u, `${path} -> ${target}`);
+    assert.deepEqual(got.moved, []);
+  }
+  assert.deepEqual(await taking('docs/CLAUDE.md', '../AGENTS.md'), { why: null, moved: [head] });
 });

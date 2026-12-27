@@ -6,7 +6,8 @@
  * only decides which questions reach it, and that a write names no other goal.
  */
 const GOAL_READS = new Set(['show', 'list', 'areas']);
-const GOAL_WRITES = new Set(['log', 'stage', 'blocked', 'ready', 'defect', 'criterion', 'evidence', 'item', 'set', 'obligation', 'document', 'pr']);
+/** `pr` is not here: `mc publish` records the session's own pull request, and one it names itself would be queued with the goal. */
+const GOAL_WRITES = new Set(['log', 'stage', 'blocked', 'ready', 'defect', 'criterion', 'evidence', 'item', 'set', 'obligation', 'document']);
 const GOAL_ID = /^[a-z0-9][a-z0-9-]*\/[a-z0-9][a-z0-9-]*$/u;
 /** The roles whose verdict is the merge itself; for every other role the merger is not reachable from the cloud. */
 const MERGE_ROLES = new Set(['review-session:goal', 'mend-session']);
@@ -37,6 +38,8 @@ export function cloudRefusal(argv, record, { root = '' } = {}) {
   if (!FORWARDED.has(verb)) return `mc ${verb ?? ''} is not run for a session in the cloud`;
   const outside = opensOutside(argv, root);
   if (outside) return `${outside} is not a document of the goal, the programmes or a repository`;
+  const at = argv.find((arg, index) => argv[index - 1] === '--at' && !/^[A-Za-z0-9][A-Za-z0-9._/~^-]*$/u.test(arg));
+  if (at !== undefined) return `${at} is no revision`;
   const own = record.goal;
   const others = goalsNamed([sub ?? '', ...rest]).filter((name) => name !== own);
   if (verb === 'goal') {

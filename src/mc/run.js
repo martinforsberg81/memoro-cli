@@ -114,7 +114,7 @@ import { DEFAULT_LANES, readLaneCount } from './lane-count.js';
 import { CLOUD_LANE_BASE, readCloudConfig } from './cloud-config.js';
 import { cloudPrompt } from './cloud-prompt.js';
 import { createCloudSession } from './cloud-registry.js';
-import { NOT_STARTED } from './cloud-watch.js';
+import { NOT_STARTED, settleCloudSessions } from './cloud-watch.js';
 import { answerMainMend, buildWaitsForMain, dropQueuedOfMain, failMainMend, mainMendBranch, mainMendPrompt, mainRepairWaits, readMainMends, removeFinishedWorktrees, updateMainMends } from './main-repair.js';
 import { productionHold } from './production-hold.js';
 import { settleProductionRepairs } from './production-return.js';
@@ -279,6 +279,9 @@ export function laneTotal(deps = {}) {
   const value = read();
   return typeof value === 'number' ? value : value?.lanes;
 }
+
+/** How long the cloud lanes start nothing after a session that did not start or never reached this server. */
+const CLOUD_PAUSE_MS = 30 * 60_000;
 
 /** The sessions that run in the cloud, beside the total and not of it: `{ lanes, kinds, address, environment }`, no lanes when it cannot start any (docs/technical/mc-cloud.md). */
 export function cloudSetting(deps = {}) {
@@ -1741,6 +1744,8 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
    */
   let running = 0;
   let runningCloud = 0;
+  // The cloud or the way back from it failed: no other goal is tried on it for a while.
+  let cloudPauseUntil = 0;
   let seen = { held: 0, cap: null };
   /** The total as `lanes.json` says it now: an integer above 0. */
   function capNow() {
@@ -1802,6 +1807,8 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
    */
   const claims = new Set();
   const claimRepos = new Map();
+  /** The claims that are for the cloud: repositories share the lanes here and the lanes there apart. */
+  const cloudClaims = new Set();
   /** The billing of a launch: the route's when it sent the class to the API reserve, otherwise the plan's until a window is full or the plan has refused. */
   async function billingFor(launch, route, model = null, { planOnly = false } = {}) {
     const provider = providerOf(launch);
@@ -1977,12 +1984,14 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
     const name = goalName(goal);
     claims.add(name);
     claimRepos.set(name, repo);
+    if (cloud) cloudClaims.add(name);
     let outcome;
     try {
       outcome = await runGoal(goal, { repo, lane, cloud });
     } finally {
       claims.delete(name);
       claimRepos.delete(name);
+      cloudClaims.delete(name);
     }
     if (outcome === 'stop') return { ran: 0, stop: true };
     if (outcome === 'skipped:disk' || outcome === 'skipped:disk-busy') return { ran: 0, waited: outcome };
@@ -3750,6 +3759,7 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
     if (slot === 'stop') { say(`STOP file present (${paths.stop}) — not starting ${name}`); return 'stop'; }
     if (slot !== 'ok') { say(`${name}: UPDATE while waiting for a lane — starting no session, skip`); return 'skipped:update'; }
     const freeSlot = cloud ? dropCloudSlot : dropSlot;
+    await settleCloudSessions(`${goal.programme}/${goal.goal}`, { env: deps.env });
     // A session in the cloud is billed to the plan it is started from; there is no key there.
     const picked = await billingFor(launch, route, settings.model, { planOnly: cloud || goal.i18n === true });
     if (picked.billing === 'unavailable') {
@@ -3953,7 +3963,11 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
       // recorded as cleanup and changes nothing about the session, the goal or the provider.
       await reclaimSessionExports(scratchEnv.MC_SCRATCH, name);
       // The cloud took no session: no answer about the goal, which this machine or a later pass takes.
-      if (cloud && String(result.stdout).includes(`"${NOT_STARTED}"`)) { say(`${name}: ${lastLine(result) || 'the cloud session was not started'}`); return 'skipped:cloud'; }
+      if (cloud && String(result.stdout).includes(`"${NOT_STARTED}"`)) { 
+        cloudPauseUntil = deps.now().getTime() + CLOUD_PAUSE_MS;
+        say(`${name}: ${lastLine(result) || 'the cloud session was not started'} — nothing more is started there for ${CLOUD_PAUSE_MS / 60_000} minutes`);
+        return 'skipped:cloud';
+      }
       noteWindows({ name, launch }, result.stdout);
       if (reserveRefusal) {
         return recordReserveWait(reserveRefusal, { name, kind: runsKind({ kind, variant: goalVariant(kind) }), settings, result, t0 });
@@ -4016,7 +4030,7 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
     if (!pushed.ok) return { error: `${branch} could not be pushed: ${lastLine(pushed)}` };
     const reference = `${goal.programme}/${goal.goal}`;
     const { record, ticket } = (deps.cloudSession ?? createCloudSession)({
-      goal: reference, kind, role: roleName, repo: repoName, repos: goal.repos, branch, worktree, dir: goal.dir, part: goal.part ?? null, env: sessionEnv,
+      goal: reference, kind, role: roleName, repo: repoName, repos: goal.repos, branch, worktree, dir: goal.dir, stage: goal.stage, part: goal.part ?? null, env: sessionEnv,
     }, { env: deps.env, now: deps.now() });
     const promptPath = join(scratch, 'cloud-prompt.txt');
     const away = (text) => String(text).replaceAll(root, '~/mc');
@@ -4138,13 +4152,14 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
    * moment (`waited`).
    */
   function nextWork({ repo = null, passed = new Set(), waited = new Map(), carry = null, cloud = false } = {}) {
-    const others = stepsHeld().filter((held) => held.other);
+    if (cloud && deps.now().getTime() < cloudPauseUntil) return null;
+    const others = stepsHeld().filter((held) => held.other && held.cloud === cloud);
     const names = (repo ? [repo] : repos.map((item) => item.name)).filter((name) => !waited.has(name));
     // A ready order is cut before the goals are read, so a goal the cut makes is a candidate of this same pick.
     cutOrders();
     const items = cloud ? goalWork({ repos: names, passed }).filter(mayRunInCloud) : [...goalWork({ repos: names, passed }), ...mainMendWork(names, passed), ...deployMendWork(names, passed), ...decisionWork(names, passed), ...archiveWork(names, passed), ...managerWork(names, passed),
       ...legalWork({ repos: names, taken: new Set([...passed, ...claims, ...stepsHeld().map((x) => x.name)]), env: deps.env, now: deps.now() })];
-    const held = [...claimRepos.values(), ...others.map((item) => item.repo)].filter(Boolean);
+    const held = [...[...claimRepos].filter(([name]) => cloudClaims.has(name) === cloud).map(([, repoName]) => repoName), ...others.map((item) => item.repo)].filter(Boolean);
     const priorities = new Map();
     for (const item of items) {
       if (item.mainMend || item.decision || item.deployMend || item.archiveTurn || item.managerTurn || item.legalCase) continue;

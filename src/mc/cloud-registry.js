@@ -25,7 +25,7 @@ const recordPath = (id, env) => join(cloudDir(env), `${id}.json`);
 export function createCloudSession(fields, { env = process.env, now = new Date() } = {}) {
   const id = randomBytes(8).toString('hex');
   const secret = randomBytes(32).toString('hex');
-  const record = { id, ticket_sha256: sha256(secret), state: 'waiting', created: now.toISOString(), seen: null, ended: null, reason: null, cloud_session: null, url: null, runs: 0, ...fields };
+  const record = { id, ticket_sha256: sha256(secret), state: 'waiting', created: now.toISOString(), seen: null, ended: null, reason: null, cloud_session: null, url: null, runs: 0, watched: now.toISOString(), ...fields };
   mkdirSync(cloudDir(env), { recursive: true });
   writeJsonAtomic(recordPath(id, env), record);
   return { record, ticket: `${id}.${secret}` };
@@ -48,11 +48,14 @@ export function updateCloudSession(id, change, env = process.env) {
 export const endCloudSession = (id, reason, env = process.env, now = new Date()) =>
   updateCloudSession(id, (record) => (record.state === 'ended' ? {} : { state: 'ended', ended: now.toISOString(), reason }), env);
 
-/** The record a ticket opens, or null: an unknown, wrong or ended one answers the same. */
-export function sessionOfTicket(ticket, env = process.env) {
+/** How long a ticket holds after the runner's child last said it waits for the session: a child that was killed ends it. */
+export const WATCHED_MS = 5 * 60_000;
+
+/** The record a ticket opens, or null: an unknown, wrong, ended or unwatched one answers the same. */
+export function sessionOfTicket(ticket, env = process.env, now = Date.now()) {
   const [id, secret, more] = String(ticket ?? '').split('.');
   const record = more === undefined && secret ? readCloudSession(id, env) : null;
-  return record && record.state !== 'ended' && sameHash(record.ticket_sha256, sha256(secret)) ? record : null;
+  return record && record.state !== 'ended' && now - Date.parse(record.watched) < WATCHED_MS && sameHash(record.ticket_sha256, sha256(secret)) ? record : null;
 }
 
 export function listCloudSessions(env = process.env) {

@@ -32,21 +32,40 @@ const JOB_LIMIT_MS = 30 * 60_000;
 const WAIT_MS = 20_000;
 const JOB_ID = /^[a-f0-9-]{36}$/u;
 const SHA = /^[a-f0-9]{40}$/u;
+/** A session's commands run one at a time; this many may wait. */
+const WAITING_MAX = 8;
 const MC_CLI = fileURLToPath(new URL('../mc-cli.js', import.meta.url));
 
 /** `run(bin, args, { cwd, env, limitMs })` → `{ status, stdout, stderr }`; never rejects. */
 export function runChild(bin, args, { cwd, env, limitMs = 120_000 } = {}) {
   return new Promise((resolve) => {
     let child;
-    try { child = spawn(bin, args, { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] }); } catch (error) { resolve({ status: 1, stdout: '', stderr: error.message }); return; }
+    try { child = spawn(bin, args, { cwd, env, detached: true, stdio: ['ignore', 'pipe', 'pipe'] }); } catch (error) { resolve({ status: 1, stdout: '', stderr: error.message }); return; }
     const out = { stdout: [], stderr: [] };
     const size = { stdout: 0, stderr: 0 };
     for (const name of ['stdout', 'stderr']) child[name].on('data', (chunk) => { if (size[name] < OUTPUT_MAX) { out[name].push(chunk); size[name] += chunk.length; } });
-    const timer = setTimeout(() => child.kill('SIGKILL'), limitMs);
+    const timer = setTimeout(() => { try { process.kill(-child.pid, 'SIGKILL'); } catch { child.kill('SIGKILL'); } }, limitMs); // with what it started, which else holds the pipes open
     const text = (name) => Buffer.concat(out[name]).toString('utf8');
     child.on('error', (error) => { clearTimeout(timer); resolve({ status: 1, stdout: text('stdout'), stderr: error.message }); });
     child.on('close', (status, signal) => { clearTimeout(timer); resolve({ status: status ?? 1, stdout: text('stdout'), stderr: signal ? `${text('stderr')}\nmc: ended after ${Math.round(limitMs / 60_000)} minutes\n` : text('stderr') }); });
   });
+}
+
+/**
+ * Why a commit is not taken for a symlink that leads out of the worktree, or null: the verbs here read and write by path.
+ * `..` is allowed only first in a target, where it climbs real directories; after a name it could climb another link.
+ */
+async function linkOut(git, commit) {
+  const tree = await git('ls-tree', '-r', '-z', commit);
+  if (tree.status !== 0 || !tree.stdout.endsWith('\0') || Buffer.byteLength(tree.stdout) >= OUTPUT_MAX) return 'the branch\'s files could not be read';
+  for (const row of tree.stdout.split('\0')) {
+    if (!row.startsWith('120000 ')) continue;
+    const [meta, path] = row.split('\t');
+    const target = (await git('cat-file', 'blob', meta.split(' ')[2])).stdout;
+    const climbs = /^(?:\.\.(?:\/|$))*/u.exec(target)[0].split('..').length - 1;
+    if (!target || target.startsWith('/') || climbs > path.split('/').length - 1 || target.slice(climbs * 3).split('/').includes('..') || target.split('/').includes('.git')) return `${path} is a symlink that leads out of the repository — nothing was moved`;
+  }
+  return null;
 }
 
 /**
@@ -60,6 +79,8 @@ export async function takeBranch(record, head, { run = runChild } = {}) {
   const remote = (await git('rev-parse', `refs/remotes/origin/${record.branch}`)).stdout.trim();
   if (head && remote !== head) return `GitHub has ${record.branch} at ${remote.slice(0, 10)} and the session is at ${head.slice(0, 10)} — push it and ask again`;
   if ((await git('rev-parse', 'HEAD')).stdout.trim() === remote) return null;
+  const link = await linkOut(git, remote);
+  if (link) return link;
   if ((await git('status', '--porcelain')).stdout.trim()) return 'the goal\'s worktree on mc-server has changes of its own — nothing was moved';
   const merged = await git('merge', '-q', '--ff-only', remote);
   return merged.status === 0 ? null : `${record.branch} was rewritten: it does not follow from what mc-server has — nothing was moved`;
@@ -141,8 +162,6 @@ export async function runForCloud(record, request, { env = process.env, run = ru
     const why = await takeBranch(record, request.head, { run });
     if (why) return say(1, why);
   }
-  const order = takeOrder(record, request.order);
-  if (order) return say(1, order);
   const left = takeFiles(record, request.files);
   if (left.length) return say(1, `not taken into the goal's directory: ${left.join(', ')}`);
   const scratch = record.env?.MC_SCRATCH && existsSync(record.env.MC_SCRATCH) ? record.env.MC_SCRATCH : join(workRoot(env), 'scratch');
@@ -151,6 +170,9 @@ export async function runForCloud(record, request, { env = process.env, run = ru
   try {
     let placed;
     try { placed = placeFiles(argv, request.contents, dir); } catch (error) { return say(2, error.message); }
+    // Last, so a request refused for anything else leaves the order, and the client's reading of it, as they were.
+    const order = takeOrder(record, request.order);
+    if (order) return say(1, order);
     const childEnv = scrubProviderApiKeysFromEnv({ ...withoutSessionIdentity(env), ...record.env, MC_HEADLESS: '1', MC_CLOUD_SESSION: record.id });
     const ran = await run(node, [cli, ...placed], { cwd: record.worktree, env: childEnv, limitMs: JOB_LIMIT_MS });
     const files = {};
@@ -162,6 +184,7 @@ export async function runForCloud(record, request, { env = process.env, run = ru
 export function createDoor({ keyHash, env = process.env, now = () => new Date(), log = () => {}, run = runForCloud } = {}) {
   const jobs = new Map();
   const queues = new Map();
+  const waiting = new Map();
   // What was refused, counted and written once a minute: the public address is knocked on all day.
   let knocks = 0;
   const flush = setInterval(() => { if (knocks) log(`${knocks} request(s) refused`); knocks = 0; for (const [id, job] of jobs) if (job.done && now().getTime() - job.done > 3_600_000) jobs.delete(id); }, 60_000);
@@ -178,7 +201,12 @@ export function createDoor({ keyHash, env = process.env, now = () => new Date(),
 
   function start(record, id, request) {
     const key = `${record.id}:${id}`;
-    if (jobs.has(key)) return;
+    if (jobs.has(key)) return true;
+    // Taken before the door was last started: whether it ran is not known, and it is not run twice.
+    if (readCloudSession(record.id, env)?.jobs?.includes(id)) return true;
+    if ((waiting.get(record.id) ?? 0) >= WAITING_MAX) return false;
+    waiting.set(record.id, (waiting.get(record.id) ?? 0) + 1);
+    updateCloudSession(record.id, (live) => ({ jobs: [...(live.jobs ?? []), id].slice(-100) }), env);
     const job = { result: null, done: null, waiters: [] };
     jobs.set(key, job);
     const turn = (queues.get(record.id) ?? Promise.resolve()).then(async () => {
@@ -188,11 +216,13 @@ export function createDoor({ keyHash, env = process.env, now = () => new Date(),
       try { job.result = live && live.state !== 'ended' ? await run(live, request, { env }) : { status: 1, stdout: '', stderr: 'mc: this session has ended\n' }; }
       catch (error) { job.result = { status: 1, stdout: '', stderr: `mc: the command failed on mc-server: ${error.message}\n` }; }
       job.done = now().getTime();
+      waiting.set(record.id, waiting.get(record.id) - 1);
       // The verb and its first word, never an argument: a flag's value is the session's text.
       log(`${record.id} ${record.goal} mc ${(request.argv ?? []).slice(0, 2).filter((word) => /^[a-z-]+$/u.test(word)).join(' ')} exit ${job.result.status} ${Math.round((job.done - t0) / 1000)} s`);
       for (const wake of job.waiters.splice(0)) wake();
     });
     queues.set(record.id, turn);
+    return true;
   }
 
   const server = createServer({ maxHeaderSize: 16_384, headersTimeout: 10_000, requestTimeout: 120_000 }, async (req, res) => {
@@ -202,7 +232,13 @@ export function createDoor({ keyHash, env = process.env, now = () => new Date(),
     if (!record || root !== 'mc-cloud' || more !== undefined) { knocks += 1; res.writeHead(404, { connection: 'close' }); res.end('not found\n'); return; }
     try {
       updateCloudSession(record.id, (live) => (live.state === 'ended' ? {} : { seen: now().toISOString(), state: 'open', runs: live.runs + (req.method === 'POST' && verb === 'run' ? 1 : 0) }), env);
-      if (req.method === 'POST' && verb === 'run' && JOB_ID.test(id ?? '')) { start(record, id, await body(req)); answer(res, 202, { ok: true }); return; }
+      if (req.method === 'POST' && verb === 'run' && JOB_ID.test(id ?? '')) {
+        const request = await body(req);
+        const readable = request && typeof request === 'object' && Array.isArray(request.argv) && request.argv.every((arg) => typeof arg === 'string');
+        const taken = readable && start(record, id, request);
+        answer(res, taken ? 202 : readable ? 429 : 400, { ok: Boolean(taken) });
+        return;
+      }
       if (req.method === 'GET' && verb === 'run' && JOB_ID.test(id ?? '')) {
         const job = jobs.get(`${record.id}:${id}`);
         if (!job) { answer(res, 200, { unknown: true }); return; }
@@ -215,7 +251,7 @@ export function createDoor({ keyHash, env = process.env, now = () => new Date(),
         answer(res, 200, { goal: record.goal, programme: MC_PROGRAMME, branch: record.branch, repo: record.repo, root: workRoot(env), env: { MC_ROLE, MC_PROGRAMME, MC_GOAL, MC_REPO, MC_TOOL, MC_MODEL, MC_REVIEW_HEAD, MC_REVIEW_PR, MC_REVIEW_SEEN }, files: goalFiles(record) });
         return;
       }
-      if (req.method === 'POST' && verb === 'message') { const said = await body(req); const message = addDeskMessage({ session: record, text: said.text, now: now(), env }); answer(res, message ? 200 : 400, message ? { ok: true, id: message.id } : { ok: false }); return; }
+      if (req.method === 'POST' && verb === 'message') { const said = await body(req); const message = addDeskMessage({ session: record, text: said?.text, now: now(), env }); answer(res, message ? 200 : 400, message ? { ok: true, id: message.id } : { ok: false }); return; }
       if (req.method === 'POST' && verb === 'seen') { answer(res, 200, { ok: true }); return; }
       if (req.method === 'POST' && verb === 'end') { await queues.get(record.id); endCloudSession(record.id, 'the session ended itself', env, now()); answer(res, 200, { ok: true }); return; }
       answer(res, 404, { ok: false });
