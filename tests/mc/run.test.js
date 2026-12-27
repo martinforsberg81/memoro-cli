@@ -9484,5 +9484,7 @@ test('the cut adds the i18n goal beside documentation only when origin/main decl
   f.answer = okSession();
   assert.equal((await runner.pass({ repo: 'memoro' })).name, 'goal:prog/prog-i18n');
   assert.match(f.calls.sessions[0].prompt, /The goal is the translation of an order, i18n/u);
-  assert.match(f.calls.sessions[0].prompt, /A legal text is never translated here. Leave it out and name it./u);
+  // The four legal documents are left out; a short legal text is not.
+  assert.match(f.calls.sessions[0].prompt, /`site\.terms`, `site\.privacy`, `site\.subprocessors`, `onboarding\.steps\.consent`\) are never translated here/u);
+  assert.match(f.calls.sessions[0].prompt, /short legal text \(under `legal`\) is translated/u);
 });
