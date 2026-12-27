@@ -96,6 +96,7 @@ import {
 } from '../deploys.js';
 import { randomUUID } from 'node:crypto';
 import { attemptInFlight, checkWords, takeBeforeReading } from '../deploy-check.js';
+import { evaluationFor } from '../deploy-evaluation.js';
 import { stampedCommit } from '../same-commit.js';
 import { DEPLOY_MODE, holdName } from '../await-deploy.js';
 import { branchNamed, openBranchPr, pinNote } from '../deploy-branch.js';
@@ -526,6 +527,7 @@ export async function deployPlan({
       // The check after the deploy (D8): what its row keeps of it, and whether one is running now.
       check: row.check || '', check_at: row.check_at || '', check_why: row.check_why || '',
       checking: !row.check && attemptInFlight(env)?.started === row.started,
+      evaluation: evaluationFor(row, env),
       // A take-back row: what it took back (the floor below reads the same record).
       takes_back: row.takes_back || '', takes_back_sha: row.takes_back_sha || '', takes_back_why: row.takes_back_why || '',
     };
@@ -735,6 +737,7 @@ export function planLines(plan, { now = Date.now(), deploying = false } = {}) {
     const when = plan.last.at ? `, ${String(plan.last.at).slice(0, 16).replace('T', ' ')}` : '';
     const verdict = plan.last.source === 'deploys.tsv' ? ` · ${checkWords(plan.last, { checking: plan.last.checking })}` : '';
     lines.push(`mc: live now ${plan.last.short}${plan.last.build ? ` (build ${plan.last.build})` : ''} — ${plan.last.source}${when}${verdict}`);
+    if (plan.last.evaluation) lines.push(`mc: ${plan.last.evaluation}`);
     if (plan.gap === null) {
       lines.push(`mc: the gap is unknown — ${plan.last.short} is not a commit this checkout has`);
     } else if (plan.gap === 0) {

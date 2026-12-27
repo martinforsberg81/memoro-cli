@@ -123,6 +123,7 @@ import { answerDeployMend, deployMendBranch, deployMendPrompt, deployMendRelease
 import { deployAlive, readDeploys, runningDeploy } from './deploys.js';
 import { preparationState, readPreparation } from './deploy-prepare.js';
 import { deployCheckTick } from './deploy-check.js';
+import { evaluationTick } from './deploy-evaluation.js';
 import { takeBackTick } from './take-back-run.js';
 import { pickWork } from './lane-pick.js';
 import { deskBudget } from './desk-budget.js';
@@ -698,6 +699,7 @@ export function realDeps(env = process.env) {
     // deployed row without a verdict. A dependency so a test drives the chore
     // without a process behind it and without writing under the real home.
     deployCheckTick: (options) => deployCheckTick({ env, ...options }),
+    evaluationTick: (options) => evaluationTick({ env, ...options }),
     // The red reaction's fallback (`take-back-run.js`): started for a red row
     // whose reaction is not done. A dependency for the same reason.
     takeBackTick: (options) => takeBackTick({ env, ...options }),
@@ -3820,7 +3822,8 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
       // made true is checked against docs/technical goal by goal (mc-goals.md, "The verdict"). The prompt and
       // MC_REVIEW_WRITE_BACK carry the same fact.
       const writeBack = review && !cut && goal.version === 2 && readRecord(join(programsHome(deps.env), goal.programme), { read: (path) => deps.read(path) }).status === 'valid';
-      const attached = await deps.attachDeps(worktree);
+      // A session in the cloud installs its own on its machine; nothing is run in the worktree here.
+      const attached = cloud ? { ok: true } : await deps.attachDeps(worktree);
       if (!attached.ok) say(`${name}: dependencies could not be attached — ${attached.why}`);
       // The brief is the goal as `mc goal show` renders it; a record from a test without one has none. A goal cut from
       // an order holds no text: its brief is its part and the order's shared sections, or for the last goal the
@@ -4394,6 +4397,16 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
     runStanding();
     await runNightly();
     await runSweep();
+    // Advisory, not part of the deploy's check or its take-back decision.
+    // Establish its admission floor before the check can spawn a child.
+    try {
+      deps.evaluationTick?.({
+        now: () => deps.now().getTime(), alive: deps.alive || pidAlive,
+        stopRequested, updateRequested, say: message => say(message),
+      });
+    } catch (error) {
+      say(`evaluation: the pass failed — ${error?.message || error}`);
+    }
     await runDeployCheck();
   }
 

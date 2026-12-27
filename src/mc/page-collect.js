@@ -55,6 +55,7 @@ import {
 } from './brief-collect.js';
 import { SESSION_KINDS, sessionKind } from './session-kind.js';
 import { attemptInFlight } from './deploy-check.js';
+import { evaluationFor } from './deploy-evaluation.js';
 import { deployAlive, lastAttempt, lastDeploy, runningDeploy } from './deploys.js';
 import { readDeployProgress } from './deploy-progress.js';
 import { criteriaCount } from './criteria.js';
@@ -282,7 +283,7 @@ export function productionSection({
   standing = null,
   // The check after the deploy that is running now (`attemptInFlight`): its
   // row's key, when its process is alive. The row's own cells say the rest.
-  checking = null,
+  checking = null, evaluation = '',
 } = {}) {
   // Keep the first attempt even when it failed or was refused before any
   // successful deployment or production reading.
@@ -341,6 +342,7 @@ export function productionSection({
     check_at: deploy?.check_at || null,
     check_why: deploy?.check_why || '',
     checking: Boolean(deploy?.sha && !deploy.check && checking?.started === deploy.started),
+    evaluation,
     holder: deploy?.holder || null,
     at: when,
     age_seconds: when ? age(when) : null,
@@ -368,7 +370,7 @@ export function runnerSection({
   // What STOP says: the time it was written, for the stop line's `since`.
   stopText = null,
   deploy = null, attempt = null, live = null, progress = null, repos = REPO_NAMES,
-  preparation = null, interrupted = [], checking = null, standing = null,
+  preparation = null, interrupted = [], checking = null, standing = null, evaluation = '',
   // What `mc run lanes` set: how many sessions run at once, across every
   // repository. The rows are one per lane, so the page needs the number.
   lanes: setting = { lanes: DEFAULT_LANES },
@@ -421,7 +423,7 @@ export function runnerSection({
     // that lasts: the round's `prsFailed`, carried between rounds.
     github: githubFailures(github, { now }),
     // What is in production, under the day it took to get there.
-    production: productionSection({ deploy, attempt, live, progress, now, alive, preparation, interrupted, checking, standing }),
+    production: productionSection({ deploy, attempt, live, progress, now, alive, preparation, interrupted, checking, standing, evaluation }),
     day: {
       ...summariseRuns(rows),
       by_kind: dayByKind(rows),
@@ -1817,6 +1819,7 @@ export async function collectPage({
   const runnerFile = readJson(join(root, 'runner', 'runner.json'));
   const currents = readCurrents(join(root, 'runner'));
   const deployAttempt = lastAttempt(env);
+  const recordedDeploy = lastDeploy(env);
   const runner = runnerSection({
     runner: runnerFile,
     currents,
@@ -1833,7 +1836,8 @@ export async function collectPage({
     pressure: diskSummary({ path: runnerScratchDir(env), stateDir: join(root, 'runner'), read: (path) => readText(path), freeBytes: diskFreeBytes, nowMs: now.getTime(), cleanup: liveCleanup(root, { read: (path) => readText(path), alive }) }),
     // Local records only: deployment, its matching progress snapshot, and
     // the version the helper's last collect cached.
-    deploy: lastDeploy(env),
+    deploy: recordedDeploy,
+    evaluation: evaluationFor(recordedDeploy, env),
     attempt: deployAttempt,
     progress: readDeployProgress(deployAttempt, env),
     live: readLiveVersion(env, now),

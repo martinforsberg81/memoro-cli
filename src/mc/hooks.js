@@ -714,13 +714,13 @@ export const HEADLESS_RULES = [
     // after a deploy*). Only the runner starts it; no session runs it.
     id: 'headless-deploy-check',
     act: 'production-data',
-    reason: 'the check after a deploy (deploy-check-run.js; it holds production tokens, and only the runner starts it)',
+    reason: 'the check and evaluation after a deploy (they hold production tokens, and only the runner starts them)',
     // The script run directly, or by node as its first non-option word: never a
     // word of another command's arguments (grep, git commit -m, mc ask).
     test: (command) => {
       const [first = '', ...rest] = command.words;
-      if (basename(first) === 'deploy-check-run.js') return true;
-      return ['node', 'nodejs', 'bun'].includes(basename(first)) && basename(rest.find((word) => !word.startsWith('-')) ?? '') === 'deploy-check-run.js';
+      if (['deploy-check-run.js', 'deploy-evaluation-run.js'].includes(basename(first))) return true;
+      return ['node', 'nodejs', 'bun'].includes(basename(first)) && ['deploy-check-run.js', 'deploy-evaluation-run.js'].includes(basename(rest.find((word) => !word.startsWith('-')) ?? ''));
     },
   },
   {
@@ -749,7 +749,7 @@ const UNPARSED_LINE_PATTERNS = [
   ['headless-admin', /(^|[;&|(]\s*|\s)(mc\s+merge|gh\s+pr\s+merge)\b[^\n;&|]*--admin\b/u],
   ['headless-production-data', /\bCLAUDE_ALLOW_PROD_WRANGLER\s*=/u],
   ['headless-credentials', /(^|[;&|(]\s*|\s)mc\s+test\s+token\s+--(set|rm)\b/u],
-  ['headless-deploy-check', /deploy-check-run\.js/u],
+  ['headless-deploy-check', /deploy-(?:check|evaluation)-run\.js/u],
   ['headless-take-back', /take-back-run\.js|take-back\.mjs(?![^\n;&|]*--dry-run)/u],
 ];
 
