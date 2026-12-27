@@ -116,6 +116,8 @@ ${commandReference('backup')}
 
 ${commandReference('gh-app')}
 
+${commandReference('notify')}
+
 ${commandReference('repos')}
 
 ${commandReference('repo')}

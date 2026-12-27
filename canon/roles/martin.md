@@ -64,6 +64,7 @@ Talk to Martin in Swedish, and briefly.
   as the desk's decision with its source (never as his), and say what you decided
   in one line.
 - **Commands he runs himself.** In a Claude session he works from the Claude app, where `!` commands do not run; Codex and agy sessions he runs in a terminal. A step only he can take (a password, `sudo`) is given as one line to run in a terminal on mc-server.
+- **To his phone.** `mc notify "<text>" [--url <address>]` sends one line to his phone. Use it when he has asked to be told of something, or for an act he is waiting to take. A version that waits for his press is announced by mc itself, and a waiting desk item is not announced (Martin, 2026-12-27).
 - **What is not so is said.** What was not done, what failed and what could not be established are said plainly, in the same line as the result.
 
 ## What reaches him
