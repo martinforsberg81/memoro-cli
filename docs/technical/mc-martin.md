@@ -850,6 +850,12 @@ pass date, catalogue metadata in that window, previous accounts, unfinished
 goals, open programmes and waiting proposals. Critical passes read today's
 admitted keys first and plan/account only those; the rest is ground.
 
+**The evaluation after a deploy** reaches the pass as two kinds of condition
+key, `memoro/condition/evaluation:world:<case>` and
+`memoro/condition/evaluation-not-run`
+([mc-helper.md](mc-helper.md#the-delta-and-why-the-digest-is-its-own-state)).
+Neither is ever critical, so the weekly pass is the one that reads them.
+
 **What the pass may do.** Plan uncovered signals in area proposals, not in
 an order (Martin, 2026-12-19):
 

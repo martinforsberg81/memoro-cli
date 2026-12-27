@@ -99,6 +99,7 @@ must not cost us the other readings.
 | failure analytics | `GET /admin/analytics/counts?days=1` — 5xx, assistant not-done and client-error counts | bearer `ADMIN_TOKEN` | 30 s |
 | sign-in failures | `GET /admin/security/signin-funnel?days=1` — failure totals only | bearer `ADMIN_TOKEN` | 30 s |
 | deploys | the last `deployed` row of `~/mc/runner/log/deploys.tsv`, which `mc deploy` wrote — read from disk | none | — |
+| evaluations | `~/mc/runner/log/evaluations.tsv`, the runner's record of the [evaluation after a deploy](mc-deploy.md#the-check-after-a-deploy) — read from disk | none | — |
 | what is live | `GET /api/version` — `{ commit, build, build_time }`, kept in `~/mc/runner/version.json` for the page | none | 30 s |
 | service health | `GET /admin/health` — secrets, D1, R2, KV, both Vectorize indexes, queues | bearer `ADMIN_TOKEN` | 30 s |
 | D1 health | `GET /ping-d1` — the reading that does not depend on the token | none | 30 s |
@@ -227,6 +228,14 @@ accepts older blocks without these rows.
   `action`, e.g. `operations-action-claims.resolver`. One name per operation,
   not per reason code or count, so a standing backlog is new once, the day it
   starts, and not every day after.
+- `evaluation:world:<case>` — a case of the evaluation after a deploy that did
+  not hold three of three, in an evaluation that ended within the digest's
+  window.
+- `evaluation-not-run` — the last two evaluations that ended could not run.
+
+The two evaluation conditions are read from this machine's disk, so they are
+raised whether or not production answered; a ledger that cannot be read is one
+line of the digest saying so.
 
 An unread route raises none of these: a 401 on `/admin/health` is the
 section's *could not read*, not an unhealthy service.
@@ -326,8 +335,8 @@ cache a categorisation; the key is asked again when it appears.
 - a `rising` 5xx route-class count that meets the threshold (no baseline
   means new, not critical).
 
-Deploy age, memoro-cli signals, suggestions and other count series are
-never critical. The digest's `!` is an attention mark, not critical admission:
+Deploy age, the evaluation conditions, memoro-cli signals, suggestions and
+other count series are never critical. The digest's `!` is an attention mark, not critical admission:
 it also marks noncritical new conditions and qualifying CLI fingerprints.
 Only the explicit `critical` flag starts the
 [critical signals pass](mc-martin.md#signals-pass), with its ceiling and

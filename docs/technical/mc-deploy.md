@@ -1451,6 +1451,45 @@ the helper's digest say it in the same words (`checkWords`): `checked green`,
 `check red: <why>`, `check could not run: <why>`, `checking` (an attempt of this
 row is alive) and `not checked`.
 
+**The evaluation beside it.** A deploy whose check is `green` is then evaluated:
+memoro's `world` suite puts five cases to the live assistant
+([`testing.md`](../../../memoro/docs/technical/testing.md) § *Evaluations after
+a deploy*). It is advisory and no part of the check: whatever it finds, it stops
+or takes back no deploy, holds no merge and refuses no later deploy
+([`src/mc/deploy-evaluation.js`](../../src/mc/deploy-evaluation.js)).
+
+- **Due.** Once for each `deployed` row whose check is `green`, with `check_at`
+  at or after `from` (written into `~/mc/runner/evaluations.json` on the first
+  pass). The runner's chore pass starts it detached (`deploy-evaluation-run.js`),
+  one at a time, and none under STOP or UPDATE or while a deploy runs.
+- **The run.** The child exports `scripts`, `src`, `config` and `package.json`
+  at the row's `sha` into scratch, taking no lease on the deploy checkout, and
+  runs `scripts/admin/ai-tests.mjs --env production --base-url <the declared
+  production base_url> --suite world` there. Production's `/api/version` has to
+  answer that commit before and after.
+- **The ledger** is `~/mc/runner/log/evaluations.tsv`, one row per case
+  (`deploy`, `sha`, `suite`, `case`, `held`, `runs`, `status`, `reason`, `at`,
+  `pid`), written by the runner alone; the child's output and report are in
+  `~/mc/runner/log/evaluations/`. The five rows are written `running` before the
+  child starts and end `finished`, with how often each case held of three, or
+  `could-not-run` with a reason. A start is spent: it is not tried again, not
+  after a restart either.
+- **Could not run.** The next deploy interrupts one in flight (*interrupted by
+  the next deploy*); a child gone without a report is *interrupted*; one past
+  90 minutes is ended (*evaluation passed its deadline*); a row that already has
+  a later deployed row is *superseded before evaluation*; a suite that did not
+  finish all fifteen runs gives its own reason.
+- **Where it is said.** `evaluation after <sha>: 5 of 5 cases held`,
+  `evaluation after <sha>: 4 of 5 cases held — world:newsletter-mention 1 of 3`
+  or `evaluation after <sha> could not run: <reason>`: in the runner's output,
+  on `mc deploy`'s plan line (`last.evaluation` in `--json`) and after the
+  check's words on the page's RECORDED line. Nothing is said while it runs. The
+  helper reads the ledger ([`mc-helper.md`](mc-helper.md#what-the-eye-reads)): a
+  case that did not hold three of three, and two attempts in a row that could
+  not run, are failing conditions.
+- **Refused to a session**, as the check is: `deploy-evaluation-run.js` exits 2
+  under `MC_HEADLESS=1`, and the hook `headless-deploy-check` refuses it.
+
 ## The take-back
 
 A release whose check is red is put back at once, whole, by the runner, when its

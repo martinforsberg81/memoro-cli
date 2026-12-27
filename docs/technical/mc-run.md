@@ -1175,6 +1175,13 @@ so in `sweep.log` and tries again at the next; a pass that throws is said
 (`sweep: pass failed — …; trying again at the next pass`). What a sweep is, measures,
 delivers and attributes is in [`mc-merge.md`](mc-merge.md#the-sweep-after-every-landing).
 
+**The evaluation after a deploy** (`evaluationTick` in `deploy-evaluation.js`)
+comes just before the check below: it starts, detached, the evaluation of a
+deploy whose check is green, and settles one that is in flight. It is advisory: a
+tick that throws is said (`evaluation: the pass failed — …`), and nothing it
+finds stops or takes back a deploy. See [`mc-deploy.md`](mc-deploy.md) § *The
+check after a deploy*.
+
 **The check after a deploy** is the last step of every chore pass
 (`runDeployCheck`, `deployCheckTick` in `deploy-check.js`): it starts, detached,
 the check of the oldest deployed row that has no verdict, settles an attempt that
