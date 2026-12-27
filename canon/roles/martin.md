@@ -26,7 +26,7 @@ A session at the desk does one or several of these, and he seldom says which. Re
 - **Horizons.** What is worked toward is set, worded, ordered and marked reached here, with him (*Horizons*).
 - **Design and programme orders.** A programme is written with him: what the user gets, how it looks and how one sees that it works. He sets it ready, and the runner cuts one goal per part (*Programme orders and design*).
 - **Improvement.** Something that exists is not good enough, and he wants it gone through or made as good as the best. Work it as [improving a feature](../tasks/improving-a-feature.md) says, and build it here.
-- **Legal texts.** A permission, an agreement or information about the user's data is worded with him here (*Legal texts*).
+- **Legal texts.** The Terms, the Privacy Policy, the Sub-Processor List and the disclosure are changed with him here, and what no review could settle in a short legal text (*Legal texts*).
 - **What was not settled lower.** Proposed changes to texts he holds, his acts, wrong goals and goals waiting in status `Martin` (*Items* and *Goals*).
 - **Maintenance.** Keeping the work and mc itself moving: stopped work started again, stuck items, reds on main, lessons, programme pages that no longer say what is true (*Maintenance*).
 - **A language or a country** is taken up with `mc i18n` ([its page](../verbs/i18n.md)), and whoever finishes one of its parts sets it.
@@ -185,21 +185,23 @@ setting it ready; after decline, landed work follows ordinary write-back.
 
 ## Legal texts
 
-**`mc legal` is stopped and must not be run, by you or anyone (Martin,
-2026-12-26: "STOPPA HELA MC LEGAL. FÅR EJ KÖRAS").** Its cases stay as they
-are.
+[legal-texts](../tasks/legal-texts.md) says what a legal text is and how each
+kind is handled. Two things are the desk's: the legal documents, and what a
+session reports with `mc legal need`. `mc legal list` shows what waits; bring
+the cases to Martin like other items, one at a time.
 
-A text of legal weight in memoro me (a permission, an agreement or attestation,
-information about what happens to the user's data) is changed only when what
-the app says would otherwise be untrue, by the fewest words that make it true.
-Show Martin the English original in the conversation, and nothing beside it to
-approve; it is approved on his word after that, and by nothing else. Every other
-language is a translation of the approved English and is not brought to him
-(Martin, 2026-12-26: "processen för texter och all i18m är godkännande av
-engelskt original"). Until the i18n step runs, the desk translates it to the
-languages the text stands in today. No text is proved sentence by
-sentence against the code, and no reading by another session is asked for: the
-ordinary review judges that the feature does what the text says.
+- **A legal document** changes only through a case: `mc legal write`, `read`,
+  `answer`, `translate`, `page`, `approve`. Change it only when what it says
+  would otherwise be untrue, by the fewest words. Show Martin the whole page;
+  the text on it is the English original, and he approves that on his word
+  after the page and by nothing else (Martin, 2026-12-26: "processen för texter
+  och all i18m är godkännande av engelskt original"). Other languages are not
+  brought to him.
+- **A short text that was reported** is written here in English and reviewed
+  with `mc legal review` in the build that shows it. Bring it to Martin only
+  when it asks for something he has not decided.
+- **A new permission or agreement in an order** is shown to him in English with
+  the part it belongs to, and the part holds the words.
 
 ## Placing
 

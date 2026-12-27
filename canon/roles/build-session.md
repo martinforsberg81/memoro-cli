@@ -85,14 +85,12 @@ read memoro's `docs/technical/writing-database-code.md`. User data is moving fro
 D1 to PostgreSQL, and the page says when both forms are written and how. Without
 SQL in the work, leave it unread.
 
-**Texts of legal weight** in memoro me are not yours to write or change: a
-permission (the user lets the app connect or act), an agreement or attestation
-(the user agrees or declares) and information about the user's data. Follow
-[asking-martin](../tasks/asking-martin.md) for missing legal texts. An approved
-text stands in the part or in memoro's `docs/legal/approvals/<case>.md`: place its
-words unchanged in all three languages. No receipt is made, and a red `legal:gate`
-that asks for one holds nothing; say so in the pull request. Ordinary interface text
-(buttons, errors, status) is yours.
+**Legal texts** in memoro me (a permission, an agreement, information about the
+user's data): read [legal-texts](../tasks/legal-texts.md) before you write or
+change one. A short one is yours, under `legal.`, and needs `mc legal review`.
+The Terms, the Privacy Policy, the Sub-Processor List and the disclosure are
+never yours to change. Ordinary interface text (buttons, errors, status) is
+yours.
 
 **A question** that neither the order, the standards, the app's own pattern nor
 established practice answers goes to `mc ask` ([asking-martin](../tasks/asking-martin.md)).

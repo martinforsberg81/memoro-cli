@@ -1535,8 +1535,9 @@ it says so in the log and ends.
 **The check is of the texts.** Nothing is missing, the placeholders are the
 English ones, every plural form the language needs is there and no text is too
 long for its place. No screen is opened in any language: in the build and in the
-review this check stands in place of trying the app. A legal text is never
-translated here; it is left out and named. The session translates itself, with
+review this check stands in place of trying the app. The four legal
+documents are never translated here; they are left out and named. A short legal
+text is translated like any other. The session translates itself, with
 no paid key and no translation service. It publishes one pull request, and is
 reviewed by the one `part` line, as every goal cut from an order.
 

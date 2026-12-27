@@ -1,45 +1,63 @@
-# mc legal — the desk's tool for a legal text
+# mc legal — the legal texts of memoro me
 
-**Stopped (Martin, 2026-12-26).** No verb of `mc legal` runs, for any session, and the
-runner takes no case (`LEGAL_STOPPED` in `src/mc/legal-stopped.js`). The cases stay as they
-are. What follows describes the tool as it was built.
+A legal text asks the user for a permission, has them agree or declare, or tells
+what happens to their data. memoro's names tell the two kinds apart
+(`src/i18n/legal-texts.js` there): the four legal documents (`site.terms`,
+`site.privacy`, `site.subprocessors`, `onboarding.steps.consent`), and the short
+legal texts under `legal` (and `ios.infoPlist`). How each is handled is the task
+[legal-texts](../../canon/tasks/legal-texts.md), which every session reads.
 
-A text of legal weight in memoro me is a permission (the user lets the app
-connect or act), an agreement or attestation (the user agrees or declares) or
-information about what happens to the user's data. Such a text is written at
-the desk, with Martin in the conversation, and `mc legal` is the tool the desk
-writes it with. Ordinary interface text (buttons, errors, status) is none of
-its business.
+## What any session asks
 
-Nothing in `mc legal` runs by itself. A case moves only when the desk runs a
-verb, and no case opens another.
+| Verb | What it does |
+|---|---|
+| `mc legal help "<question>"` | Whether a legal text is needed, what it has to say, and whether a legal document would be untrue. Reads memoro's main. |
+| `mc legal review <name>…` | Whether the short text at each name, or at every name under it, is right in this build: true, understood by an ordinary user, and nothing missing. Reads the committed checkout. Exit 0 when all are ok, 1 with the exact new words or with what is the desk's. |
+| `mc legal need --file <path\|->` | Reports to the desk what only it can settle: `# <name of the text>`, then `## Benefit`, `## What the app does with the data`, `## Where it is shown`. The case is opened and waits. The same words for an open case change nothing; new words join it. A need for an approved case opens it again. |
+
+`help` and `review` are one reading each by a separate session in the role
+`legal` (`canon/roles/legal.md`), taken from the `review` model list on another
+tool than the asker's when one can run. A tool whose plan turns out to
+be spent is passed over for the next. They store nothing but a run-ledger row:
+the pull request says what the review answered. A review refuses a legal
+document, and a checkout with uncommitted changes.
+
+## What stops a legal document
+
+memoro's `.mc/test.json` names `scripts/legal-publication-gate.mjs` as its
+`publish_check` (`src/mc/publish-check.js`): `mc publish` runs it before it
+pushes, and a bare `mc gate` prints what it says. It refuses a changed or removed
+text in a legal document unless an approval record holds exactly those words, and
+names each short legal text that is new or changed with the review to run. It
+finds a change by its name, so there is no list to keep. A repository without
+`publish_check` has no such check, and one that cannot run stops nothing and says
+so.
+
+## A legal document's case
+
+Nothing here runs by itself. A case moves only when the desk runs a verb, and no
+case opens another.
 
 ```
 need → written → read → ready → approved → published
 ```
 
-## Who runs what
+| Verb | What it does |
+|---|---|
+| `mc legal` / `mc legal list`, `mc legal <case>` | Any session: every case and where it stands; one case with its need, text, objections and next step. |
+| `mc legal write <case> --file <path\|-> [--round <why>]` | Stores the English original and its ground. |
+| `mc legal read <case>` | One reading by a separate session. |
+| `mc legal answer <case> --file <path\|->` | Takes or declines each open objection. |
+| `mc legal translate <case>` | Swedish and Danish through memoro's translation runtime. |
+| `mc legal page <case>` | Prints the page Martin reads and notes that it was printed. An approved case prints the page it was approved on. |
+| `mc legal approve <case> --words <text>` | Stores the approval with Martin's words and the page he read, and makes memoro's pull request. Refused until the page of the text as it stands has been printed. |
+| `mc legal drop <case> --reason <text>` | Ends a case nobody needs. |
 
-| Verb | Who | What it does |
-|---|---|---|
-| `mc legal need --file <path\|->` | any session | Reports a need: `# <name of the text>`, then `## Benefit`, `## What the app does with the data`, `## Where it is shown`. The case is opened and waits for the desk. The same words for an open case change nothing; new words join it and are marked for the desk to take in. A need for an approved case opens it again. |
-| `mc legal` / `mc legal list` | any session | Every case and where it stands. |
-| `mc legal <case>` | any session | The need, the text, the open objections of the last reading and the next step. |
-| `mc legal write <case> --file <path\|-> [--round <why>]` | the desk | Stores the English original and its ground. |
-| `mc legal read <case>` | the desk | One reading by a separate session. |
-| `mc legal answer <case> --file <path\|->` | the desk | Takes or declines each open objection. |
-| `mc legal translate <case>` | the desk | Swedish and Danish through memoro's translation runtime. |
-| `mc legal page <case>` | the desk | Prints the page Martin reads, in Swedish, and notes that it was printed. An approved case prints the page it was approved on. |
-| `mc legal approve <case> --words <text>` | the desk | Stores the approval with Martin's words and the page he read, and makes memoro's pull request. Refused until the page of the text as it stands has been printed. |
-| `mc legal drop <case> --reason <text>` | the desk | Ends a case nobody needs. |
-| `mc legal check <case>` | a build session, in its memoro checkout | Holds the committed build to the approved statements and stores the receipt `legal:gate` reads. |
-
-The desk is an interactive `mc martin` session or a person at a terminal. An
-unattended session, the signals pass and every other role are refused the
-desk's verbs and told to report a need.
-
-The desk's opening has one line, `Legal texts to write: <n> — mc legal list`,
-counting the cases in `need`, `written`, `read` and `ready`.
+From `write` on the verbs are the desk's: an interactive `mc martin` session or a
+person at a terminal. An unattended session, the signals pass and every other
+role are refused them and told to report a need. The desk's opening has one line,
+`Legal texts to write: <n> — mc legal list`, counting the cases in `need`,
+`written`, `read` and `ready`.
 
 ## The text and its ground
 
@@ -85,8 +103,8 @@ cut at paragraph breaks and sentence ends):
   sentences than the English edit's. `mc legal translate` then names them and
   changes nothing. A unit marked `english_only` is not handed to the
   translator: the Swedish and the Danish of its place stand;
-- Martin's page shows, in English and Swedish, the sentences that go and the
-  ones that come, and says how many stand as they are.
+- Martin's page shows, in English, the sentences that go and the ones that come,
+  and says how many stand as they are.
 
 ## The reading
 
@@ -153,7 +171,8 @@ provider's API (Martin, 2026-12-26): Codex translates and Claude reviews
 and nothing changes.
 
 `mc legal page` prints, in Swedish: what the user gets; what happens to their
-data; each unit in English and Swedish; where it stands; what a press means;
+data; each unit as its English original, which is what he approves (Martin,
+2026-12-26); where it stands; what a press means;
 texts that leave the app; what he has already decided, in his own words; objections that stand,
 with the desk's reason; risks; and who read it. The desk shows it in the
 conversation.
@@ -174,26 +193,10 @@ gets a page that points to the text's record. A pull request that fails is made 
 by the runner from the stored approval; it is the only thing the runner does
 with a legal case.
 
-## The build check
-
-`mc legal check` has a separate session in the role `legal` read a copy of the
-committed build and judge each approved statement. The reader is chosen as the
-reading's is: one on another tool than the session that asks first, one on the
-same tool only when no other can run. The verb's answer and the receipt say
-who read it; the receipt's `by.other` is `false` when it was the same tool.
-A receipt by the same tool is a full receipt and is not made again when
-another tool has capacity. A statement that does not hold stores nothing.
-
-## Removal
-
-A registered text that leaves the app together with its feature needs no case:
-its name leaves memoro's `docs/legal/register.json` in the same change, and
-`legal:gate` holds only new or changed wording.
-
 ## An order that shows such a text
 
 A part of a programme order whose feature shows a legal text holds the line
-``Legal text: `<case>`.``. `mc programs state <programme> ready` refuses until
+``Legal text: `<case>`.`` when that text is a case's. `mc programs state <programme> ready` refuses until
 that case's approval record is on memoro's main. The desk writes the text
 while the order is designed.
 
@@ -205,6 +208,7 @@ while the order is designed.
   `legal-case.js` (the case and its stages), `legal-desk.js` (write, read,
   answer, translate, approve), `legal-session.js` (the reading session, the
   copy of memoro, the translation runtime), `legal-publish.js` (the pull
-  request), `legal-check.js` (the build check), `legal-runner.js` (the
-  runner's retry of a pull request).
+  request), `legal-check.js` (whether the approved statements hold in the code
+  when the words are placed), `legal-runner.js` (the runner's retry of a pull
+  request), `legal-short.js` (`help` and `review`).
 - The desk's procedure: `canon/roles/martin.md` § Legal texts.

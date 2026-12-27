@@ -46,6 +46,7 @@ import { testLanes } from '../repo-gate.js';
 import { scanArgs } from './flags.js';
 import { takeClaim, releaseClaim } from '../resource-claim.js';
 import { commandUsage } from '../command-help.js';
+import { publishCheck } from '../publish-check.js';
 
 /** How long the answer waits for the gate, in seconds, unless `--budget` says otherwise. */
 export const DEFAULT_BUDGET = 540;
@@ -262,7 +263,11 @@ export async function run(argv, deps = {}) {
     lock = { pid: child.pid, log: logPath, request: requestPath, started: startedAt.toISOString(), command };
     io.write(lockPath, `${JSON.stringify(lock, null, 2)}\n`);
   } finally { io.release(launchPath, launch.marker); }
-  return answer(io, { lock, lockPath, budget, waitedFrom: startedAt, json: scanned.flags.json, stdout });
+  const code = await answer(io, { lock, lockPath, budget, waitedFrom: startedAt, json: scanned.flags.json, stdout });
+  // A bare gate also says what publishing will say; it changes no verdict.
+  const own = files.length || commandId != null || scanned.flags.json ? null : (deps.publishCheck || publishCheck)(root);
+  if (own?.text) stdout.write(`${own.text}\n`);
+  return code;
 }
 
 /**

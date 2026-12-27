@@ -40,6 +40,7 @@ Paths below are relative to this skill's directory. Do not preload the tree.
 | Design, change or retire tests | [tasks/writing-tests.md](tasks/writing-tests.md) |
 | Draft a horizon playback | [tasks/writing-a-horizon.md](tasks/writing-a-horizon.md) |
 | Go through, polish or redesign something that exists | [tasks/improving-a-feature.md](tasks/improving-a-feature.md) |
+| Write, change or review a text that asks for a permission, has the user agree, or tells what happens to their data | [tasks/legal-texts.md](tasks/legal-texts.md) |
 | Design a programme, its README or its phases | [tasks/designing-a-programme.md](tasks/designing-a-programme.md) |
 | Write or change a programme document | [tasks/writing-a-programme-document.md](tasks/writing-a-programme-document.md) |
 | Write or change a goal's brief or criteria | [tasks/writing-a-goal.md](tasks/writing-a-goal.md) |

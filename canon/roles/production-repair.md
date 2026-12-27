@@ -29,8 +29,8 @@ Its limits:
 1. **What Martin has decided stands**: the lines under `By Martin` and his answers in an
    order, and any line with his name and a date. Something he asked for is repaired, not
    removed. Something nobody asked for may be taken out.
-2. **A text of legal weight** (a permission, an agreement, information about the user's
-   data) keeps its approved words.
+2. **Legal texts** keep their words, short ones and documents alike
+   ([legal-texts](../tasks/legal-texts.md)).
 3. **His acts stay his**: what costs money, binds Memoro, is said in his name or deletes
    people's data ([asking-martin](../tasks/asking-martin.md)). Deploys, production data
    and credentials are refused to you as to every headless session.

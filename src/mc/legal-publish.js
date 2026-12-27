@@ -11,7 +11,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 import { caseDir, changeCase, readCase, reopen } from './legal-case.js';
-import { REGISTER, approvalPath, fileHash, readStatements, runGate, writeReceipt } from './legal-check.js';
+import { approvalPath, fileHash, readStatements } from './legal-check.js';
 import { PLACE_RULE, PLACE_SHAPE, placeProblem, putWording } from './legal-place.js';
 import { askModel, gitIn, memoroRepo, memoroSnapshot } from './legal-session.js';
 import { mergesPath, parseQueue, queuedFor } from './merge-queue.js';
@@ -142,45 +142,41 @@ const must = (done, what) => {
 /**
  * Whether the new wording goes into the app now. It does while its statements hold: as the case's own reading
  * saw the code, or by a check of them when that code has changed since. Otherwise the record stands alone and
- * the words wait for the build, which runs `mc legal check`.
+ * the words wait for the build, which places them.
  */
 async function releasable({ name, approval, tree, env, ask, snapshot }) {
   if (!approval.units.some((unit) => unit.replaces)) return { release: false };
   const statements = approval.statements ?? [];
-  if (!existsSync(join(tree, REGISTER)) || !statements.length) return { release: true };
+  if (!statements.length) return { release: true };
   if (statements.some((one) => !one.built)) return { release: false };
   if (statements.every((one) => Object.entries(one.files).every(([file, hash]) => fileHash(tree, file) === hash))) {
-    return { release: true, checked: { by: approval.checked_by, statements } };
+    return { release: true };
   }
   const checked = await readStatements({ name, statements, units: approval.units, dir: snapshot(env).dir, ask, avoid: approval.written_by?.tool ?? null });
-  return checked.statements.every((one) => one.holds) ? { release: true, checked } : { release: false };
+  return { release: checked.statements.every((one) => one.holds) };
 }
 
 /** A branch off main with the record, pushed; the pull request is opened unless one is already open. */
-async function buildBranch({ name, approval, env, repo, branch, openPr, git, gh, ask, snapshot, now }) {
+async function buildBranch({ name, approval, env, repo, branch, openPr, git, gh, ask, snapshot }) {
   const tree = join(caseDir(env, name), 'work', 'publication');
   git(repo, ['worktree', 'remove', '--force', tree]);
   git(repo, ['worktree', 'prune']);
   mkdirSync(dirname(tree), { recursive: true });
   must(git(repo, ['worktree', 'add', '--force', '-q', '-B', branch, tree, 'origin/main']), 'the worktree could not be made');
   try {
-    const { release, checked } = await releasable({ name, approval, tree, env, ask, snapshot });
+    const { release } = await releasable({ name, approval, tree, env, ask, snapshot });
     const lost = release ? replaceWording(tree, approval.units) : [];
     if (lost.length) return { lost };
     mkdirSync(join(tree, 'docs/legal/approvals'), { recursive: true });
     writeFileSync(join(tree, approvalPath(name)), approvalRecord(name, approval));
     writePositions(tree, name, approval);
-    if (existsSync(join(tree, REGISTER))) {
-      runGate(tree, [release ? '--adopt' : '--hold', name]);
-      if (checked) writeReceipt(tree, name, { approval: approval.id, checked, now: now() });
-    }
     must(git(tree, ['add', '-A']), 'git add');
     must(git(tree, ['commit', '-q', '-m', `Record the approval of the legal text ${name}`]), 'git commit');
     must(git(tree, ['push', '-q', '--force', 'origin', branch]), 'git push');
     if (openPr) return { pr: openPr };
     const words = release || !approval.units.some((unit) => unit.replaces)
       ? 'and, where the app already shows the text, the new wording.'
-      : `The new wording is not placed: the code does not yet do all the text states. The build places it and runs \`mc legal check ${name}\`.`;
+      : `The new wording is not placed: the code does not yet do all the text states. The build places it.`;
     const body = `Martin approved the text \`${name}\` on ${approval.at.slice(0, 10)} (approval ${approval.id}), recorded by the desk with \`mc legal approve\`.\n\nThis pull request is made from the stored approval: the record in \`${approvalPath(name)}\`, the positions it rests on ${words}\n`;
     const url = must(gh(['pr', 'create', '--head', branch, '--base', 'main', '--title', `Legal: approved text ${name}`, '--body', body], tree), 'gh pr create').split('\n').at(-1);
     const number = Number(/\/pull\/(\d+)/u.exec(url)?.[1]);
@@ -264,7 +260,7 @@ export async function publishApproval(name, { env, now = () => new Date(), deps 
     const open = listed.find((one) => one.state === 'OPEN') ?? null;
     let pr = open;
     if (!open || open.mergeable === 'CONFLICTING') {
-      const built = await buildBranch({ name, approval: found.approval, env, repo: memoro.checkout, branch, openPr: open, git, gh, ask, snapshot, now });
+      const built = await buildBranch({ name, approval: found.approval, env, repo: memoro.checkout, branch, openPr: open, git, gh, ask, snapshot });
       if (built.lost) {
         const where = built.lost.map((one) => `${one.id} (${one.locale}, ${one.file})`).join(', ');
         save({ state: 'pending', attempts: attempts + 1, relocate: built.lost, retry_after: later(Math.min(RETRY_MS * 2 ** attempts, RETRY_MAX_MS)), last_error: `the old wording is not where it was: ${where}` });
