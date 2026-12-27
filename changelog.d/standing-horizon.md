@@ -1,6 +1,6 @@
 section: Changed
 
-- **One horizon is standing: `the-assistant`.** It gathers every part of the
-  assistant, each with a page in `parts/` for what runs, what it lacks and what
-  is ordered, and is not marked reached. Every other horizon keeps its period
-  of one to two months (Martin, 2026-12-27).
+- **Horizons are standing.** Each is an umbrella over one part of what is
+  worked on, with a page for each part in `parts/`, and is not marked reached.
+  An order is a version of a part and has the end. The period of one to two
+  months is gone (Martin, 2026-12-27).
