@@ -16,7 +16,7 @@
  *     (`refusal_until` = the read's time + `QUOTA_SLEEP_MS`, as `refuseProvider`
  *     does for a refusal that names no reset), renewed by each read while it
  *     stays full (cause `quota`), and a read that shows no spent window lifts
- *     it (`collectedCapacity`);
+ *     it, as it lifts the quota refusal of a single model (`collectedCapacity`);
  *   - output that does not parse is a failed read: the last valid snapshot is
  *     kept and marked failed, and the reader stops for the life of the runner
  *     (a `/usage` agy took as a prompt would otherwise cost a turn every poll).
@@ -143,12 +143,13 @@ export function makeAgyUsageReader({ provider, env = process.env, now = () => ne
     if (got.unparsed) stopped = true;
     const root = runnerDir(env);
     let lifted = null;
+    let liftedModels = [];
     const state = lock(workRoot(env), () => {
       const read = collectedCapacity(readCapacity({ root }), provider, got, at, before);
-      lifted = read.lifted;
+      ({ lifted, liftedModels } = read);
       const next = got.ok && got.full ? applyRefusal(read.state, provider, new Date(at.getTime() + QUOTA_SLEEP_MS).toISOString(), null, at, 'quota') : read.state;
       return writeCapacity(next, { root });
     }, { name: 'agy-capacity' });
-    return { ...got, stop: got.unparsed === true, state, lifted };
+    return { ...got, stop: got.unparsed === true, state, lifted, liftedModels };
   };
 }

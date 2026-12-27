@@ -6406,6 +6406,7 @@ test('a build cut short by its provider writes no entry and is no step toward th
         round < 3 ? round : 1, `${why}: build ${round} says it was cut short`);
     }
     assert.equal(f.log.filter((line) => line.endsWith(`${first.tool}:${first.model} set aside until 2026-08-29T10:35:00Z — two sessions cut short in a row`)).length, 1, `${why}: the second sets ${first.model} aside`);
+    assert.deepEqual(f.deps.capacity.read().providers[first.tool].model_set_aside, [first.model], `${why}: marked as set aside, so no usage read lifts it`);
     assert.equal(f.calls.sessions.length, 3, why);
     assert.equal(buildSessionCount(parseLog(f.files[`${GOALS}/mute/LOG.md`])), buildSessionCount(parseLog(logBefore)), `${why}: the build count is unchanged`);
   }
