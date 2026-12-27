@@ -41,6 +41,7 @@
  * Every door is injected (`createDiskPressure`), so the rules are tested on a
  * fake clock and a fake filesystem, with no disk filled.
  */
+import { LOCK_HELD } from './runner-lock.js';
 import { randomUUID } from 'node:crypto';
 import { statfsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -416,7 +417,8 @@ export function createDiskPressure({
 
   function lockRefusal(error, what) {
     const reason = `disk policy lock unavailable: ${message(error)}`;
-    return { admitted: false, locked: true, available: null, reason, line: `disk: unknown free — ${what} not started: ${reason}` };
+    // A lock somebody keeps says nothing about the disk: the lane asks again at once, as for a contended lease.
+    return { admitted: false, locked: true, busy: error?.code === LOCK_HELD, available: null, reason, line: `disk: unknown free — ${what} not started: ${reason}` };
   }
 
   function takeAdmission(trigger, what) {

@@ -9,10 +9,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 
-import { createDoor, runForCloud, takeBranch } from '../../src/mc/cloud-door.js';
+import { createDoor, goalFiles, runForCloud, takeBranch } from '../../src/mc/cloud-door.js';
 import { cloudRefusal } from '../../src/mc/cloud-policy.js';
-import { WATCHED_MS, createCloudSession, endCloudSession, sessionOfTicket, sha256 } from '../../src/mc/cloud-registry.js';
-import { DONE_QUIET_MS, NOT_STARTED, SILENT_LIMIT_MS, watchCloud, watchEnd } from '../../src/mc/cloud-watch.js';
+import { WATCHED_MS, createCloudSession, endCloudSession, readCloudSession, sessionOfTicket, sha256 } from '../../src/mc/cloud-registry.js';
+import { DONE_QUIET_MS, NOT_STARTED, SILENT_LIMIT_MS, settleCloudSessions, watchCloud, watchEnd } from '../../src/mc/cloud-watch.js';
 
 const KEY = 'k'.repeat(40);
 
@@ -104,6 +104,25 @@ test('a ticket whose session nobody waits for any more opens nothing', (t) => {
   const made = Date.parse(w.record.watched);
   assert.ok(sessionOfTicket(w.ticket, w.env, made + WATCHED_MS - 1));
   assert.equal(sessionOfTicket(w.ticket, w.env, made + WATCHED_MS), null);
+});
+
+test('a session in the cloud that is still waited for is never ended to make room for another on its goal', async (t) => {
+  const w = world(t);
+  const made = Date.parse(w.record.watched);
+  assert.equal(await settleCloudSessions('p/mine', { env: w.env, now: made + WATCHED_MS - 1, take: async () => null }), false);
+  assert.equal(readCloudSession(w.record.id, w.env).state, 'waiting');
+  assert.equal(await settleCloudSessions('p/mine', { env: w.env, now: made + WATCHED_MS, take: async () => null }), true);
+  assert.equal(readCloudSession(w.record.id, w.env).state, 'ended');
+});
+
+test('a session is sent the files its order names, and nothing outside the designs and the evidence', (t) => {
+  const w = world(t);
+  const at = (path) => { const to = join(w.root, path); mkdirSync(join(to, '..'), { recursive: true }); writeFileSync(to, 'x'); };
+  for (const path of ['programs/p/evidence/day/a.json', 'programs/p/evidence/other.json', 'programs/p/designs/part-4/b.png', 'martin/designs/p/c.png', 'martin/notes.md', 'runner/runner.json']) at(path);
+  writeFileSync(join(w.root, 'programs', 'p', 'README.md'), 'See `evidence/day/a.json`, designs/part-4/b.png and `~/mc/martin/designs/p/c.png`; not ~/mc/martin/notes.md, evidence/../../../runner/runner.json or ~/mc/runner/runner.json.');
+  const { files, left } = goalFiles({ ...w.record, part: 1 });
+  assert.deepEqual(Object.keys(files).sort(), ['README.md', 'designs/part-4/b.png', 'evidence/day/a.json', 'goals/mine/LOG.md', '~/mc/martin/designs/p/c.png']);
+  assert.deepEqual(left, []);
 });
 
 test('a session that never reached this server is told apart from one that worked and failed', async (t) => {

@@ -36,7 +36,7 @@ the desk do not (Martin, 2026-12-03 and 2026-12-27). They are billed to the plan
 ## What the session does where
 
 Its first act clones mc and runs `cloud-setup.sh`: node, mc and its skills, the goal's directory and order from
-mc-server, the branch, dependencies, a browser, and a throwaway encryption key for local test accounts.
+mc-server with the `designs/` and `evidence/` files the order names (60 MB at most, the part's own first), the branch, dependencies, a browser, and a throwaway encryption key for local test accounts.
 
 - **Answered by mc-server:** `mc goal`, `mc ask`, `mc publish`, `mc prs`, `mc programs`, `mc proposals`,
   `mc martin propose`. The client pushes the branch first and sends the arguments, the text of every file flag and the
@@ -53,8 +53,8 @@ public address to it; turning Funnel on or off needs `sudo` and is Martin's. It 
 
 A request is answered only with both the environment's key, which the cloud adds outside the session's machine so the
 session never sees it, and the session's ticket. The ticket is made for one session, kept here as a hash, and worth
-nothing once the session has ended, or when the runner's child has not said for 5 minutes that it waits for it. Before
-any session starts on a goal, what the goal still has in the cloud is ended and its pushed work taken in. Everything else gets the same 404, counted once a minute in the log.
+nothing once the session has ended, or when the runner's child has not said for 5 minutes that it waits for it. No
+other session starts on a goal while one in the cloud is waited for; one that is not is ended, and its pushed work taken in. Everything else gets the same 404, counted once a minute in the log.
 
 What a session may run is a closed list (`cloud-policy.js`):
 

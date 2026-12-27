@@ -106,11 +106,12 @@ export async function run(argv, deps = {}) {
     const home = known?.home ?? homedir();
     const at = env.MC_CLOUD_CLIENT || join(home, 'mc', 'cloud.json');
     try {
-      const { client, env: identity } = await forwarding.openClient({ address, ticket, home, clone, at });
+      const { client, env: identity, left } = await forwarding.openClient({ address, ticket, home, clone, at });
       const link = join(client.dir, client.repo);
       if (!existsSync(link)) symlinkSync(clone, link);
       if (flags.bin) writeWrapper({ bin: flags.bin, home, at, identity, link });
       say(`${client.goal} · ${client.dir}`);
+      if (left.length) say(`not fetched, more than one start carries: ${left.join(', ')}`);
       return 0;
     } catch (error) { return fail(error.message); }
   }

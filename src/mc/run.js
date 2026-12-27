@@ -79,7 +79,7 @@ import { liveDocuments } from './origin-home.js';
 import { phaseGoals } from './goal-convert.js';
 import { cutFromOrder, lastGoal } from './goal-parts.js';
 import { I18N_PATH, I18N_TITLE, readI18n } from './i18n-step.js';
-import { GOAL_WORKTREE_LOCK, realLock } from './runner-lock.js';
+import { GOAL_WORKTREE_LOCK, LOCK_HELD, realLock } from './runner-lock.js';
 import { drainingOwners, drainState, drainWaiting, fullRunWords, handOver, mcCheckout, readRunner } from './run-control.js';
 import { collectHelper, describeDigest, HELPER_REPOS, unreadableSections } from './helper-collect.js';
 import { describeTurn, drainIntake, PROMPT_LIMIT_BYTES, runHelperTurn } from './helper-turn.js';
@@ -3761,7 +3761,11 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
     if (slot === 'stop') { say(`STOP file present (${paths.stop}) — not starting ${name}`); return 'stop'; }
     if (slot !== 'ok') { say(`${name}: UPDATE while waiting for a lane — starting no session, skip`); return 'skipped:update'; }
     const freeSlot = cloud ? dropCloudSlot : dropSlot;
-    await settleCloudSessions(`${goal.programme}/${goal.goal}`, { env: deps.env });
+    if (!(await settleCloudSessions(`${goal.programme}/${goal.goal}`, { env: deps.env, now: deps.now().getTime() }))) {
+      freeSlot();
+      say(`${name}: a session in the cloud is on it and is waited for — nothing else is started`);
+      return 'skipped:cloud-live';
+    }
     // A session in the cloud is billed to the plan it is started from; there is no key there.
     const picked = await billingFor(launch, route, settings.model, { planOnly: cloud || goal.i18n === true });
     if (picked.billing === 'unavailable') {
@@ -4931,7 +4935,13 @@ export async function runLoop({
             if (runner.stopRequested()) { runner.say(`${tag}: STOP — this lane exits; ${runner.stillHeld()}`); return { stop: true }; }
             continue;
           }
-          const r = await runner.pass({ lane: index, tag, last, cloud });
+          let r;
+          // A lock somebody else kept is asked for again. Thrown on, it ended this loop, which cleared the files of the
+          // sessions the other lanes were in, and the next runner started the same goals again (2026-12-27).
+          try { r = await runner.pass({ lane: index, tag, last, cloud }); } catch (error) {
+            if (error?.code !== LOCK_HELD) throw error;
+            r = { ran: 0, waited: 'skipped:lock-held' };
+          }
           // A lane that leaves says so: eleven silent exits are what made a
           // one-lane runner look like a busy one (2026-10-07). `pass` has
           // already said it when a session ran first.
@@ -4948,7 +4958,7 @@ export async function runLoop({
             : `${tag}: nothing to run — sleeping`;
           if (line !== quietLine) { runner.say(line); quietLine = line; }
           if (runner.updateRequested()) continue;
-          await nap(r.waited === 'skipped:disk-busy' ? ADMISSION_RETRY_MS : idleSleepMs, { until: retired, mainRed: true });
+          await nap(['skipped:disk-busy', 'skipped:lock-held'].includes(r.waited) ? ADMISSION_RETRY_MS : idleSleepMs, { until: retired, mainRed: true });
           if (runner.stopRequested()) { runner.say(`${tag}: STOP — this lane exits; ${runner.stillHeld()}`); return { stop: true }; }
         }
       };
