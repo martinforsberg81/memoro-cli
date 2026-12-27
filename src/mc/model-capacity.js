@@ -237,8 +237,14 @@ export function collectedCapacity(state, provider, answer, now = new Date(), bas
   return { state: applyRefusal(open, provider, null, null, now), clean, lifted: { cause: held.cause, until: held.until }, liftedModels };
 }
 
-/** The state without the provider's model refusals a quota wrote, and the live ones among them as `{ model, until }`. */
+/**
+ * The state without the provider's model refusals a quota wrote, and the live
+ * ones among them as `{ model, until }`. Only a provider whose quota is a
+ * model's (`QUOTA_SCOPE` 'model', agy) has any: elsewhere every model refusal
+ * is a set-aside, marked or written before marks were.
+ */
 function liftModelQuotas(state, provider, now) {
+  if (adapterOfProvider(provider)?.QUOTA_SCOPE !== 'model') return { state, liftedModels: [] };
   const { model_refusals: refusals, model_set_aside: setAside } = state.providers[provider];
   const kept = Object.fromEntries(Object.entries(refusals).filter(([id]) => setAside.includes(id)));
   const liftedModels = Object.entries(refusals).filter(([id, until]) => !setAside.includes(id) && after(until, now)).map(([id, until]) => ({ model: id, until }));
