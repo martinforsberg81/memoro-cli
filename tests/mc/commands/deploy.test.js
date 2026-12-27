@@ -5785,7 +5785,8 @@ describe('mc deploy — release by tag', () => {
   });
   it('the tested command gives the same branch and link before a press, never the old deployer, then records the shipped version', async () => {
     const github = fakeReleaseGithub();
-    const env = { ...process.env, MC_WORK_ROOT: work, MC_HOME: work, MC_HEADLESS: '', MEMORO_RELEASE_BY_TAG: '1' };
+    const env = { ...process.env, MC_WORK_ROOT: work, MC_HOME: work, MC_HEADLESS: '' };
+    writeFileSync(join(work, 'release-by-tag'), '');
     const f = deps({ env, follow: false, tag: { github }, tagControl: async () => ({ in_use: null, off: null }),
       startDeployer: () => assert.fail('the host must never ship in tag mode') });
     const output = io();
