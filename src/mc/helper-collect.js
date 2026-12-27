@@ -58,6 +58,7 @@ import { join } from 'node:path';
 
 import { NO_TOKEN, readAdminToken } from './admin-token.js';
 import { attemptInFlight, checkWords } from './deploy-check.js';
+import { evaluationConditions } from './deploy-evaluation.js';
 import { lastDeploy } from './deploys.js';
 import { runAsync as runGitAsync } from './git.js';
 import { defaultRepos } from './repos.js';
@@ -940,6 +941,8 @@ export async function collectHelper({
   const history = digestHistory(env, now, repo);
   const previous = history[0] ?? null;
   const failing = failingConditions({ deploy, health, services, operations, offline });
+  try { failing.push(...evaluationConditions(env, now, windowStart)); }
+  catch (error) { notes.push(`The evaluation ledger could not be read: ${error.message}`); }
   const signals = await collectSignals({ env, now, repo, root: intakeArchiveRoot(env), deps: signalDeps,
     signals: [
       ...digestSignals({ repo, now, fingerprints: errors.rows, failing, history, threshold }),

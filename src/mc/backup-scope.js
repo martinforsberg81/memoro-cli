@@ -161,6 +161,7 @@ export const BACKUP_SCOPE = Object.freeze({
       'check-red.json': leave(RUNTIME),
       'current-memoro-cli.json': leave(RUNTIME),
       'deploy-check.json': leave(RUNTIME),
+      'evaluations.json': leave(RUNTIME),
       'deploy-mend.json': leave(RUNTIME),
       'deploy-prepare.json': leave(RUNTIME),
       'production-branch.json': leave(RUNTIME),

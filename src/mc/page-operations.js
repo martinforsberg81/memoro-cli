@@ -219,7 +219,7 @@ export function deployLines(lines, c, wide, production, expand) {
     ? `${p.live.short || p.live.commit || 'unknown'} · ${p.live.source === 'deploy' ? 'verified by deploy' : 'observed'} ${age(p.live.age_seconds)}`
     : 'unknown · no version reading', p.differs ? ['yellow'] : []);
   operation(lines, c, wide, 'RECORDED', p.sha
-    ? `${p.short} · deployed ${age(p.age_seconds)} · ${checkWords(p, { checking: p.checking })}`
+    ? `${p.short} · deployed ${age(p.age_seconds)} · ${checkWords(p, { checking: p.checking })}${p.evaluation ? ` · ${p.evaluation}` : ''}`
     : 'none', p.check === 'red' ? ['red'] : p.check === 'could-not-run' ? ['yellow'] : []);
   const attempt = p.running || p.failed || (p.attempt?.outcome === 'deployed' ? null : p.attempt);
   if (attempt) {

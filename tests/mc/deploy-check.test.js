@@ -29,8 +29,14 @@ import {
   readVerdictFile, readVersion, runCheck, statePath, storedTime, takeBeforeReading, verdictPath, writeVerdictFile,
 } from '../../src/mc/deploy-check.js';
 import {
-  DEPLOYS_HEADER, DEPLOYED, deploysPath, readDeploys, recordEnd, recordStart,
+  DEPLOYS_HEADER, DEPLOYED, deploysPath, readDeploys, recordEnd, recordStart, recordCheck,
 } from '../../src/mc/deploys.js';
+
+import { evaluationTick, executeEvaluation, readEvaluations, evaluationFor, evaluationConditions, WORLD_CASES, parseWorldReport, runWorldAtDeploy, evaluationWords } from '../../src/mc/deploy-evaluation.js';
+import { digestSignals } from '../../src/mc/helper-signals.js';
+import { planLines } from '../../src/mc/commands/deploy.js';
+import { deployLines } from '../../src/mc/page-operations.js';
+import { productionSection } from '../../src/mc/page-collect.js';
 
 const SHA = '0123456789abcdef0123456789abcdef01234567';
 const OTHER = 'fedcba9876543210fedcba9876543210fedcba98';
@@ -868,4 +874,158 @@ test("runCheck: which suites gate is the deployed commit's word, not main's tip'
   const verdict = await runCheck({ row: ROW, env: {}, deps });
   assert.equal(verdict.check, GREEN, verdict.check_why);
   assert.deepEqual(seen.round[0].declaration.suites, shipped.suites);
+});
+
+// Advisory evaluation: the real ledger and runner admission, with only its
+// suite process substituted. No provider, deployment or take-back is called.
+test('a green deploy spends one evaluation across restart; its failure is a signal, not a check verdict', async () => {
+  const { env, cleanup } = workRoot();
+  try {
+    let time = Date.parse(STARTED);
+    const jobs = [], said = [];
+    const clock = () => time;
+    const boundaries = {
+      env, now: clock, alive: () => false, running: () => null,
+      start: row => { jobs.push(row); return { pid: 4321 }; }, say: text => said.push(text),
+    };
+    evaluationTick(boundaries); // Installed before any check ends.
+    const row = deployed(env);
+    time = Date.parse(ENDED) + 60_000;
+    recordCheck(row, { check: GREEN, check_at: new Date(time).toISOString(), check_why: '' }, env);
+    evaluationTick(boundaries);
+    assert.equal(jobs.length, 1);
+    assert.deepEqual(readEvaluations(env).map(r => [r.case, r.status]), WORLD_CASES.map(id => [id, 'running']));
+    await executeEvaluation(jobs[0], {
+      env, pid: 4321, now: clock,
+      run: async () => ({ suite: 'world', status: 'finished', cases: WORLD_CASES.map((id, i) => ({ case: id, held: i ? 3 : 1, runs: 3 })) }),
+    });
+    // Fresh calls, no in-memory state, even though the child is gone.
+    evaluationTick(boundaries);
+    evaluationTick(boundaries);
+    assert.equal(jobs.length, 1);
+    assert.equal(readDeploys(env).at(-1).check, GREEN);
+    assert.equal(readDeploys(env).at(-1).outcome, DEPLOYED);
+    assert.equal(evaluationFor(row, env), 'evaluation after 0123456: 4 of 5 cases held — world:newsletter-mention 1 of 3');
+    assert.deepEqual(said, [evaluationFor(row, env)]);
+    const failing = evaluationConditions(env, new Date(time));
+    assert.deepEqual(failing, ['evaluation:world:newsletter-mention']);
+    assert.deepEqual(digestSignals({ repo: 'memoro', now: new Date(time), fingerprints: [], failing, history: [], threshold: 1 }).map(s => [s.repo, s.kind, s.key].join('/')),
+      ['memoro/condition/evaluation:world:newsletter-mention']);
+    assert.deepEqual(readEvaluations(env).map(r => [r.case, Number(r.held)]), WORLD_CASES.map((id, i) => [id, i ? 3 : 1]));
+  } finally { cleanup(); }
+});
+
+test('red deploys are never evaluated; two interrupted green evaluations give the not-run signal', () => {
+  const { env, cleanup } = workRoot();
+  try {
+    let time = Date.parse(STARTED);
+    const jobs = [];
+    const options = { env, now: () => time, alive: () => false, running: () => null,
+      start: r => { jobs.push(r); return { pid: 10 }; } };
+    evaluationTick(options);
+    const red = deployed(env);
+    time += 180_000;
+    recordCheck(red, { check: RED, check_at: new Date(time).toISOString(), check_why: 'errors: red' }, env);
+    evaluationTick(options);
+    assert.equal(jobs.length, 0);
+    for (let i = 0; i < 2; i++) {
+      time += 60_000;
+      const row = deployed(env, { started: new Date(time).toISOString(), ended: new Date(time + 1000).toISOString(), sha: OTHER });
+      time += 120_000;
+      recordCheck(row, { check: GREEN, check_at: new Date(time).toISOString(), check_why: '' }, env);
+      evaluationTick(options);
+      evaluationTick(options); // restart, pid gone and no result
+      evaluationTick(options);
+      assert.equal(jobs.length, i + 1);
+      const rows = readEvaluations(env).filter(r => r.deploy === row.started);
+      assert.deepEqual(rows.map(r => [r.case, r.status, r.held, r.reason]), WORLD_CASES.map(id => [id, 'could-not-run', '0', 'interrupted']));
+      assert.deepEqual(evaluationConditions(env, new Date(time)), i ? ['evaluation-not-run'] : []);
+      assert.equal(readDeploys(env).at(-1).check, GREEN);
+    }
+  } finally { cleanup(); }
+});
+
+test('a new deploy interrupts a live evaluation without waiting for it', () => {
+  const { env, cleanup } = workRoot();
+  try {
+    let time = Date.parse(STARTED);
+    const killed = [], jobs = [];
+    const options = { env, now: () => time, alive: () => true, kill: pid => killed.push(pid),
+      running: () => null, start: row => { jobs.push(row); return { pid: 777 }; } };
+    evaluationTick(options);
+    const row = deployed(env);
+    time = Date.parse(ENDED) + 60_000;
+    recordCheck(row, { check: GREEN, check_at: new Date(time).toISOString(), check_why: '' }, env);
+    evaluationTick(options);
+    time += 60_000;
+    recordStart({ sha: OTHER, started: new Date(time).toISOString(), pid: 1 }, env);
+    evaluationTick({ ...options, running: () => ({ sha: OTHER }) });
+    assert.deepEqual(killed, [777]);
+    assert.equal(jobs.length, 1);
+    assert.equal(evaluationFor(row, env), 'evaluation after 0123456 could not run: interrupted by the next deploy');
+    assert.equal(readDeploys(env).at(-1).outcome, 'running');
+  } finally { cleanup(); }
+});
+
+test('partial, malformed and provider-failed reports are not completed evaluations', () => {
+  assert.ok(parseWorldReport('no json').reason);
+  assert.ok(parseWorldReport(JSON.stringify({ suite: 'world', status: 'finished', cases: WORLD_CASES.slice(1).map(id => ({ case: id, held: 3, runs: 3 })) })).reason);
+  assert.deepEqual(parseWorldReport(JSON.stringify({ suite: 'world', status: 'could-not-run', reason: 'provider refused' })), { reason: 'provider refused' });
+});
+
+test('the detached evaluator uses the checked revision, runs only world and refuses a changed version', async () => {
+  const { env, cleanup } = workRoot();
+  try {
+    let exported = [], called = [], versionReads = 0, changed = false;
+    const report = { suite: 'world', status: 'finished', cases: WORLD_CASES.map(id => ({ case: id, held: 3, runs: 3 })) };
+    const deps = {
+      path: '/checked-repo',
+      declare: (path, sha) => { assert.equal(path, '/checked-repo'); assert.equal(sha, SHA); return { ok: true, declaration: DECLARATION }; },
+      version: async () => ({ commitFull: changed && ++versionReads === 2 ? OTHER : SHA }),
+      exportTree: async (path, sha, name, dir) => {
+        assert.equal(path, '/checked-repo'); assert.equal(sha, SHA);
+        exported.push(name);
+        if (name === 'scripts') {
+          mkdirSync(join(dir, 'scripts/admin/ai-suites'), { recursive: true });
+          writeFileSync(join(dir, 'scripts/admin/ai-suites/world.mjs'), '');
+        }
+        return null;
+      },
+      run: async (_node, args) => { called.push(args.slice(1)); return { status: 0, stdout: JSON.stringify(report) }; },
+    };
+    assert.deepEqual(await runWorldAtDeploy({ sha: SHA }, env, deps), report);
+    assert.deepEqual(exported, ['scripts', 'src', 'config', 'package.json']);
+    assert.deepEqual(called, [['--env', 'production', '--base-url', BASE, '--suite', 'world']]);
+    changed = true;
+    const wrong = await runWorldAtDeploy({ sha: SHA }, env, deps);
+    assert.equal(wrong.status, 'could-not-run');
+    assert.match(wrong.reason, /production changed/);
+  } finally { cleanup(); }
+});
+
+test('the terminal and page say all three evaluation results beside an unchanged green check', () => {
+  const groups = [
+    WORLD_CASES.map(id => ({ sha: SHA, case: id, status: 'finished', held: '3' })),
+    WORLD_CASES.map((id, i) => ({ sha: SHA, case: id, status: 'finished', held: i ? '3' : '1' })),
+    WORLD_CASES.map(id => ({ sha: SHA, case: id, status: 'could-not-run', reason: 'interrupted', held: '0' })),
+  ];
+  const expected = [
+    'evaluation after 0123456: 5 of 5 cases held',
+    'evaluation after 0123456: 4 of 5 cases held — world:newsletter-mention 1 of 3',
+    'evaluation after 0123456 could not run: interrupted',
+  ];
+  for (const [i, group] of groups.entries()) {
+    const evaluation = evaluationWords(group);
+    assert.equal(evaluation, expected[i]);
+    const terminal = planLines({ repo: 'memoro', sha: SHA, fetched: true, gap: 0,
+      last: { short: SHA.slice(0, 7), source: 'deploys.tsv', check: GREEN, evaluation } });
+    assert.ok(terminal.includes('mc: ' + expected[i]));
+    assert.ok(terminal.some(line => line.includes('checked green')));
+    const page = [];
+    deployLines(page, text => text, 200, productionSection({
+      deploy: { sha: SHA, check: GREEN, started: STARTED, ended: ENDED, outcome: DEPLOYED },
+      evaluation, now: new Date(ENDED),
+    }));
+    assert.ok(page.some(line => line.includes('checked green') && line.includes(expected[i])), page.join('\n'));
+  }
 });

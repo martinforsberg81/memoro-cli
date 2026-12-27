@@ -1299,6 +1299,21 @@ test('deploy check: the chore pass asks the tick once, with the runner\'s clock 
   assert.match(f.files['/w/runner/log/runner.log'], /deploy check: started the check of 1a2b3c4 \(pid 7\)/u);
 });
 
+test('the advisory evaluation is a separate chore; its refusal cannot stop the deploy check', async () => {
+  const f = fixture({ now: '2026-09-19T10:00:00Z' });
+  const calls = [];
+  f.deps.evaluationTick = options => {
+    calls.push('evaluation');
+    assert.equal(options.now(), Date.parse('2026-09-19T10:00:00Z'));
+    throw new Error('evaluation ledger unavailable');
+  };
+  f.deps.deployCheckTick = () => { calls.push('check'); return { notes: [] }; };
+  await createRunner({ deps: f.deps }).chores();
+  assert.deepEqual(calls, ['evaluation', 'check']);
+  assert.match(f.files['/w/runner/log/runner.log'], /evaluation: the pass failed — evaluation ledger unavailable/u);
+  assert.equal(typeof realDeps({ MC_WORK_ROOT: '/nowhere', MC_HOME: '/nowhere' }).evaluationTick, 'function');
+});
+
 test('deploy check: a tick that throws is said, never stops the pass, and is asked again on the next', async () => {
   const f = fixture();
   let calls = 0;
