@@ -56,12 +56,4 @@ export async function updateConfig(patch) {
   return next;
 }
 
-export function getApiUrl(argv = []) {
-  // Override via --api <url>
-  const apiIdx = argv.indexOf('--api');
-  if (apiIdx !== -1 && argv[apiIdx + 1]) return argv[apiIdx + 1];
-  if (process.env.MEMORO_API_URL) return process.env.MEMORO_API_URL;
-  return null; // caller falls back to config
-}
-
 export { CONFIG_DIR, CONFIG_FILE };

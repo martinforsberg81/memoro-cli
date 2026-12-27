@@ -418,9 +418,9 @@ async function removeManagedCodexScript(path, predicate) {
 }
 
 // ─────────────────────────────────────────────────────────────
-// Legacy vault materialisation surface.
+// Legacy materialisation surface.
 //
-// Native Codex auth remains owned by Codex. mc never converts a vault secret
+// Native Codex auth remains owned by Codex. mc never converts a stored secret
 // into ~/.codex/auth.json or an environment variable.
 // ─────────────────────────────────────────────────────────────
 

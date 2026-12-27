@@ -5783,7 +5783,7 @@ const judges = (f, stage, inner = okSession()) => (call) => {
 };
 const goalEntries = (f, name = 'judged') => parseLog(f.files[`${GOALS}/${name}/LOG.md`]);
 
-const LOCKED_RESERVE = Object.freeze({ status: RESERVE_UNAVAILABLE_EXIT, stdout: '', stderr: 'mc: claude API reserve unavailable (vault-locked)' });
+const LOCKED_RESERVE = Object.freeze({ status: RESERVE_UNAVAILABLE_EXIT, stdout: '', stderr: 'mc: claude API reserve unavailable — no claude API key in this computer\'s key store — mc keys billing set claude' });
 const CLAUDE_RESERVE = Object.freeze({ tool: 'claude', model: 'sonnet', effort: 'high' });
 const CODEX_RESERVE = Object.freeze({ tool: 'codex', model: 'gpt-6-luna', effort: 'high' });
 function reserveFixture(f, lists, api = {}) {

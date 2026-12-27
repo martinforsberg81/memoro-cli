@@ -85,7 +85,7 @@ export function scrubRuntimeSecretsInPlace(env) {
   return env;
 }
 
-/** Nonsecret, global name metadata: no worktree setup, and no vault decrypt at launch. */
+/** Nonsecret, global name metadata: no worktree setup, and no key opened at launch. */
 function runtimeNamesDirectory(env) { return join(mcHome({ ...process.env, ...env }), 'runtime-secret-names'); }
 export function rememberRuntimeSecretNames(names, env = process.env) {
   const directory = runtimeNamesDirectory(env);

@@ -3,12 +3,12 @@
  * capture script, and the one result line it hands back.
  *
  * mc owns the environment — the worktree, the server, the base URL, the token
- * and the session, and where the file goes. memoro owns the app: `.mc/shot.json`
+ * and where the file goes. memoro owns the app: `.mc/shot.json`
  * names the script, the targets, the shells and the viewports, and the script
  * drives the browser. The two meet only through a request file and a result
  * line (docs/technical/mc-shot.md), so nothing here knows a selector.
  *
- * The request file is the only place a token or a cookie is ever written: mode
+ * The request file is the only place a token is ever written: mode
  * 0600, in a directory of its own, removed in a `finally` whatever the script
  * did. Its path reaches the script through `MEMORO_SHOT_REQUEST`, never argv.
  */
@@ -24,15 +24,11 @@ import { mcHome } from './paths.js';
 import { callerWorktree, NO_SHARED_WORKTREE, sharedWorktree } from './test-environment.js';
 
 export const SHOT_FILE = join('.mc', 'shot.json');
-export const SESSION_SECRET = 'MEMORO_SHOT_SESSION';
 export const SHELLS = ['base', 'immersive', 'window'];
 export const THEMES = ['light', 'dark'];
 export const DEV_ACCOUNTS = ['seeded', 'new'];
 export const CAPTURE_TIMEOUT_MS = 180_000;
 export const OPEN_TIMEOUT_MS = 150_000;
-// A login waits a person for up to five minutes (memoro's LOGIN_WAIT_MS) and
-// then needs the browser's own start-up and navigation on top.
-export const LOGIN_TIMEOUT_MS = 390_000;
 
 /** `.mc/shot.json`, or the one line that says why there is none to read. */
 export function readShotDeclaration(worktree) {
@@ -281,11 +277,9 @@ export function parseTimeout(value) {
 /**
  * How long mc lets the script run: the fixed 180 s, or longer when `--timeout`
  * lets each of the waits and actions take that long, so a slow page is not
- * killed by mc before the script's own timeout names it. A login gets
- * LOGIN_TIMEOUT_MS, which is longer than the script's own login window.
+ * killed by mc before the script's own timeout names it.
  */
 export function captureTimeoutMs(request) {
-  if (request?.mode === 'login') return LOGIN_TIMEOUT_MS;
   if (request?.mode === 'video') {
     // Let the joined run finish even when its holds alone exceed a still shot's budget.
     const each = request.timeout_ms ?? 10_000;
@@ -419,16 +413,15 @@ export function uniqueSuffix() {
 }
 
 /**
- * `<YYYYMMDD-HHMMSS>-<mmm>-<xxxx>-<dev|prod>[-me]-<target>[-<shell>|-el]-<viewport>[-<theme>].png`
+ * `<YYYYMMDD-HHMMSS>-<mmm>-<xxxx>-<dev|prod>-<target>[-<shell>|-el]-<viewport>[-<theme>].png`
  * under `dir`. The milliseconds and the random part keep two default names
  * from one second apart; `--out` names its file itself and is not this.
  */
 export function outPath({
-  dir, now = new Date(), where, me = false, target, shell = null, element = null, viewport, theme = null,
+  dir, now = new Date(), where, target, shell = null, element = null, viewport, theme = null,
   random = uniqueSuffix, suffix = '.png',
 }) {
   const parts = [stamp(now), String(now.getMilliseconds()).padStart(3, '0'), random(), where];
-  if (me) parts.push('me');
   parts.push(target);
   if (element) parts.push('el');
   else if (shell) parts.push(shell);
@@ -483,11 +476,6 @@ export function buildRequest({
     timeout_ms: timeoutMs ?? null,
     ...(allowUnsettled ? { allow_unsettled: true } : {}),
   };
-}
-
-/** The login request: no sign-in, no target, a browser profile directory mc makes for it and removes after. */
-export function buildLoginRequest({ baseUrl, profileDir }) {
-  return { mode: 'login', base_url: baseUrl, account: 'me', profile_dir: profileDir };
 }
 
 /** The script's last non-empty stdout line, as the one JSON object it must be. */

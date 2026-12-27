@@ -34,17 +34,15 @@ mc shot <dev|prod> <target> [--el <css> | --shell base|immersive|window] [--full
         [--long-press <css>[@ms]]… [--fill <css>=<text>]… [--eval <js>|--eval-file <path>]…
         [--upload <css>=<file>]… [--press <key>]… [--timeout <s>]
         [--account <name>] [--onboarding]
-        [--me] [--here] [--main] [--keep] [--out <file.png>] [--open] [--json]
+        [--here] [--main] [--keep] [--out <file.png>] [--open] [--json]
         [--allow-unsettled]
 mc shot <dev|prod> <target> --video <scenes.json> [--out <file.mp4>]
-        [--captions burn] [--me] [--open]
+        [--captions burn] [--open]
 mc shot dev <target> --set <dir> --state <name> [capture flags]
 mc shot next [<id>] [--any-worktree] [step flags]
 mc shot close [<id>|--all] [--any-worktree]
 mc shot sessions
 mc shot <dev|prod> --list
-mc shot login prod [--browser | --paste]
-mc shot logout prod
 ```
 
 - **The target** is a path starting with `/app`, or a name from
@@ -84,11 +82,11 @@ mc shot logout prod
   and the document's own scrolling is not a scrollport. Content inside a
   scrollport is pictured as viewport shots at named scroll stops (`--scroll
   <css>@top`, `@<px>`, `@end`), not as one `--el`.
-- **`--me`** works only on `prod`. **`--here`** works only on `dev`, and gives a
+- **`--here`** works only on `dev`, and gives a
   server for the worktree you stand in, as `mc test dev --here` does.
   **`--main`** works only on `dev`: the shared checkout's server, from any
   worktree — how the app is *now*, on main. `--here` and `--main` are refused together.
-  `login` and `logout` work only with `prod`. Each refusal is one line and
+  Each refusal is one line and
   exits 2.
 - **`--allow-unsettled`** deliberately pictures an unloaded or unsettled state:
   readiness refusals become warnings. It does not override sign-in, browser,
@@ -302,7 +300,7 @@ would, and either side's 1 is the compare's (§ *Measuring a layout*,
 `mc shot dev /app --video demo.json --out demo.mp4` starts a headless Chromium
 run, not a kept session. It uses the same [worktree, server and
 sign-in](#worktree-server-and-sign-in) rules as a still shot, including the
-managed dev account by default and prod-only `--me`. It needs no Mac and
+managed dev account by default. It needs no Mac and
 does not replace a browser-window recording of Google sign-in. Use a
 stable starting state for repeatable flows: the file replays the same
 steps in order, but it does not undo writes to the app, and measured scene
@@ -623,11 +621,11 @@ through `readDeclaration`. A memoro without `.mc/shot.json` gets the error
 |---|---|---|---|
 | `dev` | the app tier, started if it is down, through `ensureAppServer` — the same function `mc test dev` calls | the table's `default_account` (`seeded`), or `--account <name>` | `{ kind: "url", url: "<base><path>" }`, where the path is the `accounts` table's entry for the account and state |
 | `prod` | `.mc/test.json` `environments.prod.base_url` | `seeded` | `{ kind: "url", url: "<base><account.route>/<token>" }`, with the token from `tokenFor` (environment, then keychain) |
-| `prod --me` | the same; shot tokens require `https://meetmemoro.app` | `me` | `{ kind: "session", cookie }`, from a [shot-token exchange or the legacy keychain cookie](#what---me-can-and-cannot-do) |
 | public target (dev or prod) | the same base URL | none | `{ kind: "none" }` — no `/dev/login`, no token, no session is read or built |
 
 When the token is missing, mc says `no test-account token — printf %s <token> | mc test token --set`.
-This exits 1. Personal shot sign-in errors are listed below.
+This exits 1. Production is pictured as the managed test account and as nobody
+else: mc has no sign-in that opens a person's own app.
 
 ## The interface to memoro
 
@@ -704,18 +702,16 @@ navigation and hold, rather than using the still-shot budget alone.
 The script's stderr goes straight to your terminal, so you see its progress.
 mc reads stdout, and the last non-empty line there must be the one result
 object: `{ ok: true, file, url, subject, selector, width, height, warnings }`
-for a capture, `{ ok: true, session }` for a login, or
+for a capture, or
 `{ ok: false, code, error }`; video success has the shape above. An ordinary
 capture times out after 180 s, or longer with
 `--timeout` (§ *Measuring a layout*). mc reports an error,
 with the script's exit code in it, when the last line does not parse, when there
 is no result line, or when the run times out. On `ok: false`, mc prints
-`mc: <error>` and exits 1. If the code is `not-signed-in` and the account is
-`me`, it adds a second line: `mc shot login prod`. `app-not-ready` means the
+`mc: <error>` and exits 1. `app-not-ready` means the
 sign-in was not refused (`/api/boot` answered something other than 401 or 403)
 and the app did not show in its wait; the message gives the status and the
-seconds. mc says so in one line and gives no login hint. A browser login runs
-up to 390 s (`LOGIN_TIMEOUT_MS`); an ordinary shot keeps 180 s. mc scrubs
+seconds. mc says so in one line. mc scrubs
 known credentials from the capture results it prints.
 
 ## Where the file goes
@@ -726,7 +722,7 @@ a still shot or `.mp4` for a video, and mc creates its directory. Without
 `~/.memoro/mc/shots/` (`mcHome()/shots`), named in local time:
 
 ```
-<YYYYMMDD-HHMMSS>-<mmm>-<xxxx>-<dev|prod>[-me]-<target>[-<shell>|-el]-<viewport>[-<theme>].png
+<YYYYMMDD-HHMMSS>-<mmm>-<xxxx>-<dev|prod>-<target>[-<shell>|-el]-<viewport>[-<theme>].png
 (`<mmm>` the milliseconds, `<xxxx>` four random hex digits; `--out` names its own file)
 ```
 
@@ -740,61 +736,6 @@ with `--out` under the goal's directory (`mc-goals.md`,
 `<target>` is the target name, or the path as a slug (`/app/people` →
 `app-people`, `/app/` → `app`), and `<viewport>` is the name or `WxH`. Nothing
 in the name comes from a secret.
-
-## What `--me` can and cannot do
-
-`mc shot login prod` prints a code and an approval link; it does not open a
-browser. Open the link on any device where you are signed in to Memoro.
-Check the account, *Client* `mc shot`, and the matching code, then press
-**Allow** within ten minutes. mc stores the 30-day token in the keychain as
-`MEMORO_SHOT_TOKEN` without printing it. **Deny** ends the request with
-`mc: the sign-in was denied — nothing was stored`. This uses the shared device
-flow without changing how `mc vault` signs in.
-
-Each new `mc shot prod <target> --me` run exchanges the token with
-`POST /api/auth/shot-session` for a fresh, non-renewable one-hour
-`memoro_session` cookie. Only the cookie goes to the capture script. The
-code flow, exchange and revoke go to `https://meetmemoro.app` without
-following redirects. Code login requires a `401` from an unauthenticated
-POST to the exchange route before requesting a code, so an older deployment
-cannot issue a general device token in its place.
-
-The legacy sign-in still works if production does not have the exchange
-route. `mc shot login prod --browser` runs the script in login mode, opening
-Chrome for Google or Apple sign-in on a profile directory made for that one
-login: a fresh `mkdtemp` directory (`mc-shot-profile-*` in the system's
-temporary directory, mode 0700), removed when the script returns — with a
-session, with a refusal, without a result, or at the 390 s timeout. mc holds
-`SIGINT`, `SIGTERM` and `SIGHUP` while the script runs, so Ctrl-C ends the
-script, the profile is removed, and the signal then ends mc as it would have,
-with nothing stored. A signal sent to mc alone waits the same way for the
-script to return, at most the timeout. No browser profile is kept between
-logins; what is kept is the session, in the keychain. If Google refuses the
-automated browser, the
-standalone `--paste` option reads the cookie value on stdin (from
-meetmemoro.app in Chrome DevTools → Application → Cookies), trims it and
-strips a leading `memoro_session=`. Both options store the cookie as
-`MEMORO_SHOT_SESSION`. mc uses this entry if there is no shot token or if
-the exchange returns `404`. It does not fall back on `401`: sign in by code
-again. A rejected legacy cookie reports `not-signed-in`.
-
-Sign-in failures exit 1:
-
-| Case | Message |
-|---|---|
-| Neither credential is stored | `mc: you are not signed in for shots — mc shot login prod` |
-| Exchange returns `401` | `mc: your shot token is no longer accepted — mc shot login prod` |
-| Route returns `404` at code login, or at exchange with no legacy cookie | `mc: production does not have shot sessions yet — use mc shot login prod --browser until memoro is deployed` |
-
-`mc shot logout prod` posts to `/api/auth/shot-session/revoke` before deleting
-both keychain entries. A successful response or `401` lets mc clear the
-entries; other revoke failures keep them so you can retry logout. With only
-a legacy cookie stored, logout forgets it locally without ending the
-underlying browser session.
-
-There is no `--me` on a dev server. A local server has only the managed accounts
-that `/dev/login` offers, and `mc shot dev` uses the table's default account
-unless `--account` names another one.
 
 ## Out of scope
 

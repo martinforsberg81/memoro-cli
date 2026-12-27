@@ -7,6 +7,7 @@
  * production's answers, with its exit code.
  */
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { describe, it, mock } from 'node:test';
 
 import { readable, run, usage } from '../../src/mc/commands/me.js';
@@ -38,8 +39,9 @@ const CATALOGUE = {
  * `mc me <argv…>` with a fake production that answers `answer(request)`
  * (a Response, or a value thrown) and a keychain holding `token`.
  */
-async function me(argv, { answer = () => Response.json(CATALOGUE), token = TOKEN } = {}) {
-  const stdout = sink();
+async function me(argv, { answer = () => Response.json(CATALOGUE), token = TOKEN, onOutput = () => {}, ...extra } = {}) {
+  const kept = sink();
+  const stdout = { write: (text) => { onOutput(text); return kept.write(text); }, get text() { return kept.text; } };
   const stderr = sink();
   const requests = [];
   const stored = {};
@@ -50,8 +52,6 @@ async function me(argv, { answer = () => Response.json(CATALOGUE), token = TOKEN
     getSecret: async (name) => (name === 'MEMORO_DIAGNOSTICS_TOKEN' ? token : null),
     setSecret: async (name, value) => { stored[name] = value; },
     deleteSecret: async (name) => { deleted.push(name); },
-    sleep: async () => {},
-    openBrowserFn: async () => { throw new Error('mc me opens no browser'); },
     fetch: async (url, options = {}) => {
       const request = {
         url,
@@ -65,6 +65,7 @@ async function me(argv, { answer = () => Response.json(CATALOGUE), token = TOKEN
       requests.push(request);
       return answer(request);
     },
+    ...extra,
   };
   const code = await run(argv, deps);
   return { code, stdout: stdout.text, stderr: stderr.text, requests, stored, deleted };
@@ -321,46 +322,59 @@ describe('mc me: reads, logs, debug and actions', () => {
 });
 
 describe('mc me: signing in and out', () => {
-  function production({ probe = 401, status = 'authorized' } = {}) {
-    return ({ path }) => {
-      switch (path) {
-        case '/api/me/diagnostics': return Response.json({ ok: false, error: 'diagnostics_token_required' }, { status: probe });
-        case '/api/auth/device/init': return Response.json({
-          user_code: 'KQ7M-3RTX', device_code: 'secret-device-code',
-          verification_url: 'https://meetmemoro.app/auth/device', expires_in: 600, interval: 5,
-        });
-        case '/api/auth/device/poll': return Response.json({ status, token: TOKEN, token_prefix: 'mem_diag…' });
-        default: return new Response(null, { status: 500 });
-      }
+  /** Production with one code on its page: it holds once, for the terminal whose address was opened. */
+  function production({ probe = 401, exchange = null } = {}) {
+    const seen = { challenge: null, used: false };
+    const answer = ({ path, body }) => {
+      if (path === '/api/me/diagnostics') return Response.json({ ok: false, error: 'diagnostics_token_required' }, { status: probe });
+      if (path !== '/api/auth/tool-code') return new Response(null, { status: 500 });
+      if (exchange) return exchange;
+      const holds = body.tool === 'mc-me' && body.code === 'K7QF2M9XRT4C' && !seen.used
+        && createHash('sha256').update(body.verifier).digest('hex') === seen.challenge;
+      seen.used ||= holds;
+      return holds
+        ? Response.json({ ok: true, token: TOKEN }, { status: 201 })
+        : Response.json({ ok: false, error: 'invalid_code' }, { status: 401 });
     };
+    return { seen, answer };
   }
+  /** The person: opens the printed address, then pastes what is given. */
+  const pasting = (seen, ...pastes) => ({
+    interactive: true,
+    onOutput: (text) => { seen.challenge ??= /challenge=([a-f0-9]{64})/u.exec(text)?.[1] ?? null; },
+    promptLine: async () => pastes.shift() ?? '',
+  });
 
-  it('login asks for the diagnostics client and stores only its token', async () => {
-    const result = await me(['login'], { answer: production(), token: null });
+  it('login prints the address, takes the pasted code and stores the token without showing it', async () => {
+    const { seen, answer } = production();
+    const result = await me(['login'], { answer, token: null, ...pasting(seen, 'nonsense', 'AAAA-BBBB-CCCC', ' k7qf-2m9x-rt4c ') });
     assert.equal(result.code, 0, result.stderr);
-    assert.deepEqual(result.requests.map(({ url, method, headers }) => [url, method, headers.get('Authorization')]), [
-      [`${PROD}/api/me/diagnostics`, 'GET', null],
-      [`${PROD}/api/auth/device/init`, 'POST', null],
-      [`${PROD}/api/auth/device/poll`, 'POST', null],
-    ]);
-    assert.equal(result.requests[1].body.client, 'diagnostics');
+    assert.match(result.stdout, /^Open this address in your browser, signed in as the admin account:\n\n {2}https:\/\/meetmemoro\.app\/auth\/code\?tool=mc-me&challenge=[a-f0-9]{64}\n\n/u);
+    assert.ok(result.stdout.endsWith('mc: you are signed in — mc me whoami\n'));
     assert.deepEqual(result.stored, { MEMORO_DIAGNOSTICS_TOKEN: TOKEN });
-    assert.equal(result.stdout, 'mc: your diagnostics token is stored — mc me whoami\n');
-    assert.ok(!result.stderr.includes(TOKEN));
+    assert.deepEqual(result.requests.map(({ url }) => url), [
+      `${PROD}/api/me/diagnostics`, `${PROD}/api/auth/tool-code`, `${PROD}/api/auth/tool-code`,
+    ], 'what is no code is not sent, and the code is in no address');
+    const { verifier } = result.requests[1].body;
+    for (const secret of [TOKEN, verifier]) assert.ok(!`${result.stdout}${result.stderr}`.includes(secret));
   });
 
-  it('login against a production without the door stores nothing', async () => {
-    const result = await me(['login'], { answer: production({ probe: 404 }), token: null });
-    assertLine(result, 'production does not have diagnostics yet — mc me again after the next deploy');
-    assert.equal(result.requests.length, 1);
-    assert.deepEqual(result.stored, {});
-  });
-
-  it('a denied sign-in stores nothing', async () => {
-    const result = await me(['login'], { answer: production({ status: 'denied' }), token: null });
-    assert.equal(result.code, 1);
-    assert.ok(result.stderr.endsWith('mc: the sign-in was denied — nothing was stored\n'));
-    assert.deepEqual(result.stored, {});
+  it('a sign-in that does not come through stores nothing and says why in one line', async () => {
+    for (const [name, options, pastes, line] of [
+      ['no door', { probe: 404 }, [], 'production does not have diagnostics yet — mc me again after the next deploy'],
+      ['no such sign-in', { exchange: new Response(null, { status: 404 }) }, ['K7QF-2M9X-RT4C'], 'Memoro does not have this sign-in yet — try again after its next deploy'],
+      ['limited', { exchange: new Response(null, { status: 429 }) }, ['K7QF-2M9X-RT4C'], 'too many tries — sign in again in 15 minutes'],
+      ['nothing pasted', {}, [], 'no code was given — nothing was stored'],
+      ['three wrong codes', {}, ['AAAA-BBBB-CCCC', 'AAAA-BBBB-CCCC', 'AAAA-BBBB-CCCC'], 'not signed in — nothing was stored'],
+    ]) {
+      const { seen, answer } = production(options);
+      const result = await me(['login'], { answer, token: null, ...pasting(seen, ...pastes) });
+      assert.notEqual(result.code, 0, name);
+      assert.ok(result.stderr.endsWith(`mc: ${line}\n`), `${name}: ${result.stderr}`);
+      assert.deepEqual(result.stored, {}, name);
+    }
+    const unattended = await me(['login'], { answer: production().answer, token: null, interactive: false });
+    assertLine(unattended, 'signing in needs a terminal to paste the code in');
   });
 
   it('logout forgets the token here and sends nothing', async () => {

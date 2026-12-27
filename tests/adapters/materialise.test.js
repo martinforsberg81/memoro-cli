@@ -160,7 +160,7 @@ describe.skip('legacy materializeToken argument validation', () => {
 
 describe('credential-blind adapter contract', () => {
   for (const [name, adapter] of [['claude', claudeCode], ['codex', codex]]) {
-    it(`${name} advertises no vault token destinations`, () => {
+    it(`${name} advertises no token destinations`, () => {
       assert.deepEqual(adapter.tokenLocations(), []);
     });
 

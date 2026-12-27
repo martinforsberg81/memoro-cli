@@ -28,7 +28,7 @@ one act of judgement.
 
 The current router is `src/mc-verbs.js`, called by `src/mc-cli.js`; bare
 `mc` reaches the page and `VERB_MODULES` maps each current verb to its
-handler. `src/bin-mc.js` retains the vault capability. The measurements
+handler. The measurements
 below describe the 2026-09-03 cut, not today's module counts or command list.
 
 Fourteen verbs went off those two tables on 2026-09-03: `setup`,
@@ -66,28 +66,17 @@ By directory, as it stands:
 | `src/capabilities/github/` | 1 | 732 |
 | `src/` (root) | 4 | 417 |
 
-The vault's command frontend remains `src/cli/vault.js`. Status is routed
+Status is routed
 to the page hint in `src/mc-verbs.js`; one unit of work is read through
 `mc goal show`, not a separate status handler.
 
-## The three things nothing reaches, and why they are still here
+## What nothing reached, and when it went
 
-**Keeping `mc vault` cost 9 451 lines of the world this change removed.**
-The contract kept `src/vault/`, `src/cli/vault.js` and `mc vault` whatever
-reachability said. What it did not say is that
-`src/vault/credential-domain/local-claude.js` and `local-codex.js` — 3 647
-lines that not even `mc vault` reaches — import the managed-runtime adapters,
-the C1 broker artifacts, the GitHub contract and the managed-provider
-journals at module top level. Deleting those would have left the two files
-the contract keeps unable to load at all. Roughly two and a half times the
-contract's own estimate, and it is a **preserved carcass rather than a
-preserved capability**: two of the path lists inside `local-codex.js` name
-files this change deleted — `MANAGED_GITHUB_RUNTIME_PATHS` names
-`src/capabilities/github/github-session.js`, `github-shim.js` and
-`github-write-client.js`, and the launch path `realpathSync`s
-`src/adapters/artifacts/codex.js`. None of those three directories exists any
-more. Read, not run: that code path throws before it does anything. The
-contract kept the files; the capability was already gone.
+**`mc vault` was kept by the contract and went on 2026-12-27.** With it went
+`src/vault/`, the managed-runtime adapters, the C1 broker artifacts and the
+device-code sign-in: 9 451 of those lines had only been kept so that two files
+could load. mc's provider keys are in the computer's key store
+([mc-run.md](mc-run.md)).
 
 **`memoro` and `memoro-cli` were the one decision this change left standing,
 and ruling 24 made it.** They were `package.json`'s other two `bin` entries,
@@ -98,14 +87,6 @@ mc, so nothing here reports sessions into it; `memoro-client-cut` removed
 both binaries, `main`, `src/commands/` and the 22 files only they reached on
 2026-10-03, made the package private, and left `mc` the one command it ships.
 `src/mc/git.js` and `runtime/broker/paths.js` stayed, because mc reaches them.
-
-**The C1 custody chain is kept by a pinned hash, not an import.**
-`src/vault/engine/c1-claude-lease.js` spawns `runtime/broker/c1-child.js` by
-path and pins its SHA-256 in its own source, so the child stays.
-`c1-source-closure.js`'s pinned digests for `package.json` and
-`src/mc/paths.js` already did not match `main` before this change touched
-anything — `verifyInstalledC1SourceClosure()` was returning failure, which is
-why `tests/runtime/broker/c1-source-closure.test.js` has been red on `main`.
 
 ## Edges no import graph can see
 

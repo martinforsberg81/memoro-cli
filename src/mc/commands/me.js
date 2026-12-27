@@ -17,10 +17,9 @@
  * production, never printed, never in argv. Production's own refusals are said
  * in one line each, exit 2 (`refusal`).
  */
-import { memoroFetchAnon } from '../../lib/api.js';
-import { runDeviceFlow } from '../../lib/device-flow.js';
-import { deleteSecret, getSecret, setSecret } from '../../lib/keychain.js';
+import { deleteSecret, getSecret } from '../../lib/keychain.js';
 import { commandUsage } from '../command-help.js';
+import { signInTool } from '../tool-sign-in.js';
 import { scanArgs } from './flags.js';
 
 const ME_TOKEN = 'MEMORO_DIAGNOSTICS_TOKEN';
@@ -282,35 +281,18 @@ async function login({ stdout, stderr, deps, refuse }) {
     stderr.write('mc: could not check whether production has diagnostics\n');
     return 1;
   }
-  const fetchImpl = deps.fetch || globalThis.fetch;
-  return runDeviceFlow({
-    apiUrl: ME_PROD_URL,
-    client: 'diagnostics',
+  return signInTool({
+    tool: 'mc-me',
     account: ME_TOKEN,
-    launchBrowser: false,
-    openBrowserFn: deps.openBrowserFn,
-    sleep: deps.sleep,
-    memoroFetchAnon: (url, path, options) => memoroFetchAnon(url, path, {
-      ...options,
-      fetchImpl: (requestUrl, init) => fetchImpl(requestUrl, { ...init, redirect: 'error' }),
-      curlFallback: false,
-    }),
-    setSecret: deps.setSecret || setSecret,
-    startMessage: ({ url, code, minutes }) => (
-      `Open ${url} on any device where you are signed in as the admin account,\n`
-      + `check that it says diagnostics and the code ${code}, and press Allow. Waiting (${minutes} min)…`
-    ),
-    successMessage: 'mc: your diagnostics token is stored — mc me whoami',
-    deniedMessage: 'mc: the sign-in was denied — nothing was stored',
-    stdout,
-    stderr,
-  });
+    baseUrl: ME_PROD_URL,
+    who: 'the admin account',
+    success: 'mc: you are signed in — mc me whoami',
+  }, { stdout, stderr, deps });
 }
 
 /**
- * Production has no route by which a diagnostics token revokes itself (a
- * device revokes another, never the one it is called with), so logout forgets
- * it here and says where it is revoked.
+ * Production has no route by which a diagnostics token ends itself, so logout
+ * forgets it here. A token nobody uses ends after 30 days.
  */
 async function logout({ stdout, stderr, deps }) {
   try {
@@ -319,7 +301,7 @@ async function logout({ stdout, stderr, deps }) {
     stderr.write('mc: could not remove your diagnostics token from the keychain\n');
     return 1;
   }
-  stdout.write('mc: your diagnostics token is forgotten here — revoke it under your account\'s devices to end it on production too\n');
+  stdout.write('mc: your diagnostics token is forgotten here — unused, it ends on production within 30 days\n');
   return 0;
 }
 

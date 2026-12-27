@@ -110,12 +110,19 @@ mc me act <action> [--<param> <value>]… [--apply --reason "<why>"] [--json]
 
 **Sign-in.** `mc me login` first asks the catalogue without a token: a 401
 means production has the door, and a 404 means it does not yet, so no token
-is issued. It then runs the device flow with client `diagnostics`; the code
-is approved in a browser signed in as the admin account. The token is stored
-in the keychain as `MEMORO_DIAGNOSTICS_TOKEN`, sent only to
-`https://meetmemoro.app`, never printed and never in argv. `mc me logout`
-forgets it here; production has no route by which a token revokes itself, so
-it is revoked under the account's devices.
+is asked for. It then prints the address of a page on `https://meetmemoro.app`.
+The owner opens it in any browser, signs in to the app as usual, and pastes the
+code the page shows. The code works once, within ten minutes, and only in the
+terminal that printed the address; mc holds the other half of it
+(`src/mc/tool-sign-in.js`) and never prints it. Three wrong pastes end the
+sign-in. It needs a terminal. Any account but the admin account is shown no such
+page. The token is stored in the keychain as `MEMORO_DIAGNOSTICS_TOKEN`, sent
+only to `https://meetmemoro.app`, never printed and never in argv.
+`mc me logout` forgets it here; unused, it ends on production within 30 days.
+
+The sign-in is the server's for every mc command that needs one: another
+command calls `signInTool` with its own tool name and keychain account, and
+memoro lists the tool (memoro `docs/technical/security.md`).
 
 **Production only.** Every request goes to `https://meetmemoro.app` with
 redirects refused and a 20-second timeout, or 120 seconds for

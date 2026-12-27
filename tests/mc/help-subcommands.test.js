@@ -1,11 +1,9 @@
 /** Help after a subcommand is still help, never an error or an operation. */
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { describe, it } from 'node:test';
 import { VERB_MODULES, runModule } from '../../src/mc-verbs.js';
 import { HELP_TEXT } from '../../src/mc/help-text.js';
 import { runMc } from './_helpers/cli.js';
-import { run as vaultRun } from '../../src/cli/vault.js';
 
 /** Literal command prefixes, expanding alternatives but not inventing names. */
 function prefixes(text, verb) {
@@ -46,39 +44,13 @@ describe('help after documented subcommands', () => {
         }
       }
     }
-    for (const command of ['run lanes', 'goal criterion add', 'goal blocked', 'repo watch start', 'repo mend', 'shot login prod', 'asc build', 'asc status', 'asc release']) {
+    for (const command of ['run lanes', 'goal criterion add', 'goal blocked', 'repo watch start', 'repo mend', 'keys billing set', 'asc build', 'asc status', 'asc release']) {
       assert.ok(seen.has(command), `the walker missed ${command}`);
     }
   });
 
-  it('answers every vault subcommand before a handler can read credentials or write', async () => {
-    const source = readFileSync(new URL('../../src/cli/vault.js', import.meta.url), 'utf8');
-    const table = /const VERBS = \{([\s\S]*?)\n\};/u.exec(source);
-    assert.ok(table, 'vault dispatch table not found');
-    const verbs = [...table[1].matchAll(/^\s*'?([a-z-]+)'?:\s*\{ handler:/gmu)].map((match) => match[1]);
-    assert.ok(verbs.length > 20, 'the vault walker missed its dispatch table');
-    const original = console.log;
-    let out;
-    console.log = (...parts) => { out += `${parts.join(' ')}\n`; };
-    try {
-      for (const verb of verbs) {
-        for (const flag of ['--help', '-h']) {
-          out = '';
-          const code = await vaultRun([verb, flag], {
-            get portal() { throw new Error('help tried to read credentials'); },
-          });
-          assert.equal(code, 0, `vault ${verb} ${flag}`);
-          assert.match(out, /USAGE\n/u);
-          assert.match(out, new RegExp(`^  ${verb}\\s`, 'mu'));
-        }
-      }
-    } finally {
-      console.log = original;
-    }
-  });
-
   it('the binary prints usage on stdout with exit 0 and no stderr', () => {
-    for (const args of [['run', 'lanes'], ['goal', 'criterion', 'met'], ['goal', 'log'], ['vault', 'set'], ['vault', 'recovery']]) {
+    for (const args of [['run', 'lanes'], ['goal', 'criterion', 'met'], ['goal', 'log'], ['keys', 'billing']]) {
       const result = runMc([...args, '--help']);
       assert.equal(result.status, 0, `${args.join(' ')}: ${result.stderr}`);
       assert.match(result.stdout, /usage|USAGE/u);

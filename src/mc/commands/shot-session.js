@@ -180,7 +180,6 @@ export async function next(argv, { stdout, stderr, deps = {} }) {
         dir: join(mcHome(env), 'shots'),
         now: deps.now ? deps.now() : new Date(),
         where: session.where,
-        me: session.account === 'me',
         target: `${slug(session.target)}-${session.id}-${n}`,
         shell: flags.shell,
         element: flags.el,
