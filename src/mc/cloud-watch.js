@@ -10,7 +10,7 @@ import { readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { takeBranch } from './cloud-door.js';
-import { endCloudSession, listCloudSessions, readCloudSession, updateCloudSession } from './cloud-registry.js';
+import { WATCHED_MS, endCloudSession, listCloudSessions, readCloudSession, updateCloudSession } from './cloud-registry.js';
 
 /** A session that never opened its goal; one that has not been heard from; one that has gone on too long. */
 export const OPEN_LIMIT_MS = 30 * 60_000;
@@ -38,12 +38,18 @@ export function watchEnd(record, now, goal = null) {
 
 const goalNow = (record) => { try { return JSON.parse(readFileSync(join(record.dir, 'GOAL.json'), 'utf8')); } catch { return null; } };
 
-/** Ends every session the goal still has in the cloud, before another starts on it, and takes in what it pushed: its child was killed. */
-export async function settleCloudSessions(goal, { env = process.env, take = takeBranch } = {}) {
-  for (const record of listCloudSessions(env).filter((one) => one.goal === goal && one.state !== 'ended')) {
+/**
+ * Clears the way for a session on the goal: false while one in the cloud is still waited for, whatever the lane files say.
+ * One whose child was killed is ended, and what it pushed is taken in.
+ */
+export async function settleCloudSessions(goal, { env = process.env, take = takeBranch, now = Date.now() } = {}) {
+  const live = listCloudSessions(env).filter((one) => one.goal === goal && one.state !== 'ended');
+  if (live.some((record) => now - Date.parse(record.watched) < WATCHED_MS)) return false;
+  for (const record of live) {
     endCloudSession(record.id, 'nobody waited for it any more', env);
     await take(record, null);
   }
+  return true;
 }
 
 /** Starts the session: `{ session, url }` or `{ error }`. The prompt is read by the shell from its file. */

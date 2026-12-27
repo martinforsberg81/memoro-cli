@@ -169,14 +169,14 @@ export async function forward(argv, { env = process.env, client = readCloudClien
 export async function openClient({ address, ticket, home, clone, at, send = curl }) {
   const got = await send({ address, ticket }, 'GET', 'open', undefined, { seconds: 180 });
   if (!got.ok) throw new Error(doorTrouble(got));
-  const { files, ...facts } = got.body;
+  const { files, left = [], ...facts } = got.body;
   const programmeDir = join(home, 'mc', 'programs', facts.programme);
   const dir = join(programmeDir, 'goals', facts.goal.split('/')[1]);
   const seen = {};
   mkdirSync(dir, { recursive: true });
   for (const [path, content] of Object.entries(files)) {
     if (path.split('/').some((part) => !part || part === '..')) continue;
-    const to = join(programmeDir, path);
+    const to = path.startsWith('~/mc/') ? join(home, 'mc', path.slice(5)) : join(programmeDir, path);
     const bytes = Buffer.from(content, 'base64');
     mkdirSync(dirname(to), { recursive: true });
     writeFileSync(to, bytes);
@@ -188,7 +188,7 @@ export async function openClient({ address, ticket, home, clone, at, send = curl
     readme: order ? sha256(order) : null, seen,
   };
   writeFileSync(at, JSON.stringify(client, null, 2), { mode: 0o600 });
-  return { client, env: facts.env };
+  return { client, env: facts.env, left };
 }
 
 /** Tells mc-server the session is alive before a verb that runs here, which may take long; no answer changes nothing. */

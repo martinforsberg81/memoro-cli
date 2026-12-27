@@ -39,6 +39,9 @@ import { dirname, join } from 'node:path';
 import { log as logEvent } from './logger.js';
 import { RUNNER_HOME, layoutVersion } from './paths.js';
 
+/** The code of the error a strict taker gets when somebody else kept the lock past the wait: nothing is wrong, ask again. */
+export const LOCK_HELD = 'MC_LOCK_HELD';
+
 export const LOCK_WAIT_MS = 5000;
 export const HELD_LOG_MS = 1000;
 /** The lock a goal checkout is made and removed under — never the runner lock. */
@@ -114,7 +117,7 @@ export function realLock(root, fn, {
       const holder = Number(readText(path));
       if (!alive(holder)) { try { rmSync(path, { force: true }); } catch { /* raced */ } continue; }
       if (now() > deadline) {
-        if (strict) throw new Error(`the runner lock is held by pid ${holder} — try again`);
+        if (strict) throw Object.assign(new Error(`the runner lock is held by pid ${holder} — try again`), { code: LOCK_HELD });
         unlocked = { holder, holderName: holderName(path, holder), reason: 'EEXIST' };
         break;
       }

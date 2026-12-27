@@ -278,7 +278,7 @@ Below it a cleanup for space is started beside the work when none is going, and
 sessions start again as soon as a reading is at 20 GB, also while it still
 cleans. A reading that fails refuses. No session
 waits ten minutes just because another start holds the admission lease:
-contended lanes retry within one second, remeasure, and still honor STOP,
+contended lanes, and one that met a runner lock somebody else kept, retry within one second, remeasure, and still honor STOP,
 UPDATE and the configured lane total. The lease remains exclusive through
 allocation and spawn and is released before waiting for the session to end.
 Dead-owner leases are reclaimed; live owners retain exclusion. No session

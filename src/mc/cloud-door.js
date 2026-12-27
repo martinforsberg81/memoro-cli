@@ -86,9 +86,18 @@ export async function takeBranch(record, head, { run = runChild } = {}) {
   return merged.status === 0 ? null : `${record.branch} was rewritten: it does not follow from what mc-server has — nothing was moved`;
 }
 
-/** The goal's directory and its order, as `{ path: base64 }` under `programs/<programme>/`. */
+/** The files and directories an order names under its own `designs/` and `evidence/` or the desk's `designs/`, the part's own first. */
+export function namedInOrder(text, part) {
+  const own = part ? text.split(/^(?=###? )/mu).filter((section) => new RegExp(`^### Part ${part}\\b`, 'u').test(section)).join('\n') : '';
+  const found = `${own}\n${text}`.matchAll(/(?:~\/mc\/martin\/|(?<![\w/.-]))(?:designs|evidence)\/[\w./-]+/gu);
+  return [...new Set([...found].map(([path]) => path.replace(/[./]+$/u, '')))].filter((path) => !path.split('/').includes('..'));
+}
+
+/** The goal's directory and its order, as `{ path: base64 }` under `programs/<programme>/`, with what the order names; a file of the desk's is under `~/mc/`. What did not fit is in `left`. */
 export function goalFiles(record) {
   const home = dirname(dirname(record.dir));
+  const work = dirname(dirname(home));
+  const left = [];
   const files = {};
   let size = 0;
   const add = (path) => {
@@ -101,13 +110,18 @@ export function goalFiles(record) {
       }
       return;
     }
-    if (!stat.isFile() || size + stat.size > FILES_MAX) return;
+    const name = path.startsWith(`${home}/`) ? path.slice(home.length + 1) : `~/mc/${path.slice(work.length + 1)}`;
+    if (!stat.isFile() || files[name]) return;
+    if (size + stat.size > FILES_MAX) { left.push(name); return; }
     size += stat.size;
-    files[path.slice(home.length + 1)] = readFileSync(path).toString('base64');
+    files[name] = readFileSync(path).toString('base64');
   };
   for (const name of ['README.md', 'PROGRAMME.json', ...(record.part ? [`designs/part-${record.part}`] : ['designs'])]) add(join(home, name));
   add(record.dir);
-  return files;
+  let order = '';
+  try { order = readFileSync(join(home, 'README.md'), 'utf8'); } catch { order = ''; }
+  for (const path of namedInOrder(order, record.part)) add(path.startsWith('~/mc/') ? join(work, path.slice(5)) : join(home, path));
+  return { files, left };
 }
 
 /** Writes what the session changed in its goal's directory; the names that were not taken come back. */
@@ -248,7 +262,7 @@ export function createDoor({ keyHash, env = process.env, now = () => new Date(),
       }
       if (req.method === 'GET' && verb === 'open') {
         const { MC_ROLE, MC_PROGRAMME, MC_GOAL, MC_REPO, MC_TOOL, MC_MODEL, MC_REVIEW_HEAD, MC_REVIEW_PR, MC_REVIEW_SEEN } = record.env ?? {};
-        answer(res, 200, { goal: record.goal, programme: MC_PROGRAMME, branch: record.branch, repo: record.repo, root: workRoot(env), env: { MC_ROLE, MC_PROGRAMME, MC_GOAL, MC_REPO, MC_TOOL, MC_MODEL, MC_REVIEW_HEAD, MC_REVIEW_PR, MC_REVIEW_SEEN }, files: goalFiles(record) });
+        answer(res, 200, { goal: record.goal, programme: MC_PROGRAMME, branch: record.branch, repo: record.repo, root: workRoot(env), env: { MC_ROLE, MC_PROGRAMME, MC_GOAL, MC_REPO, MC_TOOL, MC_MODEL, MC_REVIEW_HEAD, MC_REVIEW_PR, MC_REVIEW_SEEN }, ...goalFiles(record) });
         return;
       }
       if (req.method === 'POST' && verb === 'message') { const said = await body(req); const message = addDeskMessage({ session: record, text: said?.text, now: now(), env }); answer(res, message ? 200 : 400, message ? { ok: true, id: message.id } : { ok: false }); return; }

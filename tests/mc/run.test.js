@@ -58,6 +58,7 @@ import { run as goalCommand } from '../../src/mc/commands/goal.js';
 import { run as martinCommand } from '../../src/mc/commands/martin.js';
 import { deskBudget, deskSettingsPath } from '../../src/mc/desk-budget.js';
 import { readCanonRole } from '../../src/mc/roles.js';
+import { LOCK_HELD } from '../../src/mc/runner-lock.js';
 import { deskItemId, itemDirectory, writeDeskItem, listDeskItems, syncDeskItems } from '../../src/mc/desk-items.js';
 import { readStanding } from '../../src/mc/deploy-standing.js';
 import { prepareTag, releaseTick } from '../../src/mc/release-tag.js';
@@ -4017,6 +4018,30 @@ test('runLoop: lanes 4 — four lanes over two repositories, four sessions at on
   assert.match(log, /lanes: 4 in total, across every repository/u);
   assert.doesNotMatch(log, /waiting for a lane/u, 'nothing was held back');
   assert.equal(r.f.files['/w/runner/waiting.json'], undefined, 'a lane with a free slot never enqueues');
+});
+
+/**
+ * A lock kept by somebody else past the wait threw out of one lane, ended the loop and cleared the lane files of the
+ * sessions the others were in: the next runner started the same goals again (2026-12-27). The loop goes on instead.
+ */
+test('runLoop: a lock somebody else keeps ends neither the loop nor the record of the other lanes\' sessions', async (t) => {
+  const r = laneRace({ total: 2 });
+  t.after(() => { r.stop(); r.release(); });
+  let launches = 0;
+  const { launch } = r.f.deps;
+  r.f.deps.launch = (tool) => {
+    launches += 1;
+    if (launches === 2) throw Object.assign(new Error('the runner lock is held by pid 7 — try again'), { code: LOCK_HELD });
+    return launch(tool);
+  };
+  const run = runLoop({ deps: r.f.deps });
+  run.catch(() => {});
+  await turns(200);
+  assert.ok(launches > 2, 'one lane met the held lock and asked again');
+  assert.equal(Object.keys(r.f.files).filter((path) => /\/runner\/current-/u.test(path)).length, 2, 'the session under way keeps its file, and the lane asked again and took the next goal');
+  r.stop();
+  r.release();
+  assert.equal(await run, 0);
 });
 
 /**
