@@ -517,9 +517,8 @@ export function parseEnvironmentArgs(where, argv) {
  *
  * Why mc holds it at all: Cloudflare will not give it back. Workers secrets
  * are write-only by design, so "read it from Cloudflare when the verb runs"
- * does not exist however sensible it sounds, and `mc vault` refuses plaintext
- * export on purpose. The platform keychain is what is left, and it is what
- * `src/lib/keychain.js` has spoken since long before this verb.
+ * does not exist however sensible it sounds. The platform keychain is what is
+ * left (`src/lib/keychain.js`).
  */
 async function token(argv, { stdout, stderr, deps = {} }) {
   const scanned = scanArgs(argv, TOKEN_FLAGS);

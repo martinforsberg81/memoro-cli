@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 /**
- * Trusted API-session wrapper. It opens one fixed provider key from mc vault,
+ * Trusted API-session wrapper. It opens one fixed provider key from the computer's
+ * key store (billing-keys.js),
  * keeps it in this process, and runs the coding tool against a loopback gateway.
  * The tool receives only an expiring, request-limited gateway grant.
  */
@@ -10,7 +11,7 @@ import { isatty } from 'node:tty';
 import { fileURLToPath } from 'node:url';
 
 import { adapterOfProvider, apiProviders } from '../adapters/index.js';
-import { readBillingApiKey } from '../vault/engine/step-credit-key.js';
+import { readBillingApiKey } from './billing-keys.js';
 import { RESERVE_DISABLED_EXIT, RESERVE_UNAVAILABLE_EXIT } from './billing-route.js';
 import { readBillingApi } from './billing.js';
 import { scrubRuntimeSecretsFromEnv } from './runtime-secrets.js';
@@ -40,7 +41,7 @@ export async function openGatewayGrant({ provider, model = '*', readKey = readBi
   }
   const opened = await readKey(provider);
   if (!opened?.ok || !opened.key) {
-    process.stderr.write(`mc: ${provider} API reserve unavailable (${opened?.reason || 'key-unreadable'})\n`);
+    process.stderr.write(`mc: ${provider} API reserve unavailable — ${opened?.message || 'the key could not be read'}\n`);
     return { ok: false };
   }
   const grant = token();

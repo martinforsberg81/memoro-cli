@@ -26,14 +26,12 @@
  * found by grepping every `.js` path literal in the surviving files against
  * the deletion list, and that grep is the check this script cannot do for
  * itself: a static graph is necessary evidence for a cut, never sufficient.
- * `runtime/broker/c1-child.js` is a second, seeded with vault below. (The
+ * `mc/billing-gateway-session.js` is a second, seeded below. (The
  * nightly's `mc/nightly-run.js` was another until 2026-09-19, when the tick
  * became a chore of the runner and the detached scheduler was deleted, and
  * the update-check worker went with the `memoro` binary on 2026-10-03.)
  *
- * The rows are the page and its verbs, then `mc vault`, then the rest of
- * `src/vault/` — the one cost the contract accepts: it stays whole (Martin,
- * 2026-08-29). `mc` is the only command `package.json` installs; the
+ * The rows are the page and its verbs, then what is started by path. The
  * `memoro` and `memoro-cli` binaries were removed on 2026-10-03
  * (see `docs/technical/mc-cut.md`).
  *
@@ -73,12 +71,10 @@ const LIVE = [
 ];
 
 /**
- * Kept by the contract, whatever the graph says (Martin, 2026-08-29).
- *
- * `mc vault` is the whole of `src/bin-mc.js`'s table, so `bin-mc.js` is
- * seeded with it: it is the only thing that still reaches it.
+ * Started by an absolute path, so no static import shows it: API billing's
+ * wrapper, which opens the gateway only in that child process.
  */
-const KEPT = ['bin-mc.js', 'cli/vault.js'];
+const KEPT = ['mc/billing-gateway-session.js'];
 
 const walk = (dir, out = []) => {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -125,14 +121,13 @@ for (const file of all) {
   edges.set(file, targets);
 }
 
-function reach(seeds, stop = new Set()) {
+function reach(seeds) {
   const seen = new Set();
   const stack = [...seeds];
   while (stack.length) {
     const file = stack.pop();
     if (!file || seen.has(file)) continue;
     seen.add(file);
-    if (stop.has(file)) continue;
     for (const target of edges.get(file) || []) stack.push(target);
   }
   return seen;
@@ -143,19 +138,8 @@ const lines = (f) => readFileSync(f, 'utf8').split('\n').length;
 const sum = (fs) => fs.reduce((n, f) => n + lines(f), 0);
 const seed = (names) => names.map((n) => join(SRC, n)).filter((p) => existsSync(p));
 
-// `src/mc-cli.js` falls through to `src/bin-mc.js`, whose whole table is now
-// `mc vault`. Keep that boundary out of the combined mc/mc-admin surface
-// row's own count; crossing it folds the separate contract cost into it.
-const page = reach(seed(LIVE), new Set(seed(['bin-mc.js'])));
-const live = reach(seed(LIVE).concat(seed(KEPT)));
-const vault = all.filter((f) => rel(f).startsWith('src/vault/'));
-// `src/vault/engine/c1-claude-lease.js` spawns the C1 child by path and pins
-// its SHA-256, so the child belongs to vault's cost. No import graph can see
-// that edge.
-// API billing launches this wrapper by absolute path; it opens the gateway
-// only in that child process, so a static import from the page would be wrong.
-const kept = reach(seed(LIVE).concat(seed(KEPT))
-  .concat(vault).concat(seed(['runtime/broker/c1-child.js', 'mc/billing-gateway-session.js'])));
+const page = reach(seed(LIVE));
+const kept = reach(seed(LIVE).concat(seed(KEPT)));
 const dead = all.filter((f) => !kept.has(f));
 
 const row = (label, files) => `${String(files.length).padStart(4)} filer ${String(sum(files)).padStart(6)} rader  ${label}`;
@@ -166,8 +150,7 @@ const adminAccounted = pkg.bin?.['mc-admin'] === 'src/mc-admin-cli.js' && exists
 console.log(`mc-admin binary and fixed child: ${adminAccounted ? 'accounted' : 'MISSING'}`);
 if (!adminAccounted) process.exitCode = 1;
 console.log(row('reached by mc and mc-admin entry surfaces', [...page]));
-console.log(row(`…plus ${KEPT.join(', ')} (kept by contract)`, [...live]));
-console.log(row('…plus src/vault/', [...kept]));
+console.log(row(`…plus ${KEPT.join(', ')} (started by path)`, [...kept]));
 console.log(row(`NOT reached — ${Math.round((100 * sum(dead)) / sum(all))}% of src/`, dead));
 
 if (LIST) {

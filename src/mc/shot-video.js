@@ -128,7 +128,6 @@ export function answerVideo(ran, { request, out, video, burn, stdout, stderr, sc
   const { result } = ran;
   if (!ran.ok || !result?.ok || (ran.status != null && ran.status !== 0)) {
     stderr.write(`mc: ${oneLine(scrub(ran.error || result?.error || 'the video failed'))}\n`);
-    if (result?.code === 'not-signed-in' && request.account === 'me') stderr.write('mc shot login prod\n');
     return 1;
   }
   if (result.mode !== 'video' || result.file !== request.out || !Array.isArray(result.scenes)

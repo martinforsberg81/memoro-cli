@@ -50,11 +50,11 @@ describe('adapter getStatus contract', () => {
         assert.equal(typeof mod.getStatus, 'function');
       });
 
-      // §12d vault contract: every adapter exposes tokenLocations() (array),
+      // §12d contract: every adapter exposes tokenLocations() (array),
       // materializeToken(), shredToken(). Empty `tokenLocations` is allowed
       // (means "no JIT materialisation path known yet" — gemini stub etc.);
       // the array shape itself is the gate.
-      test('exposes vault materialisation contract (§12d)', () => {
+      test('exposes the materialisation contract (§12d)', () => {
         assert.equal(typeof mod.tokenLocations, 'function', 'tokenLocations must be a function');
         const locs = mod.tokenLocations();
         assert.ok(Array.isArray(locs), 'tokenLocations() must return an array');

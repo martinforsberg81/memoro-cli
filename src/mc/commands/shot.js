@@ -9,13 +9,11 @@
  *           [--long-press <css>[@ms]]…
  *           [--fill <css>=<text>]… [--eval <js> | --eval-file <path>]…
  *           [--upload <css>=<file>]… [--press <key>]… [--timeout <s>]
- *           [--account <name>] [--onboarding] [--me] [--here] [--main]
+ *           [--account <name>] [--onboarding] [--here] [--main]
  *           [--compare [main|<worktree>]] [--out <file.png>] [--open] [--json]
  *   mc shot <dev|prod> --list
  *   mc shot <dev|prod> <target> --keep [shot flags]
  *   mc shot next [<id>] [step flags] · mc shot close [<id>|--all] · mc shot sessions
- *   mc shot login prod [--browser | --paste]
- *   mc shot logout prod
  *
  * The worktree is the one you stand in when it is a memoro worktree (it has
  * `.mc/shot.json`), else the shared checkout — a session photographs its own
@@ -27,29 +25,27 @@
  * The file's path is the first line on stdout, alone, so a caller can take
  * `$(mc shot … | head -1)`; every progress line goes to stderr. What the shot
  * met — the page's errors, each `--eval`'s value, a step that failed — comes
- * after it, in the same call (`reportLines`). A token or a
- * session is never printed, never in `--json`, never in argv.
+ * after it, in the same call (`reportLines`). A token
+ * is never printed, never in `--json`, never in argv.
  */
 import { spawn } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
-import { platform, tmpdir } from 'node:os';
+import { mkdirSync, rmSync } from 'node:fs';
+import { platform } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 
-import { memoroFetchAnon } from '../../lib/api.js';
-import { deleteSecret, getSecret, setSecret } from '../../lib/keychain.js';
-import { openCommandFor, runDeviceFlow } from '../../lib/device-flow.js';
+import { openCommandFor } from '../../lib/open-command.js';
 import { run as runGit } from '../git.js';
 import { mcHome } from '../paths.js';
 import { compareSide, runCompare } from '../shot-compare.js';
 import { answerVideo, readVideo } from '../shot-video.js';
 import {
-  ACTING_FLAGS, SESSION_SECRET, SHELLS, THEMES, accessLine, accountTable, actionGap, buildLoginRequest, buildRequest, outPath,
+  ACTING_FLAGS, SHELLS, THEMES, accessLine, accountTable, actionGap, buildRequest, outPath,
   errorLines, parseActions, parseSafeArea, parseScroll, parseTimeout, parseViewport, predatesWaitFor, readShotDeclaration, reportLines,
   resolveAccount,
   resolveTarget, runCapture, shotWorktree,
 } from '../shot.js';
 import {
-  ensureAppServer, NO_SHARED_WORKTREE, readDeclaration, sharedWorktree, tokenFor,
+  ensureAppServer, readDeclaration, tokenFor,
 } from '../test-environment.js';
 import { scanArgs } from './flags.js';
 import {
@@ -58,10 +54,6 @@ import {
 import { commandUsage } from '../command-help.js';
 
 const PLACES = ['dev', 'prod'];
-const SHOT_TOKEN = 'MEMORO_SHOT_TOKEN';
-const SHOT_PROD_URL = 'https://meetmemoro.app';
-const SHOT_SESSION_PATH = '/api/auth/shot-session';
-const SHOT_SESSIONS_NOT_DEPLOYED = 'production does not have shot sessions yet — use mc shot login prod --browser until memoro is deployed';
 
 /**
  * Each subcommand and the scan it is read with; '' is the bare verb, '*' a
@@ -72,7 +64,7 @@ const SHOT_SESSIONS_NOT_DEPLOYED = 'production does not have shot sessions yet �
 export const ROUTES = {
   '*': {
     check: (scanned) => refuseShot(scanned)?.error ?? null,
-    booleans: ['--full', '--me', '--here', '--main', '--open', '--json', '--list', '--onboarding', '--keep', '--compare', '--allow-unsettled'],
+    booleans: ['--full', '--here', '--main', '--open', '--json', '--list', '--onboarding', '--keep', '--compare', '--allow-unsettled'],
     strictValues: [
       '--el', '--shell', '--viewport', '--theme', '--locale', '--out',
       '--safe-area', '--wait-for', '--scroll', '--measure', '--account', '--timeout', '--set', '--state', '--video',
@@ -82,8 +74,6 @@ export const ROUTES = {
   next: STEP_FLAGS,
   close: CLOSE_FLAGS,
   sessions: SESSIONS_FLAGS,
-  login: { booleans: ['--browser', '--paste'], check: (scanned) => refuseAccount('login', scanned) },
-  logout: { check: (scanned) => refuseAccount('logout', scanned) },
 };
 
 const VIDEO_CONFLICTS = [
@@ -112,12 +102,11 @@ function refuseShot({ flags, positional }) {
   } else if (flags.state !== null) return { error: `--state needs --set — ${setUsage}` };
   if (!PLACES.includes(where)) return { error: `mc shot takes dev or prod first${where ? `, not ${where}` : ''}`, usage: true };
   if (extra.length) return { error: `one target at a time (${extra.join(' ')} is extra)` };
-  if (flags.me && where === 'dev') return { error: '--me is for prod — a dev server has only the accounts /dev/login offers' };
   if (flags.here && where === 'prod') return { error: '--here is for dev — production has one app, not one per worktree' };
   if (flags.main && flags.here) return { error: '--main and --here name two trees — give one' };
   if (flags.main && where === 'prod') return { error: '--main is for dev — production has one app, not one per worktree' };
   if ((flags.account || flags.onboarding) && where === 'prod') {
-    return { error: '--account and --onboarding are for dev — production signs in as the test account or as you' };
+    return { error: '--account and --onboarding are for dev — production signs in as the test account' };
   }
   if (flags.compare && where === 'prod') return { error: '--compare is for dev — production has one tree' };
   if (flags.keep && flags.compare) return { error: '--keep keeps one browser and --compare runs two' };
@@ -136,7 +125,6 @@ function refusePublic(flags, entry) {
     ['onboarding', signedOut],
     ['locale', `the URL carries the locale (${entry.path})`],
     ['shell', 'a public page has no app shell'],
-    ['me', signedOut],
     ['keep', 'a public target is pictured, not kept'],
     ['compare', 'a public page is not compared across trees'],
   ];
@@ -144,19 +132,11 @@ function refusePublic(flags, entry) {
   return hit ? `--${hit[0]} is not for a public target — ${hit[1]}` : null;
 }
 
-function refuseAccount(verb, { flags, positional }) {
-  const [where, ...extra] = positional;
-  if (where !== 'prod' || extra.length) return `mc shot ${verb} is for prod only — a dev server signs in through /dev/login`;
-  if (flags.browser && flags.paste) return 'give --browser or --paste, not both';
-  return null;
-}
-
 export async function run(argv, deps = {}) {
   const stdout = deps.stdout || process.stdout;
   const stderr = deps.stderr || process.stderr;
   const io = { stdout, stderr, deps };
 
-  if (argv[0] === 'login' || argv[0] === 'logout') return account(argv[0], argv.slice(1), io);
   if (argv[0] === 'next') return next(argv.slice(1), io);
   if (argv[0] === 'close') return close(argv.slice(1), io);
   if (argv[0] === 'sessions') return sessions(argv.slice(1), io);
@@ -298,18 +278,10 @@ export async function run(argv, deps = {}) {
   } else {
     baseUrl = prodBase(declaration);
     if (!baseUrl) { stderr.write(`mc: ${worktree} declares no production base_url\n`); return 1; }
-    if (flags.me) {
-      const session = await sessionForShot(baseUrl, deps);
-      if (session.error) { stderr.write(`mc: ${session.error}\n`); return 1; }
-      secrets.push(session.cookie, session.token);
-      signIn = { kind: 'session', cookie: session.cookie };
-      who = 'me';
-    } else {
-      const held = await (deps.tokenFor || tokenFor)(declaration, env);
-      if (!held.token) { stderr.write('mc: no test-account token — printf %s <token> | mc test token --set\n'); return 1; }
-      secrets.push(held.token);
-      signIn = { kind: 'url', url: `${baseUrl}${declaration.account?.route || '/demo/'}${held.token}` };
-    }
+    const held = await (deps.tokenFor || tokenFor)(declaration, env);
+    if (!held.token) { stderr.write('mc: no test-account token — printf %s <token> | mc test token --set\n'); return 1; }
+    secrets.push(held.token);
+    signIn = { kind: 'url', url: `${baseUrl}${declaration.account?.route || '/demo/'}${held.token}` };
   }
 
   const theme = video?.theme ?? flags.theme;
@@ -319,7 +291,6 @@ export async function run(argv, deps = {}) {
       dir: join(mcHome(env), 'shots'),
       now: deps.now ? deps.now() : new Date(),
       where,
-      me: who === 'me',
       target: target.label,
       shell: flags.shell,
       element: flags.el,
@@ -509,7 +480,6 @@ function assessCapture(result, {
       : (result.error || result.code || 'the capture failed');
     // A page that crashed before the picture still says why.
     const details = errorLines(result);
-    if (result.code === 'not-signed-in' && who === 'me') details.push('mc shot login prod');
     return reject(message, details);
   }
   if (picture && (typeof result.file !== 'string' || !result.file)) {
@@ -560,177 +530,6 @@ export function answer(result, {
   return code;
 }
 
-async function storedSecret(name, deps) {
-  return String(await (deps.getSecret || getSecret)(name) || '').trim();
-}
-
-/** Do not send a bearer to a worktree-configurable URL or follow redirects. */
-async function postShotSession(path, deps, token) {
-  try {
-    return await (deps.fetch || globalThis.fetch)(`${SHOT_PROD_URL}${path}`, {
-      method: 'POST',
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
-      redirect: 'error',
-      signal: AbortSignal.timeout(20_000),
-    });
-  } catch {
-    return null;
-  }
-}
-
-async function sessionForShot(baseUrl, deps) {
-  const token = await storedSecret(SHOT_TOKEN, deps).catch(() => '');
-  if (!token) {
-    const cookie = await storedSecret(SESSION_SECRET, deps).catch(() => '');
-    return cookie ? { cookie } : { error: 'you are not signed in for shots — mc shot login prod' };
-  }
-  if (baseUrl !== SHOT_PROD_URL) return { error: `shot tokens are only for ${SHOT_PROD_URL}` };
-
-  const response = await postShotSession(SHOT_SESSION_PATH, deps, token);
-  if (response?.status === 401) return { error: 'your shot token is no longer accepted — mc shot login prod' };
-  if (response?.status === 404) {
-    // Keep an explicitly stored browser session usable if production is rolled back.
-    const cookie = await storedSecret(SESSION_SECRET, deps).catch(() => '');
-    return cookie ? { cookie, token } : { error: SHOT_SESSIONS_NOT_DEPLOYED };
-  }
-  if (!response?.ok) return { error: `could not exchange your shot token${response ? ` (HTTP ${response.status})` : ''}` };
-
-  const cookie = response.headers.getSetCookie()
-    .map((header) => /^memoro_session=([^;\s]+)/u.exec(header)?.[1])
-    .find(Boolean);
-  return cookie ? { cookie, token } : { error: 'production returned no shot session' };
-}
-
-async function loginByCode({ stdout, stderr, deps }) {
-  // The new route rejects a request without a token before doing any work.
-  // Older production accepts device init but would issue a general device token.
-  const response = await postShotSession(SHOT_SESSION_PATH, deps);
-  if (response?.status !== 401) {
-    stderr.write(`mc: ${response?.status === 404 ? SHOT_SESSIONS_NOT_DEPLOYED : 'could not check whether production supports shot sessions'}\n`);
-    return 1;
-  }
-  const fetchImpl = deps.fetch || globalThis.fetch;
-  return runDeviceFlow({
-    apiUrl: SHOT_PROD_URL,
-    client: 'mc-shot',
-    account: SHOT_TOKEN,
-    launchBrowser: false,
-    openBrowserFn: deps.openBrowserFn,
-    sleep: deps.sleep,
-    memoroFetchAnon: (url, path, options) => memoroFetchAnon(url, path, {
-      ...options,
-      fetchImpl: (requestUrl, request) => fetchImpl(requestUrl, { ...request, redirect: 'error' }),
-      curlFallback: false,
-    }),
-    setSecret: deps.setSecret,
-    startMessage: ({ url, code, minutes }) => (
-      `Open ${url} on any device where you are signed in,\n`
-      + `check that it says mc shot and the code ${code}, and press Allow. Waiting (${minutes} min)…`
-    ),
-    successMessage: 'mc: your shot token is stored — mc shot prod <target> --me',
-    deniedMessage: 'mc: the sign-in was denied — nothing was stored',
-    stdout,
-    stderr,
-  });
-}
-
-async function logout({ stdout, stderr, deps }) {
-  let token;
-  try {
-    token = await storedSecret(SHOT_TOKEN, deps);
-  } catch {
-    stderr.write('mc: could not read your shot token from the keychain\n');
-    return 1;
-  }
-  if (token) {
-    const response = await postShotSession(`${SHOT_SESSION_PATH}/revoke`, deps, token);
-    if (!response?.ok && response?.status !== 401) {
-      stderr.write('mc: could not revoke your shot token — nothing was deleted; try mc shot logout prod again\n');
-      return 1;
-    }
-  }
-  const forget = deps.deleteSecret || deleteSecret;
-  await forget(SHOT_TOKEN);
-  await forget(SESSION_SECRET);
-  stdout.write('mc: your session is forgotten\n');
-  return 0;
-}
-
-/** The signals that end a login a person sits at: Ctrl-C, a kill, a closed terminal. */
-const LOGIN_INTERRUPTS = ['SIGINT', 'SIGTERM', 'SIGHUP'];
-
-/**
- * The browser login's profile: a directory of its own for this one sign-in,
- * 0700, removed whatever the capture did — a session, a refusal, a timeout, a
- * script that could not run. While the browser is open it holds a production
- * sign-in; what mc keeps of it is the session it reads back, in the keychain.
- *
- * The capture blocks mc (`spawnSync`), and a signal's default action would end
- * mc inside it with the profile left behind. So the signals are held while it
- * runs: the script, in the same terminal, gets Ctrl-C itself and returns; the
- * profile goes; one turn of the loop delivers what was held, and it then ends
- * mc as it would have, before anything is stored. A signal sent to mc alone
- * waits for the script the same way, at most the capture's timeout.
- */
-async function withLoginProfile(deps, capture) {
-  const profileDir = mkdtempSync(join(deps.tmpdir || tmpdir(), 'mc-shot-profile-'));
-  let held = null;
-  const hold = (signal) => { held = signal; };
-  for (const signal of LOGIN_INTERRUPTS) process.on(signal, hold);
-  try {
-    return capture(profileDir);
-  } finally {
-    try {
-      // A browser that is still going down may write once more: retry rather than leave the profile.
-      rmSync(profileDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-      await new Promise((resolve) => { setImmediate(resolve); });
-    } finally {
-      for (const signal of LOGIN_INTERRUPTS) process.off(signal, hold);
-    }
-    if (held) process.kill(process.pid, held);
-  }
-}
-
-/** `mc shot login prod [--browser | --paste]` and `mc shot logout prod`. */
-async function account(verb, argv, { stdout, stderr, deps }) {
-  const scanned = scanArgs(argv, ROUTES[verb]);
-  if (scanned.error) { stderr.write(`mc: ${scanned.error}\n${usage()}`); return 2; }
-  const refused = ROUTES[verb].check(scanned);
-  if (refused) { stderr.write(`mc: ${refused}\n`); return 2; }
-  if (verb === 'logout') return logout({ stdout, stderr, deps });
-  if (!scanned.flags.browser && !scanned.flags.paste) return loginByCode({ stdout, stderr, deps });
-
-  let session = null;
-  if (scanned.flags.paste) {
-    const raw = await (deps.readStdin || readStdin)();
-    session = String(raw || '').trim().replace(/^memoro_session=/u, '').trim();
-    if (!session) {
-      stderr.write('mc: nothing was pasted — pipe the memoro_session cookie value in on stdin\n');
-      return 1;
-    }
-  } else {
-    const env = deps.env || process.env;
-    const worktree = sharedWorktree(env);
-    if (!worktree) { stderr.write(`mc: ${NO_SHARED_WORKTREE}\n`); return 1; }
-    const shot = readShotDeclaration(worktree);
-    if (!shot.ok) { stderr.write(`mc: ${shot.error}\n`); return 1; }
-    const read = readDeclaration(worktree);
-    if (!read.ok) { stderr.write(`mc: ${read.error}\n`); return 1; }
-    const baseUrl = prodBase(read.declaration);
-    if (!baseUrl) { stderr.write(`mc: ${worktree} declares no production base_url\n`); return 1; }
-    const ran = await withLoginProfile(deps, (profileDir) => runCapture({
-      worktree, declaration: shot.declaration, request: buildLoginRequest({ baseUrl, profileDir }), env, deps,
-    }));
-    if (!ran.ok) { stderr.write(`mc: ${ran.error}\n`); return 1; }
-    if (!ran.result.ok) { stderr.write(`mc: ${ran.result.error || ran.result.code || 'the login failed'}\n`); return 1; }
-    session = String(ran.result.session || '').trim();
-    if (!session) { stderr.write('mc: the capture script said ok and gave no session\n'); return 1; }
-  }
-  await (deps.setSecret || setSecret)(SESSION_SECRET, session);
-  stdout.write('mc: your session is stored — mc shot prod <target> --me\n');
-  return 0;
-}
-
 /**
  * Which tree the server is serving, said rather than assumed: the branch and
  * commit it was built from, and the files edited since it started — none
@@ -760,7 +559,7 @@ export function servedTree(worktree, server, deps = {}) {
  */
 function withoutToken(env, declaration) {
   const next = { ...env };
-  for (const name of [declaration?.account?.token_env, declaration?.account?.url_env, SHOT_TOKEN, SESSION_SECRET]) {
+  for (const name of [declaration?.account?.token_env, declaration?.account?.url_env]) {
     if (name) delete next[name];
   }
   return next;
@@ -804,11 +603,6 @@ export function openFile(file, deps) {
   child.unref?.();
 }
 
-async function readStdin() {
-  const chunks = [];
-  for await (const chunk of process.stdin) chunks.push(chunk);
-  return Buffer.concat(chunks).toString('utf8');
-}
 
 export function usage() {
   return commandUsage('shot');

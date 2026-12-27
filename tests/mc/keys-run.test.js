@@ -8,6 +8,7 @@ import { Writable, Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { run as keysCommand, handlesHelp } from '../../src/mc/commands/keys.js';
 import { runScriptWithKeys, listScriptKeys } from '../../src/mc/keys-run.js';
+import { readBillingApiKey } from '../../src/mc/billing-keys.js';
 import { keysDotenvPath, parseKeysDotenv } from '../../src/mc/keys-dotenv.js';
 import { keyOutputFilter } from '../../src/mc/keys-filter.js';
 import { rememberRuntimeSecretNames, scrubProviderApiKeysFromEnv, scrubRuntimeSecretsFromEnv } from '../../src/mc/runtime-secrets.js';
@@ -268,4 +269,33 @@ test('the API switch withholds the model providers\' keys from scripts and serve
   assert.equal(second.stderr, '');
   await set('off');
   assert.deepEqual(JSON.parse((await f.run(script)).stdout), off);
+});
+
+test('a billing key is asked for without being shown, kept under its fixed name, and the one that is missing is said', async () => {
+  const store = {};
+  const keys = async (argv, { typed = null, piped = '', env = {} } = {}) => {
+    const stdout = capture(); const stderr = capture();
+    const stdin = typed === null ? Readable.from([piped]) : { isTTY: true };
+    const exit = await keysCommand(['billing', ...argv], { env, stdout: stdout.stream, stderr: stderr.stream, stdin,
+      promptSecret: async (question) => { stdout.stream.write(question); return typed; },
+      getSecret: async (name) => store[name] ?? null, setSecret: async (name, value) => { store[name] = value; return 'keychain'; },
+      deleteSecret: async (name) => { delete store[name]; } });
+    const text = stdout.text() + stderr.text();
+    absent(text, SECRET);
+    return { exit, text };
+  };
+  const missing = "no codex API key in this computer's key store — mc keys billing set codex";
+  assert.deepEqual(await keys(['set', 'claude'], { typed: SECRET }), { exit: 0, text: "claude API key (not shown): mc keys: kept the claude API key in this computer's key store\n" });
+  assert.deepEqual(store, { 'mc-anthropic-api-key': SECRET });
+  assert.deepEqual(await readBillingApiKey('claude', { deps: { getSecret: async (name) => store[name] } }), { ok: true, key: SECRET });
+  assert.deepEqual(await readBillingApiKey('codex', { deps: { getSecret: async (name) => store[name] } }), { ok: false, reason: 'key-missing', message: missing });
+  assert.equal((await keys([])).text, `claude: held as mc-anthropic-api-key\ncodex: ${missing}\n`);
+  for (const [argv, options] of [
+    [['set', 'claude', SECRET], {}], [['set', 'gemini'], { typed: SECRET }], [['set', 'codex'], { typed: '' }],
+    [['set', 'codex'], { piped: 'two words' }], [['set', 'codex'], { typed: SECRET, env: { MC_HEADLESS: '1' } }],
+  ]) assert.notEqual((await keys(argv, options)).exit, 0, argv.slice(0, 2).join(' '));
+  assert.deepEqual(Object.keys(store), ['mc-anthropic-api-key'], 'no refusal kept anything');
+  assert.equal((await keys(['set', 'codex'], { piped: `${SECRET}\n` })).exit, 0);
+  assert.equal((await keys(['rm', 'claude'])).exit, 0);
+  assert.deepEqual(Object.keys(store), ['mc-openai-api-key']);
 });
