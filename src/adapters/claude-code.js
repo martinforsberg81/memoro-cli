@@ -527,6 +527,9 @@ export function headlessArgs({ modelArgs: model, effortArgs: effort, advisorArgs
 /** The mechanism `src/mc/run-plan.js` reads this tool's headless output with. */
 export const OUTPUT_READER = 'claude-stream';
 
+/** Whether the tool can start a session on its provider's machines (`claude --cloud`, cloud-watch.js). */
+export const CLOUD_SESSION = true;
+
 /** A running session is asked whether its step can be finished and is killed when silent too long. */
 export const WATCH = Object.freeze({ checkIn: true, stallGuard: true });
 

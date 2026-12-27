@@ -7532,6 +7532,72 @@ test('a build session on a version 2 goal is handed the goal as `mc goal show` r
 });
 
 
+/* ------------------------------------------------------------ sessions in the cloud (docs/technical/mc-cloud.md) */
+
+/** A runner whose cloud is on: `made` is every record it made, and the capacity both tools need. */
+function cloudFixture(goals, { lanes: count = 1, kinds = ['build'] } = {}) {
+  const f = goalFixture(goals);
+  f.deps.capacity.write(applyObservation(capacityWith({ claude: 0.1 }), 'codex', { windows: { primary: windowAt(0.1) }, models: [{ id: 'gpt-6.2-sol', efforts: ['high'] }] }, ROUTING_NOW));
+  f.made = [];
+  f.deps.cloud = () => ({ ready: true, lanes: count, kinds, address: 'https://door.example', environment: 'env_1' });
+  f.deps.cloudSession = (fields) => { f.made.push(fields); return { record: { id: `id${f.made.length}` }, ticket: `id${f.made.length}.secret` }; };
+  return f;
+}
+const cloudPass = (runner, lane = 1000) => runner.pass({ lane, tag: `cloud lane ${lane - 999}`, cloud: true });
+
+test('a cloud lane pushes the goal\'s branch and starts it there with the role and task a session here gets, on a tool that can run there', async () => {
+  const f = cloudFixture({ far: {} });
+  f.deps.catalog = () => ({ ...structuredClone(TEST_CATALOG), build: [{ tool: 'codex', model: 'gpt-6.2-sol', effort: 'high' }, { tool: 'claude', model: 'sonnet', effort: 'high' }] });
+  let prompt = '';
+  let current = null;
+  f.answer = (call) => {
+    prompt = f.files[call.args[call.args.indexOf('--prompt') + 1]];
+    current = Object.entries(f.files).filter(([path]) => path.startsWith('/w/runner/current-')).map(([, text]) => JSON.parse(text));
+    return okSession()(call);
+  };
+  assert.equal((await cloudPass(createRunner({ deps: f.deps }))).name, 'goal:prog/far', f.log.join('\n'));
+  const [call] = f.calls.sessions;
+  assert.deepEqual(call.args.slice(1, 4), ['cloud', 'watch', 'id1']);
+  assert.equal(call.args[call.args.indexOf('--model') + 1], 'sonnet', 'codex stands first here and cannot run there');
+  assert.ok(f.calls.git.some(([, verb, ...rest]) => verb === 'push' && rest.at(-1).startsWith('HEAD:refs/heads/')), 'the cloud clones what GitHub has');
+  assert.equal(f.made[0].goal, 'prog/far');
+  assert.match(prompt, /ROLE build-session:goal/u);
+  assert.match(prompt, /The goal, as `mc goal show` renders it/u);
+  assert.ok(prompt.includes('https://door.example id1.secret'));
+  assert.equal(current[0].cloud, true);
+});
+
+test('the cloud takes only the kinds that are allowed, and a goal it could not start is left for this machine', async () => {
+  const review = cloudFixture({ far: { stage: 'review', prs: [{ repo: 'memoro', number: 7 }] } });
+  assert.equal((await cloudPass(createRunner({ deps: review.deps }))).ran, 0);
+  assert.equal(review.calls.sessions.length, 0, 'a review is not allowed there');
+
+  const f = cloudFixture({ far: {} });
+  f.answer = () => ({ status: 1, stdout: '{"type":"system","subtype":"cloud_not_started","error":"no terminal"}\n', stderr: 'mc: the cloud session was not started: no terminal' });
+  const runner = createRunner({ deps: f.deps });
+  assert.equal((await cloudPass(runner)).ran, 0);
+  assert.equal(f.files[`${GOALS}/far/LOG.md`], '', 'nothing is written on the goal');
+  f.answer = okSession();
+  assert.equal((await runner.pass({ lane: 0, tag: 'lane 1' })).name, 'goal:prog/far');
+});
+
+test('sessions in the cloud and sessions here take no place from each other, and the cloud stops at its own number', async () => {
+  const f = cloudFixture({ a: {}, b: {}, c: {} }, { lanes: 1 });
+  f.deps.laneCount = () => ({ lanes: 1 });
+  const { started, release } = gated(f);
+  const runner = createRunner({ deps: f.deps });
+  const far = cloudPass(runner);
+  await new Promise((resolve) => setImmediate(resolve));
+  const here = runner.pass({ lane: 0, tag: 'lane 1' });
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(started.length, 2, 'one there and one here at once, at one place each');
+  const more = cloudPass(runner, 1001);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(started.length, 2, 'the one place in the cloud is taken');
+  release();
+  await Promise.all([far, here, more]);
+});
+
 /**
  * A stopped deploy's repair on the runner's fakes: the request is the real file, the session, GitHub, git and the
  * deploy command are the fixture's. `retries` is every call of the deploy command the runner made, `rows` the

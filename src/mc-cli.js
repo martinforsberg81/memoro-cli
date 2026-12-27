@@ -51,7 +51,11 @@ try {
     const pkg = JSON.parse(await readFile(join(here, '..', 'package.json'), 'utf8'));
     console.log(pkg.version || 'dev');
     process.exitCode = 0;
+  } else if (process.env.MC_CLOUD_CLIENT && (await import('./mc/cloud-forward.js')).isForwarded(argv)) {
+    // On a cloud machine the verbs that read mc-server's records are answered by it.
+    process.exitCode = await (await import('./mc/cloud-forward.js')).forward(argv);
   } else {
+    if (process.env.MC_CLOUD_CLIENT && first !== 'cloud') await (await import('./mc/cloud-forward.js')).stillHere();
     const routed = await routeV1Command(argv);
     if (routed === null) {
       const { main } = await import('./bin-mc.js');

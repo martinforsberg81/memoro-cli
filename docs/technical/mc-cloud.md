@@ -1,0 +1,72 @@
+# mc cloud — goal sessions in Claude Code's cloud
+
+A goal session can run on a Claude Code cloud machine instead of on mc-server. The code is built, gated and looked at
+there; the goal's record, the merger, deploys and every key stay on mc-server. The point is places: a session in the cloud
+uses none of this machine's memory, so more goals are worked on at once (Martin, 2026-12-27).
+
+## Settings
+
+`~/.memoro/mc/cloud.json`, written by `mc cloud lanes|kinds|set`, a person's or the interactive desk's:
+
+- `lanes`, 0 to 16, how many run there at once, beside `mc run lanes` and not of it. 0, the default, starts none.
+- `kinds`, which goal sessions may be started there: `build` (the default), `repair` (the desk's round), `review`, `mend`.
+- `address` and `environment`: the public address of the door and the id of the cloud environment that holds its key.
+  Without both nothing starts.
+
+They are read live. The key itself is in `~/.memoro/mc/cloud-key` (mode 600) and is never printed.
+
+## How a session is started
+
+The runner has cloud lanes beside its own (numbers from 1000 in the current files, `cloud: true`). A cloud lane takes the
+same work in the same order, narrowed to goals whose kind is allowed, that have one repository, no translation, no released
+repair, and a candidate in the kind's model list whose adapter declares `CLOUD_SESSION`. It waits for no memory; disk
+admission holds as for every session. A slot there and a slot here never count against each other.
+
+Before the start the runner pushes the goal's branch, makes a record in `~/mc/runner/cloud/<id>.json`, and writes the
+prompt: what differs in the cloud (`cloud-prompt.js`), then the role and the task word for word as a session here gets
+them. Its child is `mc cloud watch`, which runs `claude --cloud` in the environment and waits for the record to end.
+It ends when the session says so (`mc cloud end`), when it has not reached mc-server in 30 minutes, when nothing was
+heard for 100, or after 6 hours. Then every rule for a session's end holds as for one here. A session that could not be
+started, or a worktree with uncommitted changes, writes nothing on the goal, which another lane takes.
+
+Sessions in the cloud run in the permission mode `auto`, because nobody is there to approve. Sessions on this server and
+the desk do not (Martin, 2026-12-03 and 2026-12-27). They are billed to the plan.
+
+## What the session does where
+
+Its first act clones mc and runs `cloud-setup.sh`: node, mc and its skills, the goal's directory and order from
+mc-server, the branch, dependencies, a browser, and a throwaway encryption key for local test accounts.
+
+- **Answered by mc-server:** `mc goal`, `mc ask`, `mc publish`, `mc prs`, `mc programs`, `mc proposals`,
+  `mc martin propose`. The client pushes the branch first and sends the arguments, the text of every file flag and the
+  files changed in the goal's directory. The server fast-forwards the goal's worktree to the pushed head and runs the verb
+  there with the session's identity.
+- **Run on the cloud machine:** `mc gate`, `mc shot`, `mc dev`.
+- **To the desk:** `mc cloud message` there; `mc cloud messages` and `mc cloud reply <id>` here. A reply is sent into the
+  running session.
+
+## The door
+
+`mc cloud door on` installs the user service `mc-cloud-door`, listening on 127.0.0.1:8977. Tailscale Funnel carries the
+public address to it; turning Funnel on or off needs `sudo` and is Martin's. It starts again by itself when its code changes.
+
+A request is answered only with both the environment's key, which the cloud adds outside the session's machine so the
+session never sees it, and the session's ticket. The ticket is made for one session, kept here as a hash, and worth
+nothing once the session has ended. Everything else gets the same 404, counted once a minute in the log.
+
+What a session may run is a closed list (`cloud-policy.js`):
+
+- writes name its own goal only; holding, creating, dropping and moving other goals are refused;
+- it publishes with `--no-merge`; only a review's or a mend's own verdict (`mc goal stage merge`) reaches the merger, and
+  only where those kinds are allowed. The merger runs its own checks as for any goal;
+- deploy, production, keys, the runner and free commands are not on the list;
+- its files land only inside the goal's directory, never over `GOAL.json` or `LOG.md`; the order is changed only by the
+  desk's round; a file flag is given as text and never opens a file of this server.
+
+Each call is logged with the session, the goal, the verb and the exit code, never the arguments:
+`journalctl --user -u mc-cloud-door`.
+
+## Limits
+
+mc cannot stop a session in the cloud, only stop answering it. A session of another kind than a goal's (a decision, a red
+on main, the manager) runs on this server.

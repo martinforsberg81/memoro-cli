@@ -124,6 +124,8 @@ ${commandReference('prs')}
 
 ${commandReference('docker')}
 
+${commandReference('cloud')}
+
 ${commandReference('hook')}
 
 ${commandReference('keys')}
