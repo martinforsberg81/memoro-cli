@@ -138,6 +138,7 @@ export function nowBlock({
       advisor: current.advisor || null,
       billing: current.billing || null,
       worktree: current.worktree || null,
+      ...(current.cloud ? { cloud: true } : {}),
       pid: current.pid ?? null,
       session_pid: current.session_pid ?? null,
       started: current.started || null,

@@ -50,6 +50,7 @@ import { programmeView } from './page-programmes.js';
 import { frontPage, horizonView } from './page-front.js';
 import { flightRows, headerRows, maintenanceView, outsidePrs, ownerWords, warningLines } from './page-overview.js';
 import { deskLines } from './page-desk.js';
+import { laneCounts } from './lane-count.js';
 import { ageWords } from './page-cache.js';
 import { drainLine, stopLine } from './run-control.js';
 import {
@@ -174,7 +175,7 @@ function runnerLines(lines, c, wide, runner, expand) {
   const sessions = now.sessions || [];
   const flight = sessions.length;
   const total = now.setting?.lanes ?? now.lanes?.length ?? flight;
-  say(lines, c, wide, 4, `runner ${alive ? 'running' : 'not running'} · ${flight}/${total} lanes${!alive ? ' · mc run starts it' : ''}`,
+  say(lines, c, wide, 4, `runner ${alive ? 'running' : 'not running'} · ${laneCounts(now)}${!alive ? ' · mc run starts it' : ''}`,
     alive ? ['grey'] : ['yellow']);
   // Stopping, in the words `mc run stop` prints (run-control.js `stopLine`):
   // since when, the sessions it still waits on, how many lanes have left — and
@@ -554,7 +555,7 @@ function headerLines(lines, c, raw, wide, data, version, { header = false } = {}
     { text: `Programs: ${data.programmes?.active ?? groups.length - dormant} active` },
     { text: `${dormant} dormant`, styles: ['grey'] },
     { text: data.runner?.day?.cost == null ? '' : `runner ${money(data.runner.day.cost)} today`, styles: ['grey'] },
-    { text: lanes ? `${(data.runner?.sessions || []).length}/${lanes} lanes` : '', styles: ['grey'] },
+    { text: lanes ? laneCounts(data.runner) : '', styles: ['grey'] },
     { text: `deploy ${data.runner?.production?.at?.replace('T', ' ').replace(/:\d{2}(?:\.\d+)?Z$/u, ' UTC') || 'none recorded'}`, styles: ['grey'] },
   ]);
   const landed = data.landed;
