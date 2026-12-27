@@ -44,7 +44,7 @@ mc-server, the branch, dependencies, a browser, and a throwaway encryption key f
   there with the session's identity.
 - **Run on the cloud machine:** `mc gate`, `mc shot`, `mc dev`.
 - **To the desk:** `mc cloud message` there; `mc cloud messages` and `mc cloud reply <id>` here. A reply is sent into the
-  running session.
+  running session; when it has ended, the reply is noted and the message is closed.
 
 ## The door
 
