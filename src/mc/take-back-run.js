@@ -39,6 +39,7 @@ import {
 import { processAlive } from './lease-owner.js';
 import { checkMemberKey } from './main-repair.js';
 import { mcHome, workRoot } from './paths.js';
+import { tagMode } from './release-switch.js';
 import { WORKER_ORDER, parseVersions, takeBack } from './release-take-back.js';
 
 export const REPO = 'memoro';
@@ -74,7 +75,7 @@ export function deskSteps({ row, rows = [], kind, why = '', mends = [], repairWh
       : `npx wrangler deployments list --name ${worker}   (find the version before ${short(row.sha)}, then npx wrangler rollback <id> --name ${worker} --message "taken back by hand")`;
   });
   const failedRow = takeBackRowsOf(rows, row.started).findLast((one) => one.outcome === FAILED);
-  if (env.MEMORO_RELEASE_BY_TAG === '1') return [
+  if (tagMode(env)) return [
     `Red: the check of ${short(row.sha)} — ${row.check_why || 'red'}.`,
     why || 'The take-back did not finish.',
     ...workers.map(worker => `${worker}: choose ${before.find(one => one.worker === worker)?.id || 'the previous version'} on https://dash.cloudflare.com/?to=/:account/workers/services/view/${worker}/production/deployments`),

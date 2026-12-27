@@ -7,7 +7,7 @@ red, repaired there. With no tested version newer than live, it
 deploy of its own; it carries the one a typed command left standing and its
 one retry.
 
-With `MEMORO_RELEASE_BY_TAG=1`, preparation gives Martin a release link.
+With [the switch](#release-by-tag) on, preparation gives Martin a release link.
 Only his press in GitHub publishes the tag and starts a release. GitHub then
 rehearses it when in use and its keys are available, and ships it. Before the
 switch, typing the verb authorizes the direct deployer as described below
@@ -206,8 +206,12 @@ The time is Swedish time, with the date before it when it was not today.
 
 ## Release by tag
 
-The host switch is `MEMORO_RELEASE_BY_TAG=1` for the typed command and the
-runner. The pick, move (`--from-main`, `--move`), whole test, local suites,
+The host switch is the file `~/.memoro/mc/release-by-tag`
+([`release-switch.js`](../../src/mc/release-switch.js)): there, every command, session
+and the runner release by tag, also after a restart; removed, the direct way is back.
+It is not a variable on the runner, because the gates the runner starts would inherit
+it and mc's own tests of the direct way would go red. `MEMORO_RELEASE_BY_TAG=1` turns
+it on for one process, and is what mc gives memoro's scripts. The pick, move (`--from-main`, `--move`), whole test, local suites,
 release reading and red-suite repair still govern admission. Only the
 execution boundary changes. See memoro's
 [production-deploy.md](https://github.com/martinforsberg81/memoro/blob/main/docs/technical/production-deploy.md#release-by-tag)

@@ -21,6 +21,7 @@ import { CUTOVER_DIR } from '../../../src/mc/language-manifest.js';
 import { readRuns, startRun } from '../../../src/mc/language-runs.js';
 import { logPath } from '../../../src/mc/logger.js';
 import { manifest } from '../_helpers/language-manifest.js';
+import { releaseSwitch } from '../../../src/mc/release-switch.js';
 
 const SHA = '1a2b3c4d5e6f70819293a4b5c6d7e8f900112233';
 const TOKEN = 'cfT0kenSecretValue123';
@@ -1080,13 +1081,14 @@ function fakeSlot({ acquired = true, calls = [] } = {}) {
 }
 
 it('release-by-tag: status uses the kept database key for every read and refuses without it', async () => {
-  env.MEMORO_RELEASE_BY_TAG = '1';
+  writeFileSync(releaseSwitch(env), '');
   env.CLOUDFLARE_API_TOKEN = 'wrong-parent-token';
   const calls = [], controls = [];
   const deps = runDeps({ spawnRead: fakeSpawn({ calls }), spawnControl: fakeSlot({ calls: controls }) });
   assert.equal(await run(['status', 'sv'], deps), 0);
   assert.equal(calls.length, 4);
   for (const call of calls) {
+    assert.equal(call.env.MEMORO_RELEASE_BY_TAG, '1');
     assert.equal(call.env.CLOUDFLARE_API_TOKEN, TOKEN);
     assert.equal(call.env.CLOUDFLARE_ACCOUNT_ID, ACCOUNT);
     assert.equal(call.env.MEMORO_D1_WRITE_AUTH, undefined);
