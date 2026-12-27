@@ -57,9 +57,9 @@ construction for dividing an order into buildable pieces: code cuts one goal
 per part of a ready programme's page, and the desk meets a goal only when it
 has stopped (waiting in status `Martin`, wrong, or stuck).
 
-The desk also writes memoro me's legal texts (permissions, agreements and
-information about the user's data) and shows each to Martin in the conversation.
-`mc legal` is stopped ([mc-legal.md](mc-legal.md)).
+The desk also changes memoro me's legal documents, with Martin's approval of the
+English, and takes up what sessions report with `mc legal need`
+([mc-legal.md](mc-legal.md)).
 
 ## Opening
 

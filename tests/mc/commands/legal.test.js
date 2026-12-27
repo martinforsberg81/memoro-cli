@@ -5,18 +5,16 @@
  * under a temporary mc home.
  */
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, it } from 'node:test';
 
-import { getAdapter } from '../../../src/adapters/index.js';
 import { run } from '../../../src/mc/commands/legal.js';
 import { listCases, openCase, parseNeed, readCase } from '../../../src/mc/legal-case.js';
 import { approvalRecord, publishApproval, replaceWording } from '../../../src/mc/legal-publish.js';
 import { legalWork } from '../../../src/mc/legal-runner.js';
-import { answerTranslationCall, askModel } from '../../../src/mc/legal-session.js';
+import { answerTranslationCall } from '../../../src/mc/legal-session.js';
 import { git, makeTempRepo } from '../_helpers/git-fixture.js';
 
 const NOW = new Date('2026-11-14T10:00:00Z');
@@ -166,7 +164,8 @@ describe('a legal case moves only when the desk moves it', () => {
       assert.equal(readCase(a.env, CASE).text.units[0].en, 'Memoro reads your event titles. The titles are stored.');
       assert.equal((await mc(['translate', CASE], a.env, { tools })).code, 0);
       const page = (await mc(['page', CASE], a.env)).out;
-      assert.match(page, /\*\*Engelska \(original\)\*\*\n\n> Memoro reads your event titles\. The titles are stored\.\n\n\*\*Svenska\*\*\n\n> sv: Memoro reads your event titles\. The titles are stored\./u);
+      assert.match(page, /## Texten\n\n> Memoro reads your event titles\. The titles are stored\.\n/u);
+      assert.doesNotMatch(page, /sv: /u, 'he approves the English original');
       assert.match(page, /## Invändningar som står kvar\n\n- Meningen om lagring vilseleder\. Användaren tror att inget sparas\.\n {2}Skrivbordet tog inte in den: Memoro is the company and acts here\./u);
       assert.match(page, /Läst av fixed fixed \(samma verktyg som skrev den, i en egen session\)/u);
       await approveIt(a.env);
@@ -200,6 +199,17 @@ describe('a legal case moves only when the desk moves it', () => {
 });
 
 describe('approval', () => {
+  it('runs no verb and takes no case while mc legal is stopped', async () => {
+    const said = [];
+    const stop = () => { throw new Error('nothing is started'); };
+    for (const argv of [[], ['need'], ['help', 'Is a text needed?'], ['review', 'legal.mail'], ['write', CASE], ['read', CASE], ['translate', CASE], ['approve', CASE]]) {
+      assert.equal(await run(argv, { env: {}, stdout: { write: stop }, stderr: { write: (text) => said.push(text) }, readStdin: stop, publish: stop }), 2);
+    }
+    assert.equal(said.length, 8);
+    assert.ok(said.every((text) => text.includes('mc legal is stopped')));
+    assert.deepEqual(legalWork({ repos: ['memoro'], env: {}, now: NOW }), []);
+  });
+
   it('is recorded with Martin\'s words, for a text that is ready and has taken in every need', async () => {
     const a = home();
     try {
@@ -313,82 +323,6 @@ describe('approval', () => {
     } finally { memoro.cleanup(); a.done(); }
   });
 
-  it('stores no receipt for a build that contradicts an approved statement, and one for a build that holds, read by another tool while one can run', async () => {
-    const a = home();
-    const memoro = makeTempRepo({ name: 'memoro' });
-    const receipt = join(memoro.dir, 'docs/legal/receipts/calendar-connect.json');
-    const register = join(memoro.dir, 'docs/legal/register.json');
-    const build = (source) => {
-      writeFileSync(join(memoro.dir, 'src/calendar.js'), source);
-      git(memoro.dir, 'add -A');
-      git(memoro.dir, 'commit -q -m build');
-    };
-    // The reading answers from the copy of the build it was given, not from the checkout.
-    const answer = (dir) => {
-      const holds = !readFileSync(join(dir, 'src/calendar.js'), 'utf8').includes('attendees');
-      const said = JSON.stringify({ statements: [{ id: 'F1', holds, files: ['src/calendar.js'], why: holds ? 'reads titles' : 'it reads attendees too' }, { id: 'F2', holds: true, files: ['src/calendar.js'] }] });
-      return [{ type: 'result', subtype: 'success', result: said, session_id: 's' }, { type: 'item.completed', item: { type: 'agent_message', text: said } }, { type: 'turn.completed', usage: {} }];
-    };
-    // Which tools can be launched; the choice between them is the real one's first live candidate.
-    let live = ['claude', 'codex'];
-    const ids = { claude: 'claude-code', codex: 'codex' };
-    const reading = (call) => askModel({ ...call, env: a.env, deps: {
-      catalog: { review: [{ tool: 'claude', model: 'opus', effort: 'medium' }, { tool: 'codex', model: 'sol', effort: 'medium' }] }, capacity: {},
-      choose: ({ cls, catalog }) => ({ ok: true, candidate: catalog[cls][0], billing: 'plan' }),
-      launch: (tool) => (live.includes(tool) ? { ok: true, id: ids[tool], shortName: tool, adapter: getAdapter(ids[tool]), spec: { bin: '/fixed' } } : { ok: false, hint: `${tool} is spent` }),
-      billingRoute: () => ({ billing: 'plan' }), logRun: () => {},
-      session: async ({ env }) => ({ status: 0, stderr: '', stdout: answer(call.prompt.dir).filter((one) => (env.MC_TOOL === 'claude') === (one.type === 'result')).map((one) => JSON.stringify(one)).join('\n') }),
-    } });
-    const check = () => mc(['check', CASE], { ...a.env, MC_HEADLESS: '1', MC_TOOL: 'claude', MC_MODEL: 'opus' }, { cwd: memoro.dir, reading });
-    try {
-      const unbuilt = [{ id: 'F1', statement: 'Only event titles are read.', built: false, files: [] }, { id: 'F2', statement: 'Nothing is written back.', built: false, files: [] }];
-      await ready(a.env, { text: { ...TEXT, facts: unbuilt }, tools: fixed(() => ({ facts: [{ id: 'F1', holds: true }, { id: 'F2', holds: true }] })) });
-      await approveIt(a.env);
-      mkdirSync(join(memoro.dir, 'docs/legal/approvals'), { recursive: true });
-      mkdirSync(join(memoro.dir, 'scripts'));
-      mkdirSync(join(memoro.dir, 'src'));
-      // memoro's gate is memoro's; here it only marks the register it was asked to move.
-      writeFileSync(join(memoro.dir, 'scripts/legal-publication-gate.mjs'), "import { appendFileSync } from 'node:fs';\nappendFileSync('docs/legal/register.json', `${process.argv.slice(2).join(' ')}\\n`);\n");
-      writeFileSync(register, '');
-      writeFileSync(join(memoro.dir, 'docs/legal/approvals/calendar-connect.md'), approvalRecord(CASE, readCase(a.env, CASE).approval));
-      build('export const read = (event) => [event.title, event.attendees];\n');
-
-      const refused = await check();
-      assert.equal(refused.code, 1);
-      assert.match(refused.err, /F1 does not hold: Only event titles are read\. \(it reads attendees too\)/u);
-      assert.deepEqual([existsSync(receipt), readFileSync(register, 'utf8')], [false, '']);
-
-      build('export const read = (event) => event.title;\n');
-      const passed = await check();
-      assert.equal(passed.code, 0, passed.err);
-      const stored = JSON.parse(readFileSync(receipt, 'utf8'));
-      const hash = createHash('sha256').update(readFileSync(join(memoro.dir, 'src/calendar.js'))).digest('hex');
-      assert.deepEqual([stored.approval, stored.statements.map((one) => [one.id, one.files['src/calendar.js']])],
-        [readCase(a.env, CASE).approval.id, [['F1', hash], ['F2', hash]]]);
-      assert.equal(readFileSync(register, 'utf8'), '--adopt calendar-connect\n');
-      assert.deepEqual(stored.by, { tool: 'codex', model: 'sol', other: true });
-
-      git(memoro.dir, 'add -A');
-      git(memoro.dir, 'commit -q -m receipt');
-      live = ['claude'];
-      const alone = await check();
-      assert.equal(alone.code, 0, alone.err);
-      assert.match(alone.out, /read by claude opus, the same tool as this session: no other could run/u);
-      assert.deepEqual(JSON.parse(readFileSync(receipt, 'utf8')).by, { tool: 'claude', model: 'opus', other: false });
-    } finally { memoro.cleanup(); a.done(); }
-  });
-
-  it('runs no verb and takes no case while mc legal is stopped', async () => {
-    const said = [];
-    const stop = () => { throw new Error('nothing is started'); };
-    for (const argv of [[], ['need'], ['check', CASE], ['write', CASE], ['read', CASE], ['translate', CASE], ['approve', CASE]]) {
-      assert.equal(await run(argv, { env: {}, stdout: { write: stop }, stderr: { write: (text) => said.push(text) }, readStdin: stop, publish: stop }), 2);
-    }
-    assert.equal(said.length, 7);
-    assert.ok(said.every((text) => text.includes('mc legal is stopped')));
-    assert.deepEqual(legalWork({ repos: ['memoro'], env: {}, now: NOW }), []);
-  });
-
   it('answers each translation call with a session on the plan of the tool the call names', async () => {
     const asked = [];
     const ask = async (call) => { asked.push(call); return { answer: { translations: [] }, tool: call.only, model: 'fixed' }; };
@@ -448,10 +382,10 @@ describe('approval', () => {
       tools.translate = translated('Vi gemmer titler. Vi sletter efter anmodning.');
       assert.equal((await mc(['translate', CASE], a.env, { tools })).code, 0);
 
-      // Martin's page shows the sentence that goes, in both languages, and not the ones that stay.
+      // Martin's page shows the sentence that goes, in English, and not the ones that stay.
       const { out } = await mc(['page', CASE], a.env);
-      assert.match(out, /Ändring i en text som redan står i appen\. Resten av den, 2 meningar, står kvar som den är\.\n\n\*\*Engelska \(original\)\*\*\n\nFörut:\n\n> Calls are live\.\n\nNu: \(borttaget\)\n\n\*\*Svenska\*\*\n\nFörut:\n\n> Samtal är direkta\.\n\nNu: \(borttaget\)/u);
-      assert.doesNotMatch(out, /Vi sparar rubriker/u);
+      assert.match(out, /Ändring i en text som redan står i appen\. Resten av den, 2 meningar, står kvar som den är\.\n\nFörut:\n\n> Calls are live\.\n\nNu: \(borttaget\)\n/u);
+      assert.doesNotMatch(out, /We keep titles|Samtal är direkta/u);
       // What he has decided stands in his own words; the desk's English account of it is not his page's.
       assert.match(out, /## Det här har du redan bestämt\n\n- ”Ja, stryk den\.” \(2026-11-14\)\n/u);
       assert.doesNotMatch(out, /May the sentence go/u);
@@ -465,14 +399,13 @@ describe('approval', () => {
   });
 
   it('places approved words in the app only while the code does what they state', async () => {
-    for (const [built, adopted, words] of [[true, '--adopt', 'Memoro reads your event titles.'], [false, '--hold', 'Old words.']]) {
+    for (const [built, words] of [[true, 'Memoro reads your event titles.'], [false, 'Old words.']]) {
       const a = home();
       const memoro = makeTempRepo({ name: 'memoro' });
       try {
         for (const [file, content] of Object.entries({
           'public/lang/en-US.json': '{ "connect": "Old words." }\n',
-          'docs/legal/register.json': '',
-          'scripts/legal-publication-gate.mjs': "import { appendFileSync } from 'node:fs';\nappendFileSync('docs/legal/register.json', `${process.argv.slice(2).join(' ')}\\n`);\n",
+          'src/calendar.js': 'export const read = (event) => event.title;\n',
         })) {
           mkdirSync(join(memoro.dir, file, '..'), { recursive: true });
           writeFileSync(join(memoro.dir, file), content);
@@ -482,19 +415,17 @@ describe('approval', () => {
         git(memoro.dir, 'push -q origin main');
         const env = { ...a.env, MC_LEGAL_MEMORO: memoro.dir };
         await ready(env, { text: { ...TEXT,
-          facts: [{ id: 'F1', statement: 'Only event titles are read.', built, files: built ? ['scripts/legal-publication-gate.mjs'] : [] }],
+          facts: [{ id: 'F1', statement: 'Only event titles are read.', built, files: built ? ['src/calendar.js'] : [] }],
           units: [{ id: 'body', en: 'Memoro reads your event titles.', rests_on: ['C1', 'F1'], replaces: 'connect' }],
           existing: [{ ref: 'connect', files: { 'en-US': { file: 'public/lang/en-US.json', key: ['connect'], text: 'Old words.' }, 'sv-SE': null, 'da-DK': null } }] } });
         // The case's reading saw no copy of memoro, so the publication asks for the code's answer itself.
         const deps = { queue: () => {}, snapshot: () => ({ dir: memoro.dir }),
-          ask: async () => ({ answer: { statements: [{ id: 'F1', holds: true, files: ['scripts/legal-publication-gate.mjs'] }] }, tool: 'fixed', model: 'fixed' }),
+          ask: async () => ({ answer: { statements: [{ id: 'F1', holds: true, files: ['src/calendar.js'] }] }, tool: 'fixed', model: 'fixed' }),
           gh: (args) => ({ ok: true, stdout: args[1] === 'list' ? '[]' : 'https://example.invalid/memoro/pull/7\n', stderr: '' }) };
         await approveIt(env, { publish: (name, options) => publishApproval(name, { ...options, deps }) });
         const { approval } = readCase(env, CASE);
         const at = (file) => git(memoro.dir, `show legal/calendar-connect-${approval.id}:${file}`);
-        assert.equal(JSON.parse(at('public/lang/en-US.json')).connect, words, adopted);
-        assert.equal(at('docs/legal/register.json'), `${adopted} calendar-connect`);
-        assert.equal(git(memoro.dir, `ls-tree --name-only legal/calendar-connect-${approval.id} docs/legal/receipts/`) !== '', built, adopted);
+        assert.equal(JSON.parse(at('public/lang/en-US.json')).connect, words);
       } finally { memoro.cleanup(); a.done(); }
     }
   });
@@ -559,6 +490,60 @@ describe('approval', () => {
       assert.equal(put(`${other}<label>I agree to all</label>`, 'I agree to all'), `${other}<label>I agree to all</label>`, 'already there');
       assert.equal(put(other, 'I agree to all'), 'lost', 'the words elsewhere are not the place');
       assert.equal(put('<label>I agree</label><label>I agree</label>', 'I agree to all'), 'lost', 'two places are not one');
+    } finally { a.done(); }
+  });
+});
+
+describe('what any session asks about a short legal text', () => {
+  const build = (memoro) => {
+    mkdirSync(join(memoro.dir, 'public/lang'), { recursive: true });
+    writeFileSync(join(memoro.dir, 'public/lang/en-US.json'), JSON.stringify({ site: { terms: { a: 'Terms.' } }, legal: { mail: { fetch: 'We fetch your mail.', keep: 'We keep it.' } } }));
+    git(memoro.dir, 'add -A');
+    git(memoro.dir, 'commit -q -m build');
+  };
+  const session = { MC_ROLE: 'goal', MC_HEADLESS: '1' };
+
+  it('reviews the texts as committed, answers ok or the new words, and sends the rest to the desk', async () => {
+    const a = home();
+    const memoro = makeTempRepo({ name: 'memoro' });
+    try {
+      build(memoro);
+      const asked = [];
+      let texts = [{ name: 'legal.mail.fetch', ok: true }, { name: 'legal.mail.keep', ok: true }];
+      const short = { ask: async (call) => { asked.push(call); return { answer: { texts }, tool: 'codex', model: 'fixed' }; } };
+      const review = (...names) => mc(['review', ...names], { ...a.env, ...session }, { cwd: memoro.dir, short });
+      const good = await review('legal.mail');
+      assert.deepEqual([good.code, good.out], [0, 'mc: legal.mail.fetch — ok\nmc: legal.mail.keep — ok\n(read by codex fixed)\n']);
+      assert.match(asked[0].prompt.text, /"legal\.mail\.keep": "We keep it\."/u);
+
+      texts = [{ name: 'legal.mail.fetch', ok: false, wrong: 'attachments are fetched too', words: 'We fetch your mail and attachments.' }, { name: 'legal.mail.keep', ok: false, wrong: 'nobody agreed to it', words: '' }];
+      const bad = await review('legal.mail');
+      assert.equal(bad.code, 1);
+      assert.match(bad.out, /fetch — not ok: attachments are fetched too\nPut this instead, and review it again:\n> We fetch your mail and attachments\./u);
+      assert.match(bad.out, /keep — not ok: nobody agreed to it\nNo words mend it: it is the desk's — mc legal need/u);
+
+      // An answer that leaves a text out is no ok.
+      texts = [{ name: 'legal.mail.fetch', ok: true }];
+      assert.match((await review('legal.mail')).err, /does not say whether legal\.mail\.keep is right/u);
+
+      const before = asked.length;
+      assert.match((await review('site.terms.a')).err, /belongs to a legal document/u);
+      assert.match((await review('legal.none')).err, /has no text at legal\.none/u);
+      writeFileSync(join(memoro.dir, 'new.js'), '');
+      assert.match((await review('legal.mail')).err, /commit first/u);
+      assert.equal(asked.length, before, 'a refused review starts no reading');
+    } finally { memoro.cleanup(); a.done(); }
+  });
+
+  it('answers whether a text is needed, with what it has to say', async () => {
+    const a = home();
+    try {
+      let answer = { needed: true, why: 'Mail is new.', must_say: ['that mail is fetched'], suggestion: 'We fetch your mail.', documents: 'The Privacy Policy names no mail.' };
+      const short = { snapshot: () => ({ dir: a.root }), ask: async () => ({ answer, tool: 'codex', model: 'fixed' }) };
+      const ask = () => mc(['help', 'We fetch mail.'], { ...a.env, ...session }, { short });
+      assert.equal((await ask()).out, 'mc: a legal text is needed — Mail is new. (codex fixed)\nIt has to say:\n- that mail is fetched\nSuggested English:\n> We fetch your mail.\nA legal document would be untrue: The Privacy Policy names no mail.\nReport it to the desk: mc legal need --file <path|->\n');
+      answer = { needed: false, why: 'The policy covers it.', must_say: [], suggestion: '', documents: '' };
+      assert.equal((await ask()).out, 'mc: no legal text is needed — The policy covers it. (codex fixed)\n');
     } finally { a.done(); }
   });
 });

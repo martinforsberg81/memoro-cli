@@ -122,12 +122,12 @@ export function i18nBrief({ programme, dir, text, env }) {
     + translateStep(env)
     + 'c. Check the texts of each of those languages, all at once: nothing is missing, the placeholders are the English ones, every plural form the language needs is there, and none is too long for its place. Use the commands the guide names, and a short script in $MC_SCRATCH for what they do not cover. Correct what the check finds. It takes seconds, and no screen is opened in any language: in the build and in the review this check stands in place of trying the app.\n'
     + 'd. Publish everything as one pull request, and hand over to review as for any goal.\n\n'
-    + 'A legal text is never translated here. Leave it out and name it. You translate yourself: no paid key and no translation service.\n\n'
+    + 'The Terms, the Privacy Policy, the Sub-Processor List and the disclosure (`site.terms`, `site.privacy`, `site.subprocessors`, `onboarding.steps.consent`) are never translated here: leave them out and name them. A short legal text (under `legal`) is translated like any other, saying neither more nor less than its English. You translate yourself: no paid key and no translation service.\n\n'
     + 'It is done when\n'
     + '- `status` counts nothing in any of those languages: `missing` is 0 for each, or LOG.md names each text still counted and why it could not be translated here\n'
     + '- LOG.md says that the order\'s English was read as a whole, and what was corrected in it\n'
     + '- LOG.md says what the text check answered for each of those languages, and none is left red\n'
-    + '- LOG.md names each legal text that was left out, or says there was none\n\n'
+    + '- LOG.md names each legal document that was left out, or says there was none\n\n'
     + 'If the order changed no text and `status` counts nothing in those languages, say so in the log and end.\n\n'
     + `${String(text).trimEnd()}\n`;
 }

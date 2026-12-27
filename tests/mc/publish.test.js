@@ -3,13 +3,14 @@
  */
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
 
 import { describedBody, managerGuard, messageParts, publishLines, readBody, refusal } from '../../src/mc/publish.js';
 import { pushBranch, repoName, run } from '../../src/mc/commands/publish.js';
+import { publishCheck } from '../../src/mc/publish-check.js';
 import { checkAgainstMain } from '../../src/mc/main-conflict.js';
 import { goalField, goalJson } from './_helpers/goal-file.js';
 
@@ -65,6 +66,22 @@ describe('messageParts and publishLines', () => {
     assert.equal(repoName('git@github.com:martin/memoro.git', '/w/x'), 'memoro');
     assert.equal(repoName('https://github.com/martin/memoro-cli', '/w/x'), 'memoro-cli');
     assert.equal(repoName('', '/w/memoro-cli'), 'memoro-cli');
+  });
+});
+
+describe('publishCheck', () => {
+  it('runs the command the repository names, and a check that cannot run refuses nothing', () => {
+    const root = mkdtempSync(join(tmpdir(), 'publish-check-'));
+    try {
+      assert.equal(publishCheck(root), null);
+      mkdirSync(join(root, '.mc'));
+      const names = (command) => { writeFileSync(join(root, '.mc/test.json'), JSON.stringify({ publish_check: command })); return publishCheck(root); };
+      assert.deepEqual(names([process.execPath, '-e', "console.log('read this')"]), { ok: true, text: 'read this' });
+      assert.deepEqual(names([process.execPath, '-e', "console.error('not here'); process.exitCode = 1"]), { ok: false, text: 'not here' });
+      const absent = names(['no-such-command-here']);
+      assert.equal(absent.ok, true);
+      assert.match(absent.text, /did not run/u);
+    } finally { rmSync(root, { recursive: true, force: true }); }
   });
 });
 

@@ -1,25 +1,25 @@
 /**
- * `mc legal` — the desk's tool for a legal text, from a need to an approved text. Any session reports a need and
- * writes no text. The desk writes the text with its ground, has it read once by a separate session, answers the
- * objections, has it translated and shows Martin the page in the conversation; his approval is recorded here, on
- * his word given on the page as it was printed, and nowhere else. `check` holds a finished build to what was
- * approved. Nothing runs by itself.
+ * `mc legal` — the legal texts of memoro me. Any session asks two things about a short text and acts on the answer:
+ * `help` (is one needed, and what must it say) and `review` (are the words in this build right). A legal document has
+ * the desk's process, from a need to an approved text: the desk writes the text with its ground, has it read once by a
+ * separate session, answers the objections, has it translated and shows Martin the page in the conversation; his
+ * approval is recorded here, on his word given on the page as it was printed, and nowhere else. Nothing runs by itself.
  */
 import { readFileSync } from 'node:fs';
 
 import { commandUsage } from '../command-help.js';
 import { MAX_READINGS, listCases, needsOf, openCase, openObjections, parseNeed, readCase, standingObjections, statusOf } from '../legal-case.js';
-import { LEGAL_STOPPED } from '../legal-stopped.js';
-import { checkBuild } from '../legal-check.js';
 import { TEXT_SHAPE, answerObjections, approve, dropCase, edit, pageShown, previousOf, readText, translateText, writeText } from '../legal-desk.js';
+import { LEGAL_STOPPED } from '../legal-stopped.js';
 import { publishApproval } from '../legal-publish.js';
+import { help, review } from '../legal-short.js';
 import { sessionIdentity } from '../session-role.js';
 import { scanArgs } from './flags.js';
 
 const one = ({ positional }) => (positional.length === 1 ? null : 'this verb takes one case');
 const FILE = { strictValues: ['--file'] };
 export const ROUTES = {
-  '': {}, list: {}, need: FILE, check: { check: one },
+  '': {}, list: {}, need: FILE, help: FILE, review: { check: ({ positional }) => (positional.length ? null : 'mc legal review takes the name of each text') },
   write: { strictValues: ['--file', '--round'], check: one }, read: { check: one }, answer: { ...FILE, check: one },
   translate: { check: one }, page: { check: one }, approve: { strictValues: ['--words'], check: one }, drop: { strictValues: ['--reason'], check: one },
   '*': { check: ({ positional }) => (positional.length > 1 ? 'mc legal takes one case at most' : null) },
@@ -90,24 +90,41 @@ function need(argv, io) {
   return 0;
 }
 
-async function check(argv, { env, cwd, stdout, stderr, now, reading }) {
-  const { positional, error } = scanArgs(argv, {});
-  const refusal = error ?? one({ positional });
-  if (refusal) { stderr.write(`mc: mc legal check: ${refusal}\n`); return 2; }
-  const [name] = positional;
-  let done;
-  try { done = await checkBuild(name, { env, cwd, avoid: deskTool(env), now, ...(reading ? { ask: reading } : {}) }); }
-  catch (failed) { stderr.write(`mc: ${name} — the check did not end (${failed.message}); nothing is stored, run it again\n`); return 1; }
-  if (done.refused) { stderr.write(`mc: ${name} — ${done.refused}\n`); return 2; }
-  if (done.failed) {
-    for (const one of done.failed) stderr.write(`mc: ${name} — ${one.id} does not hold: ${one.statement}${one.why ? ` (${one.why})` : ''}\n`);
-    stderr.write('mc: nothing is stored — correct the build and check again; if the approved solution itself has to change, report the need again with mc legal need\n');
-    return 1;
-  }
-  const { by } = done;
-  const reader = by ? ` (read by ${by.tool} ${by.model}${by.other === false ? ', the same tool as this session: no other could run' : ''})` : '';
-  stdout.write(`mc: ${name} — every approved statement holds${reader}; commit ${done.written.join(' and ')}\n`);
+/** `mc legal help "<question>"`, or `--file`: whether the user has to be told or asked something, and what it must say. */
+async function askHelp(argv, io) {
+  const { flags, positional, error } = scanArgs(argv, FILE);
+  if (error || (flags.file ? positional.length : positional.length !== 1)) { io.stderr.write(`mc: ${error ?? 'mc legal help takes one question, or --file <path|->'}\n`); return 2; }
+  const question = flags.file ? fileOf(flags, io, 'the question') : positional[0];
+  if (question === null) return 2;
+  if (!question.trim()) { io.stderr.write('mc: the question is empty\n'); return 2; }
+  const done = await help(question, { env: io.env, avoid: deskTool(io.env), ...io.short });
+  if (done.failed) { io.stderr.write(`mc: the question was not answered (${done.failed}); ask it again\n`); return 1; }
+  const { answer, by } = done;
+  const say = Array.isArray(answer.must_say) ? answer.must_say : [];
+  io.stdout.write([
+    `mc: ${answer.needed ? 'a legal text is needed' : 'no legal text is needed'} — ${answer.why} (${by.tool} ${by.model})`,
+    ...(answer.needed && say.length ? ['It has to say:', ...say.map((each) => `- ${each}`)] : []),
+    ...(answer.needed && answer.suggestion ? ['Suggested English:', `> ${answer.suggestion.replaceAll('\n', '\n> ')}`] : []),
+    ...(answer.documents ? [`A legal document would be untrue: ${answer.documents}`, 'Report it to the desk: mc legal need --file <path|->'] : []), '',
+  ].join('\n'));
   return 0;
+}
+
+/** `mc legal review <name>…`: 0 when every text is right, 1 with the exact new words, or what is the desk's, otherwise. */
+async function askReview(argv, io) {
+  const { positional, error } = scanArgs(argv, {});
+  if (error || !positional.length) { io.stderr.write(`mc: ${error ?? 'mc legal review takes the name of each text, such as legal.icloud.permission'}\n`); return 2; }
+  const done = await review(positional, { env: io.env, cwd: io.cwd, avoid: deskTool(io.env), ...io.short });
+  if (done.refused) { io.stderr.write(`mc: ${done.refused}\n`); return 2; }
+  if (done.failed) { io.stderr.write(`mc: the review did not end (${done.failed}); run it again\n`); return 1; }
+  for (const one of done.results) {
+    if (one.ok) { io.stdout.write(`mc: ${one.name} — ok\n`); continue; }
+    io.stdout.write(`mc: ${one.name} — not ok: ${one.wrong}\n${one.words
+      ? `Put this instead, and review it again:\n> ${one.words.replaceAll('\n', '\n> ')}`
+      : 'No words mend it: it is the desk\'s — mc legal need --file <path|->'}\n`);
+  }
+  io.stdout.write(`(read by ${done.by.tool} ${done.by.model})\n`);
+  return done.results.every((one) => one.ok) ? 0 : 1;
 }
 
 function list({ env, stdout }) {
@@ -164,7 +181,7 @@ function show(found, { env, stdout }) {
 
 const section = (title, body) => `## ${title}\n\n${body}\n`;
 
-/** The page the desk shows Martin, in Swedish and without technical detail: English and Swedish under each other per unit. */
+/** The page the desk shows Martin, in Swedish and without technical detail. The text itself is its English original: he approves that, and the other languages are translations of it (Martin, 2026-12-26). */
 export function page(found) {
   const written = found.text;
   const quote = (words) => `> ${words.split('\n').join('\n> ')}`;
@@ -175,13 +192,10 @@ export function page(found) {
     return [made.out.length ? `Förut:\n\n${made.out.map(quote).join('\n>\n')}` : 'Förut: (fanns inte)', made.in.length ? `Nu:\n\n${made.in.map(quote).join('\n>\n')}` : 'Nu: (borttaget)'].join('\n\n');
   };
   const texts = written.units.map((one) => {
-    const swedish = found.translations?.['sv-SE']?.[one.id] ?? '(inte översatt ännu)';
     const previous = previousOf(written, one);
-    if (!previous) return `**Engelska (original)**\n\n${quote(one.en)}\n\n**Svenska**\n\n${quote(swedish)}`;
+    if (!previous) return quote(one.en);
     const { kept } = edit(previous['en-US'], one.en);
-    return [`Ändring i en text som redan står i appen.${kept ? ` Resten av den, ${kept} ${kept === 1 ? 'mening' : 'meningar'}, står kvar som den är.` : ''}`,
-      `**Engelska (original)**\n\n${change(previous['en-US'], one.en)}`,
-      `**Svenska**\n\n${previous['sv-SE'] ? change(previous['sv-SE'], swedish) : quote(swedish)}`].join('\n\n');
+    return `Ändring i en text som redan står i appen.${kept ? ` Resten av den, ${kept} ${kept === 1 ? 'mening' : 'meningar'}, står kvar som den är.` : ''}\n\n${change(previous['en-US'], one.en)}`;
   }).join('\n\n---\n\n');
   const standing = standingObjections(found);
   const round = (found.rounds ?? []).at(-1);
@@ -198,7 +212,7 @@ export function page(found) {
     ...(written.decided.length ? [section('Det här har du redan bestämt', written.decided.map((one) => `- ”${one.words}”${one.at ? ` (${one.at})` : ''}`).join('\n'))] : []),
     ...(standing.length ? [section('Invändningar som står kvar', standing.map((one) => `- ${one.summary_sv || one.misled || one.requirement}${one.means_sv ? ` ${one.means_sv}` : ''}\n  Skrivbordet tog inte in den: ${one.reason}`).join('\n'))] : []),
     ...(written.risks_sv.length ? [section('Risker', written.risks_sv.map((one) => `- ${one}`).join('\n'))] : []),
-    reader ? `Läst av ${reader.tool} ${reader.model}${reader.other === false ? ' (samma verktyg som skrev den, i en egen session)' : ''}; översatt till svenska och danska.` : '',
+    reader ? `Läst av ${reader.tool} ${reader.model}${reader.other === false ? ' (samma verktyg som skrev den, i en egen session)' : ''}.` : '',
   ].join('\n');
 }
 
@@ -292,14 +306,15 @@ export async function run(argv, deps = {}) {
     now: deps.now ?? (() => new Date()),
     readStdin: deps.readStdin ?? (() => readFileSync(0, 'utf8')),
     publish: deps.publish ?? publishApproval,
-    reading: deps.reading,
+    short: deps.short,
     tools: deps.tools,
   };
   const stopped = deps.stopped ?? LEGAL_STOPPED;
   if (stopped) { io.stderr.write(`mc: ${stopped}\n`); return 2; }
   const [first, ...rest] = argv;
   if (first === 'need') return need(rest, io);
-  if (first === 'check') return check(rest, io);
+  if (first === 'help') return askHelp(rest, io);
+  if (first === 'review') return askReview(rest, io);
   if (first === undefined || first === 'list') {
     if (rest.length) { io.stderr.write('mc: mc legal list takes nothing more\n'); return 2; }
     return list(io);

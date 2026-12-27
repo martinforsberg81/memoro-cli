@@ -19,7 +19,8 @@
  * The sequence memoro's `AGENTS.md` asks a session to walk by hand
  * (`publish.js` has each rule): refuse on main, refuse a dirty tree, refuse
  * a remote branch that moved (never force), refuse a branch whose merge with
- * origin/main conflicts (after a fetch; a failed fetch only warns),
+ * origin/main conflicts (after a fetch; a failed fetch only warns), refuse
+ * what the repository's own `publish_check` refuses (`publish-check.js`),
  * non-force `git push -u`, then
  * one `gh pr create` — or, when the branch already has an open pull request,
  * `gh pr edit` of exactly the fields given (title, body, base) — and one
@@ -52,6 +53,7 @@ import { checkAgainstMain, conflictReason } from '../main-conflict.js';
 import { AREAS_PATH, checkAreas } from '../areas.js';
 import { repairGoalAdmission } from '../repair-reconcile.js';
 import { NO_PULLS, takesNoPulls } from '../production-name.js';
+import { publishCheck } from '../publish-check.js';
 import { realLock } from '../runner-lock.js';
 
 /** Each subcommand and the scan it is read with; '' is the bare verb, '*' a first word that names something. help-routes.test.js walks the help with it. */
@@ -115,6 +117,10 @@ export async function run(argv, deps = {}) {
   const checked = (deps.mainCheck || ((dir, opts) => checkAgainstMain(dir, opts)))(cwd, { base });
   if (!checked.fetch.ok) stderr.write(`mc: warning: git fetch origin failed (${checked.fetch.text}) — checked against the origin/${base} already held\n`);
   if (checked.paths.length) { stderr.write(`mc: ${conflictReason(checked.paths, base)}\n`); return 1; }
+  // What the repository itself refuses to have published, or wants said about it (memoro: its legal texts).
+  const own = (deps.publishCheck || publishCheck)(root);
+  if (own?.text) (own.ok && !flags.json ? stdout : stderr).write(`${own.text.split('\n').map((line) => `mc: ${line}`).join('\n')}\n`);
+  if (own && !own.ok) return 1;
   // The manager's curation is texts under docs/technical/ and none of Martin's (D6): what its branch changes is read against
   // origin/<base> here, before anything is pushed.
   if (learning || env.MC_ROLE === 'manager') {

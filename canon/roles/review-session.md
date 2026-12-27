@@ -49,9 +49,10 @@ will run into, or that harms data does. An unlikely chain of failures nobody nam
 construction you would have chosen otherwise, a branch behind main, and what only a device or
 a real model could show are not reasons to stop it.
 
-A text of legal weight in memoro me (a permission, an agreement, information about the user's
-data) needs Martin's approval with its words unchanged; one without it is not OK to merge.
-See [asking-martin](../tasks/asking-martin.md) for missing legal texts; ask for no receipt.
+A legal text in memoro me (a permission, an agreement, information about the user's data) is
+judged as [legal-texts](../tasks/legal-texts.md) says, under *Reviewing a change*: a short one
+needs `mc legal review`'s ok or Martin's approval, which the pull request names; run it yourself
+when it is missing. A legal document needs its approval record. Do not judge the words again.
 
 When the goal has been at the desk (`LOG.md` has its entry), look first at what the last
 report said and what the desk did about it, then at what is new since, and judge the whole
