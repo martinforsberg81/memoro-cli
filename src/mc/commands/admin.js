@@ -69,7 +69,7 @@ const errors = {
   account_not_open: 'the account is not open — add --code <code>, and --reason "<why>" with --account',
   account_and_reason_required: 'name one account by --case, or by --account with a reason',
   case_not_found: 'no case with that number is in an inbox you can open',
-  case_has_no_account: 'no account has the address the case came from as its confirmed address',
+  case_has_no_account: 'no account signs in with the address the case came from',
   case_has_several_senders: 'more than one address has written in the case — name the account with --account',
   case_has_several_accounts: 'more than one account has the address the case came from — name the account with --account',
   case_in_several_inboxes: 'more than one of your inboxes has a case with that number — name the account with --account',

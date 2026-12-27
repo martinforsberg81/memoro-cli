@@ -499,7 +499,7 @@ export const COMMAND_USAGE = Object.freeze({
     "        mc admin user --case <n> | --account <account> [--reason <reason>] [--code <code>]\n",
     "        mc admin credits deposit <amount> --case <n> | --account <account> [--reason <reason>] [--code <code>]\n",
     "        mc admin approve <approval> [--code <code>]\n",
-    "--code opens one account for ten minutes; a deposit is shown first and approved with a new code. A case leads to the\naccount whose confirmed address its sender wrote from, which is not proof of who wrote; with --account it is the\nreason only. --account needs --reason or --case.\n",
+    "--code opens one account for ten minutes; a deposit is shown first and approved with a new code. A case leads to the\naccount that signs in with the address its sender wrote from, which is not proof of who wrote; with --account it is the\nreason only. --account needs --reason or --case.\n",
   ].join(''),
   hook: [
     "usage — mc hook session-start [--tool <name>]   for a SessionStart hook: the worktrees' branch, how far behind\n",
