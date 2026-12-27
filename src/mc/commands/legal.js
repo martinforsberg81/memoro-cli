@@ -10,7 +10,6 @@ import { readFileSync } from 'node:fs';
 import { commandUsage } from '../command-help.js';
 import { MAX_READINGS, listCases, needsOf, openCase, openObjections, parseNeed, readCase, standingObjections, statusOf } from '../legal-case.js';
 import { TEXT_SHAPE, answerObjections, approve, dropCase, edit, pageShown, previousOf, readText, translateText, writeText } from '../legal-desk.js';
-import { LEGAL_STOPPED } from '../legal-stopped.js';
 import { publishApproval } from '../legal-publish.js';
 import { help, review } from '../legal-short.js';
 import { sessionIdentity } from '../session-role.js';
@@ -309,8 +308,6 @@ export async function run(argv, deps = {}) {
     short: deps.short,
     tools: deps.tools,
   };
-  const stopped = deps.stopped ?? LEGAL_STOPPED;
-  if (stopped) { io.stderr.write(`mc: ${stopped}\n`); return 2; }
   const [first, ...rest] = argv;
   if (first === 'need') return need(rest, io);
   if (first === 'help') return askHelp(rest, io);

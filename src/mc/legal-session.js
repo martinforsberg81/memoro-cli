@@ -118,17 +118,17 @@ export function jsonAnswer(text) {
  * One headless reading in the role `legal`: a separate session, so a text is never read back in the conversation
  * that wrote it. `cls` is the model list it is chosen from. `avoid` names the tool the text was written in,
  * or the one that asks for a build to be checked: a reader on another tool is taken first, and one on the same
- * tool only when no other can run. `only` names the one tool that may answer. Returns `{ answer, tool, model, other }`, `other` saying whether the reader
+ * tool only when no other can run. A tool whose plan turns out to be spent is passed over (`spent`). `only` names the one tool that may answer. Returns `{ answer, tool, model, other }`, `other` saying whether the reader
  * ran on another tool than `avoid`, and throws when no model can run or the session gave no answer.
  */
-export async function askModel({ name, step, cls, prompt, avoid = null, only = null, env, deps = {} }) {
+export async function askModel({ name, step, cls, prompt, avoid = null, only = null, spent = [], env, deps = {} }) {
   const now = deps.now ?? (() => new Date());
   const catalog = deps.catalog ?? readModels(env);
   const walk = (candidates) => readerWalk({
     cls, catalog: { ...catalog, [cls]: candidates }, capacity: deps.capacity ?? readCapacity({ root: runnerDir(env) }), now: now(), env,
     choose: deps.choose ?? chooseCandidate, launch: deps.launch ?? resolveLaunch, billing: deps.billingRoute ?? billingRouteNow,
   });
-  const all = (catalog[cls] ?? []).filter((one) => !only || one.tool === only);
+  const all = (catalog[cls] ?? []).filter((one) => (!only || one.tool === only) && !spent.includes(one.tool));
   const others = avoid ? all.filter((one) => one.tool !== avoid) : [];
   let walked = others.length ? walk(others) : null;
   if (!walked?.ok) walked = walk(all);
@@ -159,6 +159,10 @@ export async function askModel({ name, step, cls, prompt, avoid = null, only = n
   const row = { ...summary, ts: now().toISOString(), name: `legal:${name}`, kind: 'legal', exit: result.status ?? 1, seconds: Math.round((now().getTime() - started.getTime()) / 1000),
     pr: '-', note: problem ?? step, model: candidate.model, cls, tool: candidate.tool, effort: candidate.effort, billing: billing.billing };
   try { (deps.logRun ?? ((one) => appendRun(one, env)))(row); } catch { /* the reading stands; the ledger row is lost */ }
+  // A plan can turn out to be spent only when it is asked: the next tool then reads instead.
+  if (problem && summary.note === 'quota' && all.some((one) => one.tool !== candidate.tool)) {
+    return askModel({ name, step, cls, prompt, avoid, only, spent: [...spent, candidate.tool], env, deps });
+  }
   if (problem) throw new Error(problem);
   return { answer, tool: candidate.tool, model: candidate.model, other: avoid ? candidate.tool !== avoid : null };
 }

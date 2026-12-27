@@ -14,7 +14,8 @@ import { run } from '../../../src/mc/commands/legal.js';
 import { listCases, openCase, parseNeed, readCase } from '../../../src/mc/legal-case.js';
 import { approvalRecord, publishApproval, replaceWording } from '../../../src/mc/legal-publish.js';
 import { legalWork } from '../../../src/mc/legal-runner.js';
-import { answerTranslationCall } from '../../../src/mc/legal-session.js';
+import { getAdapter } from '../../../src/adapters/index.js';
+import { answerTranslationCall, askModel } from '../../../src/mc/legal-session.js';
 import { git, makeTempRepo } from '../_helpers/git-fixture.js';
 
 const NOW = new Date('2026-11-14T10:00:00Z');
@@ -57,7 +58,7 @@ function fixed(say = () => ({})) {
 async function mc(argv, env, { file = NEED, ...deps } = {}) {
   let out = '';
   let err = '';
-  const code = await run(argv, { stopped: false, env, cwd: env.MC_WORK_ROOT, now: () => NOW, readStdin: () => (typeof file === 'string' ? file : JSON.stringify(file)),
+  const code = await run(argv, { env, cwd: env.MC_WORK_ROOT, now: () => NOW, readStdin: () => (typeof file === 'string' ? file : JSON.stringify(file)),
     stdout: { write: (text) => { out += text; } }, stderr: { write: (text) => { err += text; } }, publish: async () => null, ...deps });
   return { code, out, err };
 }
@@ -89,7 +90,7 @@ describe('a legal case moves only when the desk moves it', () => {
       const tools = fixed();
       for (const argv of [null, ['write', CASE, '--file', '-'], ['read', CASE], ['translate', CASE]]) {
         if (argv) assert.equal((await mc(argv, a.env, { file: TEXT, tools })).code, 0, argv[0]);
-        assert.deepEqual(legalWork({ stopped: false, repos: ['memoro'], env: a.env, now: later(48)() }), [], argv?.[0] ?? 'need');
+        assert.deepEqual(legalWork({ repos: ['memoro'], env: a.env, now: later(48)() }), [], argv?.[0] ?? 'need');
       }
       for (const env of [{ MC_ROLE: 'manager' }, { MC_ROLE: 'goal' }, { MC_ROLE: 'martin', MC_HEADLESS: '1' }, { MC_ROLE: 'martin', MC_MARTIN_PASS: 'signals' }]) {
         for (const verb of ['write', 'read', 'answer', 'translate', 'page', 'approve', 'drop']) {
@@ -199,17 +200,6 @@ describe('a legal case moves only when the desk moves it', () => {
 });
 
 describe('approval', () => {
-  it('runs no verb and takes no case while mc legal is stopped', async () => {
-    const said = [];
-    const stop = () => { throw new Error('nothing is started'); };
-    for (const argv of [[], ['need'], ['help', 'Is a text needed?'], ['review', 'legal.mail'], ['write', CASE], ['read', CASE], ['translate', CASE], ['approve', CASE]]) {
-      assert.equal(await run(argv, { env: {}, stdout: { write: stop }, stderr: { write: (text) => said.push(text) }, readStdin: stop, publish: stop }), 2);
-    }
-    assert.equal(said.length, 8);
-    assert.ok(said.every((text) => text.includes('mc legal is stopped')));
-    assert.deepEqual(legalWork({ repos: ['memoro'], env: {}, now: NOW }), []);
-  });
-
   it('is recorded with Martin\'s words, for a text that is ready and has taken in every need', async () => {
     const a = home();
     try {
@@ -304,8 +294,8 @@ describe('approval', () => {
       assert.equal((await mc(['list'], env)).out, 'calendar-connect   approved, on its way to memoro\n');
       assert.match((await approveIt(env, { publish })).err, /is approved, not ready/u);
       // The approved case, and only it, is the runner's: it retries the pull request when that is due.
-      assert.deepEqual(legalWork({ stopped: false, repos: ['memoro'], env, now: NOW }), []);
-      assert.deepEqual(legalWork({ stopped: false, repos: ['memoro'], env, now: later(1)() }).map((one) => one.legalCase), [CASE]);
+      assert.deepEqual(legalWork({ repos: ['memoro'], env, now: NOW }), []);
+      assert.deepEqual(legalWork({ repos: ['memoro'], env, now: later(1)() }).map((one) => one.legalCase), [CASE]);
 
       down = false;
       assert.equal((await publishApproval(CASE, { env, now: later(1), deps })).state, 'queued');
@@ -544,6 +534,28 @@ describe('what any session asks about a short legal text', () => {
       assert.equal((await ask()).out, 'mc: a legal text is needed — Mail is new. (codex fixed)\nIt has to say:\n- that mail is fetched\nSuggested English:\n> We fetch your mail.\nA legal document would be untrue: The Privacy Policy names no mail.\nReport it to the desk: mc legal need --file <path|->\n');
       answer = { needed: false, why: 'The policy covers it.', must_say: [], suggestion: '', documents: '' };
       assert.equal((await ask()).out, 'mc: no legal text is needed — The policy covers it. (codex fixed)\n');
+    } finally { a.done(); }
+  });
+
+  it('goes on with the next tool when a plan turns out to be spent, and says so when none is left', async () => {
+    const a = home();
+    const asked = [];
+    const ask = (live) => askModel({ name: 'review', step: 'review', cls: 'review', prompt: { text: 'Read.' }, env: a.env, deps: {
+      catalog: { review: [{ tool: 'codex', model: 'sol', effort: 'medium' }, { tool: 'claude', model: 'opus', effort: 'medium' }] }, capacity: {},
+      choose: ({ cls, catalog }) => ({ ok: true, candidate: catalog[cls][0], billing: 'plan' }),
+      launch: (tool) => { const id = { codex: 'codex', claude: 'claude-code' }[tool]; return { ok: true, id, shortName: tool, adapter: getAdapter(id), spec: { bin: '/fixed' } }; },
+      billingRoute: () => ({ billing: 'plan' }), logRun: () => {},
+      session: async ({ env }) => {
+        asked.push(env.MC_TOOL);
+        if (env.MC_TOOL !== live) return { status: 1, stderr: "You've hit your usage limit. Try again later.", stdout: '' };
+        return { status: 0, stderr: '', stdout: JSON.stringify({ type: 'result', subtype: 'success', result: '{"texts":[]}', session_id: 's' }) };
+      },
+    } });
+    try {
+      assert.equal((await ask('claude')).tool, 'claude');
+      assert.deepEqual(asked.splice(0), ['codex', 'claude']);
+      await assert.rejects(ask('none'), /did not finish/u);
+      assert.deepEqual(asked, ['codex', 'claude'], 'each tool is asked once');
     } finally { a.done(); }
   });
 });

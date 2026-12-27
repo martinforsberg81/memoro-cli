@@ -153,7 +153,6 @@ export const COMMAND_USAGE = Object.freeze({
   ].join(''),
   legal: [
     'usage — mc legal help "<question>" | --file <path|->   any session: is a legal text needed here, and what must it say\n',
-    'STOPPED (Martin, 2026-12-26): no verb of mc legal runs.\n',
     '        mc legal review <name>…   any session, in its memoro checkout with the text committed: is the short legal text at each name (legal.…) right for this build; answers ok (exit 0), or the exact new words\n',
     '        mc legal need --file <path|->   any session: report to the desk what only it can settle: a legal document that has to change, or a text no words mend\n',
     '        mc legal [list]   every case at the desk and where it stands\n',

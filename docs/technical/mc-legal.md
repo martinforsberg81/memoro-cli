@@ -17,7 +17,8 @@ legal texts under `legal` (and `ios.infoPlist`). How each is handled is the task
 
 `help` and `review` are one reading each by a separate session in the role
 `legal` (`canon/roles/legal.md`), taken from the `review` model list on another
-tool than the asker's when one can run. They store nothing but a run-ledger row:
+tool than the asker's when one can run. A tool whose plan turns out to
+be spent is passed over for the next. They store nothing but a run-ledger row:
 the pull request says what the review answered. A review refuses a legal
 document, and a checkout with uncommitted changes.
 
