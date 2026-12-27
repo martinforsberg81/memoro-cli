@@ -373,7 +373,7 @@ describe('runDeviceFlow — happy path', () => {
 
     assert.equal(code, 0);
     assert.deepEqual(initRequest, {
-      method: 'POST', body: { device_name: 'TestHost', device_os: 'darwin 25.4' },
+      method: 'POST', body: { device_name: 'TestHost', device_os: 'darwin 25.4', client: 'mc-vault' },
     });
     assert.deepEqual(opened, ['https://example.com/auth/device?code=ABCD-1234']);
     assert.match(stderr.text, /Opened your browser\. Waiting for approval/);

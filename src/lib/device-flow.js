@@ -46,7 +46,7 @@ import {
   getSecret as defaultGetSecret,
 } from './keychain.js';
 import { memoroFetchAnon as defaultMemoroFetchAnon } from './api.js';
-import { ACCOUNTS } from './auth-accounts.js';
+import { ACCOUNTS, VAULT_CLIENT } from './auth-accounts.js';
 
 const DEFAULT_API_URL = 'https://meetmemoro.app';
 
@@ -279,10 +279,12 @@ export async function runDeviceFlow(deps = {}) {
     stdout = process.stdout,
     stderr = process.stderr,
     onSigint = installSigintHandler,
+    // The primary token is mc vault's, so the two defaults belong together: a
+    // caller that stores its token elsewhere names its own client.
     account = ACCOUNTS.TOKEN,
+    client = VAULT_CLIENT,
     scope = null,
     audience = null,
-    client = null,
     startMessage = null,
     launchBrowser = true,
     successMessage = null,
@@ -307,7 +309,7 @@ export async function runDeviceFlow(deps = {}) {
         device_os: identity.deviceOs,
         ...(scope ? { scope } : {}),
         ...(audience ? { audience } : {}),
-        ...(client ? { client } : {}),
+        client,
       },
     });
   } catch (err) {
