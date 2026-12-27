@@ -6,7 +6,7 @@ description: Drafting a horizon playback from the app and its records.
 
 A horizon is what is worked toward now, over roughly one to two months. It is not a standing aim or one per area; do not invent one for an inactive part of the app. It takes several programmes. A deliverable with one end and one programme is a programme, not a horizon. Split wording too large for the period before storing it.
 
-One horizon is standing: `the-assistant` (Martin, 2026-12-27: "Ingenting blir färdigbyggt."). It gathers every part of the assistant, is not marked reached, and has no period. Its `basis.md` is the overview and holds what binds every part; each part has a page in `parts/` with what runs, what it lacks, what is ordered and ideas. An order for it names its part. A lack or an idea is written on the page of the part where it is mended, and whoever ends an order brings that page to the day. Another standing horizon is made only on Martin's word.
+One horizon is standing: `the-assistant` (Martin, 2026-12-27: "Ingenting blir färdigbyggt."). It gathers every part of the assistant, is not marked reached, and has no period. Its `basis.md` is the overview and holds what binds every part; each part has a page in `parts/` with what runs, what it lacks, what is ordered and ideas. An order for it names its part. A lack or an idea is written on the page of the part where it is mended, and whoever ends an order brings that page to the day.
 
 Before drafting, read the area pages, archived programmes of the relevant part, open ends on record and the app (with `mc shot`). Distinguish facts actually read from unavailable evidence; do not present an assumption as an observation. The enduring direction belongs to the area, not the horizon.
 
