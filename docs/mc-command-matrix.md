@@ -7,7 +7,7 @@ repository is one thing a workspace may happen to be, alongside a worktree, a
 checkout, or an ordinary directory.
 
 The dispatch table is `src/mc-verbs.js`, called by `src/mc-cli.js`;
-`src/bin-mc.js` supplies the vault capability. This matrix describes the
+`src/bin-mc.js` answers a word that is no command. This matrix describes the
 current page and commands, not the removed session manager.
 
 ---
@@ -107,7 +107,7 @@ Projects went on 2026-11-03; see [mc-goals.md § From a project](technical/mc-go
 | `mc language run <manifest> [--dry-run]` | **Person**: One of memoro’s cutover manifests, its acts in order. Each check is compared with its expectations: an `exact` one that differs stops the run before the next write and prints the act’s `if_not`. Every write is asked about first, with no flag that skips the question, and the key goes only into the child of a credentialed act. Every run is recorded. It never writes while a deploy is running, and `mc deploy` refuses while a run is alive. `--dry-run` checks up to the first production write and stops. Without a terminal it exits 2. Martin’s verb: the runner never calls it. |
 | `mc language resume [--manifest <name>] [--from-head]` | **Person**: The newest stopped run again, from the act it stopped at, skipping every write already done. It refuses when memoro’s `main` has moved since the stop, unless `--from-head` is given. |
 | `mc language promote [--langs <list>]` | **Person**: The curated grammar waiting, to production, as a one-act run. With nothing waiting it says so and exits 0 without asking; with rows waiting it shows the counts and asks once. `mc deploy` no longer promotes grammar. |
-| `mc shot <dev\|prod> <target> [--el <css> \| --shell base\|immersive\|window] [--full] [--viewport <name\|WxH[@dpr]>] [--theme light\|dark] [--locale <code>] [--click <selector>]… [--me] [--here] [--compare <ref>] [--keep] [--out <file.png>] [--open] [--json]` · `mc shot next [<id>] [step flags]` · `mc shot close [<id>\|--all]` · `mc shot sessions` · `mc shot <dev\|prod> --list` · `mc shot login prod [--paste]` · `mc shot logout prod` | **Session / person**: Capture and flow verbs serve sessions; production login/logout are the person’s acts. A PNG of the running app — a dev server started as `mc test dev` starts one, or production — and its path, alone, as the first line. memoro's `.mc/shot.json` names the capture script and the targets; mc hands it one request file (mode 0600, removed afterwards, the only place a token or cookie is written) and reads one result line. dev signs in through `/dev/login` as an account from `.mc/shot.json`'s `accounts` table (seeded by default), accounts and onboarding states come from that table; prod as the test account, or with `--me` as Martin from the session `mc shot login prod` stored in the keychain as `MEMORO_SHOT_SESSION`. Files go to `~/.memoro/mc/shots/` unless `--out`. `mc shot dev … --compare <ref>` captures this worktree and a detached worktree of `<ref>` (under `~/.memoro/mc/compare/`, its own server) with one request and prints both paths and the measured numbers that moved. An idle compare server of an older commit is stopped to free its slot; the ref side waits at most 60 s, and `--compare <sha>` pins the tree and its database. `--click` (repeatable) is pressed in order before the picture; a result that does not answer `clicked` exits 1, which is every result until memoro's capture script supports it. `--keep` keeps the browser (at most four, each `s<n>`, its session file and socket under `~/.memoro/mc/shots/sessions/`, no secret in either): `mc shot next` takes one step on that page per call and answers as a shot does, a dev session's page is opened again on a restarted server after an edit, a dead session is one line; `close` ends one, `sessions` lists them. See [`docs/technical/mc-shot.md`](technical/mc-shot.md). |
+| `mc shot <dev\|prod> <target> [--el <css> \| --shell base\|immersive\|window] [--full] [--viewport <name\|WxH[@dpr]>] [--theme light\|dark] [--locale <code>] [--click <selector>]… [--here] [--compare <ref>] [--keep] [--out <file.png>] [--open] [--json]` · `mc shot next [<id>] [step flags]` · `mc shot close [<id>\|--all]` · `mc shot sessions` · `mc shot <dev\|prod> --list` | **Session / person**: A PNG of the running app — a dev server started as `mc test dev` starts one, or production — and its path, alone, as the first line. memoro's `.mc/shot.json` names the capture script and the targets; mc hands it one request file (mode 0600, removed afterwards, the only place a token or cookie is written) and reads one result line. dev signs in through `/dev/login` as an account from `.mc/shot.json`'s `accounts` table (seeded by default), accounts and onboarding states come from that table; prod as the test account, or with `--me` as Martin from the session `mc shot login prod` stored in the keychain as `MEMORO_SHOT_SESSION`. Files go to `~/.memoro/mc/shots/` unless `--out`. `mc shot dev … --compare <ref>` captures this worktree and a detached worktree of `<ref>` (under `~/.memoro/mc/compare/`, its own server) with one request and prints both paths and the measured numbers that moved. An idle compare server of an older commit is stopped to free its slot; the ref side waits at most 60 s, and `--compare <sha>` pins the tree and its database. `--click` (repeatable) is pressed in order before the picture; a result that does not answer `clicked` exits 1, which is every result until memoro's capture script supports it. `--keep` keeps the browser (at most four, each `s<n>`, its session file and socket under `~/.memoro/mc/shots/sessions/`, no secret in either): `mc shot next` takes one step on that page per call and answers as a shot does, a dev session's page is opened again on a restarted server after an edit, a dead session is one line; `close` ends one, `sessions` lists them. See [`docs/technical/mc-shot.md`](technical/mc-shot.md). |
 | `mc dev open <surface> [--account <name>] [--onboarding] [--here] [--json]` · `mc dev open <surface> --open [--viewport <v>] [--theme light\|dark] [--locale <code>] [--safe-area <t,r,b,l>\|0]` · `mc dev surfaces [--here] [--json]` | **Session / person**: `open` starts or restarts this worktree's dev server and prints one line: the `/dev/login` URL that signs in as an account from `.mc/shot.json`'s `accounts` table, in its onboarding state, and lands on the surface (`next=`), then `account/state` and `branch @ commit`; a surface that opens a window adds a `then click:` line. `--open` leaves a headed browser from memoro's capture script (mode `open`) on the surface and returns when it is open. `surfaces` lists the declared targets with path and summary, and the accounts with their states; no server. Both read `.mc/shot.json`, not the dev-server protocol. See [`docs/technical/mc-shot.md`](technical/mc-shot.md#mc-dev-open-and-mc-dev-surfaces). |
 | `mc docker [ensure\|release\|prune]` | **Session / person**: The container runtime the gates need (`docker.js`, [`docs/technical/mc-docker.md`](technical/mc-docker.md)): bare, the runtime (OrbStack, Docker Desktop, or why neither), the live leases under `~/.memoro/mc/docker/leases/`, disk by `docker system df`, and labelled and unlabelled objects — no docker command while the runtime is down. `ensure [--pid <n>] [--run <label>] [--repo <name>] [--timeout <s>]` starts it, waits for `docker info` (60 s) and takes a lease for the pid (the caller's shell by default), exit 69 when it cannot. `release [--pid <n>]` drops that pid's leases. `prune [--dry-run]` removes containers and volumes labelled `mc.holder` whose pid is gone; unlabelled ones are reported, never removed. |
 | `mc cloud [lanes\|kinds\|set\|door\|messages\|reply\|message\|end]` | **Person / desk / cloud session**: Goal sessions in Claude Code's cloud (`cloud.js`, [`docs/technical/mc-cloud.md`](technical/mc-cloud.md)): bare, the settings, the live sessions and the count of unanswered messages. `lanes [<n>]`, `kinds [<kind>…]`, `set --address --environment`, `door on\|off` and `reply <id> --text` change something and are refused to every headless session. `message --text` and `end` are run on the cloud machine. The runner's own `watch`, the service's `door serve` and the setup's `open` are internal. |
@@ -367,22 +367,10 @@ diff.**
 |---|---|
 | `mc keys run <script> [args…]` | **Session / person**: Runs a trusted Node script with all eligible shared-dotenv entries in its child environment; filters output. |
 | `mc keys list` | **Session / person**: Shows names from the shared dotenv source; never exports a value. |
+| `mc keys billing [set\|rm <claude\|codex>]` | **Person**: The two provider keys paid sessions run on, in this computer's key store. `set` asks for the key without showing it; the bare form says which are held. |
 
 The shared source, trusted-script contract, audit and same-OS-user boundary are
 documented in [mc-keys.md](technical/mc-keys.md).
-
-## The one capability
-
-| Command | Does |
-|---|---|
-| `mc vault <verb>` | **Person**: The Memoro token vault: `setup`, `unlock`, `lock`, `status`, `set`, `get`, `list`, `rm`, `rotate`, `bind`, `bindings`, `import`, `scan`, `audit`, `adopt`, `hydrate`, `devices`, `revoke-device`, `change-password`, `recovery`, `recover`, `destroy-forgotten`, `migrate`. Bare `mc vault` prints them with what each one takes. |
-
-`mc vault` is the whole of `src/bin-mc.js`'s table. It is kept by the `mc-cut`
-contract rather than by reachability, which is a distinction worth writing
-down: `src/vault/credential-domain/` is not reached even by `mc vault`, only by
-the broker world being removed, so it is kept deliberately alongside it.
-
----
 
 
 ## The session model, removed
@@ -415,7 +403,7 @@ These existed before the V1 cutover and are gone. Nothing forwards to them.
 | `mc reconcile` | Reconciled the global registry, which no longer exists. |
 | `mc fanout`, `mc gather` | Plan-driven multi-session orchestration built on the registry. |
 | `mc sessions watch \| stop \| remove` | Broker-owned session control. There is no broker and no session to control; `mc work stop <name>` stops what is running in a work area. |
-| `mc setup`, `mc install-shell`, `mc auth`, `mc tool-auth`, `mc connections`, `mc github`, `mc coding-profile`, `mc dev`, `mc deps`, `mc cloud-session`, `mc cloud-runtime`, `mc security`, `mc migrate` | The capability table, removed 2026-09-03. Every one of them was a door into the session manager, the managed providers or the cloud runtimes — none is reached by the page or by any verb that survives it. `mc vault` is what is left of that table. Today's `mc dev` and `mc deps` are later verbs that share only the name. |
+| `mc setup`, `mc install-shell`, `mc auth`, `mc tool-auth`, `mc connections`, `mc github`, `mc coding-profile`, `mc dev`, `mc deps`, `mc cloud-session`, `mc cloud-runtime`, `mc security`, `mc migrate` | The capability table, removed 2026-09-03. Every one of them was a door into the session manager, the managed providers or the cloud runtimes — none is reached by the page or by any verb that survives it. `mc vault`, the last of that table, went on 2026-12-27. Today's `mc dev` and `mc deps` are later verbs that share only the name. |
 
 `registry.json`, `hosts/`, `managed-sessions/`, `managed-session-identities/`,
 and the broker sockets were read only by the migrator. They were removed from
@@ -472,7 +460,7 @@ word: *"Vi använder enbart mc test för de stora testerna. En instans kan köra
 `mc --help` starts with a daily page of at most 40 lines at 80 columns,
 grouped by task. IN FULL retains the less-used forms; moving one off the
 first screen is not removing its command. `mc <verb> [<subcommand>] --help`
-and `-h` print usage and exit 0, including vault subcommands, before an
+and `-h` print usage and exit 0 before an
 operation or authentication. After `mc keys run <script>`, flags belong to
 the trusted script instead, including its `--help`.
 

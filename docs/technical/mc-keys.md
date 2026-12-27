@@ -98,7 +98,8 @@ not recorded. Failure to write the start event prevents launch; an interrupted
 mc process may leave a start without an exit. The ordinary mc invocation log
 also omits script arguments and flags.
 
-`mc keys` is separate from Memoro vault custody: it does not login, unlock,
-read a keychain, contact the vault service, import credentials, or create an
-encrypted store. Production/admin restrictions for headless sessions are
+`mc keys run`, `serve` and `list` read the dotenv source and no key store.
+`mc keys billing` is apart from them: it keeps the two provider keys paid
+sessions run on in this computer's key store and gives them to no script
+([mc-run.md](mc-run.md)). Production/admin restrictions for headless sessions are
 unchanged.

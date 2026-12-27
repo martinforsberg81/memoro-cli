@@ -1849,7 +1849,6 @@ describe('the page', () => {
       collect: async () => data,
       stdout: { columns: 120, write: () => {} }, stderr: { write: () => {} }, env: {}, interactive: () => true,
       reader: { ask: async () => asked.shift() ?? null, show: (lines) => shown.push(lines.join('\n')) },
-      checkAndPrintFreshInstall: async () => {},
     });
     assert.equal(code, 0);
     assert.equal(shown.length, 2);
@@ -1881,7 +1880,7 @@ describe('the page', () => {
         () => 'q',
       ];
       const code = await page([], { collect: () => calls.shift()(), stdout: { columns: 120, write: () => {} },
-        stderr: { write: () => {} }, env: {}, interactive: () => true, checkAndPrintFreshInstall: async () => {},
+        stderr: { write: () => {} }, env: {}, interactive: () => true,
         showGoal: async (argv) => { opened.push(argv[1]); return 0; },
         reader: ({ page: frame }) => ({ show: () => {}, ask: async () => steps.shift()({ frame }) }) });
       assert.equal(code, 0);
@@ -1894,7 +1893,7 @@ describe('the page', () => {
       const data = dataWith([goalRow('mc-ui', 'mc')], root);
       const frames = []; const live = []; const steps = ['o', 'a', 'h', 'm', 'home', 'q'];
       const code = await page([], { collect: async () => data, stdout: { columns: 120, write: () => {} },
-        stderr: { write: () => {} }, env: {}, interactive: () => true, checkAndPrintFreshInstall: async () => {},
+        stderr: { write: () => {} }, env: {}, interactive: () => true,
         reader: ({ page: frame }) => ({ show: (lines) => frames.push(lines.join('\n')),
           ask: async () => { if (frames.length) live.push((await frame()).lines.join('\n')); return steps.shift(); } }) });
       assert.equal(code, 0);
@@ -1922,7 +1921,6 @@ describe('the page', () => {
         env, collect: async () => render(readModels(env).providerPriority),
         stdout: { columns: 120, write: (line) => output.push(line) }, stderr: { write: () => {} }, interactive: () => true,
         reader: { ask: async () => asked.shift() ?? null, show: (lines, key) => shown.push({ text: lines.join('\n'), key }) },
-        checkAndPrintFreshInstall: async () => {},
       });
       assert.equal(code, 0);
       assert.equal(readModels(env).providerPriority, 'codex');
@@ -1956,7 +1954,6 @@ describe('the page', () => {
       reader: { ask: async () => asked.shift() ?? null, show: () => {} },
       commit: () => commits.shift() ?? 'bbbbbbbb2',
       restartPage: (how) => { restarted.push(how); return 7; },
-      checkAndPrintFreshInstall: async () => {},
     });
     assert.equal(code, 7, 'the new page\'s exit code is this one\'s');
     assert.deepEqual(restarted.map(({ from, to }) => [from, to]), [['aaaaaaaa1', 'bbbbbbbb2']]);
@@ -2125,7 +2122,7 @@ describe('the page', () => {
   it('--json is the object the renderer takes, one key per section', async () => {
     let out = '';
     const code = await page(['--json'], {
-      collect: async () => DATA, stdout: { write: (s) => { out += s; } }, checkAndPrintFreshInstall: async () => {},
+      collect: async () => DATA, stdout: { write: (s) => { out += s; } },
     });
     assert.equal(code, 0);
     const parsed = JSON.parse(out);
@@ -2917,7 +2914,6 @@ describe('collectPage', () => {
     await page(['--json'], {
       collect: async () => data,
       stdout: { write: (text) => { json += text; } },
-      checkAndPrintFreshInstall: async () => {},
     });
     assert.equal(JSON.parse(json).intake.proposals, 3, 'mc --json carries the same count');
     assert.deepEqual(data.programmes.programmes.flatMap((g) => g.goals).map((goal) => [goal.programme, goal.name, goal.status]), [['mc', 'mc-ui', 'ready']]);
@@ -3259,7 +3255,6 @@ describe('the palette', () => {
       collect: async () => DATA,
       stdout: { isTTY: true, columns: 120, write: (s) => { out += s; } },
       env: {},
-      checkAndPrintFreshInstall: async () => {},
     });
     assert.equal(code, 0);
     assert.ok(!out.includes(ESC), '--json is bytes for a program, never for an eye');

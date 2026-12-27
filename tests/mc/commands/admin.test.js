@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import test from 'node:test';
 import { run } from '../../../src/mc/commands/admin.js';
 
@@ -92,4 +93,40 @@ test('a case names the account, says it is no proof of who wrote, and beside an 
     { case: 214, code: '193047' }, { case: 214, amount: 500 },
     { account, case: 214, code: '193047' }, { case: 215, code: '193047' },
   ]);
+});
+
+test('the first admin login exchanges a pasted browser code for its own stored token, then asks for the authenticator', async () => {
+  let stored = null, out = '', err = '';
+  const calls = [];
+  const deps = {
+    env: {}, isTTY: true,
+    stdout: { write: v => { out += v; } }, stderr: { write: v => { err += v; } },
+    getSecret: async key => { assert.equal(key, 'MEMORO_ADMIN_DEVICE_TOKEN'); return stored; },
+    setSecret: async (key, value) => { assert.equal(key, 'MEMORO_ADMIN_DEVICE_TOKEN'); stored = value; },
+    promptSecret: async question => {
+      if (question === 'Your code: ') return '2345-6789-BCDF';
+      assert.equal(question, 'Code from your authenticator app: ');
+      assert.equal(stored, 'mem_fixture');
+      return '123456';
+    },
+    fetch: async (url, init) => {
+      calls.push({ url, init, body: JSON.parse(init.body) });
+      if (url.endsWith('/api/auth/tool-code')) return Response.json({ token: 'mem_fixture' }, { status: 201 });
+      return Response.json({ ok: true, expiresAt: '2026-12-27T23:10:00Z' });
+    },
+  };
+  assert.equal(await run(['login'], deps), 0);
+  assert.equal(err, '');
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].url, 'https://meetmemoro.app/api/auth/tool-code');
+  const { verifier, tool, code } = calls[0].body;
+  assert.equal(tool, 'mc-admin');
+  assert.equal(code, '23456789BCDF');
+  assert.match(out, new RegExp('https://meetmemoro.app/auth/code\\?tool=mc-admin&challenge=' + createHash('sha256').update(verifier).digest('hex')));
+  assert.equal(calls[1].url, 'https://meetmemoro.app/api/admin/operator/login');
+  assert.deepEqual(calls[1].body, { code: '123456' });
+  assert.equal(calls[1].init.headers.Authorization, 'Bearer mem_fixture');
+  assert.ok(calls.every(call => call.init.redirect === 'error'));
+  assert.match(out, /Signed in until 23:10 UTC/);
+  assert.ok(!out.includes(verifier) && !out.includes('mem_fixture') && !out.includes('123456') && !out.includes('23456789BCDF'));
 });

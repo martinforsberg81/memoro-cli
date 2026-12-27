@@ -43,12 +43,6 @@ import { parsePageArgs } from '../../src/mc/commands/home.js';
 const SRC = resolve(dirname(fileURLToPath(import.meta.url)), '../../src');
 const read = (path) => readFileSync(path, 'utf8');
 
-const VAULT_VERBS = (() => {
-  const table = /const VERBS = \{([\s\S]*?)\n\};/u.exec(read(resolve(SRC, 'cli/vault.js')));
-  assert.ok(table, 'vault dispatch table not found');
-  return [...table[1].matchAll(/^\s*'?([a-z-]+)'?:\s*\{ handler:/gmu)].map((match) => match[1]);
-})();
-
 /* ------------------------------------------------------------ the parsers */
 
 const errorOf = (result) => result?.error ?? null;
@@ -98,7 +92,6 @@ const PARSERS = {
   log: (argv) => errorOf(parseLog(argv)),
   roles: (argv) => errorOf(parseRoles(argv)),
   docker: (argv) => errorOf(parseDocker(argv)),
-  vault: (argv) => (VAULT_VERBS.includes(argv[0]) || argv.length === 0 ? null : `no vault verb ${argv[0]}`),
 };
 
 const ROUTED = {};
@@ -410,7 +403,7 @@ describe('every name in the help is routed', () => {
   });
 
   it('the page and the long help write only forms the parsers take', () => {
-    for (const verb of ['run', 'gate', 'shot', 'test', 'goal', 'vault', '--json', '--version']) {
+    for (const verb of ['run', 'gate', 'shot', 'test', 'goal', '--json', '--version']) {
       assert.ok(synopses(OWN_TEXT).some((row) => row.verb === verb), `the walker found no page row for ${verb}`);
     }
     assert.deepEqual(unrouted(HELP_TEXT), []);
@@ -428,13 +421,6 @@ describe('every name in the help is routed', () => {
       assert.deepEqual(alternatives?.split('|').sort(), [...offered].sort(), `${verb} --help writes the tools the registry declares`);
     }
     assert.doesNotMatch(commandUsage('helper'), /--agy/u);
-  });
-
-  it('names every vault verb in the long help, and only those', () => {
-    const block = /^ {2}mc vault <verb> +(.*(?:\n {36}.*)*)/mu.exec(HELP_TEXT);
-    assert.ok(block, 'the vault row is gone');
-    const listed = /vault: ([a-z, -]+)\./u.exec(block[1].split(/\s+/u).join(' '))[1].split(/,\s*/u);
-    assert.deepEqual([...listed].sort(), [...VAULT_VERBS].sort());
   });
 
   it('documents in IN FULL every subcommand a handler routes', () => {
@@ -475,7 +461,7 @@ describe('every name in the help is routed', () => {
       '  mc goal criterion vanish <programme>/<goal> <n>',
       '  mc goal from-project <programme>/<project> --fictional',
       '  mc run --sprint 2                invented runner flag',
-      '  mc vault frobnicate              invented vault verb',
+      '  mc vault list                    removed verb',
       '  mc --fictional                   invented page flag',
       '  mc hook frobnicate',
       '  mc language frobnicate',
@@ -489,11 +475,11 @@ describe('every name in the help is routed', () => {
       '  mc model add fast codex:gpt-6:high --json   --json is for list',
       '  mc shot prod /app --here         --here is for dev',
       '  mc shot close x --all            --all or one id',
-      '  mc shot login dev                login is for prod',
+      '  mc shot login prod               removed form',
       '  mc language run                  run takes a manifest',
       '  mc prs extra                     prs takes no positional',
       '  mc deps bump x                   bump takes a repository and what',
-      'usage — mc shot <dev|prod> <target>   a PNG\n          [--me]                      dev only: said of the wrong place',
+      'usage — mc shot <dev|prod> <target>   a PNG\n          [--main]                    prod only: said of the wrong place',
       // A flag one alternative refuses, written after both: walked on each.
       '  mc run start|stop [--once]       --once is not stop\'s',
       'usage — mc shot <dev|prod> <target>   a PNG\n          [--here]                    the worktree you stand in',
@@ -540,8 +526,8 @@ describe('every name in the help is routed', () => {
     assert.deepEqual(synopses('                                    mc can see'), []);
     assert.deepEqual(synopses('mc merge queues each pull request, in order'), []);
     assert.equal(synopses('usage — mc log [<run>]\n              [--verb <verb>] [--json]')[0].synopsis, '[<run>] [--verb <verb>] [--json]');
-    assert.deepEqual(synopses('usage — mc shot <dev|prod> <target>   a PNG\n          [--me]    prod only: as you\n          [--full]    the page').map((row) => row.synopsis), [
-      '<dev|prod> <target> [--full]', 'prod <target> [--me]',
+    assert.deepEqual(synopses('usage — mc shot <dev|prod> <target>   a PNG\n          [--main]    prod only: of the wrong place\n          [--full]    the page').map((row) => row.synopsis), [
+      '<dev|prod> <target> [--full]', 'prod <target> [--main]',
     ]);
     assert.deepEqual(synopses('  mc shot dev /app --keep \\\n').map((row) => row.synopsis), ['dev /app --keep']);
   });

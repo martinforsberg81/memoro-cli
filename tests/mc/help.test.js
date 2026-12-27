@@ -19,8 +19,6 @@
  * as long as they did.
  */
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
 import { describe, it } from 'node:test';
 
 import { VERB_MODULES, runModule } from '../../src/mc-verbs.js';
@@ -37,21 +35,6 @@ import { runMc } from './_helpers/cli.js';
  */
 const DELIBERATELY_UNLISTED = new Set([]);
 
-/** One router's table, read out of its own source. */
-function tableVerbs(file, declaration) {
-  const source = readFileSync(fileURLToPath(new URL(`../../src/${file}`, import.meta.url)), 'utf8');
-  const table = new RegExp(`const ${declaration} = \\{([\\s\\S]*?)\\n\\s*\\};`, 'u').exec(source);
-  assert.ok(table, `${file} no longer has a ${declaration} table to read`);
-  return [...table[1].matchAll(/^\s+'?([a-z-]+)'?:/gmu)].map((m) => m[1]);
-}
-
-/** Every verb mc routes: the page's own table, and the capability table. */
-function routedVerbs() {
-  return [
-    ...Object.keys(VERB_MODULES),
-    ...tableVerbs('bin-mc.js', 'CAPABILITIES'),
-  ];
-}
 
 describe('mc --help', () => {
   it('fits the daily page in 40 lines at 80 columns', () => {
@@ -63,10 +46,10 @@ describe('mc --help', () => {
     for (const line of lines) assert.ok([...line].length <= 80, `wraps at 80 columns: ${line}`);
   });
 
-  it('mentions every verb either router routes', () => {
+  it('mentions every verb the router routes', () => {
     const result = runMc(['--help']);
     assert.equal(result.status, 0, `stderr:${result.stderr}`);
-    for (const verb of routedVerbs()) {
+    for (const verb of Object.keys(VERB_MODULES)) {
       if (DELIBERATELY_UNLISTED.has(verb)) continue;
       assert.match(result.stdout, new RegExp(`\\bmc ${verb}\\b`, 'u'), `${verb} is routed and not in the help`);
     }

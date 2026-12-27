@@ -8,7 +8,6 @@
  * appear, and what it prints back.
  */
 import assert from 'node:assert/strict';
-import { spawnSync as realSpawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -16,30 +15,19 @@ import { describe, it } from 'node:test';
 
 import { run, servedTree, usage } from '../../src/mc/commands/shot.js';
 import {
-  accessLine, actionGap, buildRequest, CAPTURE_TIMEOUT_MS, captureTimeoutMs, errorLines, LOGIN_TIMEOUT_MS, outPath, parseActions, parseResult,
+  accessLine, actionGap, buildRequest, CAPTURE_TIMEOUT_MS, captureTimeoutMs, errorLines, outPath, parseActions, parseResult,
   parseSafeArea, parseScroll,
   parseTimeout, parseViewport, resolveAccount, resolveTarget, runCapture, slug, targetRequires,
 } from '../../src/mc/shot.js';
 
 const TOKEN = 'tok-5ecret-7e57';
-const COOKIE = 'cookie-5ecret-me';
-const SHOT_TOKEN = 'mem_shot-fixture-secret';
-const SHOT_ROUTE_MISSING = 'mc: production does not have shot sessions yet — use mc shot login prod --browser until memoro is deployed\n';
 
 const FAKE_SCRIPT = `
-import { mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { readFileSync, statSync, writeFileSync } from 'node:fs';
 const file = process.env.MEMORO_SHOT_REQUEST;
 const request = JSON.parse(readFileSync(file, 'utf8'));
 const mode = statSync(file).mode & 0o777;
-// A login's browser fills the profile it is handed, as Chrome does, before it answers anything.
-let profile_mode = null;
-if (request.profile_dir) {
-  profile_mode = statSync(request.profile_dir).mode & 0o777;
-  mkdirSync(join(request.profile_dir, 'Default'), { recursive: true });
-  writeFileSync(join(request.profile_dir, 'Default', 'Cookies'), 'a signed-in browser');
-}
-writeFileSync(process.env.SHOT_SIDE, JSON.stringify({ request, file, mode, profile_mode, argv: process.argv, env: process.env }));
+writeFileSync(process.env.SHOT_SIDE, JSON.stringify({ request, file, mode, argv: process.argv, env: process.env }));
 const how = process.env.SHOT_BEHAVIOUR || 'ok';
 process.stderr.write('fake: capturing\\n');
 if (how === 'old-script' && (request.actions ?? []).some((action) => action.kind === 'wait-for')) {
@@ -56,7 +44,6 @@ if (how === 'not-signed-in') {
   console.log(JSON.stringify({ ok: false, code: 'not-signed-in', error: 'the session is not signed in at ' + request.base_url }));
   process.exit(1);
 }
-if (request.mode === 'login') { console.log(JSON.stringify({ ok: true, session: '${COOKIE}' })); process.exit(0); }
 writeFileSync(request.out, Buffer.from('89504e470d0a1a0a', 'hex'));
 console.log('some progress on stdout');
 console.log(JSON.stringify({ ok: true, file: request.out, url: request.base_url + '/app/', subject: request.element ? 'element' : request.shell ? 'shell' : 'page', selector: request.element, width: 10, height: 10, safe_area: request.safe_area, ...(request.measure ? { measure: [{ element: 'main.window-view__content', rect: { top: 0, bottom: 844 } }] } : {}), warnings: how === 'warn' ? ['2 elements match; the first was captured'] : [], ...(request.click && how !== 'no-clicked' ? { clicked: request.click } : {}), ...(request.actions && how !== 'no-acted' ? { acted: request.actions } : {}) }));
@@ -119,7 +106,6 @@ async function shot(argv, fx, { behaviour, env = {}, ...deps } = {}) {
     now: () => new Date(2026, 8, 26, 14, 3, 9),
     ensureDevServer: async () => ({ ok: true, server: { url: 'http://127.0.0.1:8787/', instance_id: 'srv-1' }, started: false }),
     tokenFor: async () => ({ name: 'TEST_SEEDED_TOKEN', token: TOKEN, from: 'keychain' }),
-    getSecret: async (name) => name === 'MEMORO_SHOT_SESSION' ? COOKIE : null,
     fetch: async () => { throw new Error('unexpected network in shot fixture'); },
     ...deps,
   });
@@ -130,7 +116,7 @@ describe('recording a scene file', () => {
   const scene = { caption: 'Start here', steps: [] };
   const doc = { scenes: [scene] };
   const shouldNotRun = () => { throw new Error('an invalid command started a server, read a secret or ran a browser'); };
-  const unused = { ensureAppServer: shouldNotRun, tokenFor: shouldNotRun, getSecret: shouldNotRun, runCapture: shouldNotRun };
+  const unused = { ensureAppServer: shouldNotRun, tokenFor: shouldNotRun, runCapture: shouldNotRun };
 
   function videoFixture(t) {
     const fx = fixture({ shot: PUBLIC_SHOT_JSON });
@@ -179,9 +165,6 @@ describe('recording a scene file', () => {
     assert.deepEqual(await shot(['dev', 'landing-sv', '--video', 'scenes.json'], fx, unused), {
       code: 2, stdout: '', stderr: 'mc: --video is not for a public target\n',
     });
-    assert.deepEqual(await shot([...args, '--me'], fx, unused), {
-      code: 2, stdout: '', stderr: 'mc: --me is for prod — a dev server has only the accounts /dev/login offers\n',
-    });
   });
 
   it('refuses captions without video, without a value, or with any value other than burn', async (t) => {
@@ -214,7 +197,7 @@ describe('recording a scene file', () => {
         { caption: 'Find\nmail', start: 7.95, end: 65.125 },
       ] });
     };
-    const args = ['prod', 'home', '--video', 'scenes.json', '--out', out, '--me', '--captions', 'burn'];
+    const args = ['prod', 'home', '--video', 'scenes.json', '--out', out, '--captions', 'burn'];
     writeFileSync(join(fx.home, 'scenes.json'), JSON.stringify({ ...doc, scenes: [
       scene,
       { caption: 'Find\nmail', goto: '/app/inbox', steps: ['--hover', '.mail', '--fill', 'input[type=search]=demo', '--press', 'Enter'],
@@ -251,7 +234,7 @@ describe('recording a scene file', () => {
             { kind: 'hover', selector: '.mail' }, { kind: 'fill', selector: 'input[type=search]', text: 'demo' },
             { kind: 'press', key: 'Enter' },
           ] },
-        ], sign_in: { kind: 'session', cookie: COOKIE } },
+        ], sign_in: { kind: 'url', url: `https://meetmemoro.app/demo/${TOKEN}` } },
     );
     assert.deepEqual(await shot(args, fx, {
       runCapture: () => reply({ ok: false, code: 'scene', error: 'scene 2 (Find mail), step 3: bad key' }),
@@ -267,7 +250,7 @@ describe('recording a scene file', () => {
     const mcHome = join(fx.home, 'mc-home');
     let file;
     let opened;
-    const result = await shot(['prod', '/app', '--video', 'scenes.json', '--me', '--open'], fx, {
+    const result = await shot(['prod', '/app', '--video', 'scenes.json', '--open'], fx, {
       env: { MC_HOME: mcHome },
       runCapture: ({ request }) => {
         file = request.out;
@@ -284,7 +267,7 @@ describe('recording a scene file', () => {
       spawn: (_command, args) => { opened = args.at(-1); return {}; },
     });
     const out = `${file.slice(0, -5)}.mp4`;
-    assert.match(file, /\/shots\/20260926-140309-000-[a-f0-9]{4}-prod-me-app-1920x1080-light\.webm$/u);
+    assert.match(file, /\/shots\/20260926-140309-000-[a-f0-9]{4}-prod-app-1920x1080-light\.webm$/u);
     assert.ok(out.startsWith(join(mcHome, 'shots') + '/'));
     assert.deepEqual(result, { code: 0, stdout: `${out}\n`, stderr: 'mc: video — 1920×1080, 0:02, 1 scenes\n' });
     assert.equal(opened, out);
@@ -424,7 +407,7 @@ it('a declared public target is pictured without sign-in and without a locale, b
     assert.equal(result.stdout.split('\n')[0], request.out);
   }
   const doorShut = async () => { throw new Error('a public target read a token or a session'); };
-  const prod = await shot(['prod', '/sv'], fx, { ...NO_SERVER, tokenFor: doorShut, getSecret: doorShut });
+  const prod = await shot(['prod', '/sv'], fx, { ...NO_SERVER, tokenFor: doorShut });
   assert.equal(prod.code, 0, prod.stderr);
   const { request } = sideOf(fx);
   signedOut(request, 'https://meetmemoro.app', 'prod /sv');
@@ -439,20 +422,19 @@ it('an undeclared public path is refused naming .mc/shot.json, before a server s
   assert.equal(existsSync(fx.side), false, 'the script never ran');
 });
 
-it('--locale, --account, --onboarding, --shell, --me, --keep and --compare are refused with a public target', async () => {
+it('--locale, --account, --onboarding, --shell, --keep and --compare are refused with a public target', async () => {
   const fx = fixture({ shot: PUBLIC_SHOT_JSON });
   const forms = [
     ['dev', '/sv', '--locale', 'en-US'],
     ['dev', '/sv', '--account', 'new'],
     ['dev', 'landing-sv', '--onboarding'],
     ['dev', '/sv', '--shell', 'base'],
-    ['prod', '/sv', '--me'],
     ['dev', '/sv', '--keep'],
     ['dev', '/sv', '--compare', 'main'],
   ];
   for (const argv of forms) {
     const flag = argv.find((word) => word.startsWith('--'));
-    const result = await shot(argv, fx, { ...NO_SERVER, getSecret: async () => { throw new Error('a session was read'); } });
+    const result = await shot(argv, fx, NO_SERVER);
     assert.equal(result.code, 2, `${argv.join(' ')}: ${result.stderr}`);
     const lines = result.stderr.split('\n').filter(Boolean);
     assert.equal(lines.length, 1, argv.join(' '));
@@ -465,16 +447,16 @@ it('--locale, --account, --onboarding, --shell, --me, --keep and --compare are r
 describe('mc shot — the surface', () => {
   it('usage starts with usage and names every form', () => {
     assert.match(usage(), /^usage/u);
-    for (const form of ['--list', 'login prod', '--browser', '--paste', 'logout prod', '--me', '--here']) assert.ok(usage().includes(form), form);
+    for (const form of ['--list', '--here']) assert.ok(usage().includes(form), form);
   });
 
   it('refuses what does not belong, each in one line', async () => {
     const fx = fixture();
     const cases = [
-      [['dev', 'home', '--me'], /--me is for prod/u],
+      [['prod', 'home', '--me'], /unknown flag: --me/u],
       [['prod', 'home', '--here'], /--here is for dev/u],
-      [['login', 'dev'], /is for prod only/u],
-      [['logout', 'dev'], /is for prod only/u],
+      [['login', 'prod'], /takes dev or prod first, not login/u],
+      [['logout', 'prod'], /takes dev or prod first, not logout/u],
       [['dev', 'home', '--shell', 'side'], /--shell is base, immersive, window/u],
       [['dev', 'home', '--theme', 'blue'], /--theme is light or dark/u],
       [['dev', 'home', '--out', 'x.jpg'], /ends in \.png/u],
@@ -544,8 +526,8 @@ describe('mc shot — the pieces', () => {
     const random = () => 'beef';
     assert.equal(outPath({ dir: '/s', now, where: 'dev', target: 'home', viewport: 'desktop', random }), '/s/20260926-140309-000-beef-dev-home-desktop.png');
     assert.equal(
-      outPath({ dir: '/s', now, where: 'prod', me: true, target: 'app-people', shell: 'base', viewport: '390x844', theme: 'dark', random }),
-      '/s/20260926-140309-000-beef-prod-me-app-people-base-390x844-dark.png',
+      outPath({ dir: '/s', now, where: 'prod', target: 'app-people', shell: 'base', viewport: '390x844', theme: 'dark', random }),
+      '/s/20260926-140309-000-beef-prod-app-people-base-390x844-dark.png',
     );
     assert.equal(
       outPath({ dir: '/s', now, where: 'dev', target: 'home', element: '.x', viewport: 'iphone', random }),
@@ -1001,98 +983,6 @@ describe('mc shot — the run', () => {
     assert.equal(result.stderr, 'mc: no test-account token — printf %s <token> | mc test token --set\n');
   });
 
-  it('--me signs in with the stored session, and it leaks nowhere', async () => {
-    const fx = fixture();
-    const result = await shot(['prod', 'home', '--me'], fx);
-    assert.equal(result.code, 0, result.stderr);
-    const side = sideOf(fx);
-    assert.deepEqual(side.request.sign_in, { kind: 'session', cookie: COOKIE });
-    assert.equal(side.request.account, 'me');
-    assert.match(side.request.out, /-prod-me-home-desktop\.png$/u);
-    assert.ok(!JSON.stringify(side.argv).includes(COOKIE));
-    assert.ok(!JSON.stringify(side.env).includes(COOKIE));
-    assert.ok(!result.stdout.includes(COOKIE) && !result.stderr.includes(COOKIE));
-  });
-
-  it('--me exchanges the shot token for a fresh script session on each shot', async () => {
-    const fx = fixture();
-    const exchanges = [];
-    const reads = [];
-    const deps = {
-      env: { MEMORO_SHOT_TOKEN: SHOT_TOKEN },
-      getSecret: async (name) => {
-        reads.push(name);
-        return name === 'MEMORO_SHOT_TOKEN' ? SHOT_TOKEN : COOKIE;
-      },
-      fetch: async (url, options) => {
-        exchanges.push({ url, options });
-        return Response.json({ ok: true }, {
-          headers: { 'Set-Cookie': `memoro_session=s_shot-${exchanges.length}; Path=/; HttpOnly; Secure; Max-Age=3600` },
-        });
-      },
-    };
-    for (const n of [1, 2]) {
-      const result = await shot(['prod', 'home', '--me', '--json'], fx, deps);
-      assert.equal(result.code, 0, result.stderr);
-      assert.equal(exchanges.length, n, 'each shot must exchange the token');
-      const { url, options } = exchanges.at(-1);
-      assert.equal(url, 'https://meetmemoro.app/api/auth/shot-session');
-      assert.equal(options.method, 'POST');
-      assert.equal(new Headers(options.headers).get('Authorization'), `Bearer ${SHOT_TOKEN}`);
-      assert.equal(options.redirect, 'error');
-      const side = sideOf(fx);
-      assert.deepEqual(side.request.sign_in, { kind: 'session', cookie: `s_shot-${n}` });
-      assert.ok(!JSON.stringify(side).includes(SHOT_TOKEN));
-      for (const secret of [SHOT_TOKEN, `s_shot-${n}`]) {
-        assert.ok(!result.stdout.includes(secret) && !result.stderr.includes(secret));
-      }
-    }
-    assert.deepEqual(reads, ['MEMORO_SHOT_TOKEN', 'MEMORO_SHOT_TOKEN']);
-  });
-
-  it('--me with nothing stored says mc shot login prod', async () => {
-    const fx = fixture();
-    const result = await shot(['prod', 'home', '--me'], fx, { getSecret: async () => '' });
-    assert.equal(result.code, 1);
-    assert.equal(result.stderr, 'mc: you are not signed in for shots — mc shot login prod\n');
-    assert.equal(existsSync(fx.side), false);
-  });
-
-  it('--me reports an unauthorized token or missing route without starting the script', async () => {
-    for (const [status, message] of [
-      [401, 'mc: your shot token is no longer accepted — mc shot login prod\n'],
-      [404, SHOT_ROUTE_MISSING],
-    ]) {
-      const fx = fixture();
-      const result = await shot(['prod', 'home', '--me'], fx, {
-        getSecret: async (name) => name === 'MEMORO_SHOT_TOKEN' ? SHOT_TOKEN : status === 401 ? COOKIE : null,
-        fetch: async () => new Response(SHOT_TOKEN, { status }),
-      });
-      assert.equal(result.code, 1);
-      assert.equal(result.stdout, '');
-      assert.equal(result.stderr, message);
-      assert.equal(existsSync(fx.side), false);
-    }
-  });
-
-  it('--me can still use the stored browser session if production lacks the exchange route', async () => {
-    const fx = fixture();
-    const result = await shot(['prod', 'home', '--me'], fx, {
-      getSecret: async (name) => name === 'MEMORO_SHOT_TOKEN' ? SHOT_TOKEN : COOKIE,
-      fetch: async () => new Response(null, { status: 404 }),
-    });
-    assert.equal(result.code, 0, result.stderr);
-    assert.deepEqual(sideOf(fx).request.sign_in, { kind: 'session', cookie: COOKIE });
-  });
-
-  it('not-signed-in for me points at the login', async () => {
-    const fx = fixture();
-    const result = await shot(['prod', 'home', '--me'], fx, { behaviour: 'not-signed-in' });
-    assert.equal(result.code, 1);
-    assert.match(result.stderr, /^mc: the session is not signed in at https:\/\/meetmemoro\.app\nmc shot login prod\nmc: timing — shot \d+ s\n$/u);
-    assert.equal(result.stdout, '');
-  });
-
   it('a script printing garbage, or nothing, is an error that quotes its exit code', async () => {
     const fx = fixture();
     const garbage = await shot(['dev', 'home'], fx, { behaviour: 'garbage' });
@@ -1373,172 +1263,6 @@ describe('mc shot — eval, upload, press, timeout, and what comes back', () => 
   });
 });
 
-describe('mc shot login | logout prod', () => {
-  function deviceLogin({ status = 'authorized', preflight = 401 } = {}) {
-    const requests = [];
-    const stored = {};
-    const opened = [];
-    const deps = {
-      fetch: async (url, options) => {
-        requests.push({ url, method: options.method, body: JSON.parse(options.body ?? 'null'), headers: new Headers(options.headers) });
-        switch (new URL(url).pathname) {
-          case '/api/auth/shot-session': return new Response(null, { status: preflight });
-          case '/api/auth/device/init': return Response.json({
-            user_code: 'KQ7M-3RTX', device_code: 'secret-device-code',
-            verification_url: 'https://meetmemoro.app/auth/device',
-            expires_in: 600, interval: 5,
-          });
-          case '/api/auth/device/poll': return Response.json({ status, token: SHOT_TOKEN, token_prefix: 'mem_shot…' });
-          default: return new Response(null, { status: 500 });
-        }
-      },
-      sleep: async () => {},
-      openBrowserFn: async (url) => { opened.push(url); return true; },
-      setSecret: async (key, value) => { stored[key] = value; },
-    };
-    return { deps, requests, stored, opened };
-  }
-
-  it('login prints a code and stores only the shot token without opening a browser', async () => {
-    const fx = fixture();
-    const { deps, opened, requests, stored } = deviceLogin();
-    const result = await shot(['login', 'prod'], fx, deps);
-    assert.equal(result.code, 0, result.stderr);
-    assert.deepEqual(requests.map(({ url, method, headers }) => [url, method, headers.get('Authorization')]), [
-      ['https://meetmemoro.app/api/auth/shot-session', 'POST', null],
-      ['https://meetmemoro.app/api/auth/device/init', 'POST', null],
-      ['https://meetmemoro.app/api/auth/device/poll', 'POST', null],
-    ]);
-    assert.equal(requests[1].body.client, 'mc-shot');
-    assert.deepEqual(requests[2].body, { device_code: 'secret-device-code' });
-    assert.deepEqual(stored, { MEMORO_SHOT_TOKEN: SHOT_TOKEN });
-    assert.deepEqual(opened, []);
-    assert.equal(existsSync(fx.side), false);
-    assert.equal(result.stderr,
-      'Open https://meetmemoro.app/auth/device?code=KQ7M-3RTX on any device where you are signed in,\n'
-      + 'check that it says mc shot and the code KQ7M-3RTX, and press Allow. Waiting (10 min)…\n');
-    assert.equal(result.stdout, 'mc: your shot token is stored — mc shot prod <target> --me\n');
-  });
-
-  it('denial reports that nothing was stored', async () => {
-    const { deps, stored } = deviceLogin({ status: 'denied' });
-    const result = await shot(['login', 'prod'], fixture(), deps);
-    assert.equal(result.code, 1);
-    assert.ok(result.stderr.endsWith('mc: the sign-in was denied — nothing was stored\n'));
-    assert.equal(result.stdout, '');
-    assert.deepEqual(stored, {});
-  });
-
-  it('does not request a general device token from production before the shot route is deployed', async () => {
-    const { deps, requests, stored } = deviceLogin({ preflight: 404 });
-    const result = await shot(['login', 'prod'], fixture(), deps);
-    assert.equal(result.code, 1);
-    assert.equal(result.stderr, SHOT_ROUTE_MISSING);
-    assert.deepEqual(requests.map(({ url }) => url), ['https://meetmemoro.app/api/auth/shot-session']);
-    assert.deepEqual(stored, {});
-  });
-
-  it('--browser runs the script in login mode on a profile of its own, removes it, and stores the session without printing it', async () => {
-    const fx = fixture();
-    const stored = {};
-    const result = await shot(['login', 'prod', '--browser'], fx, { setSecret: async (k, v) => { stored[k] = v; } });
-    assert.equal(result.code, 0, result.stderr);
-    const { request, profile_mode: profileMode } = sideOf(fx);
-    assert.equal(request.mode, 'login');
-    assert.equal(request.base_url, 'https://meetmemoro.app');
-    // The script left a browser's files in the directory it was handed; it was private to this user.
-    assert.equal(existsSync(request.profile_dir), false, 'the browser profile outlived the login');
-    assert.equal(profileMode, 0o700);
-    assert.equal(request.sign_in, undefined);
-    assert.deepEqual(stored, { MEMORO_SHOT_SESSION: COOKIE });
-    assert.equal(result.stdout, 'mc: your session is stored — mc shot prod <target> --me\n');
-    assert.ok(!result.stderr.includes(COOKIE));
-  });
-
-  it('--browser removes the browser profile when the login fails too, and stores nothing', async () => {
-    // How a capture ends without a session; each time a browser had filled the profile first.
-    const endings = {
-      refused: { status: 1, stdout: `${JSON.stringify({ ok: false, code: 'not-signed-in', error: 'the session is not signed in' })}\n` },
-      'no result': { status: 4, stdout: '' },
-      'timed out': { status: null, stdout: '', error: Object.assign(new Error('spawnSync node ETIMEDOUT'), { code: 'ETIMEDOUT' }) },
-      'could not run': { status: null, stdout: '', error: Object.assign(new Error('spawnSync node ENOENT'), { code: 'ENOENT' }) },
-      'ok without a session': { status: 0, stdout: `${JSON.stringify({ ok: true })}\n` },
-    };
-    const fx = fixture();
-    for (const [ending, ran] of Object.entries(endings)) {
-      const stored = {};
-      let profile = null;
-      const result = await shot(['login', 'prod', '--browser'], fx, {
-        setSecret: async (k, v) => { stored[k] = v; },
-        spawnSync: (command, args, options) => {
-          profile = JSON.parse(readFileSync(options.env.MEMORO_SHOT_REQUEST, 'utf8')).profile_dir;
-          mkdirSync(join(profile, 'Default'), { recursive: true });
-          writeFileSync(join(profile, 'Default', 'Cookies'), 'a signed-in browser');
-          return ran;
-        },
-      });
-      assert.equal(result.code, 1, ending);
-      assert.deepEqual(stored, {}, ending);
-      assert.equal(existsSync(profile), false, `${ending}: the browser profile outlived the failed login`);
-    }
-  });
-
-  it('--paste reads stdin, strips the cookie name, and refuses nothing', async () => {
-    const fx = fixture();
-    const stored = {};
-    const ok = await shot(['login', 'prod', '--paste'], fx, {
-      readStdin: async () => ` memoro_session=${COOKIE}\n`, setSecret: async (k, v) => { stored[k] = v; },
-    });
-    assert.equal(ok.code, 0);
-    assert.deepEqual(stored, { MEMORO_SHOT_SESSION: COOKIE });
-    assert.ok(!ok.stdout.includes(COOKIE));
-    assert.equal(existsSync(fx.side), false, 'no browser for a paste');
-    const empty = await shot(['login', 'prod', '--paste'], fx, { readStdin: async () => '  \n' });
-    assert.equal(empty.code, 1);
-    assert.match(empty.stderr, /nothing was pasted/u);
-  });
-
-  it('logout revokes the shot token before forgetting both local credentials', async () => {
-    const fx = fixture();
-    const actions = [];
-    const result = await shot(['logout', 'prod'], fx, {
-      getSecret: async (name) => name === 'MEMORO_SHOT_TOKEN' ? SHOT_TOKEN : COOKIE,
-      fetch: async (url, options) => {
-        actions.push([url, options.method, new Headers(options.headers).get('Authorization')]);
-        return Response.json({ ok: true });
-      },
-      deleteSecret: async (name) => { actions.push(name); },
-    });
-    assert.equal(result.code, 0, result.stderr);
-    assert.deepEqual(actions, [
-      ['https://meetmemoro.app/api/auth/shot-session/revoke', 'POST', `Bearer ${SHOT_TOKEN}`],
-      'MEMORO_SHOT_TOKEN', 'MEMORO_SHOT_SESSION',
-    ]);
-    assert.ok(!result.stdout.includes(SHOT_TOKEN) && !result.stderr.includes(SHOT_TOKEN));
-  });
-
-  it('logout keeps the token for a retry if revocation fails', async () => {
-    const deleted = [];
-    const result = await shot(['logout', 'prod'], fixture(), {
-      getSecret: async () => SHOT_TOKEN,
-      fetch: async () => new Response(SHOT_TOKEN, { status: 503 }),
-      deleteSecret: async (name) => { deleted.push(name); },
-    });
-    assert.equal(result.code, 1);
-    assert.match(result.stderr, /could not revoke your shot token/u);
-    assert.ok(!result.stderr.includes(SHOT_TOKEN));
-    assert.deepEqual(deleted, []);
-  });
-
-  it('logout still forgets a legacy session without a shot token', async () => {
-    const fx = fixture();
-    const deleted = [];
-    const result = await shot(['logout', 'prod'], fx, { deleteSecret: async (k) => { deleted.push(k); } });
-    assert.equal(result.code, 0);
-    assert.deepEqual(deleted, ['MEMORO_SHOT_TOKEN', 'MEMORO_SHOT_SESSION']);
-  });
-});
-
 describe('mc shot — measuring a layout', () => {
   it('reads --safe-area and --scroll into what the script takes', () => {
     assert.deepEqual(parseSafeArea('47,0,34,0'), { ok: true, safeArea: { top: 47, right: 0, bottom: 34, left: 0 } });
@@ -1795,34 +1519,15 @@ describe('mc shot — wait-for in order, the login timeout, and an app that is n
     assert.match(result.stderr, /mc: the capture script .*fake-shot\.mjs in .* predates wait-for; rebase onto main and try again\nmc: timing — slot wait \d+ s, server start \d+ s, shot \d+ s\n$/u);
   });
 
-  it('a login gets LOGIN_TIMEOUT_MS above the script\'s five-minute window; an ordinary shot keeps 180 s', async () => {
-    assert.ok(LOGIN_TIMEOUT_MS > 300_000);
-    assert.equal(captureTimeoutMs({ mode: 'login' }), LOGIN_TIMEOUT_MS);
-    assert.equal(captureTimeoutMs({ mode: 'capture', timeout_ms: null, actions: null }), 180_000);
+  it('an app that is not ready has its own line', async () => {
     const fx = fixture();
-    const spawned = [];
-    const recording = (command, args, options) => {
-      if (options.timeout) spawned.push(options.timeout);
-      return realSpawnSync(command, args, options);
-    };
-    const stored = {};
-    const login = await shot(['login', 'prod', '--browser'], fx, { spawnSync: recording, setSecret: async (k, v) => { stored[k] = v; } });
-    assert.equal(login.code, 0, login.stderr);
-    const ordinary = await shot(['dev', 'home'], fx, { spawnSync: recording });
-    assert.equal(ordinary.code, 0, ordinary.stderr);
-    assert.deepEqual(spawned, [LOGIN_TIMEOUT_MS, 180_000]);
-  });
-
-  it('an app that is not ready has its own line, and no login hint', async () => {
-    const fx = fixture();
-    const result = await shot(['prod', 'home', '--me'], fx, { behaviour: 'app-not-ready' });
+    const result = await shot(['prod', 'home'], fx, { behaviour: 'app-not-ready' });
     assert.equal(result.code, 1);
     const lines = result.stderr.trimEnd().split('\n');
     assert.equal(lines[0], 'mc: the app at https://meetmemoro.app did not show itself after 20.0 s; /api/boot answered 200');
     assert.equal(lines[1], 'error  boot  the session was not refused, so sign-in is not the problem; the app did not show — try again');
     assert.match(lines[2], /^mc: timing — shot \d+ s$/u, 'the timing line follows the answer, and a prod shot has no server part');
     assert.equal(lines.length, 3);
-    assert.ok(!result.stderr.includes('mc shot login prod'));
   });
 
   it('errorLines names an app that is not ready, and a sign-in refusal gets no line of its own', () => {

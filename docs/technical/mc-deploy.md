@@ -9,10 +9,11 @@ one retry.
 
 With [the switch](#release-by-tag) on, preparation gives Martin a release link.
 Only his press in GitHub publishes the tag and starts a release. GitHub then
-rehearses it when in use and its keys are available, and ships it. Before the
-switch, typing the verb authorizes the direct deployer as described below
-(Martin, 2026-11-15); the direct path remains for cutover, not as a second
-production path after the old logins are removed. Preparing a deploy needs
+rehearses it when in use and its keys are available, and ships it. It is the
+only way to production: the cutover was 2026-12-27, when the Cloudflare,
+container registry and personal GitHub logins were removed from mc-server
+(Martin, 2026-12-27). The direct deployer described below remains as code
+without the authority to run. Preparing a deploy needs
 no press; releasing by tag is Martin's act (2026-12-25).
 
 The verb is not the deploy tool. Memoro's `scripts/deploy.mjs`, ending in
@@ -158,7 +159,8 @@ path through `defaultRepos(env)`, the same reading the page uses.
    rehearsed commit adds `MEMORO_DEPLOY_PINS_IN`, the file of container images
    the rehearsal built ([The rehearsal](#the-rehearsal)). Its output is in the deployer's log as it happens.
    Its stdin is closed: a wrangler that wants a login stops with its own words
-   in the log — `wrangler login` at a terminal, then `mc deploy` again.
+   in the log. Do not sign mc-server in again: put the switch file back and
+   release by tag.
 11. **The branch, when the script made one.** Whenever `deploy.mjs` changed a
     tracked file of its own while it ran (today: it built and pinned a stale
     container image, which rewrites lines of `wrangler.toml`), it ends with that
@@ -208,7 +210,8 @@ The time is Swedish time, with the date before it when it was not today.
 
 The host switch is the file `~/.memoro/mc/release-by-tag`
 ([`release-switch.js`](../../src/mc/release-switch.js)): there, every command, session
-and the runner release by tag, also after a restart; removed, the direct way is back.
+and the runner release by tag, also after a restart; removed, mc takes the direct way,
+which has had no login to ship with since 2026-12-27 and stops with production unchanged.
 It is not a variable on the runner, because the gates the runner starts would inherit
 it and mc's own tests of the direct way would go red. `MEMORO_RELEASE_BY_TAG=1` turns
 it on for one process, and is what mc gives memoro's scripts. The pick, move (`--from-main`, `--move`), whole test, local suites,
@@ -259,6 +262,12 @@ preparation holder is distinct from other deployments by the same person;
 the terminal also follows the repaired record's successor through
 `follow_ids`.
 
+**The notification.** When the runner first sees a link that waits for a
+press, it sends one notification to Martin's phone with the link
+([mc notify](mc-martin.md#notifications)). `notifiedAt` on the release is
+written first, so a link is announced once. Nothing else about a release is
+sent to the phone (Martin, 2026-12-27).
+
 **Stops and retries.**
 
 - A red rehearsal with production untouched withdraws the mark and asks for
@@ -288,7 +297,7 @@ For example, the terminal and desk say:
 mc: 5d6e7f8 is tested and ready — press to release: <link>
 mc: 5d6e7f8 was replaced by 9a8b7c6 before it was released — press to release: <link>
 mc: the release of 9a8b7c6 stopped: rehearsal red (startup limit) — production unchanged, repaired on production
-mc: the release of 9a8b7c6 stopped after the databases changed — running it again
+mc: the release of 9a8b7c6 stopped at Container image pins after the databases changed — running it again
 mc: deployed 9a8b7c6 as build 29340
 ```
 
@@ -1229,7 +1238,7 @@ rows are appended whole and read back by the column names in the file's header.
 | `holder` | who typed it (`currentHolder()`); a standing deploy's deployer uses `runner for <holder>, <time it was typed>`, a retry `runner for <holder>, <started>` |
 | `outcome` | `running`, `deployed`, `failed` or `refused`; old rows may read `release-cut` |
 | `live_commit`, `live_build` | what production answered when the script verified it |
-| `stopped_at` | the last `▸ <step>` header before a non-zero exit |
+| `stopped_at` | the last `▸ <step>` header before a non-zero exit; in tag mode the receipt's `stopped_step` and `stopped_migration`, or its reason when it names no step |
 | `note` | the reason: the failure message, the refusal, an unverified deploy. For a refused gate it is the verdict lines the failure closed with (or *states no verdict*) and `whole output: <path>` |
 | `pid` | the deployer's process |
 | `full_commit`, `full_verdict` | the commit the full run measured and its verdict — `green`, `red`, `stalled`, `unmeasured` or `moved`; empty when none was read |

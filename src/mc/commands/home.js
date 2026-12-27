@@ -35,7 +35,6 @@ import { spawnSync } from 'node:child_process';
 import { providerPriorities } from '../../adapters/index.js';
 import { getPackageVersion } from '../../lib/version.js';
 import { run as runGit } from '../git.js';
-import { checkAndPrintFreshInstall } from '../first-run.js';
 import { PRS_STALE_SECONDS } from '../page-cache.js';
 import { collectPage } from '../page-collect.js';
 import { CLEAR_ALL } from '../page-frame.js';
@@ -66,11 +65,6 @@ export async function run(argv, deps = {}) {
     stderr.write(`${USAGE}\n`);
     return 2;
   }
-
-  // A fresh install lands here first, so the hint belongs here — on stderr,
-  // so `--json` stays parseable. It costs one `existsSync` on every machine
-  // that has ever run `mc new`; only a genuinely fresh one asks the keychain.
-  await (deps.checkAndPrintFreshInstall || checkAndPrintFreshInstall)();
 
   const collect = deps.collect || collectPage;
   const version = await getPackageVersion().catch(() => '');

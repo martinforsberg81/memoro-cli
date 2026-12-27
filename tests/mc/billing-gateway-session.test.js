@@ -112,7 +112,7 @@ test('only a runner-owned wrapper reports admission refusal and child exit colli
   for (const [disabled, status] of [[true, RESERVE_DISABLED_EXIT], [false, RESERVE_UNAVAILABLE_EXIT]]) {
     let keyed = false;
     const code = await runGatewaySession({ ...input, runnerAdmission: true,
-      readApi: () => ({ claude: !disabled }), readKey: async () => { keyed = true; return { reason: 'vault-locked' }; },
+      readApi: () => ({ claude: !disabled }), readKey: async () => { keyed = true; return { reason: 'key-missing' }; },
       spawnTool: () => assert.fail('admission refusal starts no tool'),
     });
     assert.equal(code, status);

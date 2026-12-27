@@ -1,7 +1,6 @@
 /** The CLI is only a client of the server's admission and fixed projections. */
 import { randomBytes } from 'node:crypto';
-import { runDeviceFlow } from '../../lib/device-flow.js';
-import { memoroFetchAnon } from '../../lib/api.js';
+import { signInTool } from '../tool-sign-in.js';
 import { getSecret, setSecret } from '../../lib/keychain.js';
 import { promptSecret } from '../../lib/prompt.js';
 import { commandUsage } from '../command-help.js';
@@ -56,7 +55,7 @@ function base32Secret() {
 }
 
 const errors = {
-  personal_sign_in_required: 'your device approval is not accepted — mc admin login',
+  personal_sign_in_required: 'your device sign-in is not accepted — mc admin login',
   sign_in_expired: 'the four-hour sign-in is not open — mc admin login',
   phone_not_set_up: 'the phone is not set up — mc admin setup-value, then mc admin setup-phone',
   phone_unavailable: 'the phone cannot be checked — repair the server configuration',
@@ -115,7 +114,7 @@ function say(kind, result, stdout, stderr) {
     return 2;
   }
   if (kind === 'login') stdout.write(`Signed in until ${until(body.expiresAt)}.\n`);
-  if (kind === 'logout') stdout.write('Signed out. The device approval remains under your account’s devices.\n');
+  if (kind === 'logout') stdout.write('Signed out. The device sign-in remains under your account’s devices.\n');
   if (kind === 'setup') stdout.write(body.noticeOnly ? 'Done. The setup notice was recovered; keep the authenticator already enrolled.\n' : 'Done. Earlier administration sign-ins are closed. Sign in with the new authenticator.\n');
   if (kind === 'user') {
     stdout.write(`  ${body.account}   ${body.status}   created ${day(body.created)}   last active ${day(body.lastActive)}\n`);
@@ -149,16 +148,16 @@ async function deviceToken(deps, stdout, stderr) {
     const probe = await request('login', {}, token, deps);
     if (probe.body?.error !== 'personal_sign_in_required') return token;
   }
-  const exit = await (deps.runDeviceFlow || runDeviceFlow)({
-    apiUrl: URL_ROOT, client: 'mc-admin', account: TOKEN, launchBrowser: false,
+  const exit = await signInTool({
+    tool: 'mc-admin', account: TOKEN, baseUrl: URL_ROOT,
+    who: 'an allowed administration account',
+    success: 'Device approved.',
+  }, { stdout, stderr, deps: {
+    ...deps,
+    interactive: deps.isTTY ?? process.stdin.isTTY,
+    promptLine: deps.promptLine || deps.promptSecret || promptSecret,
     setSecret: deps.setSecret || setSecret,
-    memoroFetchAnon: (url, path, options) => memoroFetchAnon(url, path, {
-      ...options, fetchImpl: (requestUrl, init) => (deps.fetch || fetch)(requestUrl, { ...init, redirect: 'error' }),
-      curlFallback: false,
-    }),
-    startMessage: ({ url, code, minutes }) => `Open ${url} where you are signed in, check mc admin and ${code}, and press Allow. Waiting (${minutes} min)…`,
-    successMessage: 'Device approved.', stdout, stderr,
-  });
+  } });
   return exit === 0 ? (deps.getSecret || getSecret)(TOKEN) : null;
 }
 
@@ -193,7 +192,7 @@ export async function run(argv, deps = {}) {
   try {
     const token = ['login', 'setup-phone'].includes(route)
       ? await deviceToken(deps, stdout, stderr) : await (deps.getSecret || getSecret)(TOKEN);
-    if (!token) return fail('your device is not approved — mc admin login');
+    if (!token) return fail('your device is not signed in — mc admin login');
     if (route === 'setup-phone') {
       const setupValue = await prompt('Cloudflare setup value: ');
       const check = await request('setup', { setupValue }, token, deps);

@@ -349,7 +349,7 @@ export async function getStatus({
 }
 
 // ─────────────────────────────────────────────────────────────
-// Token vault — refusal-only compatibility API
+// Refusal-only compatibility API
 //
 // `tokenLocations()` advertises no destinations and `materializeToken()`
 // refuses plaintext materialisation. Claude Code owns native authentication;
@@ -358,7 +358,7 @@ export async function getStatus({
 // mc versions, not part of an active materialisation lifecycle.
 //
 // API-billed sessions use billing-gateway-session.js: the gateway retains its
-// fixed vault credential and Claude receives a bounded loopback grant. This
+// provider key and Claude receives a bounded loopback grant. This
 // boundary is unchanged; the audit does not certify provider/runtime custody.
 // ─────────────────────────────────────────────────────────────
 

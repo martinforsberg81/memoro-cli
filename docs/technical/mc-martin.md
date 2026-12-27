@@ -488,6 +488,23 @@ horizon, the longest stopped first: `<programme> act <n>, stopped since <day>:
 act <m> failed`. The page lists the due ones under FOR YOU
 ([mc-ui.md](mc-ui.md#the-first-page)) and says of no act that it is stopped.
 
+## Notifications
+
+`mc notify "<text>" [--url <address>]` sends one line to Martin's phone
+through the Claude app (`src/mc/notify.js`). A person and the interactive desk
+may run it; every other session and the signals pass are refused. mc itself
+sends one kind: a version waits for his press
+([mc-deploy](mc-deploy.md#release-by-tag)). Desk items send none
+(Martin, 2026-12-27).
+
+Only a Claude session with Remote Control can send a push, so each message is
+a short background session, *mc notis*, on the smallest model. It opens with
+the text and the link, waits 75 seconds because Claude refuses a push from a
+session that just had input, and calls `PushNotification`. The setting that
+allows it is given to that session alone. The next notification stops the
+session before it. `runner/log/notifications.jsonl` keeps each message and
+whether Claude asked for the push; whether the phone showed it cannot be read.
+
 ## Repair scope stops
 
 The terminal desk opening and `mc martin brief` show
@@ -511,7 +528,7 @@ the resulting ownership and delivery state.
 
 ## Horizons
 
-A horizon is what Martin has decided is worked toward now, roughly one to two months, across several programmes, not a standing aim per area. A one-end deliverable is a programme. Before drafting, the desk reads [writing a horizon](../../canon/tasks/writing-a-horizon.md); it writes the playback in English and, when its content follows from what Martin has said, stores it and tells him in one Swedish line, without asking him to approve it (Martin, 2026-11-20). The desk keeps a standing
+A horizon is a standing umbrella over one part of what is worked on, never finished, with a page for each part in `parts/`; `~/mc/martin/horizons/map.md` shows them all (Martin, 2026-12-27). `~/mc/martin/strategy.md`, the vision and strategic plan, stands over them and says what is chosen now; it is read again with him once a month, as a desk act. An order is a version of a part and has an end. Before drafting, the desk reads [writing a horizon](../../canon/tasks/writing-a-horizon.md); it writes the playback in English and, when its content follows from what Martin has said, stores it and tells him in one Swedish line, without asking him to approve it (Martin, 2026-11-20). The desk keeps a standing
 list of them, each with its playback; the order of the open ones is the
 priority. Everything stored in a horizon is English text.
 

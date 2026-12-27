@@ -117,6 +117,8 @@ ${commandReference('backup')}
 
 ${commandReference('gh-app')}
 
+${commandReference('notify')}
+
 ${commandReference('repos')}
 
 ${commandReference('repo')}
@@ -157,15 +159,6 @@ ${commandReference('roles')}
 ${commandReference('skills')}
 
 ${commandReference('model')}
-  mc vault <verb>                  The Memoro token vault: setup, unlock,
-                                    lock, status, set, get, list, rm, rotate,
-                                    bind, bindings, import, scan, audit,
-                                    adopt, hydrate, devices, revoke-device,
-                                    change-password, recovery, recover,
-                                    destroy-forgotten, migrate. mc vault with
-                                    no verb prints them with what each one
-                                    takes. The one capability verb that is
-                                    not a door into the session manager
 
 WHAT IS NOT HERE
   There is no verb that lists work. mc is the page; a second list beside the
@@ -183,10 +176,12 @@ WHAT IS NOT HERE
   (build, review) or the desk (Martin); the verbs that opened folders of
   their own, and the page's list of them, went on 2026-11-03.
 
+  Nor is mc vault, or a sign-in for programs. mc me signs in with a code from
+  the browser, and paid sessions' keys are kept with mc keys billing.
+
 REQUIREMENTS
   - Plain mc prints the page and, at a terminal, opens what you pick.
   - Install and authenticate the selected coding tool.
-  - Sign in to Memoro for mc vault.
 
 HELP
   mc <command> --help              Show command-specific usage

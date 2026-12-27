@@ -1220,9 +1220,7 @@ function tailOf(finished, lines = 12) {
  * Cloudflare cannot give it back. Workers secrets are write-only by design —
  * `wrangler secret list` returns names and types, never values, and neither
  * does the API — so "read it from Cloudflare when needed" is not a thing that
- * exists, however reasonable it sounds. `mc vault` cannot carry it either:
- * `mc vault get` refuses plaintext export on purpose, and weakening that to
- * serve a test would be a bad trade.
+ * exists, however reasonable it sounds.
  *
  * What is left, and what Martin asked for — the token stored in mc, never in
  * a session's environment — is the platform keychain `src/lib/keychain.js`

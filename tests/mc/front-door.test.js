@@ -372,7 +372,6 @@ describe('the menu under the page', () => {
       stdout: { columns: 100, write: () => {} },
       stderr: { write: (text) => assert.fail(text) },
       env: {},
-      checkAndPrintFreshInstall: async () => {},
       interactive: () => true,
       commit: () => null,
       collect: async ({ views }) => { collected.push(views); return data; },

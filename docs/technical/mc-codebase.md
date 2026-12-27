@@ -25,20 +25,16 @@ assume a module is live because it exists: `npm run reach` answers that, and
 its last row should read `0%`.
 
 - Two commands (`package.json` `bin`): `mc` → `src/mc-cli.js`, the page and its
-  verbs, falling through to `src/bin-mc.js`, whose whole table is `mc vault`;
+  verbs, falling through to `src/bin-mc.js`, which says that a word is not a command;
   and read-only `mc-admin` → `src/mc-admin-cli.js`, which delegates its fixed
   dashboard child through `mc keys run` (see [mc-admin](mc-admin.md)). The
   `memoro` and `memoro-cli` binaries went with ruling 24.
-- `docs/plans/` holds only the custody design `mc vault` still implements
-  ([mc-custody.md](../plans/mc-custody.md), [vault-import.md](../plans/vault-import.md)).
-  Nothing there is an instruction.
 
 ## Code conventions
 
 - A new subcommand is `src/mc/commands/<name>.js`, added to `VERB_MODULES` in
   `src/mc-verbs.js` (the dispatcher called by `src/mc-cli.js`) — not `src/bin-mc.js`.
-- `src/mc/` holds mc's subsystems; `src/vault/` is the vault engine, the one
-  subsystem kept without a verb reaching all of it.
+- `src/mc/` holds mc's subsystems.
 - Cold start matters: `mc` is typed constantly, so a verb's module is imported
   when it is routed to, never at load.
 - Test strategy and construction: read the mc task reference (source:
@@ -145,11 +141,9 @@ session-directed executors.
   Node scripts and their dependencies, as documented below. No other command,
   debug surface, fixture, adapter, environment variable or repo file may make
   one available to the adversarial domain.
-- `mc vault`, custody administration, device and keychain access and provider
-  transports are trusted subsystems outside it. The model gets only opaque
-  handles, bounded typed operations and redacted results, and cannot choose an
-  arbitrary secret, destination, command or request body through them.
-  `mc vault get` and `mc vault bind` refuse for this reason.
+- Key store access and provider transports are trusted subsystems outside it.
+  The model gets only bounded typed operations and redacted results, and cannot
+  choose an arbitrary secret, destination, command or request body through them.
 - `0600`, hooks, redaction, environment scrubbing, TTLs and shredding are
   defence in depth, never the boundary. The boundary is enforced separation of
   principals, namespaces, mounts, process inspection, sockets, IPC and egress.
@@ -160,12 +154,12 @@ session-directed executors.
   declarations or source-closure checks. Output filtering is accidental-output
   protection, not a sandbox, and same-user processes are not isolated. Values
   do not enter the parent/session environment or audit records
-  ([mc-keys.md](mc-keys.md)). This is separate from Memoro vault custody and
-  does not weaken C1 or production/admin boundaries.
+  ([mc-keys.md](mc-keys.md)). It does not weaken
+  production/admin boundaries.
 - A tool that cannot keep its credential out of the model-directed executor is
   unsupported for managed bootstrap and fails closed: no fallback to
   interactive login, a tool-home auth file, a generic token or dotenv.
-- GitHub credentials are not vault material. A session uses the machine's
+- A session uses the machine's
   `git` and `gh`, never reads or prints `gh auth token` or any token the
   helper holds, and never puts one in argv, the session environment, output,
   logs or a PR body.
@@ -200,8 +194,7 @@ installation token from GitHub. It lasts about one hour; a cached token
 (`token.json`, mode 0600) is reused only for the same key with more than ten
 minutes remaining. The token goes into the one real gh child's environment,
 not the session's environment or arguments. Git receives it through the
-credential protocol. The credential cache is not vault custody, and this
-is a separation of release permissions, not an isolation guarantee against
+credential protocol. This is a separation of release permissions, not an isolation guarantee against
 all same-user inspection.
 
 `mc gh-app status` checks the current key against GitHub and checks that
@@ -209,10 +202,11 @@ the link and helper still point to the app; it prints no token. `on` can
 reinstall displaced wiring. The runner's existing GitHub backoff still
 applies during outage; the page's GitHub line for a refused installation
 key reads `app key refused` — `put a new key in ~/.memoro/github-app/`.
-Do not use `gh auth login -h github.com` on mc-server after cutover.
+Do not use `gh auth login -h github.com` on mc-server: Martin's login was
+removed there on 2026-12-27, since it could make a release tag.
 `off` restores the prior link/helper and removes the cached app token;
-it does not recreate a removed personal login. Removing the old login is a
-separate operator cutover act, not part of installing the app.
+it does not recreate the removed personal login, so on mc-server `off`
+leaves git and `gh` signed in as nobody.
 
 Pull requests and comments made by the server are the app's. Goal-branch
 commits keep Martin's Git author identity. The normal GitHub squash merge
@@ -233,10 +227,8 @@ and gh, switch-off, refusal and runner diagnosis without exposing tokens.
   destructive worktree, branch and directory work under exact checks.
 - `src/mc/push-guard.js`, `src/mc/branch-landed.js` — what stops a push over
   work that has landed.
-- `src/vault/engine/` — the secret store: client-side crypto, custody, the C1
-  lease. `src/lib/device-flow.js`, `src/lib/keychain.js`,
-  `src/lib/auth-accounts.js` — token issuance and the keychain account names
-  (`memoro-api-token`), kept so no stored token is orphaned.
+- `src/mc/tool-sign-in.js`, `src/mc/billing-keys.js`, `src/lib/keychain.js` — the
+  sign-in of mc's own commands, the provider keys, and the key store both use.
 
 ## What each tool reads
 

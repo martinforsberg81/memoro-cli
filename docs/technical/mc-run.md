@@ -807,22 +807,25 @@ Sessions on plan billing have no grant clock. The terminal's `codex --remote`
 client holds no grant and no key. See
 [mc-interactive-sessions.md](mc-interactive-sessions.md#codex-its-own-app-server).
 The runner never reads or places the key in a session's environment or argv.
-The vault must be unlocked and the relevant record configured before an API
-reserve can run. A missing or unreadable key fails the API launch visibly.
-Set the two records with hidden prompts:
+The key must be in this computer's key store before an API reserve can run. A
+missing or unreadable key fails the API launch visibly, and the line names the
+provider and how the key is added. Each key is put there once:
 
 ```sh
-mc vault unlock
-mc vault set mc-anthropic-api-key --type api_token --provider anthropic
-mc vault set mc-openai-api-key --type api_token --provider openai
+mc keys billing set claude
+mc keys billing set codex
 ```
 
-Unlock once on the device. Do not use a token flag or a plaintext binding.
+The command asks for the key without showing it (or reads it from stdin) and
+keeps it under a fixed name, `mc-anthropic-api-key` or `mc-openai-api-key`
+(`src/mc/billing-keys.js`). `mc keys billing` says which are held, never a
+value. On a machine without a key store `src/lib/keychain.js` keeps it in
+`~/.memoro/secrets.json`, mode 0600.
 
 This first version keeps the same macOS user for the wrapper and coding tool.
 It prevents accidental key exposure through session environment, arguments,
 files, and logs; it does not isolate a malicious process with the user's OS
-permissions from Keychain or the vault. The grant can be used by the session
+permissions from the key store. The grant can be used by the session
 until it exits, expires after 12 hours, or reaches 500 requests. The gateway
 binds only to `127.0.0.1` and exposes no management or key-reading endpoint.
 

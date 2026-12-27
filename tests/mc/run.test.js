@@ -3518,7 +3518,7 @@ test('a runner tick follows a typed release link without holding the move', asyn
   const prepared = prepareTag({ root, path: '/fake/memoro', plan: { sha }, opts: {}, holder: 'test', cells: {}, reading: {}, body: 'tested', deps: { github } });
   let moves = 0;
   f.deps.moveTick = () => { moves++; return { step: 'none' }; };
-  f.deps.standingTick = () => releaseTick({ env, deps: { github, beforeReading: async () => {} } });
+  f.deps.standingTick = () => releaseTick({ env, deps: { github, notify: () => {}, beforeReading: async () => {} } });
   const runner = createRunner({ deps: f.deps });
   await runner.runStanding();
   assert.equal(calls, 0);
@@ -5783,7 +5783,7 @@ const judges = (f, stage, inner = okSession()) => (call) => {
 };
 const goalEntries = (f, name = 'judged') => parseLog(f.files[`${GOALS}/${name}/LOG.md`]);
 
-const LOCKED_RESERVE = Object.freeze({ status: RESERVE_UNAVAILABLE_EXIT, stdout: '', stderr: 'mc: claude API reserve unavailable (vault-locked)' });
+const LOCKED_RESERVE = Object.freeze({ status: RESERVE_UNAVAILABLE_EXIT, stdout: '', stderr: 'mc: claude API reserve unavailable — no claude API key in this computer\'s key store — mc keys billing set claude' });
 const CLAUDE_RESERVE = Object.freeze({ tool: 'claude', model: 'sonnet', effort: 'high' });
 const CODEX_RESERVE = Object.freeze({ tool: 'codex', model: 'gpt-6-luna', effort: 'high' });
 function reserveFixture(f, lists, api = {}) {
