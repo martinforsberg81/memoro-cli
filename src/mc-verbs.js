@@ -17,6 +17,7 @@ export const VERB_MODULES = {
   layout: './mc/commands/layout.js',
   backup: './mc/commands/backup.js',
   'gh-app': './mc/commands/gh-app.js',
+  notify: './mc/commands/notify.js',
   repos: './mc/commands/repos.js',
   repo: './mc/commands/repo.js',
   merge: './mc/commands/merge.js',

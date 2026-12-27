@@ -5801,8 +5801,11 @@ describe('mc deploy — release by tag', () => {
     assert.equal(readStanding({ root: work }).release.url, prepared.url);
     assert.equal(github.branches.size, 1);
     assert.equal(standingShips({ root: work, historyRoot: work }), false);
-    const tick = () => releaseTick({ env, deps: { github, beforeReading: async () => {}, fetchVersion: async () => ({ commit_full: SHA, build: 813 }) } });
+    const told = [];
+    const tick = () => releaseTick({ env, deps: { github, notify: message => told.push(message), beforeReading: async () => {}, fetchVersion: async () => ({ commit_full: SHA, build: 813 }) } });
     assert.equal((await tick()).step, 'wait');
+    assert.equal((await tick()).step, 'wait');
+    assert.deepEqual(told.map(message => message.url), [prepared.url], 'one notification for each link, with the link');
     assert.deepEqual(readDeploys(env), []);
     github.tags.add(prepared.tag);
     github.runRows.push({ id: 99, run_attempt: 1, head_sha: SHA, status: 'in_progress', created_at: '2026-12-26T14:00:00Z' });
@@ -5846,11 +5849,12 @@ describe('mc deploy — release by tag', () => {
     assert.equal((await tick()).step, 'rerunning');
     github.runRows[0].run_attempt = 2;
     github.setReceipt({ schema_version: 1, tag: newer.tag, sha: SHA, run_id: '12', attempt: 2, phase: 'databases-changed', ok: false,
-      live_after: LIVE, migrations_applied: ['001.sql'] });
+      live_after: LIVE, migrations_applied: ['001.sql'], stopped_step: 'Pending migrations preflight', stopped_migration: '002.sql' });
     assert.equal((await tick()).step, 'stopped');
     assert.deepEqual(github.reruns, [12]);
-    assert.match(releaseDesk(work)[0].title, /stopped twice.*001.sql/);
+    assert.match(releaseDesk(work)[0].title, /stopped twice at Pending migrations preflight \(002\.sql\) after the databases changed.*001\.sql/);
     assert.equal(readDeploys(env).at(-1).outcome, 'failed');
+    assert.equal(readDeploys(env).at(-1).stopped_at, 'Pending migrations preflight (002.sql)');
   });
 
   it('a red rehearsal requests a production repair, never reruns or publishes another tag', async () => {

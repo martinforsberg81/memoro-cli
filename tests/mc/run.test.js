@@ -3518,7 +3518,7 @@ test('a runner tick follows a typed release link without holding the move', asyn
   const prepared = prepareTag({ root, path: '/fake/memoro', plan: { sha }, opts: {}, holder: 'test', cells: {}, reading: {}, body: 'tested', deps: { github } });
   let moves = 0;
   f.deps.moveTick = () => { moves++; return { step: 'none' }; };
-  f.deps.standingTick = () => releaseTick({ env, deps: { github, beforeReading: async () => {} } });
+  f.deps.standingTick = () => releaseTick({ env, deps: { github, notify: () => {}, beforeReading: async () => {} } });
   const runner = createRunner({ deps: f.deps });
   await runner.runStanding();
   assert.equal(calls, 0);
