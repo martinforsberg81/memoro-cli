@@ -37,6 +37,7 @@ import { exportAtRev, reasonLine } from './export-at-rev.js';
 import { baseUrl } from './helper-collect.js';
 import { processAlive } from './lease-owner.js';
 import { runBounded } from './take-back.js';
+import { tagMode } from './release-switch.js';
 
 /** The script in the repository: what is written out of the release's commit and run. */
 export const TAKE_BACK_SCRIPT = 'scripts/release/take-back.mjs';
@@ -242,7 +243,7 @@ export async function takeBack({
   by = 'verb', started = null, reason = '', despite = false, dryRun = false, holder = '', repoPath,
   env = process.env, deps = {}, say = () => {},
 }) {
-  if (env.MEMORO_RELEASE_BY_TAG === '1') {
+  if (tagMode(env)) {
     const { tagTakeBack } = await import('./release-tag.js');
     return tagTakeBack({ by, started, dryRun, despite, env, deps, say });
   }

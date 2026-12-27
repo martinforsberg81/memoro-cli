@@ -72,6 +72,7 @@ import {
   startRun, STOPPED,
 } from '../language-runs.js';
 import { workRoot } from '../paths.js';
+import { TAG_VARIABLE, tagMode } from '../release-switch.js';
 import { ask as realAsk, interactive as realInteractive } from '../prompt.js';
 import { realLock } from '../runner-lock.js';
 import { currentHolder } from '../repo-lease.js';
@@ -87,7 +88,6 @@ import { commandUsage } from '../command-help.js';
 export const TOKEN_SECRET = 'cloudflare-d1-edit-token';
 export const ACCOUNT_SECRET = 'cloudflare-account-id';
 
-const tagMode = env => env.MEMORO_RELEASE_BY_TAG === '1';
 const MISSING_KEY = 'mc: no database key is kept — printf %s "<token>" | mc language key set --account <id>';
 
 async function keptKey(deps) {
@@ -96,8 +96,9 @@ async function keptKey(deps) {
   return token && account ? { token, account } : null;
 }
 
+/** The database key for a child of the new way, which memoro's scripts are told by the variable. */
 function keyEnv(env, key) {
-  return { ...env, CLOUDFLARE_API_TOKEN: key.token, CLOUDFLARE_ACCOUNT_ID: key.account };
+  return { ...env, [TAG_VARIABLE]: '1', CLOUDFLARE_API_TOKEN: key.token, CLOUDFLARE_ACCOUNT_ID: key.account };
 }
 
 // Shared release/dictionary writer exclusion, in the same store as GitHub.

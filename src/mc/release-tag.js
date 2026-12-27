@@ -25,7 +25,6 @@ import { baseUrl } from './helper-collect.js';
 
 const REPO = 'martinforsberg81/memoro';
 const short = sha => String(sha || '').slice(0, 7);
-export const tagMode = env => env.MEMORO_RELEASE_BY_TAG === '1';
 export const releaseBusy = r => r?.state === 'running' || r?.state === 'retrying';
 const active = r => r?.state === 'waiting' || releaseBusy(r);
 const line = (r, message) => { if (r.lines.at(-1) !== message) r.lines.push(message); };

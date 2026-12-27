@@ -149,7 +149,8 @@ import { run as mergeRun } from './merge.js';
 import { scanArgs } from './flags.js';
 import { parseTakeBackArgs, runTakeBack } from './deploy-take-back.js';
 import { commandUsage } from '../command-help.js';
-import { tagMode, tagControl, prepareTag, releaseBusy } from '../release-tag.js';
+import { tagControl, prepareTag, releaseBusy } from '../release-tag.js';
+import { tagMode } from '../release-switch.js';
 
 export {
   deployWorktreePath, isOwnWorktree, leftoverStamps, STAMP_FILES, strayPaths, worktreeState,

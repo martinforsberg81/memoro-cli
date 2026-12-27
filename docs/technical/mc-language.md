@@ -73,7 +73,7 @@ Exit codes:
 
 A read that exits non-zero but printed its report is a reading and not a
 failure: the anchors script exits 1 whenever anchors are missing. With
-`MEMORO_RELEASE_BY_TAG=1` the production reference reads use the
+[release by tag](mc-deploy.md#release-by-tag) on, the production reference reads use the
 kept D1-only key, including status and checks not explicitly credentialed
 in the manifest. In direct mode the reads use Wrangler's login, with every
 `CLOUDFLARE_*` taken out of their environment.
@@ -197,7 +197,7 @@ relaxed, because that act may have written part of what it was writing.
 
 ## The key
 
-With `MEMORO_RELEASE_BY_TAG=1` the host requires the account **D1-only**
+With [release by tag](mc-deploy.md#release-by-tag) on, the host requires the account **D1-only**
 token for all production reference operations: status, manifest preflights,
 checks, writes and grammar promotion checks. It is not a release token,
 does not provide KV/R2 or Cloud SQL authority and cannot be substituted

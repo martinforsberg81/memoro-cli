@@ -21,6 +21,7 @@ import { abandonedRow, cameBackNever, DEPLOYED, deployAlive, readDeploys, REFUSE
 import { MOVE_REPO, readMoves, readMovesRecord, shortSha, swedishClock } from './move-record.js';
 import { closeDeployCycle } from './move.js';
 import { mcHome, workRoot } from './paths.js';
+import { tagMode } from './release-switch.js';
 import { readProductionRepairs, recordName, repairsIn } from './production-repair.js';
 import { realLock } from './runner-lock.js';
 
@@ -200,7 +201,7 @@ export async function standingStep({
   // It ends here, so the next move and the repairs' way back wait for nobody, and `mc deploy` is the answer.
   const repairs = repairsIn(move, { moves: moves.moves, records: readProductionRepairs({ root }).records }).length;
   // A release by tag only prepares a link, and waits for a press as it is.
-  if (repairs && env.MEMORO_RELEASE_BY_TAG !== '1') {
+  if (repairs && !tagMode(env)) {
     return end('paused', `the deploy is paused: ${shortSha(sha)} is green after ${repairs} repair${repairs === 1 ? '' : 's'}, and the desk says whether it ships — mc deploy ships it`);
   }
   tell(store, deploy.id, null, { state: 'preparing', sha });

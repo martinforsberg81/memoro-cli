@@ -16,6 +16,7 @@ import { LedgerError } from '../check-red-ledger.js';
 import { takeBack } from '../release-take-back.js';
 import { endDesk } from '../take-back-run.js';
 import { scanArgs } from './flags.js';
+import { tagMode } from '../release-switch.js';
 
 const oneLine = (text) => String(text ?? '').replace(/\s+/gu, ' ').trim();
 
@@ -93,7 +94,7 @@ export async function runTakeBack(opts, { stdout, stderr, env, repoPath, deps = 
     } else {
       stderr.write(`mc: nothing was taken back — ${result.why}\n`);
       if (result.status === 'refused' && code !== 'reading-no') {
-        if (env.MEMORO_RELEASE_BY_TAG === '1') stderr.write('mc: the desk item names the versions to choose on Cloudflare’s own page.\n');
+        if (tagMode(env)) stderr.write('mc: the desk item names the versions to choose on Cloudflare’s own page.\n');
         else stderr.write('mc: by hand, in the deploy worktree: memoro\'s docs/runbooks/deploy.md (The manual take-back); or ship the repair — mc deploy once a later commit is green. mc martin get names the open desk entry.\n');
       }
     }
