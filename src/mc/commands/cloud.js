@@ -28,7 +28,7 @@ export const ROUTES = {
   '': { booleans: ['--json'], check: none },
   lanes: { check: (scanned) => atMostOne(scanned) ?? (scanned.positional.length && !/^\d+$/u.test(scanned.positional[0]) ? 'lanes takes a number' : null) },
   kinds: { check: ({ positional }) => { const odd = positional.find((kind) => !CLOUD_KINDS.includes(kind)); return odd ? `${odd} is no kind — ${CLOUD_KINDS.join(', ')}` : null; } },
-  set: { strictValues: ['--address', '--environment'], check: ({ flags, positional }) => none({ positional }) ?? (flags.address || flags.environment ? null : 'give --address or --environment') },
+  set: { strictValues: ['--address', '--environment'], check: none },
   door: { check: ({ positional }) => (positional.length === 1 && ['on', 'off', 'serve'].includes(positional[0]) ? null : 'door takes on, off or serve') },
   watch: { strictValues: ['--prompt', '--bin', '--name', '--model', '--effort', '--environment'], check: ({ positional, flags }) => (positional.length === 1 && flags.prompt ? null : 'watch takes a session and --prompt') },
   open: { strictValues: ['--clone', '--bin'], check: none },
@@ -53,14 +53,14 @@ export async function run(argv, deps = {}) {
   if (refused) { stderr.write(`mc: ${refused}\n${usage()}`); return 2; }
   const { flags, positional } = scanned;
   const text = () => (flags.file ? readFileSync(flags.file === '-' ? 0 : flags.file, 'utf8') : flags.text);
-  const changes = (['lanes', 'kinds'].includes(verb) && positional.length) || ['set', 'reply'].includes(verb) || (verb === 'door' && positional[0] !== 'serve');
+  const changes = (['lanes', 'kinds'].includes(verb) && positional.length) || verb === 'reply' || (verb === 'set' && (flags.address || flags.environment)) || (verb === 'door' && positional[0] !== 'serve');
   if (changes && !operator(env)) return fail(`mc cloud ${verb} is a person's or the desk's`, 2);
 
   if (verb === '') return show({ flags, env, say });
   if (verb === 'lanes' || verb === 'kinds' || verb === 'set') {
     const change = verb === 'lanes' ? { lanes: Number(positional[0]) } : verb === 'kinds' ? { kinds: [...new Set(positional)] } : Object.fromEntries(['address', 'environment'].filter((name) => flags[name]).map((name) => [name, flags[name]]));
     let config;
-    try { config = !positional.length && verb !== 'set' ? readCloudConfig() : writeCloudConfig(change); } catch (error) { return fail(error.message, 2); }
+    try { config = positional.length || flags.address || flags.environment ? writeCloudConfig(change) : readCloudConfig(); } catch (error) { return fail(error.message, 2); }
     say(verb === 'set' ? `address ${config.address ?? 'not set'} · environment ${config.environment ?? 'not set'}` : verb === 'lanes' ? `cloud lanes ${config.lanes}, beside the lanes on this machine (mc run lanes)` : `in the cloud: ${config.kinds.join(', ')}`);
     return 0;
   }
