@@ -288,7 +288,7 @@ For example, the terminal and desk say:
 mc: 5d6e7f8 is tested and ready — press to release: <link>
 mc: 5d6e7f8 was replaced by 9a8b7c6 before it was released — press to release: <link>
 mc: the release of 9a8b7c6 stopped: rehearsal red (startup limit) — production unchanged, repaired on production
-mc: the release of 9a8b7c6 stopped after the databases changed — running it again
+mc: the release of 9a8b7c6 stopped at Container image pins after the databases changed — running it again
 mc: deployed 9a8b7c6 as build 29340
 ```
 
@@ -1229,7 +1229,7 @@ rows are appended whole and read back by the column names in the file's header.
 | `holder` | who typed it (`currentHolder()`); a standing deploy's deployer uses `runner for <holder>, <time it was typed>`, a retry `runner for <holder>, <started>` |
 | `outcome` | `running`, `deployed`, `failed` or `refused`; old rows may read `release-cut` |
 | `live_commit`, `live_build` | what production answered when the script verified it |
-| `stopped_at` | the last `▸ <step>` header before a non-zero exit |
+| `stopped_at` | the last `▸ <step>` header before a non-zero exit; in tag mode the receipt's `stopped_step` and `stopped_migration`, or its reason when it names no step |
 | `note` | the reason: the failure message, the refusal, an unverified deploy. For a refused gate it is the verdict lines the failure closed with (or *states no verdict*) and `whole output: <path>` |
 | `pid` | the deployer's process |
 | `full_commit`, `full_verdict` | the commit the full run measured and its verdict — `green`, `red`, `stalled`, `unmeasured` or `moved`; empty when none was read |
