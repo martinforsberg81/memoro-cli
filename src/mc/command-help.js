@@ -224,6 +224,12 @@ export const COMMAND_USAGE = Object.freeze({
     "                                     git's helper and ~/.local/bin/gh are pointed at it\n",
     "        mc gh-app off                back to this machine's own login, with both as they were\n",
   ].join(''),
+  notify: [
+    "usage — mc notify \"<text>\" [--url <https address>]\n",
+    "                                         one line to Martin's phone through the Claude app; the\n",
+    "                                         link opens with it. Martin's and his desk's only\n",
+    "        mc notify --log                  the last 20, and whether Claude asked for the push\n",
+  ].join(''),
   layout: [
     "usage — mc layout [--json]               layout 1 or 2, and where the programme directories,\n",
     "                                         step areas and deps areas are\n",

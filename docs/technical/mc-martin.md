@@ -488,6 +488,23 @@ horizon, the longest stopped first: `<programme> act <n>, stopped since <day>:
 act <m> failed`. The page lists the due ones under FOR YOU
 ([mc-ui.md](mc-ui.md#the-first-page)) and says of no act that it is stopped.
 
+## Notifications
+
+`mc notify "<text>" [--url <address>]` sends one line to Martin's phone
+through the Claude app (`src/mc/notify.js`). A person and the interactive desk
+may run it; every other session and the signals pass are refused. mc itself
+sends one kind: a version waits for his press
+([mc-deploy](mc-deploy.md#release-by-tag)). Desk items send none
+(Martin, 2026-12-27).
+
+Only a Claude session with Remote Control can send a push, so each message is
+a short background session, *mc notis*, on the smallest model. It opens with
+the text and the link, waits 75 seconds because Claude refuses a push from a
+session that just had input, and calls `PushNotification`. The setting that
+allows it is given to that session alone. The next notification stops the
+session before it. `runner/log/notifications.jsonl` keeps each message and
+whether Claude asked for the push; whether the phone showed it cannot be read.
+
 ## Repair scope stops
 
 The terminal desk opening and `mc martin brief` show

@@ -5801,8 +5801,11 @@ describe('mc deploy — release by tag', () => {
     assert.equal(readStanding({ root: work }).release.url, prepared.url);
     assert.equal(github.branches.size, 1);
     assert.equal(standingShips({ root: work, historyRoot: work }), false);
-    const tick = () => releaseTick({ env, deps: { github, beforeReading: async () => {}, fetchVersion: async () => ({ commit_full: SHA, build: 813 }) } });
+    const told = [];
+    const tick = () => releaseTick({ env, deps: { github, notify: message => told.push(message), beforeReading: async () => {}, fetchVersion: async () => ({ commit_full: SHA, build: 813 }) } });
     assert.equal((await tick()).step, 'wait');
+    assert.equal((await tick()).step, 'wait');
+    assert.deepEqual(told.map(message => message.url), [prepared.url], 'one notification for each link, with the link');
     assert.deepEqual(readDeploys(env), []);
     github.tags.add(prepared.tag);
     github.runRows.push({ id: 99, run_attempt: 1, head_sha: SHA, status: 'in_progress', created_at: '2026-12-26T14:00:00Z' });

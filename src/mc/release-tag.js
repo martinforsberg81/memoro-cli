@@ -22,6 +22,7 @@ import { openBranchPr } from './deploy-branch.js';
 import { run as mergeRun } from './commands/merge.js';
 import { scrubRuntimeSecretsFromEnv } from './runtime-secrets.js';
 import { baseUrl } from './helper-collect.js';
+import { notifyDetached } from './notify.js';
 
 const REPO = 'martinforsberg81/memoro';
 const short = sha => String(sha || '').slice(0, 7);
@@ -177,7 +178,13 @@ export async function releaseTick({ env = process.env, root = workRoot(env), his
   const github = deps.github || tagGithub(release.path);
   const lock = deps.lock;
   const save = edit => changeRelease(root, release, edit, lock);
-  if (!github.tag(release.tag)) return { step: 'wait' };
+  if (!github.tag(release.tag)) {
+    // Written before it is sent: a runner that stops in between leaves a missed notification, never a repeated one.
+    if (!release.notifiedAt && save(r => { r.notifiedAt = new Date().toISOString(); })) {
+      (deps.notify || notifyDetached)({ text: `memoro ${short(release.sha)} är testad och väntar på att du släpper den.`, url: release.url }, { env });
+    }
+    return { step: 'wait' };
+  }
   const runs = github.runs(release.tag).filter(run => run.head_sha === release.sha);
   const run = release.runId ? runs.find(run => String(run.id) === release.runId) : runs.at(-1);
   if (!run) {

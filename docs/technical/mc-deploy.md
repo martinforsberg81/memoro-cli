@@ -259,6 +259,12 @@ preparation holder is distinct from other deployments by the same person;
 the terminal also follows the repaired record's successor through
 `follow_ids`.
 
+**The notification.** When the runner first sees a link that waits for a
+press, it sends one notification to Martin's phone with the link
+([mc notify](mc-martin.md#notifications)). `notifiedAt` on the release is
+written first, so a link is announced once. Nothing else about a release is
+sent to the phone (Martin, 2026-12-27).
+
 **Stops and retries.**
 
 - A red rehearsal with production untouched withdraws the mark and asks for
