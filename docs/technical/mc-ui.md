@@ -421,7 +421,8 @@ for a refusal or missing end record. Expanded details include builds and
 timestamps. The RECORDED line ends with the verdict of the check after the deploy —
 `checked green`, `check red: <why>` (red), `check could not run: <why>` (yellow),
 `checking` or `not checked` (`mc-deploy.md` § *The check after a deploy*); a red is
-that line's colour and nothing else on the page. A deploy that stands on a move
+that line's colour and nothing else on the page. The evaluation's words follow
+the verdict once it has ended, and give the line no colour. A deploy that stands on a move
 ([mc-deploy.md](mc-deploy.md#a-deploy-that-stands-on-a-move)) has its own frame
 with its latest line, and one that ended without shipping keeps it until a later
 attempt. Language readings and last runs are omitted from this panel.
