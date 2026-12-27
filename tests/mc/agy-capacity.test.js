@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { AGY_USAGE_ARGS, collectAgyCapacity, makeAgyUsageReader, parseAgyUsage } from '../../src/mc/agy-capacity.js';
-import { readCapacity } from '../../src/mc/model-capacity.js';
+import { applyRefusal, readCapacity, writeCapacity } from '../../src/mc/model-capacity.js';
 import { DEFAULT_CATALOG } from '../../src/mc/model-config.js';
 import { chooseCandidate } from '../../src/mc/model-choice.js';
 import { QUOTA_SLEEP_MS } from '../../src/mc/run-plan.js';
@@ -86,6 +86,32 @@ test('a valid read then an unparsed one keeps the snapshot marked failed, judges
     assert.deepEqual([stopped.ok, stopped.stop], [false, true]);
     assert.equal(seen.length, 2, 'agy was not run a third time');
   } finally { w.done(); }
+});
+
+/*
+ * 2026-12-22: the only agy model was refused for 149 h, its quota came back
+ * early, /usage read 0 % used, and agy was passed by until the instant named.
+ */
+test('a read that shows no spent window lifts a model\'s quota refusal and review takes it again; a spent window, or a model set aside for cutting sessions short, stays', async () => {
+  const model = 'gemini-4-argon-high';
+  const clean = group('Gemini 4 Argon', '100% (resets 2026-11-15T16:00:00Z)', '100% (resets 2026-11-20T00:00:00Z)');
+  const spent = group('Gemini 4 Argon', '100% (resets 2026-11-15T16:00:00Z)', '0% (resets 2026-11-20T00:00:00Z)');
+  for (const { why, cause, text, lifted } of [
+    { why: 'a quota, room again', cause: 'quota', text: clean, lifted: true },
+    { why: 'a quota, still spent', cause: 'quota', text: spent, lifted: false },
+    { why: 'set aside for cutting short', cause: 'cut-short', text: clean, lifted: false },
+  ]) {
+    const w = workspace();
+    try {
+      const root = runnerDir(w.env);
+      writeCapacity(applyRefusal(readCapacity({ root }), 'agy', WEEK, model, NOW, cause), { root });
+      assert.equal(review(readCapacity({ root })).spec, 'claude:opus:medium', `${why}: held before the read`);
+      const got = await makeAgyUsageReader({ provider: 'agy', env: w.env, now: () => NOW, collect: answering(text).collect })();
+      assert.deepEqual(got.liftedModels, lifted ? [{ model, until: WEEK }] : [], why);
+      assert.deepEqual(readCapacity({ root }).providers.agy.model_refusals, lifted ? {} : { [model]: WEEK }, why);
+      assert.equal(review(readCapacity({ root })).spec, lifted ? `agy:${model}:high` : 'claude:opus:medium', why);
+    } finally { w.done(); }
+  }
 });
 
 test('a kept snapshot older than STALE_MS: a full window with a printed reset is still exhausted, an under-limit one reads unknown', async () => {

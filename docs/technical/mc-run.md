@@ -769,9 +769,11 @@ a `quota` or `login` refusal and, for Claude, also clears
 A read that still shows a full window keeps the refusal, and so does a failed
 read or one dropped by its baseline. A `host` refusal is left to its check: a
 clean read lifts only the refusal held under it, and the provider stays
-refused, with no "usable again" line. Model refusals (agy's per-model quota,
-the cut-short set-aside) are not judged by a plan-wide read and stay until
-their instant. A refusal is lifted at the next poll (`CAPACITY_POLL_MS`) or
+refused, with no "usable again" line. A clean read also lifts the quota
+refusals of single models (agy's), since no window of the plan is spent, and
+`runner.log` says `<provider>:<model> usable again — …` in the same words. A
+model set aside for cutting sessions short (listed in `model_set_aside` beside
+`model_refusals`) stays until its instant: usage says nothing about it. A refusal is lifted at the next poll (`CAPACITY_POLL_MS`) or
 by `mc run --billing --refresh` (*Billing*); there is no check before each
 launch.
 

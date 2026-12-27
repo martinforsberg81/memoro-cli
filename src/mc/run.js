@@ -1148,6 +1148,7 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
           if (got?.stop) { stoppedReaders.add(provider); say(`${provider} capacity not read: ${got.why} — the reader stops until the runner restarts; the last snapshot stands`); return; }
           say(got?.ok ? `${provider} capacity read — its subscription windows are noted${notRead(got.unread)}` : `${provider} capacity not read: ${got?.why || 'no answer'} — the last snapshot stands`);
           if (got?.lifted) say(`${provider} usable again — its usage read shows no spent window (the ${got.lifted.cause} refusal until ${got.lifted.until} is lifted)`);
+          for (const { model, until } of got?.liftedModels ?? []) say(`${provider}:${model} usable again — its usage read shows no spent window (the quota refusal until ${until} is lifted)`);
         }).catch((error) => say(`${provider} capacity not read: ${error?.message || error} — the last snapshot stands`)).finally(() => inFlight.delete(provider));
       }
     };
@@ -3458,10 +3459,12 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
       if (held + 1 < CUT_SHORT_LIMIT) return applyCutShort(state, provider, model, held + 1);
       const nowMs = deps.now().getTime();
       const until = nowMs + QUOTA_SLEEP_MS;
-      // A refusal the read already wrote that runs longer is kept.
+      // A refusal the read already wrote that runs longer is kept, with its cause.
       const already = Date.parse(normaliseCapacity(state).providers[provider].model_refusals[model] ?? '');
-      setAside = Number.isFinite(already) && already > until ? already : until;
-      return applyRefusal(applyCutShort(state, provider, model, 0), provider, new Date(setAside).toISOString(), model, deps.now());
+      const reset = applyCutShort(state, provider, model, 0);
+      if (Number.isFinite(already) && already > until) { setAside = already; return reset; }
+      setAside = until;
+      return applyRefusal(reset, provider, new Date(until).toISOString(), model, deps.now(), 'cut-short');
     });
     if (recorded && setAside) say(`${settings.tool}:${model} set aside until ${untilText(setAside)} — two sessions cut short in a row`);
   }

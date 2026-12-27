@@ -13,7 +13,9 @@
  * (`refusal_cause`, `refusal_since`: additive, a refusal without a cause reads
  * as `quota`; under a `host` refusal, the `quota` or `login` one it was written
  * over, `refusal_under`, additive the same way), and per-model refusal instants (`model_refusals`, additive: a file
- * without it reads as none, an older mc ignores it), beside them the reviews each
+ * without it reads as none, an older mc ignores it) with the models among them
+ * that were set aside for cutting sessions short rather than refused for a quota
+ * (`model_set_aside`, additive the same way), beside them the reviews each
  * model cut short in a row (`model_cut_short`, additive the same way) —
  * and, beside it, the last failure. A failure never erases the snapshot before
  * it; it says so. A window whose reset has passed is expired: its usage is
@@ -100,6 +102,11 @@ function modelRefusals(value) {
   return Object.fromEntries(Object.entries(value).filter(([id, until]) => id && iso(until)).map(([id, until]) => [id, until]));
 }
 
+/** The refused models a cut-short streak set aside (`model_set_aside`), those without a refusal dropped; every other model refusal is a quota's. */
+function setAsideModels(value, refusals) {
+  return Array.isArray(value) ? [...new Set(value)].filter((id) => typeof id === 'string' && Object.hasOwn(refusals, id)) : [];
+}
+
 /** `{ <model>: <count> }` of the reviews each model cut short in a row, bad or zero entries dropped; empty when the file has none. */
 function cutShortCounts(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
@@ -122,6 +129,7 @@ function normaliseProvider(raw, provider) {
   const observed = iso(raw?.observed_at);
   const windows = Object.fromEntries(WINDOWS[provider].map((name) => [name, observed ? window(raw?.windows?.[name]) : null]));
   const refused = iso(raw?.refusal_until);
+  const modelRefused = modelRefusals(raw?.model_refusals);
   const cause = refused ? (REFUSAL_CAUSES.includes(raw?.refusal_cause) ? raw.refusal_cause : 'quota') : null;
   return {
     observed_at: observed,
@@ -132,7 +140,8 @@ function normaliseProvider(raw, provider) {
     refusal_cause: cause,
     refusal_since: refused ? iso(raw?.refusal_since) : null,
     refusal_under: cause === 'host' ? refusalUnder(raw?.refusal_under) : null,
-    model_refusals: modelRefusals(raw?.model_refusals),
+    model_refusals: modelRefused,
+    model_set_aside: setAsideModels(raw?.model_set_aside, modelRefused),
     model_cut_short: cutShortCounts(raw?.model_cut_short),
     failure: failure(raw?.failure),
   };
@@ -196,31 +205,44 @@ function spentWindows(state, provider, now) {
 
 /**
  * One completed collector read applied to the latest state, and what it says
- * about the provider's refusal: `{ state, clean, lifted }`. A concurrent
+ * about its refusals: `{ state, clean, lifted, liftedModels }`. A concurrent
  * provider-local observation wins over an older in-flight success (the read is
  * dropped: not clean); a failure records its attempt while keeping the last
  * valid snapshot. A success is `clean` when the observation it leaves shows no
  * known window at or above 100 % and the reader saw no full limit
  * (`answer.full`); a clean read lifts a live `quota` or `login` refusal of the
- * provider, and `lifted` is `{ cause, until }` of the one it lifted. A `host`
- * refusal and the model refusals are left alone. The caller holds the short
+ * provider, and `lifted` is `{ cause, until }` of the one it lifted. It lifts
+ * the live quota refusals of single models too (`liftedModels`, `{ model, until }`
+ * each): no window of the plan is spent, so none of its models is. A `host`
+ * refusal and a model set aside for cutting sessions short
+ * (`model_set_aside`) are left alone: usage says nothing about either. The caller holds the short
  * runner lock around this synchronous read-patch-write only.
  */
 export function collectedCapacity(state, provider, answer, now = new Date(), baseline = null) {
   const current = normaliseCapacity(state);
   const changed = baseline !== null && JSON.stringify(current.providers[provider]) !== baseline;
-  if (answer?.ok && changed) return { state: current, clean: false, lifted: null };
-  if (!answer?.ok) return { state: applyFailure(current, provider, { why: answer?.why || 'subscription read failed' }, now), clean: false, lifted: null };
+  if (answer?.ok && changed) return { state: current, clean: false, lifted: null, liftedModels: [] };
+  if (!answer?.ok) return { state: applyFailure(current, provider, { why: answer?.why || 'subscription read failed' }, now), clean: false, lifted: null, liftedModels: [] };
   const observed = applyObservation(current, provider, {
     windows: adapterOfProvider(provider)?.PLAN_STATE != null ? streamWindowsOf(provider, current.providers[provider].windows, answer.windows, answer.unread) : answer.windows,
     models: answer.models ?? null,
   }, now);
   const clean = answer.full !== true && spentWindows(observed, provider, now).length === 0;
-  const held = standingRefusal(observed.providers[provider], now);
-  if (!clean || !held) return { state: observed, clean, lifted: null };
+  if (!clean) return { state: observed, clean, lifted: null, liftedModels: [] };
+  const { state: open, liftedModels } = liftModelQuotas(observed, provider, now);
+  const held = standingRefusal(open.providers[provider], now);
+  if (!held) return { state: open, clean, lifted: null, liftedModels };
   // A host refusal stays with its check; a quota or login one held under it is lifted, and the provider is still refused.
-  if (held.cause === 'host') return { state: held.under ? withProvider(observed, provider, { refusal_under: null }) : observed, clean, lifted: null };
-  return { state: applyRefusal(observed, provider, null, null, now), clean, lifted: { cause: held.cause, until: held.until } };
+  if (held.cause === 'host') return { state: held.under ? withProvider(open, provider, { refusal_under: null }) : open, clean, lifted: null, liftedModels };
+  return { state: applyRefusal(open, provider, null, null, now), clean, lifted: { cause: held.cause, until: held.until }, liftedModels };
+}
+
+/** The state without the provider's model refusals a quota wrote, and the live ones among them as `{ model, until }`. */
+function liftModelQuotas(state, provider, now) {
+  const { model_refusals: refusals, model_set_aside: setAside } = state.providers[provider];
+  const kept = Object.fromEntries(Object.entries(refusals).filter(([id]) => setAside.includes(id)));
+  const liftedModels = Object.entries(refusals).filter(([id, until]) => !setAside.includes(id) && after(until, now)).map(([id, until]) => ({ model: id, until }));
+  return { state: withProvider(state, provider, { model_refusals: kept }), liftedModels };
 }
 
 /**
@@ -254,7 +276,9 @@ export function applyCollectedCapacity(state, provider, answer, now = new Date()
  * The instant a provider refused until, or null to clear it, and its `cause`
  * (REFUSAL_CAUSES; anything else is `quota`). With a `model`, the refusal is
  * that model's alone (`model_refusals`): the provider's other models stay
- * eligible, and a passed instant of another model is dropped on the way.
+ * eligible, and a passed instant of another model is dropped on the way. Its
+ * `cause` is `cut-short` for a model set aside after a streak
+ * (`model_set_aside`, which no capacity read lifts), else a quota.
  *
  * Over a provider refusal in force at `now` (standingRefusal): the same cause
  * renewed keeps the instant first seen and takes the later end. A `host`
@@ -281,7 +305,11 @@ export function applyRefusal(state, provider, until, model = null, now = new Dat
   }
   const held = normaliseCapacity(state).providers[provider].model_refusals;
   const live = Object.fromEntries(Object.entries(held).filter(([id, at]) => id !== model && after(at, now)));
-  return withProvider(state, provider, { model_refusals: iso(until) ? { ...live, [model]: iso(until) } : live });
+  const setAside = normaliseCapacity(state).providers[provider].model_set_aside.filter((id) => id !== model);
+  return withProvider(state, provider, {
+    model_refusals: iso(until) ? { ...live, [model]: iso(until) } : live,
+    model_set_aside: cause === 'cut-short' ? [...setAside, model] : setAside,
+  });
 }
 
 /** How many reviews in a row `model` of `provider` cut short (`model_cut_short`); 0 when none. */
