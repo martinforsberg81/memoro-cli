@@ -216,7 +216,8 @@ its existing audited job, not the dictionary token. See memoro's
 The local run record remains the receipt for reference grammar promotion;
 no separate core operational credential is needed.
 
-In direct mode before cutover, a run's writes can use **Wrangler's login
+On mc-server the kept key is the only way since 2026-12-27, when Wrangler's
+login was removed there. In direct mode, on a machine with a login, a run's writes can use **Wrangler's login
 on this machine**, the authority
 `mc deploy` already uses (Martin, 2026-11-22: the scripts run where the
 authority already is). With no key kept, the child of an act whose
