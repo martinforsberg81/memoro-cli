@@ -13,7 +13,7 @@ uses none of this machine's memory, so more goals are worked on at once (Martin,
 - `address` and `environment`: the public address of the door and the id of the cloud environment that holds its key.
   Without both nothing starts.
 
-They are read live. The key itself is in `~/.memoro/mc/cloud-key` (mode 600) and is never printed.
+They are read live. The page counts the sessions there beside the lanes here (`5/6 lanes · cloud 2/4`). The key itself is in `~/.memoro/mc/cloud-key` (mode 600) and is never printed.
 
 ## How a session is started
 

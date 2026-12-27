@@ -6,6 +6,7 @@
  */
 import { DESKS } from './session-owner.js';
 import { mergeFailureSummary } from './merge-red.js';
+import { laneCounts } from './lane-count.js';
 import { ageWords } from './page-cache.js';
 import { clipCell } from './page-grid.js';
 import { dayWords, howLong, straysReading } from './page-maintenance.js';
@@ -52,7 +53,7 @@ export function headerRows(c, wide, data, version) {
   const facts = [
     { text: `MC${version ? ` ${version}` : ''}`, styles: ['bold'] },
     { text: `runner ${runner.process?.alive ? 'on' : 'off'}`, styles: runner.process?.alive ? [] : ['yellow'] },
-    lanes ? { text: `${(runner.sessions || []).length}/${lanes} lanes`, styles: ['grey'] } : null,
+    lanes ? { text: laneCounts(runner), styles: ['grey'] } : null,
     runner.day?.cost == null ? null : { text: `runner ${money(runner.day.cost)} today`, styles: ['grey'] },
     { text: `deploy ${at ? at.replace('T', ' ').replace(/:\d{2}(?:\.\d+)?Z$/u, '') : 'none recorded'}`, styles: ['grey'] },
   ].filter(Boolean);

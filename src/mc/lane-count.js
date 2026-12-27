@@ -134,3 +134,11 @@ export function writeLaneCount(value, { root = mcHome(), now = new Date() } = {}
   writeJsonAtomic(laneCountPath(root), { lanes: seen.count, ...legacyFields(seen.count), set: now.toISOString() }, { mode: 0o600 });
   return { ok: true, lanes: seen.count };
 }
+
+/** The page's count of sessions against the lanes: those here, then the cloud's when it has places or sessions (`mc cloud lanes`). */
+export function laneCounts(runner) {
+  const sessions = runner?.sessions || [];
+  const far = sessions.filter((session) => session.cloud).length;
+  const cloud = runner?.setting?.cloud?.lanes ?? 0;
+  return `${sessions.length - far}/${runner?.setting?.lanes ?? runner?.lanes?.length ?? sessions.length} lanes${cloud || far ? ` · cloud ${far}/${cloud}` : ''}`;
+}

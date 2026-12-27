@@ -73,6 +73,7 @@ import { GITHUB_STATE, githubFailures, mayAsk } from './github-backoff.js';
 import { deployMendLine, deployMendReading } from './deploy-repair.js';
 import { mainMendReading } from './main-repair.js';
 import { DEFAULT_LANES, readLaneCount } from './lane-count.js';
+import { readCloudConfig } from './cloud-config.js';
 import { languageState } from './language-runs.js';
 import { HELPER_REPOS, digestDirs, findDigest, intakeDir } from './helper-collect.js';
 import { listAllProposals } from './area-proposals.js';
@@ -374,6 +375,8 @@ export function runnerSection({
   // What `mc run lanes` set: how many sessions run at once, across every
   // repository. The rows are one per lane, so the page needs the number.
   lanes: setting = { lanes: DEFAULT_LANES },
+  // What `mc cloud` set: how many run in the cloud beside them, and which kinds.
+  cloud = { lanes: 0, kinds: [] },
   // `~/mc/runner/github.json` as the round left it: the repositories whose
   // last `gh pr list` failed, why, and since when (github-backoff.js).
   github = null,
@@ -416,8 +419,8 @@ export function runnerSection({
     stop_requested: stop && !Number.isNaN(stopAt)
       ? { at: new Date(stopAt).toISOString(), age_seconds: Math.max(0, Math.round((now.getTime() - stopAt) / 1000)) }
       : null,
-    lanes: lanesOfRunner(sessions, setting),
-    setting: { lanes: setting.lanes ?? DEFAULT_LANES },
+    lanes: lanesOfRunner(sessions.filter((session) => !session.cloud), setting),
+    setting: { lanes: setting.lanes ?? DEFAULT_LANES, ...(cloud.lanes ? { cloud: { lanes: cloud.lanes, kinds: cloud.kinds } } : {}) },
     process,
     // One entry per repository the round could not ask GitHub about, while
     // that lasts: the round's `prsFailed`, carried between rounds.
@@ -1830,6 +1833,7 @@ export async function collectPage({
     // total `mc run lanes` set, across all of them.
     repos: present.map((repo) => repo.name),
     lanes: laneSetting,
+    cloud: readCloudConfig(),
     github: readJson(join(root, 'runner', GITHUB_STATE)),
     disk: readJson(join(root, 'runner', RUNNER_DISK)),
     memory: readJson(join(root, 'runner', RUNNER_MEMORY)),
