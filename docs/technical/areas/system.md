@@ -217,6 +217,7 @@ On main now:
 - [mc-asc.md](../mc-asc.md)
 - [mc-backup.md](../mc-backup.md)
 - [mc-brief.md](../mc-brief.md)
+- [mc-cloud.md](../mc-cloud.md)
 - [mc-codebase.md](../mc-codebase.md)
 - [mc-cut.md](../mc-cut.md)
 - [mc-deploy.md](../mc-deploy.md)
