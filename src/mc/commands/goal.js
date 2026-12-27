@@ -74,7 +74,7 @@ import { isAbsolute, join, relative, sep } from 'node:path';
 
 import { commandUsage } from '../command-help.js';
 import { unmetCriteria } from '../criteria.js';
-import { buildDispatches } from '../goal-dispatch-evidence.js';
+import { buildDispatches, dispatchRecords } from '../goal-dispatch-evidence.js';
 import { isSourceArea, proposedStand, proposedWords, readAreas } from '../areas.js';
 import { checkVerdict, trippedAreas } from '../review-verdict.js';
 import { dropItems, evidenceIds, readEvidence, evidenceLines, evidenceRefusal, itemKey, makeRecord, removeCriterionItem, setItem as setEvidence, worktreeHeads } from '../goal-evidence.js';
@@ -2044,7 +2044,9 @@ function buildOutcome(goal, ctx, { hold, isPhaseOpen, worktrees }) {
   }
   if (goal.status !== 'ready') return null;
   const state = { root: workRoot(ctx.env), read: ctx.read };
-  const latest = buildDispatches({ ...state, programme: goal.programme, goal: goal.goal, list: ctx.listFiles }).filter((one) => !round || one.kind === 'repair').at(-1);
+  // One read of the runner's logs per command, however many goals it lists.
+  ctx.dispatchRecords ??= dispatchRecords({ ...state, list: ctx.listFiles });
+  const latest = buildDispatches({ ...state, programme: goal.programme, goal: goal.goal, records: ctx.dispatchRecords }).filter((one) => !round || one.kind === 'repair').at(-1);
   const waits = buildWaitsForMain(goal, state);
   if (!latest && !waits.length) return null;
   // Runner accounting entries have no Next. Do not look past a stage change for one.

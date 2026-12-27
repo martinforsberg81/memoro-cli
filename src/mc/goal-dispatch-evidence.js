@@ -26,26 +26,38 @@ export function toolStartIds(text) {
 export function hasToolStart(text) { return toolStartIds(text).length > 0; }
 
 /**
+ * The runner's records, read and parsed once: every dispatch announcement, the
+ * completed runs by goal, and the names of the log files. The logs hold every
+ * goal's history, so a command that asks about many goals reads them once and
+ * passes the same records to each `buildDispatches`.
+ */
+export function dispatchRecords({ root, read, list }) {
+  const dir = join(root, 'runner', 'log');
+  const announcements = [];
+  for (const name of ['runner.log.1', 'runner.log']) {
+    for (const line of (read(join(dir, name)) ?? '').split('\n')) {
+      const match = line.match(/^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)\s+goal:([a-z0-9-]+)\/([a-z0-9-]+): (build|repair|review|plan|draft|mend) starting \(/u);
+      if (match) announcements.push({ at: match[1], programme: match[2], goal: match[3], kind: match[4], line });
+    }
+  }
+  const rows = String(read(join(dir, 'runs.tsv')) ?? '').trim().split('\n').map((line) => line.split('\t'));
+  const header = rows.shift() ?? [];
+  const runs = Map.groupBy(rows.map((cells) => Object.fromEntries(header.map((key, i) => [key, cells[i]])))
+    .filter((row) => row.seconds !== '' && row.seconds !== '-' && Number.isFinite(Number(row.seconds)) && Number.isFinite(Date.parse(row.ts))), (row) => row.name);
+  return { dir, announcements, runs, names: list?.(dir) ?? [] };
+}
+
+/**
  * An announcement alone is not a tool boundary. Completed runs identify their
  * goal and tool session; a trace identifies the same session in its start event.
  * Match all three, and refuse ambiguous or missing records. The timestamp in a
  * trace stem is sampled before the announcement, not necessarily within one
  * second of it. The flattened stem alone never identifies a goal.
  */
-export function buildDispatches({ root, programme, goal, read, list }) {
-  const dir = join(root, 'runner', 'log');
-  const lines = [read(join(dir, 'runner.log.1')), read(join(dir, 'runner.log'))]
-    .filter(Boolean).flatMap((text) => text.split('\n'));
-  const announcements = [];
-  for (const line of lines) {
-    const match = line.match(/^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)\s+goal:([a-z0-9-]+)\/([a-z0-9-]+): (build|repair|review|plan|draft|mend) starting \(/u);
-    if (match) announcements.push({ at: match[1], programme: match[2], goal: match[3], kind: match[4], line });
-  }
-  const rows = String(read(join(dir, 'runs.tsv')) ?? '').trim().split('\n').map((line) => line.split('\t'));
-  const header = rows.shift() ?? [];
-  const runs = rows.map((cells) => Object.fromEntries(header.map((key, i) => [key, cells[i]])))
-    .filter((row) => row.name === `goal:${programme}/${goal}` && row.seconds !== '' && row.seconds !== '-' && Number.isFinite(Number(row.seconds)) && Number.isFinite(Date.parse(row.ts)));
-  const files = (list?.(dir) ?? []).filter((name) => name.startsWith(`goal-${programme}-${goal}-`) && name.endsWith('.jsonl'));
+export function buildDispatches({ root, programme, goal, read, list, records = dispatchRecords({ root, read, list }) }) {
+  const { dir, announcements } = records;
+  const runs = records.runs.get(`goal:${programme}/${goal}`) ?? [];
+  const files = records.names.filter((name) => name.startsWith(`goal-${programme}-${goal}-`) && name.endsWith('.jsonl'));
   return announcements.filter((item) => item.programme === programme && item.goal === goal && BUILD_KINDS.has(item.kind)).map((item) => {
     // Runner durations are rounded and timestamps have second precision.
     const matchesRun = (row, pick) => row.kind === BUILD_KINDS.get(pick.kind)

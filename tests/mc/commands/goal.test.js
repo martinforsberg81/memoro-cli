@@ -127,6 +127,24 @@ async function goalOutcomeViews(f) {
   return result;
 }
 
+test('goal list reads the runner\'s logs once, however many goals it lists', async () => {
+  const logDir = '/work/runner/log';
+  const f = fixture({ env: { MC_WORK_ROOT: '/work' }, files: seededGoal({
+    [`${HOME}/mc/goals/second/GOAL.json`]: goalJson(),
+    [`${logDir}/runner.log`]: '2026-11-01T20:00:00Z goal:mc/plain: build starting (codex)\n2026-11-01T20:30:00Z goal:mc/second: build starting (codex)\n',
+    [`${logDir}/runs.tsv`]: 'ts\tname\tkind\tseconds\tsession\texit\n2026-11-01T20:00:10Z\tgoal:mc/plain\tbuild-goal\t10\tsession-1\t1\n',
+    [`${logDir}/goal-mc-plain-20261101T200000Z.jsonl`]: '{"type":"thread.started","thread_id":"session-1"}\n',
+  }) });
+  const reads = [];
+  const { read } = f.deps;
+  f.deps.read = (path) => { reads.push(path); return read(path); };
+  assert.equal(await run(['list', 'mc'], f.deps), 0, f.err());
+  assert.match(f.out(), /mc\/plain .*build started/u);
+  assert.match(f.out(), /mc\/second .*build start unknown/u);
+  const logs = ['runner.log.1', 'runner.log', 'runs.tsv'].map((name) => `${logDir}/${name}`);
+  assert.deepEqual(reads.filter((path) => logs.includes(path)), logs);
+});
+
 test('goal outcome: a later unmatched announcement retains the eligible build continuation in list and show', async () => {
   const logDir = '/work/runner/log';
   const completion = [
