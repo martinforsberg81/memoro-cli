@@ -528,7 +528,7 @@ the resulting ownership and delivery state.
 
 ## Horizons
 
-A horizon is what Martin has decided is worked toward now, roughly one to two months, across several programmes, not a standing aim per area. A one-end deliverable is a programme. Before drafting, the desk reads [writing a horizon](../../canon/tasks/writing-a-horizon.md); it writes the playback in English and, when its content follows from what Martin has said, stores it and tells him in one Swedish line, without asking him to approve it (Martin, 2026-11-20). The desk keeps a standing
+A horizon is what Martin has decided is worked toward now, roughly one to two months, across several programmes, not a standing aim per area. The one exception is `the-assistant`, which is standing and has a page for each part in `parts/` (Martin, 2026-12-27). A one-end deliverable is a programme. Before drafting, the desk reads [writing a horizon](../../canon/tasks/writing-a-horizon.md); it writes the playback in English and, when its content follows from what Martin has said, stores it and tells him in one Swedish line, without asking him to approve it (Martin, 2026-11-20). The desk keeps a standing
 list of them, each with its playback; the order of the open ones is the
 priority. Everything stored in a horizon is English text.
 
