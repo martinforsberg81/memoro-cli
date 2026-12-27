@@ -248,9 +248,10 @@ function header(c, wide, data, now) {
   const alive = Boolean(runner.process?.alive);
   const at = runner.production?.at;
   const today = at && at.slice(0, 10) === now.toISOString().slice(0, 10);
+  const far = (runner.sessions || []).filter((session) => session.cloud).length;
   const facts = [
     { text: `runner ${alive ? 'on' : 'off'}`, tone: alive ? null : 'yellow' },
-    { text: `${(runner.sessions || []).length} running` },
+    { text: `${(runner.sessions || []).length} running${far ? `, ${far} in the cloud` : ''}` },
   ];
   const deploy = at ? { text: `deployed ${at.slice(today ? 11 : 5, 16).replace('T', ' ')}` } : { text: 'no deploy recorded' };
   const providers = (data.provider_use || []).map(({ provider, used }) => ({ text: `${provider} ${used == null ? '?' : `${used}%`}` }));
