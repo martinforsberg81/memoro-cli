@@ -7565,6 +7565,7 @@ test('a cloud lane pushes the goal\'s branch and starts it there with the role a
   assert.match(prompt, /The goal, as `mc goal show` renders it/u);
   assert.ok(prompt.includes('https://door.example id1.secret'));
   assert.equal(current[0].cloud, true);
+  assert.equal(f.calls.attached.length, 0, 'this machine installs nothing for it');
 });
 
 test('the cloud takes only the kinds that are allowed, and a goal it could not start is left for this machine', async () => {
