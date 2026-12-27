@@ -111,6 +111,10 @@ import { PR_LIST_ARGS } from './open-prs.js';
 import { mergePrs } from './page-cache.js';
 import { profileArgs } from './portrait.js';
 import { DEFAULT_LANES, readLaneCount } from './lane-count.js';
+import { CLOUD_LANE_BASE, readCloudConfig } from './cloud-config.js';
+import { cloudPrompt } from './cloud-prompt.js';
+import { createCloudSession } from './cloud-registry.js';
+import { NOT_STARTED, settleCloudSessions } from './cloud-watch.js';
 import { answerMainMend, buildWaitsForMain, dropQueuedOfMain, failMainMend, mainMendBranch, mainMendPrompt, mainRepairWaits, readMainMends, removeFinishedWorktrees, updateMainMends } from './main-repair.js';
 import { productionHold } from './production-hold.js';
 import { settleProductionRepairs } from './production-return.js';
@@ -274,6 +278,15 @@ export function laneTotal(deps = {}) {
   const read = deps.laneCount || (() => readLaneCount({ repos: REPO_NAMES.length }));
   const value = read();
   return typeof value === 'number' ? value : value?.lanes;
+}
+
+/** How long the cloud lanes start nothing after a session that did not start or never reached this server. */
+const CLOUD_PAUSE_MS = 30 * 60_000;
+
+/** The sessions that run in the cloud, beside the total and not of it: `{ lanes, kinds, address, environment }`, no lanes when it cannot start any (docs/technical/mc-cloud.md). */
+export function cloudSetting(deps = {}) {
+  const config = deps.cloud?.();
+  return config?.ready ? config : { lanes: 0, kinds: [] };
 }
 
 /** Short shas of two lengths name one commit when one starts the other. */
@@ -645,6 +658,7 @@ export function realDeps(env = process.env) {
       readApi: () => readBillingApi({ root: runnerDir(env) }),
       patchState: (patch) => patchBillingState(patch, { root: runnerDir(env) }),
     },
+    cloud: () => readCloudConfig(),
     // The model catalog (`models.json`, model-config.js) and capacity snapshot are read at launch.
     catalog: () => readModels(env),
     capacity: { read: () => readCapacity({ root: runnerDir(env) }), write: (state) => writeCapacity(state, { root: runnerDir(env) }) },
@@ -1094,7 +1108,7 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
    * goal's build. When it leaves the list no candidate, the answer is `{ ok: false, declined: true }`, not a wait.
    * `setAside` is a reader's walk (`readerWalk`): the `{ tool, model }` candidates it set aside, which the choice is made without.
    */
-  function routeClass(cls, { avoid = null, catalog = null, passBy = [], setAside = [] } = {}) {
+  function routeClass(cls, { avoid = null, catalog = null, passBy = [], setAside = [], cloud = false } = {}) {
     // Every launch is chosen here: the host's Claude settings are read before claude can be chosen.
     checkClaudeHost();
     try {
@@ -1105,6 +1119,8 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
         if (!left.length && given[cls]?.length) return { ok: false, declined: true, class: cls, reason: `every ${cls} candidate declined the work — ${passBy.join(', ')}` };
         given = { ...given, [cls]: left };
       }
+      // The cloud runs only the tools whose adapter can start a session there.
+      if (cloud) given = { ...given, [cls]: (given[cls] ?? []).filter((candidate) => declared(candidate.tool, 'CLOUD_SESSION')) };
       const aside = new Set((setAside ?? []).map(modelKey));
       if (aside.size) given = { ...given, [cls]: (given[cls] ?? []).filter((candidate) => !aside.has(modelKey(candidate))) };
       const chosen = chooseCandidate({ cls, catalog: given, capacity: capacity.read(), now: deps.now(), avoid, priority: saved.providerPriority ?? 'auto', launchable: (tool) => Boolean(deps.launch(tool)?.ok), waitForReserve });
@@ -1727,6 +1743,9 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
    * operator inspect held lanes.
    */
   let running = 0;
+  let runningCloud = 0;
+  // The cloud or the way back from it failed: no other goal is tried on it for a while.
+  let cloudPauseUntil = 0;
   let seen = { held: 0, cap: null };
   /** The total as `lanes.json` says it now: an integer above 0. */
   function capNow() {
@@ -1742,13 +1761,20 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
   const saveWaiters = () => writeJson(waitingPath, { waiters });
   function takeSlot(name, waiter = null) {
     const cap = capNow();
-    const held = running + stepsHeld().filter((h) => h.other).length;
+    const held = running + stepsHeld().filter((h) => h.other && !h.cloud).length;
     seen = { held, cap };
     if (held >= cap || (waiters.length && waiters[0] !== waiter)) return false;
     running += 1;
     return true;
   }
   const dropSlot = () => { running -= 1; };
+  /** A place in the cloud, taken in one tick as a slot here is. A session there waits for none: its lane is its place. */
+  function takeCloudSlot() {
+    if (runningCloud + stepsHeld().filter((h) => h.other && h.cloud).length >= cloudSetting(deps).lanes) return false;
+    runningCloud += 1;
+    return true;
+  }
+  const dropCloudSlot = () => { runningCloud -= 1; };
   /** STOP, UPDATE and failed waits retire their tickets. No await separates
    * admission from taking a slot. */
   async function waitForSlot(name, { repo = null, lane = 0 } = {}) {
@@ -1781,6 +1807,8 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
    */
   const claims = new Set();
   const claimRepos = new Map();
+  /** The claims that are for the cloud: repositories share the lanes here and the lanes there apart. */
+  const cloudClaims = new Set();
   /** The billing of a launch: the route's when it sent the class to the API reserve, otherwise the plan's until a window is full or the plan has refused. */
   async function billingFor(launch, route, model = null, { planOnly = false } = {}) {
     const provider = providerOf(launch);
@@ -1952,16 +1980,18 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
    * One goal session, claimed for its length: `{ ran, name, goal }`, `{ stop }`,
    * or `{ ran: 0 }` when it did not start.
    */
-  async function goalPass({ goal, repo }, { lane, label }) {
+  async function goalPass({ goal, repo }, { lane, label, cloud = false }) {
     const name = goalName(goal);
     claims.add(name);
     claimRepos.set(name, repo);
+    if (cloud) cloudClaims.add(name);
     let outcome;
     try {
-      outcome = await runGoal(goal, { repo, lane });
+      outcome = await runGoal(goal, { repo, lane, cloud });
     } finally {
       claims.delete(name);
       claimRepos.delete(name);
+      cloudClaims.delete(name);
     }
     if (outcome === 'stop') return { ran: 0, stop: true };
     if (outcome === 'skipped:disk' || outcome === 'skipped:disk-busy') return { ran: 0, waited: outcome };
@@ -2974,9 +3004,9 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
    * candidate can run on its plan; a review never waits for want of another
    * model (`chooseReview`, model-choice.js).
    */
-  function reviewRoute(goal) {
+  function reviewRoute(goal, { cloud = false } = {}) {
     const built = lastBuildEntry(goal.log);
-    const route = routeClass(REVIEW_CLASS, { avoid: built?.model ? { tool: built.tool, model: built.model } : null });
+    const route = routeClass(REVIEW_CLASS, { avoid: built?.model ? { tool: built.tool, model: built.model } : null, cloud });
     if (!route.ok) return { reason: route.reason };
     return { ok: true, route, settings: routedSettings(null, null, { kind: 'goal', candidate: route.candidate }) };
   }
@@ -3686,7 +3716,7 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
    * its work where it was, in the tree. Nothing is merged, aborted or
    * committed here for the same reason.
    */
-  async function runGoal(goal, { repo: repoName, lane }) {
+  async function runGoal(goal, { repo: repoName, lane, cloud = false }) {
     const name = goalName(goal);
     const release = goalRelease(goal);
     if (release?.problems) return 'skipped:held';
@@ -3711,7 +3741,7 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
     const textBefore = kind === 'build' || repair ? goalTextDigest(goal, release) : null;
     // The desk's round asks again: a model that declined the build has not seen what the review found.
     const declined = textBefore ? declinedModels(repair ? inStage(parseLog(deps.read(logPath) ?? ''), 'desk') : parseLog(deps.read(logPath) ?? ''), textBefore) : [];
-    const routed = review ? reviewRoute(goal) : { route: routeClass(routeList, { passBy: declined }) };
+    const routed = review ? reviewRoute(goal, { cloud }) : { route: routeClass(routeList, { passBy: declined, cloud }) };
     if (review && !routed.ok) { say(`${name}: its review waits — ${routed.reason}`); return 'skipped:no-capacity'; }
     const { route } = routed;
     if (route.declined) {
@@ -3724,17 +3754,21 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
     const launch = deps.launch(settings.tool);
     if (!launch?.ok) { say(`${name}: ${settings.tool} is not available on this machine (${launch?.hint || launch?.reason}), skip`); return 'skipped:tool-missing'; }
     const cwd = worktree;
-    const slot = await waitForSlot(name, { repo: repoName, lane });
+    const slot = cloud ? (takeCloudSlot() ? 'ok' : 'full') : await waitForSlot(name, { repo: repoName, lane });
+    if (slot === 'full') return 'skipped:cloud-full';
     if (slot === 'stop') { say(`STOP file present (${paths.stop}) — not starting ${name}`); return 'stop'; }
     if (slot !== 'ok') { say(`${name}: UPDATE while waiting for a lane — starting no session, skip`); return 'skipped:update'; }
-    const picked = await billingFor(launch, route, settings.model, { planOnly: goal.i18n === true });
+    const freeSlot = cloud ? dropCloudSlot : dropSlot;
+    await settleCloudSessions(`${goal.programme}/${goal.goal}`, { env: deps.env });
+    // A session in the cloud is billed to the plan it is started from; there is no key there.
+    const picked = await billingFor(launch, route, settings.model, { planOnly: cloud || goal.i18n === true });
     if (picked.billing === 'unavailable') {
-      dropSlot();
+      freeSlot();
       return noCapacity(name, picked.why);
     }
     const admission = disk ? await disk.admit({ trigger: 'session:start', what: 'no session', hold: true }) : { admitted: true };
     if (!admission.admitted) {
-      dropSlot();
+      freeSlot();
       if (admission.busy) return 'skipped:disk-busy';
       const line = `disk: ${gb(admission.available)} free — no session started: ${admission.reason}`;
       say(line);
@@ -3804,7 +3838,7 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
         ? goalMendPrompt({ ...told, stage: goal.stage, status: goal.status, why: goal.log.at(-1) })
         : goalPrompt(told);
       const instructions = instructionsFor(launch.id, role.overlay);
-      const args = headlessArgs({ toolId: launch.id, adapter: launch.adapter, model: settings.model, effort: settings.effort, advisor: settings.advisor, instructions, prompt, profileArgs, cache: role.cache });
+      const args = cloud ? null : headlessArgs({ toolId: launch.id, adapter: launch.adapter, model: settings.model, effort: settings.effort, advisor: settings.advisor, instructions, prompt, profileArgs, cache: role.cache });
       const ts = stamp().replace(/[-:]/gu, '');
       // A goal's name holds a `/`, which a file stem may not.
       const stem = `goal-${goal.programme}-${goal.goal}-${ts}`;
@@ -3826,7 +3860,7 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
         const kept = join(goal.dir, ORDER_BEFORE_FILE);
         if (order && !String(deps.read(kept) ?? '').startsWith(mark)) deps.write(kept, `${mark}${order}`);
       }
-      say(`${name}: ${kind} starting (${describeSettings(launch.shortName, settings)}, ${describeWatch(launch.id, settings)})${picked.billing === 'credits' ? ` · on credits (${picked.why})` : ''} · ${routeList} list: ${route.basis} (${route.why})`);
+      say(`${name}: ${kind} starting${cloud ? ' in the cloud' : ''} (${describeSettings(launch.shortName, settings)}${cloud ? '' : `, ${describeWatch(launch.id, settings)}`})${picked.billing === 'credits' ? ` · on credits (${picked.why})` : ''} · ${routeList} list: ${route.basis} (${route.why})`);
       const t0 = deps.now().getTime();
       // There exactly as long as the session is, so in flight and slot are one
       // fact, and the eligibility of this goal is that same fact.
@@ -3835,7 +3869,7 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
         name, step: null, kind, variant: goalVariant(kind), programme: goal.programme, repo: repoName, lane, tool: settings.tool, model: settings.model,
         effort: settings.effort, advisor: settings.advisor, billing: picked.billing,
         check_in_minutes: requireCapability(launch.id, 'WATCH')?.checkIn ? settings.checkInMinutes : null, check_ins: 0,
-        started: stamp(), pid, worktree: cwd,
+        started: stamp(), pid, worktree: cwd, ...(cloud ? { cloud: true } : {}),
         ...(revision ? { repair_revision: revision } : {}),
         ...(marked?.generation ? { generation: marked.generation } : {}),
         ...(deps.identity?.(pid) || {}),
@@ -3857,7 +3891,22 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
       let result;
       let reserveRefusal;
       try {
-        const tool = gatewayLaunch({ provider: providerOf(launch), model: settings.model, bin: launch.spec.bin, args, billing: picked.billing, runnerAdmission: true });
+        const sessionEnv = {
+          // Nobody watches: the hook refuses Martin's acts (HEADLESS_RULES).
+          MC_HEADLESS: '1',
+          MC_ROLE: roleName, MC_PROGRAMME: goal.programme,
+          MC_GOAL: `${goal.programme}/${goal.goal}`, MC_REPO: repoName, MC_WORKAREA: worktree, MC_TOOL: settings.tool,
+          // The review uses this head as context; the Stop hook reads when it began.
+          ...(review ? { MC_REVIEW_HEAD: pr.head, MC_REVIEW_PR: String(pr.number), MC_SESSION_STARTED: new Date(t0).toISOString() } : {}),
+          ...(review && judged.seen?.length ? { MC_REVIEW_SEEN: judged.seen.join(' ') } : {}),
+          ...(writeBack ? { MC_REVIEW_WRITE_BACK: '1' } : {}),
+          ...(revision ? { MC_REPAIR_REVISION: revision } : {}),
+          ...(settings.model ? { MC_MODEL: settings.model } : {}),
+          ...scratchEnv,
+        };
+        const tool = cloud
+          ? { bin: process.execPath, args: [] }
+          : gatewayLaunch({ provider: providerOf(launch), model: settings.model, bin: launch.spec.bin, args, billing: picked.billing, runnerAdmission: true });
         const rechecked = await admission.recheck?.();
         if (rechecked && !rechecked.admitted) {
           say(rechecked.line);
@@ -3869,6 +3918,11 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
         if (stopRequested()) return 'stop';
         if (updateRequested()) return 'skipped:update';
         if (heldBy(goal) || (revision && goalRelease(goal, revision)?.problems)) return 'skipped:held';
+        if (cloud) {
+          const placed = placeInCloud({ goal, name, kind, roleName, branch, worktree, repoName, scratch, settings, launch, instructions, prompt, sessionEnv });
+          if (placed.error) { say(`${name}: not started in the cloud — ${placed.error}`); return 'skipped:cloud'; }
+          tool.args = placed.args;
+        }
         const handoffPath = join(scratch, MERGE_HANDOFF_FILE);
         // A session whose `mc goal stage merge` ends it: a review, and a mend in merge.
         const canHandoff = (review || mend) && scratchEnv.MC_SCRATCH;
@@ -3886,23 +3940,12 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
             }
             catch { return false; }
           } : null,
-          ...watchFor(launch, settings, {
+          // The child of a session in the cloud keeps its own limits (cloud-watch.js) and is told nothing on the way.
+          ...(cloud ? {} : watchFor(launch, settings, {
             prompt, name, checkInText: mend ? goalMendCheckInPrompt : goalCheckInPrompt,
             onCheckIn: (count) => writeJson(currentPath, { ...current, check_ins: count }),
-          }),
-          env: {
-            // Nobody watches: the hook refuses Martin's acts (HEADLESS_RULES).
-            MC_HEADLESS: '1',
-            MC_ROLE: roleName, MC_PROGRAMME: goal.programme,
-            MC_GOAL: `${goal.programme}/${goal.goal}`, MC_REPO: repoName, MC_WORKAREA: worktree, MC_TOOL: settings.tool,
-            // The review uses this head as context; the Stop hook reads when it began.
-            ...(review ? { MC_REVIEW_HEAD: pr.head, MC_REVIEW_PR: String(pr.number), MC_SESSION_STARTED: new Date(t0).toISOString() } : {}),
-            ...(review && judged.seen?.length ? { MC_REVIEW_SEEN: judged.seen.join(' ') } : {}),
-            ...(writeBack ? { MC_REVIEW_WRITE_BACK: '1' } : {}),
-            ...(revision ? { MC_REPAIR_REVISION: revision } : {}),
-            ...(settings.model ? { MC_MODEL: settings.model } : {}),
-            ...scratchEnv,
-          },
+          })),
+          env: sessionEnv,
           unsetEnv: dropEnv(launch),
         });
         admission.release?.();
@@ -3919,6 +3962,12 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
       // After the end marker and the finalized logs: this session's own ready exports only (scratch.js). A failure is
       // recorded as cleanup and changes nothing about the session, the goal or the provider.
       await reclaimSessionExports(scratchEnv.MC_SCRATCH, name);
+      // The cloud took no session: no answer about the goal, which this machine or a later pass takes.
+      if (cloud && String(result.stdout).includes(`"${NOT_STARTED}"`)) { 
+        cloudPauseUntil = deps.now().getTime() + CLOUD_PAUSE_MS;
+        say(`${name}: ${lastLine(result) || 'the cloud session was not started'} — nothing more is started there for ${CLOUD_PAUSE_MS / 60_000} minutes`);
+        return 'skipped:cloud';
+      }
       noteWindows({ name, launch }, result.stdout);
       if (reserveRefusal) {
         return recordReserveWait(reserveRefusal, { name, kind: runsKind({ kind, variant: goalVariant(kind) }), settings, result, t0 });
@@ -3962,9 +4011,33 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
       logRun({ ts: stamp(), name, kind: runsKind({ kind, variant: goalVariant(kind) }), exit: result.status, seconds, pr: '-', turns: read.turns, input: read.input, output: read.output, cacheRead: read.cacheRead, cacheWrite: read.cacheWrite, session: read.session, note, landSeconds: null, model: settings.model, cls: kind === 'build' ? 'build' : '-', tool: settings.tool, effort: settings.effort, billing: picked.billing, cost: read.cost });
       say(`${name}: ${kind} done rc=${result.status} ${seconds}s turns=${read.turns} note=${note}`);
       return 'ran';
-    } finally { admission.release?.(); dropSlot(); }
+    } finally { admission.release?.(); freeSlot(); }
   }
 
+
+  /**
+   * Makes a goal session ready to run in the cloud: its branch on GitHub, its record and ticket, and its prompt in a file
+   * the child reads. Returns the child's arguments, or `{ error }`. What the session is told is what a session here is
+   * told, with this machine's work root written as the cloud's.
+   */
+  function placeInCloud({ goal, name, kind, roleName, branch, worktree, repoName, scratch, settings, launch, instructions, prompt, sessionEnv }) {
+    const config = cloudSetting(deps);
+    if (!config.lanes) return { error: 'the cloud is off' };
+    if (!sessionEnv.MC_SCRATCH) return { error: 'it has no scratch directory' };
+    const dirty = dirtyWorktrees(goal);
+    if (dirty.length) return { error: dirtySentence(dirty) };
+    const pushed = deps.git(worktree, ['push', '-q', 'origin', `HEAD:refs/heads/${branch}`]);
+    if (!pushed.ok) return { error: `${branch} could not be pushed: ${lastLine(pushed)}` };
+    const reference = `${goal.programme}/${goal.goal}`;
+    const { record, ticket } = (deps.cloudSession ?? createCloudSession)({
+      goal: reference, kind, role: roleName, repo: repoName, repos: goal.repos, branch, worktree, dir: goal.dir, stage: goal.stage, part: goal.part ?? null, env: sessionEnv,
+    }, { env: deps.env, now: deps.now() });
+    const promptPath = join(scratch, 'cloud-prompt.txt');
+    const away = (text) => String(text).replaceAll(root, '~/mc');
+    deps.write(promptPath, cloudPrompt({ goal: reference, branch, role: roleName, address: config.address, ticket, instructions, task: away(prompt) }));
+    say(`${name}: cloud session ${record.id}`);
+    return { args: [MC_CLI, 'cloud', 'watch', record.id, '--prompt', promptPath, '--bin', launch.spec.bin, '--name', `${kind}: ${reference}`, '--model', settings.model || 'sonnet', '--effort', settings.effort || 'high', '--environment', config.environment] };
+  }
 
   /** `github.json`: the repositories whose last ask failed, by name. Absent is none. */
   function readGithub() {
@@ -4078,14 +4151,15 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
    * a name (`passed`), or a whole repository whose refusal was about the
    * moment (`waited`).
    */
-  function nextWork({ repo = null, passed = new Set(), waited = new Map(), carry = null } = {}) {
-    const others = stepsHeld().filter((held) => held.other);
+  function nextWork({ repo = null, passed = new Set(), waited = new Map(), carry = null, cloud = false } = {}) {
+    if (cloud && deps.now().getTime() < cloudPauseUntil) return null;
+    const others = stepsHeld().filter((held) => held.other && held.cloud === cloud);
     const names = (repo ? [repo] : repos.map((item) => item.name)).filter((name) => !waited.has(name));
     // A ready order is cut before the goals are read, so a goal the cut makes is a candidate of this same pick.
     cutOrders();
-    const items = [...goalWork({ repos: names, passed }), ...mainMendWork(names, passed), ...deployMendWork(names, passed), ...decisionWork(names, passed), ...archiveWork(names, passed), ...managerWork(names, passed),
+    const items = cloud ? goalWork({ repos: names, passed }).filter(mayRunInCloud) : [...goalWork({ repos: names, passed }), ...mainMendWork(names, passed), ...deployMendWork(names, passed), ...decisionWork(names, passed), ...archiveWork(names, passed), ...managerWork(names, passed),
       ...legalWork({ repos: names, taken: new Set([...passed, ...claims, ...stepsHeld().map((x) => x.name)]), env: deps.env, now: deps.now() })];
-    const held = [...claimRepos.values(), ...others.map((item) => item.repo)].filter(Boolean);
+    const held = [...[...claimRepos].filter(([name]) => cloudClaims.has(name) === cloud).map(([, repoName]) => repoName), ...others.map((item) => item.repo)].filter(Boolean);
     const priorities = new Map();
     for (const item of items) {
       if (item.mainMend || item.decision || item.deployMend || item.archiveTurn || item.managerTurn || item.legalCase) continue;
@@ -4093,7 +4167,16 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
       if (!priorities.has(programme)) priorities.set(programme, readProgrammePriority(programme, { home: programsHome(deps.env), read: deps.read }));
       item.priority = priorities.get(programme);
     }
-    return pickWork({ items, held, lanes: capNow(), carry });
+    return pickWork({ items, held, lanes: cloud ? cloudSetting(deps).lanes : capNow(), carry });
+  }
+
+  /**
+   * Whether a goal session may go to the cloud: its kind is allowed there, a model that can run there is free, and it is
+   * a goal of one repository — the cloud's clone — that carries no released repair and no translation.
+   */
+  function mayRunInCloud({ goal, kind }) {
+    if (!cloudSetting(deps).kinds.includes(kind) || goal.repos.length !== 1 || goal.i18n === true || goalRelease(goal)) return false;
+    return Boolean(kind === 'review' ? reviewRoute(goal, { cloud: true }).ok : routeClass(kind === 'repair' ? 'finish' : kind, { cloud: true }).ok);
   }
 
   /**
@@ -4129,7 +4212,7 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
         return [];
       }
       const lane = Number.isInteger(held?.lane) && held.lane > 0 ? held.lane : 0;
-      return [{ path, programme: held?.programme, kind: held?.kind, name: held?.goal_reference ? `goal:${held.goal_reference}` : held?.name || null, repo: held?.repo || null, lane, pid: known ? owner : null, other: foreign, ...(identityStatus ? { identityStatus } : {}) }];
+      return [{ path, cloud: held?.cloud === true, programme: held?.programme, kind: held?.kind, name: held?.goal_reference ? `goal:${held.goal_reference}` : held?.name || null, repo: held?.repo || null, lane, pid: known ? owner : null, other: foreign, ...(identityStatus ? { identityStatus } : {}) }];
     });
   }
 
@@ -4174,7 +4257,7 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
    * has an answer for — which is how a test drives a lane without a clock.
    */
   async function pass({
-    repo = null, lane = 0, tag = null, last = null, passed: already = [],
+    repo = null, lane = 0, tag = null, last = null, passed: already = [], cloud = false,
   } = {}) {
     const label = tag || repo || 'run';
     const passed = new Set(already);
@@ -4182,14 +4265,15 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
     if (offlineHeld()) return { ran: 0 };
     const diskWait = await diskRoom('lane');
     if (diskWait) return { ran: 0, waited: diskWait };
-    if (!memoryRoom()) return { ran: 0, waited: 'skipped:memory' };
+    // A session in the cloud uses none of this machine's memory to speak of.
+    if (!cloud && !memoryRoom()) return { ran: 0, waited: 'skipped:memory' };
     for (;;) {
       if (stopRequested()) return { ran: 0, stop: true };
       // A runner that has handed over finishes the pass it is in and picks
       // nothing more (`runLoop`).
       if (updateRequested()) return { ran: 0 };
       if (offlineHeld()) return { ran: 0 };
-      const pick = nextWork({ repo, passed, carry: last?.name });
+      const pick = nextWork({ repo, passed, carry: last?.name, cloud });
       if (!pick) return { ran: 0 };
       // Goal sessions and goal-less main-red mends use the same lane admission.
       say(`${label}: next — ${pick.name} (${pick.variant ? `${pick.kind} ${pick.variant}` : pick.kind})`);
@@ -4205,7 +4289,7 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
         ? await mainMendPass(pick, { lane })
         : pick.deployMend
         ? await deployMendPass(pick, { lane })
-        : await goalPass(pick, { lane, label });
+        : await goalPass(pick, { lane, label, cloud });
       if (ran.ran || ran.stop || ran.waited) return ran;
       passed.add(pick.name);
     }
@@ -4797,12 +4881,13 @@ export async function runLoop({
         drainMark = now;
         runner.say(`update: pid ${runner.pid} still ${drainWaiting({ ...state, inFlight: own, runs: runs() })}`);
       };
-      const lane = async (index) => {
+      const cloudLanesNow = () => cloudSetting(deps).lanes;
+      const lane = async (index, { cloud = false } = {}) => {
         // A lane at or above the total as `lanes.json` says it now. Read only
         // at the top of a pass, so a lane in a session finishes it, and a pass
         // already waiting for a slot still runs its session. Index 0 never
         // retires: the total is at least 1.
-        const retired = () => index >= lanesNow();
+        const retired = () => (cloud ? index - CLOUD_LANE_BASE >= cloudLanesNow() : index >= lanesNow());
         // The last line this lane said about having taken nothing. An idle
         // lane looks every ten minutes and would otherwise write the same
         // sentence 144 times a day; it says it once and then goes quiet until
@@ -4811,7 +4896,7 @@ export async function runLoop({
         // What this lane ran a moment ago, which the next pick weighs (`pass`).
         let last = null;
         for (;;) {
-          const tag = `lane ${index + 1}`;
+          const tag = cloud ? `cloud lane ${index - CLOUD_LANE_BASE + 1}` : `lane ${index + 1}`;
           if (runner.updateRequested()) {
             if (await update()) return { update: true };
             continue;
@@ -4820,7 +4905,7 @@ export async function runLoop({
           // lane waiting on its predecessor's session below is not in one, so
           // it leaves here too.
           if (retired()) {
-            runner.say(`${tag}: lanes is now ${lanesNow()} — this lane exits`);
+            runner.say(`${tag}: ${cloud ? `cloud lanes is now ${cloudLanesNow()}` : `lanes is now ${lanesNow()}`} — this lane exits`);
             return { retired: true };
           }
           // A successor's lane whose number the runner it replaced still holds:
@@ -4833,7 +4918,7 @@ export async function runLoop({
             if (runner.stopRequested()) { runner.say(`${tag}: STOP — this lane exits; ${runner.stillHeld()}`); return { stop: true }; }
             continue;
           }
-          const r = await runner.pass({ lane: index, tag, last });
+          const r = await runner.pass({ lane: index, tag, last, cloud });
           // A lane that leaves says so: eleven silent exits are what made a
           // one-lane runner look like a busy one (2026-10-07). `pass` has
           // already said it when a session ran first.
@@ -4894,6 +4979,12 @@ export async function runLoop({
           if (live.has(key)) continue;
           live.set(key, lane(index).then((result) => ({ key, result })));
           if (!starting) runner.say(`lanes: ${n} in total now — lane ${index + 1} started`);
+        }
+        for (let index = 0; index < cloudLanesNow(); index += 1) {
+          const key = `cloud#${index}`;
+          if (live.has(key)) continue;
+          live.set(key, lane(CLOUD_LANE_BASE + index, { cloud: true }).then((result) => ({ key, result })));
+          if (!starting) runner.say(`cloud lanes: ${cloudLanesNow()} now — cloud lane ${index + 1} started`);
         }
       }
       // Until STOP, or until a handover that took and the sessions this runner

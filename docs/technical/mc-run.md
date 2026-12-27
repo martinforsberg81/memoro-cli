@@ -263,6 +263,9 @@ from 1 to 16. It is read live. Raising it starts additional lanes; lowering
 it lets sessions above the new count finish. `memoro` and `memoro-cli` are
 the two repository names the runner serves.
 
+Cloud lanes stand beside this total, with their own number and their own slots
+([mc-cloud.md](mc-cloud.md)).
+
 A slot is taken at the last moment before launch, with no await between
 checking and taking. Sessions held by a predecessor count too. A held lane
 polls every 15 s; admission is FIFO, with waiters visible in

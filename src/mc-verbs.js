@@ -47,6 +47,7 @@ export const VERB_MODULES = {
   roles: './mc/commands/roles.js',
   skills: './mc/commands/skills.js',
   model: './mc/commands/model.js',
+  cloud: './mc/commands/cloud.js',
   log: './mc/commands/log.js',
   goal: './mc/commands/goal.js',
   ask: './mc/commands/ask.js',
