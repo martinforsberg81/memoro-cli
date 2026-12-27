@@ -123,6 +123,7 @@ import { answerDeployMend, deployMendBranch, deployMendPrompt, deployMendRelease
 import { deployAlive, readDeploys, runningDeploy } from './deploys.js';
 import { preparationState, readPreparation } from './deploy-prepare.js';
 import { deployCheckTick } from './deploy-check.js';
+import { evaluationTick } from './deploy-evaluation.js';
 import { takeBackTick } from './take-back-run.js';
 import { pickWork } from './lane-pick.js';
 import { deskBudget } from './desk-budget.js';
@@ -698,6 +699,7 @@ export function realDeps(env = process.env) {
     // deployed row without a verdict. A dependency so a test drives the chore
     // without a process behind it and without writing under the real home.
     deployCheckTick: (options) => deployCheckTick({ env, ...options }),
+    evaluationTick: (options) => evaluationTick({ env, ...options }),
     // The red reaction's fallback (`take-back-run.js`): started for a red row
     // whose reaction is not done. A dependency for the same reason.
     takeBackTick: (options) => takeBackTick({ env, ...options }),
@@ -4394,6 +4396,16 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
     runStanding();
     await runNightly();
     await runSweep();
+    // Advisory, not part of the deploy's check or its take-back decision.
+    // Establish its admission floor before the check can spawn a child.
+    try {
+      deps.evaluationTick?.({
+        now: () => deps.now().getTime(), alive: deps.alive || pidAlive,
+        stopRequested, updateRequested, say: message => say(message),
+      });
+    } catch (error) {
+      say(`evaluation: the pass failed — ${error?.message || error}`);
+    }
     await runDeployCheck();
   }
 

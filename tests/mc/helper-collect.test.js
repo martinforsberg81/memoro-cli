@@ -1095,3 +1095,20 @@ describe('the eye reads failure counts', () => {
     assert.deepEqual([signal.kind, signal.trend, signal.increase, signal.critical], ['client-error', 'rising', 12.5, false]);
   });
 });
+
+it('collects advisory world evaluation faults alongside the existing memoro conditions', async () => {
+  const g = ground();
+  const header = ['deploy', 'sha', 'suite', 'case', 'held', 'runs', 'status', 'reason', 'at', 'pid'];
+  const ids = ['newsletter-mention', 'document-mention', 'project-not-organisation', 'organisation-address', 'current-family-plan'];
+  const resultRows = ids.map((id, i) => [
+    '2026-08-29T04:50:00.000Z', DEPLOYED_SHA, 'world', id, i ? 3 : 1, 3,
+    'finished', '', '2026-08-29T05:30:00.000Z', '',
+  ]);
+  mkdirSync(join(g.root, 'runner', 'log'), { recursive: true });
+  writeFileSync(join(g.root, 'runner', 'log', 'evaluations.tsv'),
+    [header, ...resultRows].map(row => row.join('\t')).join('\n') + '\n');
+  const result = await collect(g);
+  assert.deepEqual(result.data.signals.rows.filter(row => row.key.startsWith('evaluation')).map(row => [row.repo, row.kind, row.key]),
+    [['memoro', 'condition', 'evaluation:world:newsletter-mention']]);
+  assert.match(result.text, /evaluation:world:newsletter-mention/u);
+});

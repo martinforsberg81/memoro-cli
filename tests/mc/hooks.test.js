@@ -620,6 +620,7 @@ describe('a headless session is refused Martin\'s acts, and only it', () => {
     // The check after a deploy holds production's tokens; only the runner starts it.
     'node ~/mc/self/memoro/src/mc/deploy-check-run.js \'{"started":"2026-11-15T10:00:00.000Z","sha":"abc"}\'': 'headless-deploy-check',
     'MC_HOME=/tmp/x node src/mc/deploy-check-run.js {}': 'headless-deploy-check',
+    'node src/mc/deploy-evaluation-run.js {}': 'headless-deploy-check',
     // The red reaction and the provider script of the take-back are the same act as mc deploy take-back.
     'node ~/mc/self/memoro/src/mc/take-back-run.js 2026-11-15T10:00:00.000Z': 'headless-take-back',
     'MC_HOME=/tmp/x node src/mc/take-back-run.js x': 'headless-take-back',
