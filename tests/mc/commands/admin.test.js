@@ -168,11 +168,15 @@ test('each area keeps measured zero distinct from a missing result and returns a
     assert.match(h.output().out, /"missing": null/);
     assert.ok(h.calls.every(c => c.url.endsWith('/' + area) && c.init.method === 'GET'));
   }
-  const failure = fixture([[503, { error: 'PRIVATE_RESPONSE' }], [401, { error: 'sign_in_expired' }]]);
+  const failure = fixture([[503, { error: 'PRIVATE_RESPONSE' }], [401, { error: 'sign_in_expired' }], [403, { error: 'phone_not_set_up' }], [503, { error: 'audit_record_required' }]]);
   assert.equal(await failure.run(['operations']), 1);
   assert.equal(await failure.run(['users']), 2);
   assert.match(failure.output().err, /operations unavailable/);
   assert.match(failure.output().err, /mc admin login/);
+  assert.equal(await failure.run(['users']), 2);
+  assert.equal(await failure.run(['security']), 1);
+  assert.match(failure.output().err, /mc admin setup-value/);
+  assert.match(failure.output().err, /audit could not be written/);
   assert.doesNotMatch(failure.output().err, /PRIVATE_RESPONSE/);
 });
 

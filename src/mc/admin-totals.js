@@ -101,9 +101,15 @@ export async function collectTotals(area, token, { json = false, fetch: fetcher 
     body = JSON.parse(await bodyText(response));
   } catch { stderr.write(`mc: ${area} source did not answer, not known\n`); return 1; }
   if (!response.ok) {
-    const error = body?.error;
-    const hint = error === 'sign_in_expired' || error === 'personal_sign_in_required' ? ' — mc admin login' : error === 'totals_key_required' ? ' — totals key not accepted' : '';
-    stderr.write(`mc: ${area} unavailable (HTTP ${response.status})${hint}\n`);
+    const hint = {
+      sign_in_expired: ' — mc admin login', personal_sign_in_required: ' — mc admin login',
+      totals_key_required: ' — totals key not accepted',
+      phone_not_set_up: ' — mc admin setup-value, then mc admin setup-phone',
+      locked: ' — the door is locked for fifteen minutes after five wrong codes',
+      audit_record_required: ' — the audit could not be written; repair audit storage before retrying',
+    };
+    const explanation = Object.hasOwn(hint, body?.error) ? hint[body.error] : '';
+    stderr.write(`mc: ${area} unavailable (HTTP ${response.status})${explanation}\n`);
     return response.status === 401 || response.status === 403 ? 2 : 1;
   }
   body = envelope(body, area);
