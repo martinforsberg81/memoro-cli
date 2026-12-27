@@ -209,10 +209,11 @@ the link and helper still point to the app; it prints no token. `on` can
 reinstall displaced wiring. The runner's existing GitHub backoff still
 applies during outage; the page's GitHub line for a refused installation
 key reads `app key refused` — `put a new key in ~/.memoro/github-app/`.
-Do not use `gh auth login -h github.com` on mc-server after cutover.
+Do not use `gh auth login -h github.com` on mc-server: Martin's login was
+removed there on 2026-12-27, since it could make a release tag.
 `off` restores the prior link/helper and removes the cached app token;
-it does not recreate a removed personal login. Removing the old login is a
-separate operator cutover act, not part of installing the app.
+it does not recreate the removed personal login, so on mc-server `off`
+leaves git and `gh` signed in as nobody.
 
 Pull requests and comments made by the server are the app's. Goal-branch
 commits keep Martin's Git author identity. The normal GitHub squash merge

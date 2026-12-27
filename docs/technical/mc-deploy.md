@@ -9,10 +9,11 @@ one retry.
 
 With [the switch](#release-by-tag) on, preparation gives Martin a release link.
 Only his press in GitHub publishes the tag and starts a release. GitHub then
-rehearses it when in use and its keys are available, and ships it. Before the
-switch, typing the verb authorizes the direct deployer as described below
-(Martin, 2026-11-15); the direct path remains for cutover, not as a second
-production path after the old logins are removed. Preparing a deploy needs
+rehearses it when in use and its keys are available, and ships it. It is the
+only way to production: the cutover was 2026-12-27, when the Cloudflare,
+container registry and personal GitHub logins were removed from mc-server
+(Martin, 2026-12-27). The direct deployer described below remains as code
+without the authority to run. Preparing a deploy needs
 no press; releasing by tag is Martin's act (2026-12-25).
 
 The verb is not the deploy tool. Memoro's `scripts/deploy.mjs`, ending in
@@ -158,7 +159,8 @@ path through `defaultRepos(env)`, the same reading the page uses.
    rehearsed commit adds `MEMORO_DEPLOY_PINS_IN`, the file of container images
    the rehearsal built ([The rehearsal](#the-rehearsal)). Its output is in the deployer's log as it happens.
    Its stdin is closed: a wrangler that wants a login stops with its own words
-   in the log — `wrangler login` at a terminal, then `mc deploy` again.
+   in the log. Do not sign mc-server in again: put the switch file back and
+   release by tag.
 11. **The branch, when the script made one.** Whenever `deploy.mjs` changed a
     tracked file of its own while it ran (today: it built and pinned a stale
     container image, which rewrites lines of `wrangler.toml`), it ends with that
@@ -208,7 +210,8 @@ The time is Swedish time, with the date before it when it was not today.
 
 The host switch is the file `~/.memoro/mc/release-by-tag`
 ([`release-switch.js`](../../src/mc/release-switch.js)): there, every command, session
-and the runner release by tag, also after a restart; removed, the direct way is back.
+and the runner release by tag, also after a restart; removed, mc takes the direct way,
+which has had no login to ship with since 2026-12-27 and stops with production unchanged.
 It is not a variable on the runner, because the gates the runner starts would inherit
 it and mc's own tests of the direct way would go red. `MEMORO_RELEASE_BY_TAG=1` turns
 it on for one process, and is what mc gives memoro's scripts. The pick, move (`--from-main`, `--move`), whole test, local suites,
