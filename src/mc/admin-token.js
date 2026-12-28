@@ -7,15 +7,6 @@ import { readKeysDotenv } from './keys-dotenv.js';
 export const ADMIN_TOKEN_ENV = 'ADMIN_TOKEN';
 const TOKEN_FILE = '.dev.vars';
 
-/**
- * The admin token, from the same places `sync-todo.mjs` looks: the
- * environment first, then the local secrets file in the memoro checkout. Keep
- * its value inside consumers that actually use the admin door.
- */
-export function readAdminToken(root, env = process.env) {
-  return readNamedKey(root, env, ADMIN_TOKEN_ENV);
-}
-
 function readNamedKey(root, env, name) {
   if (env[name]) return env[name];
   try {

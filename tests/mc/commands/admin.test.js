@@ -315,3 +315,16 @@ test('sensitive account actions show the scope without applying and a separate a
   assert.equal(await h.run(['approve', approval, '--code', '771520']), 0);
   assert.match(h.output().out, /surface.flag: done/);
 });
+
+test('the workbench fetch is a fixed personal read; no local or totals key is sent to production', async () => {
+  const unattended = fixture([], { MC_HEADLESS: '1' });
+  assert.equal(await unattended.run(['workbench', '--reason', 'QA']), 2);
+  assert.equal(unattended.output().lookups, 0);
+  const snapshot = { version: 1, reviews: { scene: { signature: 'v1-abcdef' } } };
+  const h = fixture([[200, { ok: true, snapshot }]]);
+  assert.equal(await h.run(['workbench', '--reason', 'QA']), 0);
+  assert.deepEqual(h.calls.map(x => [x.url, x.body]), [['https://meetmemoro.app/api/admin/operator/workbench', { reason: 'QA' }]]);
+  assert.equal(h.calls[0].init.headers.Authorization, 'Bearer mem_fixture');
+  assert.equal(h.calls[0].init.redirect, 'error');
+  assert.deepEqual(JSON.parse(h.output().out), snapshot);
+});

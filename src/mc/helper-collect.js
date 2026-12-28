@@ -31,15 +31,9 @@
  *     scheduler and its tasks, the claims resolver, the AI batches, each with
  *     the server's own conclusion, and the incident summary.
  *
- * Which surface, and why it matters: `/admin/*` is the admin-token surface,
- * `/api/admin/*` is session-admin. Measured against production 2026-08-29,
- * `/api/admin/health`, `/api/admin/operations/status` and
- * `/api/admin/analysis` all answered 401 to a bearer token — "Not logged in
- * or session has expired." — and the digest carried a standing "Not readable"
- * section for the first two. memoro #12461 (production build 24645,
- * 2026-10-03) put `GET /admin/health` and `GET /admin/operations/status` on
- * the token surface, and both answered 200 to the token this file reads the
- * same day. The digest uses the token surface for its own reads.
+ * The digest uses the fixed aggregate routes under /admin with the totals
+ * key, and the suggestions key only for its receipt path. The retired web
+ * dashboard and ordinary sign-in do not admit these reads.
  *
  * The delta is the point of the file. Neither the scripts nor the routes know
  * what a previous run saw, so the previous digest is the only baseline there
@@ -56,7 +50,7 @@ import { execFile } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { NO_TOKEN, readAdminToken, readAdminAccessKeyForOrigin } from './admin-token.js';
+import { NO_TOKEN, readAdminAccessKeyForOrigin } from './admin-token.js';
 import { attemptInFlight, checkWords } from './deploy-check.js';
 import { evaluationConditions } from './deploy-evaluation.js';
 import { lastDeploy } from './deploys.js';
@@ -200,7 +194,7 @@ export function baseUrl(env = process.env) {
   return env.MEMORO_BASE_URL || 'https://meetmemoro.app';
 }
 
-export { NO_TOKEN, readAdminToken };
+export { NO_TOKEN };
 
 /* -------------------------------------------------------------------- state */
 

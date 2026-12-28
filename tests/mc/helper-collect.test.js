@@ -1,3 +1,4 @@
+import { readAdminAccessKey } from '../../src/mc/admin-token.js';
 /**
  * `mc helper --collect` — the digest on stubbed script output and stubbed
  * routes, the delta against a previous digest, and the failure domains that
@@ -26,7 +27,7 @@ import { describe, it } from 'node:test';
 import { DEPLOYS_HEADER } from '../../src/mc/deploys.js';
 import {
   analysisRows, collectHelper, computeDelta, deployState, digestName, errorRows, failingConditions,
-  healthState, intakeArchiveDir, intakeDir, parseState, previousDigest, readAdminToken, renderState,
+  healthState, intakeArchiveDir, intakeDir, parseState, previousDigest, renderState,
   networkDown, NO_TOKEN, operationsState, scriptFailure, serviceHealthState,
 } from '../../src/mc/helper-collect.js';
 import { digestSignals } from '../../src/mc/helper-signals.js';
@@ -713,8 +714,8 @@ describe('mc helper — the pure builders', () => {
 
   it('reads the token from the environment before any file', () => {
     const g = ground();
-    assert.equal(readAdminToken(g.memoro, { ADMIN_TOKEN: 'from-env' }), 'from-env');
-    assert.equal(readAdminToken(g.memoro, {}), null, 'no file, no token, no throw');
+    assert.equal(readAdminAccessKey(g.memoro, { ADMIN_TOTALS_KEY: 'from-env' }, 'totals'), 'from-env');
+    assert.equal(readAdminAccessKey(g.memoro, { ADMIN_TOKEN: 'retired' }, 'totals'), null, 'no fallback to retired credential');
   });
 
   it('names the digest by repository and date, and finds the newest earlier one', () => {

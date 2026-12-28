@@ -124,6 +124,5 @@ export function renderDashboard(model) {
   out.push('', 'SERVICES');
   if (health.availability === 'available') for (const s of health.data.services) out.push(`${s.name}: ${s.status}${s.latency === null ? '' : `; ${s.latency} ms`}${s.counts.present !== undefined || s.counts.total !== undefined ? `; ${s.counts.present ?? 'unknown'}/${s.counts.total ?? 'unknown'}` : ''}${s.counts.vectorCount === undefined ? '' : `; vectorCount=${s.counts.vectorCount ?? 'unknown'}`}${s.note ? `; ${s.note}` : ''}${s.name === 'queues' ? ' (binding availability only; not delivery health or backlog)' : ''}`);
   else out.push('unknown (health source unavailable)');
-  out.push('', 'WEB DETAIL', 'https://meetmemoro.app/admin/operations', 'https://meetmemoro.app/admin/', 'https://meetmemoro.app/admin/finance', 'https://meetmemoro.app/admin/users', 'Content, identity, security and support detail are not connected yet.');
   return out.join('\n');
 }

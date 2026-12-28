@@ -47,6 +47,7 @@ export const ROUTES = {
   login: { strictValues: ['--code'], check: noWords },
   logout: { check: noWords },
   keys: { check: noWords },
+  workbench: { strictValues: ['--reason'], check: input => noWords(input) || requiredReason(input) },
   act: ordinarySpec,
   sensitive: { strictValues: ['--reason', '--parameters', '--account'], check: input => input.positional.length !== 1 ? 'give one named sensitive act' : requiredReason(input) || (input.flags.account !== null && !ACCOUNT.test(input.flags.account) ? 'give one account number with --account' : null) },
   'nightly rerun': { strictValues: ['--reason'], booleans: ['--apply'], check: ordinarySpec.check },
@@ -350,6 +351,7 @@ export async function run(argv, deps = {}) {
     }
     let kind = route;
     let body = {};
+    if (route === 'workbench') body = { reason: flags.reason };
     if (route === 'act' || ['nightly rerun', 'errors status', 'errors analyse'].includes(route)) {
       kind = 'act';
       const action = route === 'act' ? positional[0] : route === 'nightly rerun' ? 'nightly.rerun' : route === 'errors status' ? 'error.status' : 'errors.analyse';
@@ -404,6 +406,11 @@ export async function run(argv, deps = {}) {
     if (route === 'log') kind = 'breach-log';
     if (route === 'approve' || route === 'log') body = { approval: positional[0], ...(flags.code ? { code: flags.code } : {}) };
     const result = await request(kind, body, token, deps);
+    if (kind === 'workbench' && result.ok) {
+      if (result.body?.snapshot?.version !== 1) return fail('invalid global workbench snapshot');
+      stdout.write(JSON.stringify(result.body.snapshot) + '\n');
+      return 0;
+    }
     if (kind === 'approve' && (!result.body || result.body.outcome === 'not known' && !result.body.operation)) {
       stderr.write(`mc: not known — read the same approval with mc admin approve ${body.approval} (no code).\n`);
       return 1;
