@@ -35,6 +35,10 @@ import { runMc } from './_helpers/cli.js';
  */
 const DELIBERATELY_UNLISTED = new Set([]);
 
+// Command names can contain hyphens: `mc open-sources` is not `mc open`.
+function commandMention(command) {
+  return new RegExp(`\\b${command}(?![\\w-])`, 'u');
+}
 
 describe('mc --help', () => {
   it('fits the daily page in 40 lines at 80 columns', () => {
@@ -51,12 +55,13 @@ describe('mc --help', () => {
     assert.equal(result.status, 0, `stderr:${result.stderr}`);
     for (const verb of Object.keys(VERB_MODULES)) {
       if (DELIBERATELY_UNLISTED.has(verb)) continue;
-      assert.match(result.stdout, new RegExp(`\\bmc ${verb}\\b`, 'u'), `${verb} is routed and not in the help`);
+      assert.match(result.stdout, commandMention(`mc ${verb}`), `${verb} is routed and not in the help`);
     }
   });
 
   it('mentions no verb that was cut', () => {
     const result = runMc(['--help']);
+    assert.equal(result.status, 0, `stderr:${result.stderr}`);
     const gone = [
       'new', 'open', 'resume', 'rename', 'cd', 'attach', 'restart',
       'end', 'delete', 'cleanup', 'gc', 'storage', 'sessions',
@@ -81,10 +86,10 @@ describe('mc --help', () => {
       'cloud-session', 'cloud-runtime', 'security',
     ];
     for (const gone of ['mc dev ensure', 'mc dev plan', 'mc dev restart', 'mc dev logs', 'mc storage']) {
-      assert.doesNotMatch(result.stdout, new RegExp(`\\b${gone}\\b`, 'u'), `${gone} went with the cut and is not coming back`);
+      assert.doesNotMatch(result.stdout, commandMention(gone), `${gone} went with the cut and is not coming back`);
     }
     for (const verb of gone) {
-      assert.doesNotMatch(result.stdout, new RegExp(`\\bmc ${verb}\\b`, 'u'), `${verb} was cut and is still in the help`);
+      assert.doesNotMatch(result.stdout, commandMention(`mc ${verb}`), `${verb} was cut and is still in the help`);
     }
   });
 
