@@ -811,7 +811,7 @@ function runScriptDefault(cwd, args, timeout) {
  * route that wants one and does not get one is reported, not attempted.
  * Every call through this reader is a GET; suggestion receipts have their own bounded writer.
  */
-async function getJsonDefault(url, token) {
+export async function getJsonDefault(url, token) {
   if (token === null) return { ok: false, error: NO_TOKEN };
   try {
     const response = await fetch(url, {

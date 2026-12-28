@@ -124,7 +124,7 @@ import { deployAlive, readDeploys, runningDeploy } from './deploys.js';
 import { preparationState, readPreparation } from './deploy-prepare.js';
 import { deployCheckTick } from './deploy-check.js';
 import { evaluationTick } from './deploy-evaluation.js';
-import { SOURCE_AUTHOR_NAME, sourceAuthorBatch, runSourceAuthorWork } from './source-author-work.js';
+import { SOURCE_AUTHOR_NAME, sourceAuthorBatch, runSourceAuthorWork, readSourceHealth, createSourceHealthPoll } from './source-author-work.js';
 import { takeBackTick } from './take-back-run.js';
 import { pickWork } from './lane-pick.js';
 import { deskBudget } from './desk-budget.js';
@@ -703,6 +703,7 @@ export function realDeps(env = process.env) {
     evaluationTick: (options) => evaluationTick({ env, ...options }),
     sourceAuthorEnabled: () => billingRouteNow('codex', { env }).billing === 'plan',
     sourceAuthorRun: runSourceAuthorWork,
+    sourceAuthorHealth: after => readSourceHealth({ env, after }),
     // The red reaction's fallback (`take-back-run.js`): started for a red row
     // whose reaction is not done. A dependency for the same reason.
     takeBackTick: (options) => takeBackTick({ env, ...options }),
@@ -4180,9 +4181,18 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
     return pickWork({ items, held, lanes: cloud ? cloudSetting(deps).lanes : capNow(), carry });
   }
 
+  const sourceHealth = createSourceHealthPoll({
+    read: deps.sourceAuthorHealth, now: () => deps.now().getTime(),
+    onUnread: () => say('open-sources: public source health report unread; will retry'),
+  });
+  async function pollSourceHealth() {
+    if (!repoOf('memoro') || !deps.sourceAuthorEnabled?.() || claims.has(SOURCE_AUTHOR_NAME)) return;
+    await sourceHealth.poll();
+  }
+
   function sourceAuthorWork(names, passed) {
     if (!names.includes('memoro') || !deps.sourceAuthorRun || !deps.sourceAuthorEnabled?.() || passed.has(SOURCE_AUTHOR_NAME) || claims.has(SOURCE_AUTHOR_NAME) || stepsHeld().some(item => item.name === SOURCE_AUTHOR_NAME)) return [];
-    const batch = sourceAuthorBatch({ repo: repoOf('memoro'), root, git: deps.git, merges: deps.pendingMerges?.(root) });
+    const batch = sourceAuthorBatch({ repo: repoOf('memoro'), root, git: deps.git, merges: deps.pendingMerges?.(root), health: sourceHealth.rows });
     return batch ? [{ name: SOURCE_AUTHOR_NAME, repo: 'memoro', kind: 'build', variant: 'goal', since: stamp(), priority: 0, sourceAuthor: batch }] : [];
   }
 
@@ -4202,7 +4212,7 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
       admission = disk ? await disk.admit({ trigger: 'session:start', what: 'no session', hold: true }) : { admitted: true };
       if (!admission.admitted) return { ran: 0, waited: admission.busy ? 'skipped:disk-busy' : 'skipped:disk' };
       const repo = repoOf(repoName);
-      const batch = sourceAuthorBatch({ repo, root, git: deps.git, merges: deps.pendingMerges?.(root) });
+      const batch = sourceAuthorBatch({ repo, root, git: deps.git, merges: deps.pendingMerges?.(root), health: sourceHealth.rows });
       if (!batch || stopped()) return { ran: 0 };
       currentPath = paths.currentFor(repoName, lane);
       writeJson(currentPath, { name, kind: 'open-sources', repo: repoName, lane, pid, started: stamp(), tool: 'codex', billing: 'plan', worktree: batch.path,
@@ -4431,6 +4441,7 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
     await runSignals();
     await runLearning();
     const { prsFailed } = askGithub();
+    await pollSourceHealth();
     // Which follow-ups are due is read off the deploy record and the merge commits the fetch just brought.
     followUpsDue(prsFailed);
     // `askGithub()` has just fetched every repository, mc's own checkout among
