@@ -61,6 +61,7 @@ export const LANDED_NOTES = new Set(['merged', 'pushed']);
 const NORMAL_NOTES_BY_KIND = new Map([
   ['open-sources', new Set(['source authoring'])],
   ['legal', new Set(['reading', 'check', 'help', 'review', 'translation', 'relocate'])],
+  ['ask-reader', new Set(['continue', 'defect', 'text'])],
 ]);
 
 /**
