@@ -60,7 +60,7 @@ import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 
 import { getSecret as realGetSecret, setSecret as realSetSecret } from '../../lib/keychain.js';
-import { ADMIN_TOKEN_ENV, readAdminToken, readAdminAccessKey } from '../admin-token.js';
+import { ADMIN_TOKEN_ENV, readAdminAccessKey } from '../admin-token.js';
 import { writeJsonAtomic } from '../atomic-write.js';
 import { defaultRepos } from '../brief-collect.js';
 import { runningDeploy } from '../deploys.js';
@@ -922,9 +922,8 @@ async function conductHeld({
   if (newWay || needed.length) {
     const getSecret = deps.getSecret || realGetSecret;
     const [token, account] = [await getSecret(TOKEN_SECRET), await getSecret(ACCOUNT_SECRET)];
-    ctx.adminToken = readAdminToken(tokenRoot, env);
     ctx.totalsKey = readAdminAccessKey(tokenRoot, env, 'totals');
-    ctx.scrub = scrubber([token, ctx.adminToken, ctx.totalsKey]);
+    ctx.scrub = scrubber([token, ctx.totalsKey]);
     if (token && account) {
       ctx.key = { token, account };
     } else if (newWay) {
@@ -1098,11 +1097,14 @@ async function child(ctx, act, argv) {
       /(?:promote-curated-grammar|language-grammar-promote|language-curated-grammar-apply|language-grammar-key-cutover-readiness|bulk-migrate-language-chunk-references)\.mjs$/.test(source)) {
     if (ctx.totalsKey) env[TOTALS_ENV] = ctx.totalsKey;
   }
-  // The already-authorized cross-account job's write entrance is replaced by
-  // the approved action in this programme. Until that is available, only
-  // this exact execute child may receive the legacy credential.
-  if (ctx.adminToken && act.target === 'production' && source.endsWith('/bulk-migrate-language-chunk-references.mjs') &&
-      argv.includes('--execute') && argv === act.execute) env[ADMIN_TOKEN_ENV] = ctx.adminToken;
+  // A learner-data write now belongs to the code-approved registered job.
+  // Its non-secret operation receipt is read by this exact execute child;
+  // reference-only children never receive an administration credential.
+  delete env.MEMORO_LANGUAGE_APPROVED_JOB;
+  if (act.target === 'production' && source.endsWith('/bulk-migrate-language-chunk-references.mjs') &&
+      argv.includes('--execute') && argv === act.execute && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(ctx.env.MEMORO_LANGUAGE_APPROVED_JOB || '')) {
+    env.MEMORO_LANGUAGE_APPROVED_JOB = ctx.env.MEMORO_LANGUAGE_APPROVED_JOB;
+  }
   mkdirSync(languageDir(ctx.env), { recursive: true });
   const onStderr = (chunk) => {
     const clean = ctx.scrub(chunk);
