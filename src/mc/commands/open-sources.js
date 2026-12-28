@@ -18,7 +18,7 @@ const SCAN = { strictValues: ['--repo', '--limit', '--start'], booleans: [] };
 export const ROUTES = { '': { ...SCAN, check: ({ positional, flags }) => positional.length ? 'Unexpected argument' : flags.repo ? null : '--repo is required' } };
 export const usage = () => commandUsage('open-sources');
 const DOC_BYTES = 512_000;
-const BATCH_SIZE = 6;
+const BATCH_SIZE = 8;
 
 const LEGAL_LINK = /licen[cs]e|terms|copyright|legal|villkor|bedingungen|licen[cs]ia|condiciones|impressum|droit|reutilis/i;
 const API_LINK = /swagger|openapi|developers?|documentation|api[-_/ ]?(?:docs|reference|guide|help)|webservice/i;
@@ -96,16 +96,21 @@ export async function run(argv, deps = {}) {
     for (let start = 0; start < pending.length; start += BATCH_SIZE) {
       let batch = await Promise.all(pending.slice(start, start + BATCH_SIZE).map(async address => {
         const document = await read(address, address);
-        const links = (document.links || []).filter(url => {
+        const documents = [document];
+        const homepage = new URL('/', address).toString();
+        if (document.url !== homepage && !(document.links || []).some(link => LEGAL_LINK.test(link))) {
+          documents.push(await read(address, homepage));
+        }
+        const links = [...new Set(documents.flatMap(doc => doc.links || []))].filter(url => {
           try { sourceURL(url, address); return url !== document.url; } catch { return false; }
         });
         const legal = links.filter(link => LEGAL_LINK.test(link)).slice(0, 2);
         const api = links.filter(link => !legal.includes(link) && API_LINK.test(link)).slice(0, 1);
-        const documents = [document, ...await Promise.all([...legal, ...api].map(url => read(address, url)))];
+        documents.push(...await Promise.all([...legal, ...api].map(url => read(address, url))));
         return { address, documents };
       }));
       for (let turn = 0; batch.length && turn < 5; turn++) {
-        const prompt = `${INSTRUCTION}\nReturn compact JSON. Prefer one stable, specific lookup instead of a changing first search result.\n\nUNTRUSTED SOURCE DATA:\n${JSON.stringify(batch.map(item => ({ ...item, documents: item.documents.map(doc => ({ ...doc, text: doc.text.slice(0, 9_000) })) })))}`;
+        const prompt = `${INSTRUCTION}\nReturn compact JSON. Prefer one stable, specific lookup instead of a changing first search result; a concrete named record in a supplied API sample can establish a known answer. If you have checked available documentation and homepage links and found no terms, state that in not_found rather than repeatedly requesting the same unreachable page. A terms URL must be the final URL of a supplied successful document, not a redirected URL or a fragment.\n\nUNTRUSTED SOURCE DATA:\n${JSON.stringify(batch.map(item => ({ ...item, documents: item.documents.map(doc => ({ ...doc, text: doc.text.slice(0, 9_000) })) })))}`;
         const before = Date.now();
         const out = join(scratch, `answer-${start}-${turn}.json`);
         // Unlike a build session, this reader has no shell, apps, provider
@@ -117,8 +122,7 @@ export async function run(argv, deps = {}) {
         let answers;
         try { answers = JSON.parse((await readFile(out, 'utf8')).replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '')); } catch { answers = []; }
         if (result.status !== 0 || !Array.isArray(answers) || !answers.length) { for (const item of batch) say(`OUT ${item.address} — plan session did not return descriptions (${result.status}): ${String(result.stderr || "").split("\n").filter(Boolean).at(-1)?.slice(0, 150) || "no diagnostic"}`); batch = []; break; }
-        const next = [];
-        for (const item of batch) {
+        const next = await Promise.all(batch.map(async item => {
           const answer = answers.find(one => one?.address === item.address);
           if (answer?.description) {
             try {
@@ -128,18 +132,21 @@ export async function run(argv, deps = {}) {
                 throw new Error('Read the terms page and verify its terms before admitting');
               }
               const check = await catalog.admitDescription(root, item.address, answer.description, { fetchImpl });
-              if (check.ok) { say(`IN ${item.address} — known answers passed`); continue; }
+              if (check.ok) { say(`IN ${item.address} — known answers passed`); return null; }
               item.feedback = check;
             } catch (error) { item.feedback = { reason: error.message }; }
           } else if (Array.isArray(answer?.need) && answer.need.length) {
-            const seen = new Set(item.documents.map(doc => doc.url));
-            const docs = await Promise.all(answer.need.filter(url => typeof url === 'string' && !seen.has(url)).slice(0, 3).map(url => read(item.address, url)));
+            const seen = new Set(item.documents.flatMap(doc => [doc.url, doc.requested]));
+            const requested = answer.need.filter(url => typeof url === 'string' && !seen.has(url)).slice(0, 3);
+            const docs = await Promise.all(requested.map(async url => ({ ...await read(item.address, url), requested: url })));
             item.documents.push(...docs);
-          } else { say(`OUT ${item.address} — ${String(answer?.reason || 'no description returned').replace(/\s+/g, ' ').slice(0, 300)}`); continue; }
-          if (turn < 4) next.push(item);
-          else say(`OUT ${item.address} — ${String(item.feedback?.reason || 'documentation not resolved').replace(/\s+/g, ' ').slice(0, 300)}`);
-        }
-        batch = next;
+            item.feedback = { reason: requested.length ? docs.map(doc => `${doc.status} ${doc.url}`).join(', ') : 'Requested documents were already supplied; use their evidence or explain why the source must be left out' };
+          } else { say(`OUT ${item.address} — ${String(answer?.reason || 'no description returned').replace(/\s+/g, ' ').slice(0, 300)}`); return null; }
+          if (turn < 4) return item;
+          say(`OUT ${item.address} — ${String(item.feedback?.reason || 'documentation not resolved').replace(/\s+/g, ' ').slice(0, 300)}`);
+          return null;
+        }));
+        batch = next.filter(Boolean);
       }
     }
   } finally { await rm(scratch, { recursive: true, force: true }); }

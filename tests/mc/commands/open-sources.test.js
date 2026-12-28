@@ -45,7 +45,7 @@ test('source author refuses off-plan before a call or file write', async () => {
 test('only pending sources reach the tool-less author; an outside document request is never fetched', async () => {
   const f = fixture();
   assert.equal(await run(['--repo', '/test'], f.deps), 0);
-  assert.deepEqual(f.calls, [ADDRESS]);
+  assert.deepEqual(f.calls, [ADDRESS, 'https://practice.example/']);
   assert.deepEqual(f.writes, [[ADDRESS, { address: ADDRESS, terms: { status: 'not_found' } }]]);
   assert.match(f.output.join(''), /2\/2 sources admitted/);
 });
