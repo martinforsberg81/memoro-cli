@@ -56,7 +56,7 @@ import { execFile } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { NO_TOKEN, readAdminToken } from './admin-token.js';
+import { NO_TOKEN, readAdminToken, readAdminAccessKey } from './admin-token.js';
 import { attemptInFlight, checkWords } from './deploy-check.js';
 import { evaluationConditions } from './deploy-evaluation.js';
 import { lastDeploy } from './deploys.js';
@@ -877,7 +877,9 @@ export async function collectHelper({
   if (!haveCheckout) notes.push(`${where} — the error survey cannot run`);
   const token = readAdminToken(memoro, env);
   const base = baseUrl(env);
-  const suggestions = await collectImprovementSuggestions({ env, now, base, token, getJson, postJson });
+  const suggestions = await collectImprovementSuggestions({
+    env, now, base, token: readAdminAccessKey(memoro, env, 'suggestions'), getJson, postJson,
+  });
   if (suggestions.error) notes.push(suggestions.error);
   const missing = { ok: false, error: where };
 

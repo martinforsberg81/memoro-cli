@@ -162,7 +162,7 @@ function ground() {
   const memoro = join(root, 'memoro');
   mkdirSync(join(memoro, 'scripts', 'admin'), { recursive: true });
   writeFileSync(join(memoro, 'scripts', 'admin', 'survey-errors.mjs'), '// stub\n');
-  return { root, memoro, env: { MC_WORK_ROOT: root, ADMIN_TOKEN: 'test-token' } };
+  return { root, memoro, env: { MC_WORK_ROOT: root, ADMIN_TOKEN: 'test-token', ADMIN_SUGGESTIONS_KEY: 'suggestions-key' } };
 }
 
 /** Every source answering, and a record of what was asked of each. */
@@ -228,6 +228,7 @@ describe('mc helper --collect — the sources', () => {
     assert.equal(calls.auth.get('/admin/security/signin-funnel'), 'test-token');
     assert.equal(calls.auth.get('/admin/health'), 'test-token');
     assert.equal(calls.auth.get('/admin/operations/status'), 'test-token');
+    assert.equal(calls.auth.get('/api/admin/suggestions'), 'suggestions-key');
     assert.equal(calls.auth.get('/ping-d1'), '', 'the D1 probe needs no credential');
     assert.equal(calls.auth.get('/api/version'), '', 'what production says it is, is public');
   });

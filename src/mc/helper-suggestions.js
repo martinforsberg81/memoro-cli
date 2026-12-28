@@ -64,7 +64,7 @@ function keepGroup(root, rows, write) {
 }
 
 export async function receiptJson(url, token, ids) {
-  if (!token) return { ok: false, error: 'suggestion receipt has no admin token' };
+  if (!token) return { ok: false, error: 'suggestion receipt has no suggestions key' };
   try {
     const response = await fetch(url, {
       method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json',
@@ -80,7 +80,7 @@ export async function collectImprovementSuggestions({ env = process.env, now = n
   postJson = receiptJson, write = writeFileAtomic } = {}) {
   const state = { at: now.toISOString(), saved: 0, pending: 0, error: null };
   try {
-    if (!token) throw new Error('Suggestions not collected: no admin token');
+    if (!token) throw new Error('Suggestions not collected: no suggestions key');
     // At most 500 may wait, 200 per fetch. Do not loop forever on a failed receipt.
     for (let page = 0; page < 3; page++) {
       const listed = await getJson(`${base}/api/admin/suggestions`, token);
@@ -116,7 +116,7 @@ export async function collectImprovementSuggestions({ env = process.env, now = n
   } catch (error) {
     // Errors contain fixed operational explanations only, never token or response bodies.
     state.error = error?.code ? `Suggestions local copy failed (${error.code}); nothing further acknowledged`
-      : ['Suggestions not collected: no admin token', 'Suggestions list unavailable; nothing acknowledged',
+      : ['Suggestions not collected: no suggestions key', 'Suggestions list unavailable; nothing acknowledged',
         'Suggestions list is invalid; nothing acknowledged',
         'Suggestion receipt unconfirmed; saved copies kept, retry next collection'].includes(error.message)
         ? error.message : 'Suggestions copy failed; nothing further acknowledged';
