@@ -235,3 +235,49 @@ test('an unattended totals read delegates only the validated area to the fixed t
   assert.equal(await run(['user', '--totals-key', '--account', account], deps), 2);
   assert.deepEqual(calls, [['admin-totals.js', ['finance', '--json']], ['admin-totals.js', ['overview']]]);
 });
+
+test('deletion preview requires attestation and prints count-only data and actual workflow outcome', async () => {
+  const absent = fixture([]);
+  assert.equal(await absent.run(['account', 'delete', '--account', account, '--reason', 'case 214']), 2);
+  assert.equal(absent.output().lookups, 0);
+  const h = fixture([
+    [200, { ok: true, operation: 'account.delete', account, items: 1208, activePurchase: false, approval, expiresAt: '2026-12-27T20:24:00Z' }],
+    [202, { ok: false, outcome: 'partly done', operation: 'account.delete', account, approval, deletionStatus: 'running' }],
+    [200, { ok: true, outcome: 'done', operation: 'account.delete', account, approval, deletionStatus: 'completed' }],
+  ]);
+  assert.equal(await h.run(['account', 'delete', '--account', account, '--reason', 'case 214', '--owner-request-verified']), 0);
+  assert.deepEqual(h.calls[0].body, { account, reason: 'case 214', ownerRequestVerified: true });
+  assert.match(h.output().out, /1,208 items   no active purchase/);
+  assert.match(h.output().out, /cannot be brought back/);
+  assert.equal(await h.run(['approve', approval, '--code', '771520']), 1);
+  assert.match(h.output().out, /deletion: running/);
+  assert.equal(await h.run(['approve', approval]), 0);
+  assert.match(h.output().out, /Done. The account deletion completed/);
+  assert.doesNotMatch(h.output().out + h.output().err, /771520|has unknown credits/);
+});
+
+test('breach preview uses account numbers and the existing notice fields; the result names failed and unknown recipients', async () => {
+  const failed = 'usr_customer002', unknown = 'usr_customer003';
+  const notice = { description: 'Incident details', dataInvolved: 'Account metadata', actionsTaken: 'Access removed' };
+  const responses = [
+    [200, { ok: true, operation: 'breach.notice', recipients: 3, subject: 'Notice', text: 'Incident details', approval, expiresAt: '2026-12-27T20:24:00Z' }],
+    [202, { ok: false, operation: 'breach.notice', outcome: 'partly done', approval, sent: 1, failed: [failed], unknown: [unknown], pending: 0, unavailable: 0 }],
+  ];
+  let output = '';
+  const calls = [];
+  const deps = {
+    env: {}, isTTY: false, getSecret: async () => 'mem_fixture',
+    stdout: { write: v => { output += v; } }, stderr: { write: v => { output += v; } },
+    readFile: async path => path === 'recipients.txt' ? [account, failed, unknown].join('\n') : JSON.stringify(notice),
+    fetch: async (_url, init) => { calls.push(JSON.parse(init.body)); const [status, payload] = responses.shift(); return Response.json(payload, { status }); },
+  };
+  assert.equal(await run(['breach-notice', '--to', 'recipients.txt', '--text', 'notice.json', '--reason', 'Incident 4'], deps), 0);
+  assert.deepEqual(calls[0], { accounts: [account, failed, unknown], notice, reason: 'Incident 4' });
+  assert.match(output, /3 recipients.*This is the mail/);
+  assert.match(output, /Incident details/);
+  assert.equal(await run(['approve', approval, '--code', '771520'], deps), 1);
+  assert.match(output, /1 sent, 1 failed, 1 not known/);
+  assert.match(output, /Failed: usr_customer002/);
+  assert.match(output, /Not known \(not resent\): usr_customer003/);
+  assert.doesNotMatch(output, /771520|nothing changed, nothing changed/);
+});

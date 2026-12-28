@@ -1,5 +1,6 @@
 /** The CLI is only a client of the server's admission and fixed projections. */
 import { createHash, randomBytes } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { runScriptWithKeys } from '../keys-run.js';
 import { collectTotals, TOTAL_AREAS } from '../admin-totals.js';
@@ -53,6 +54,18 @@ export const ROUTES = {
       (input.positional.length !== 1 || !/^[1-9]\d*$/.test(input.positional[0]) || !Number.isSafeInteger(Number(input.positional[0])) ? 'give a positive whole number of credits' : null) ||
       openingReason(input),
   },
+  'account delete': {
+    strictValues: ['--account', '--reason'], booleans: ['--owner-request-verified'],
+    check: input => noWords(input) || (!ACCOUNT.test(input.flags.account || '') || !input.flags.reason?.trim() || !input.flags['owner-request-verified']
+      ? 'give --account, --reason and --owner-request-verified after independently establishing the owner’s request' : null),
+  },
+  'breach-notice': {
+    strictValues: ['--to', '--text', '--reason', '--continue'],
+    check: input => noWords(input) || (!input.flags.reason?.trim() ||
+      (input.flags.continue ? input.flags.to || input.flags.text : !input.flags.to || !input.flags.text)
+      ? 'give --to <account-numbers.txt> --text <notice.json> --reason <why> or --continue <approval> --reason <why>' : null),
+  },
+  log: { strictValues: ['--code'], check: ({ positional }) => positional.length !== 1 ? 'give one approval number' : null },
   approve: {
     strictValues: ['--code'],
     check: ({ positional }) => positional.length !== 1 ? 'give one approval number' : null,
@@ -102,6 +115,15 @@ const errors = {
   key_not_active: 'that key is not active',
   key_preview_changed: 'the key changed after the preview',
   invalid_key_change: 'give one key, a valid reason, and a new value in the shared key store for replacement',
+  verified_owner_request_required: 'independently establish the owner’s request, then give the explicit account number, reason and --owner-request-verified',
+  open_by_account_number: 'open the account by its number with a code; a case alone is not proof of the owner’s request',
+  account_not_available: 'the account is not available for a new deletion',
+  account_deletion_requires_accounting_retention: 'the accounting retention gate refused deletion',
+  account_deletion_requires_accounting_archive: 'the account needs a fresh accounting archive before deletion',
+  'account-writers-active': 'account writers have not drained',
+  invalid_notice: 'give unique account numbers and the existing notice fields: description, dataInvolved, actionsTaken and optional userActions',
+  no_failed_recipients: 'there are no known failed recipients to retry, or unattempted recipients remain',
+  reason_required: 'give --reason <why>',
 };
 
 function until(value) {
@@ -122,8 +144,28 @@ function printPreview(body, stdout) {
   printChoice(body, stdout);
 }
 
+function printActReceipt(body, stdout) {
+  if (body.operation === 'account.delete') {
+    stdout.write(`  ${body.account}   deletion: ${body.deletionStatus.replaceAll('-', ' ')}\n`);
+    if (body.error === 'audit_record_required') stdout.write('  The audit could not be written. Repair audit storage first.\n');
+    if (body.outcome !== 'done') stdout.write(`  ${body.outcome}. Read or resume: mc admin approve ${body.approval}\n`);
+    else stdout.write('Done. The account deletion completed.\n');
+    return true;
+  }
+  if (body.operation === 'breach.notice') {
+    stdout.write(`  ${body.outcome}: ${body.sent} sent, ${body.failed.length} failed, ${body.unknown.length} not known, ${body.pending} pending, ${body.unavailable} unavailable.\n`);
+    if (body.failed.length) stdout.write(`  Failed: ${body.failed.join(' ')}\n  To retry: mc admin breach-notice --continue ${body.approval} --reason "<why>"\n`);
+    if (body.unknown.length) stdout.write(`  Not known (not resent): ${body.unknown.join(' ')}\n`);
+    if (body.pending) stdout.write(`  To continue: mc admin approve ${body.approval}\n`);
+    if (body.error === 'audit_record_required') stdout.write('  The audit could not be written. Repair audit storage first.\n');
+    return true;
+  }
+  return false;
+}
+
 function say(kind, result, stdout, stderr) {
   const body = result.body;
+  if (['approve', 'breach-log'].includes(kind) && body?.operation && printActReceipt(body, stdout)) return body.outcome === 'done' || kind === 'breach-log' ? 0 : 1;
   if (!result.ok || !body?.ok) {
     if (body?.outcome === 'not known' || body?.outcome === 'partly done' || !body) {
       stderr.write(`mc: ${body?.outcome === 'partly done' ? 'partly done' : 'not known'} — ${body?.check || 'the reply did not arrive; read the operation status before trying again'}\n`);
@@ -153,6 +195,15 @@ function say(kind, result, stdout, stderr) {
   if (kind === 'key-change') {
     stdout.write(`  ${body.name}   ${body.action === 'stop' ? 'stop this key' : 'replace with the value in the shared key store'}\n`);
     stdout.write(`  Nothing changed on the server. To do it: mc admin approve ${body.approval} --code <code>   (until ${until(body.expiresAt)})\n`);
+  }
+  if (kind === 'account-delete') {
+    stdout.write(`  ${body.account}   ${quantity(body.items)} items   ${body.activePurchase ? 'active monthly purchase (cancelled by deletion)' : 'no active purchase'}\n`);
+    stdout.write('  The account is erased and cannot be brought back. Statutory records and bounded processor copies follow the existing deletion policy.\n');
+    stdout.write(`  Nothing changed. To do it: mc admin approve ${body.approval} --code <code>   (until ${until(body.expiresAt)})\n`);
+  }
+  if (kind === 'breach-notice') {
+    stdout.write(`  ${quantity(body.recipients)} recipients. This is the mail (template shown in English; sent in each recipient’s language):\n  ${body.subject}\n${body.text}\n`);
+    stdout.write(`  Nothing was sent. To send it: mc admin approve ${body.approval} --code <code>   (until ${until(body.expiresAt)})\n`);
   }
   if (kind === 'approve') {
     if (Object.hasOwn(ADMIN_KEY_VARIABLES, body.name)) stdout.write(`Done. ${body.name} key ${body.action === 'stop' ? 'stopped' : 'replaced'}.\n`);
@@ -203,13 +254,13 @@ export async function run(argv, deps = {}) {
     stdout.write(commandUsage('admin')); return 0;
   }
   const overview = !argv.length || argv[0].startsWith('--');
-  const route = overview ? 'overview' : (argv[0] === 'credits' || argv[0] === 'keys' && ['stop', 'replace'].includes(argv[1])) ? argv.slice(0, 2).join(' ') : argv[0];
+  const route = overview ? 'overview' : (argv[0] === 'credits' || argv[0] === 'account' || argv[0] === 'keys' && ['stop', 'replace'].includes(argv[1])) ? argv.slice(0, 2).join(' ') : argv[0];
   const spec = ROUTES[route];
   if (!spec || !Object.hasOwn(ROUTES, route)) return fail('unknown admin command — mc admin --help');
   const scanned = scanArgs(argv.slice(overview ? 0 : route.includes(' ') ? 2 : 1), spec);
   const error = scanned.error || spec.check(scanned);
   if (error) return fail(error);
-  if (route === 'approve' && !/^[0-9a-f-]{36}$/.test(scanned.positional[0])) return fail('give one approval number');
+  if (['approve', 'log'].includes(route) && !/^[0-9a-f-]{36}$/.test(scanned.positional[0])) return fail('give one approval number');
   if (TOTAL_AREAS.includes(route)) {
     const json = scanned.flags.json;
     if (scanned.flags['totals-key']) {
@@ -277,9 +328,24 @@ export async function run(argv, deps = {}) {
         body.replacementHash = createHash('sha256').update(newKey).digest('hex');
       }
     }
-    if (route === 'approve') body = { approval: positional[0], ...(flags.code ? { code: flags.code } : {}) };
+    if (route === 'account delete') {
+      kind = 'account-delete';
+      body = { account: flags.account, reason: flags.reason, ownerRequestVerified: true };
+    }
+    if (route === 'breach-notice') {
+      if (flags.continue) body = { continue: flags.continue, reason: flags.reason };
+      else {
+        const read = deps.readFile || readFile;
+        const accounts = (await read(flags.to, 'utf8')).split(/\s+/).filter(Boolean);
+        if (!accounts.length || !accounts.every(account => ACCOUNT.test(account)) || new Set(accounts).size !== accounts.length) return fail('the recipient file must contain unique account numbers');
+        const notice = JSON.parse(await read(flags.text, 'utf8'));
+        body = { accounts, notice, reason: flags.reason };
+      }
+    }
+    if (route === 'log') kind = 'breach-log';
+    if (route === 'approve' || route === 'log') body = { approval: positional[0], ...(flags.code ? { code: flags.code } : {}) };
     const result = await request(kind, body, token, deps);
-    if (kind === 'approve' && (!result.body || result.body.outcome === 'not known')) {
+    if (kind === 'approve' && (!result.body || result.body.outcome === 'not known' && !result.body.operation)) {
       stderr.write(`mc: not known — read the same approval with mc admin approve ${body.approval} (no code).\n`);
       return 1;
     }
