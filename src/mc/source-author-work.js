@@ -72,6 +72,9 @@ export function createSourceHealthPoll({ read, now = Date.now, onUnread = () => 
 export function reportSourceReview(review, { env, exists = existsSync, list = readdirSync, write = writeFileAtomic }) {
   const name = `open-source-${review.episode}.md`;
   const target = join(intakeDir(env), name);
+  // Check the inbox before listing archives: a concurrently archived
+  // existing notice is already delivered, not a reason to redrop it.
+  if (exists(target)) return;
   let archives;
   try { archives = list(intakeArchiveRoot(env)); } catch (error) { if (error.code !== 'ENOENT') throw error; archives = []; }
   if (exists(target) || archives.some(day => exists(join(intakeArchiveRoot(env), day, name)))) return;
