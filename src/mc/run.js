@@ -124,6 +124,7 @@ import { deployAlive, readDeploys, runningDeploy } from './deploys.js';
 import { preparationState, readPreparation } from './deploy-prepare.js';
 import { deployCheckTick } from './deploy-check.js';
 import { evaluationTick } from './deploy-evaluation.js';
+import { SOURCE_AUTHOR_NAME, sourceAuthorBatch, runSourceAuthorWork } from './source-author-work.js';
 import { takeBackTick } from './take-back-run.js';
 import { pickWork } from './lane-pick.js';
 import { deskBudget } from './desk-budget.js';
@@ -700,6 +701,8 @@ export function realDeps(env = process.env) {
     // without a process behind it and without writing under the real home.
     deployCheckTick: (options) => deployCheckTick({ env, ...options }),
     evaluationTick: (options) => evaluationTick({ env, ...options }),
+    sourceAuthorEnabled: () => billingRouteNow('codex', { env }).billing === 'plan',
+    sourceAuthorRun: runSourceAuthorWork,
     // The red reaction's fallback (`take-back-run.js`): started for a red row
     // whose reaction is not done. A dependency for the same reason.
     takeBackTick: (options) => takeBackTick({ env, ...options }),
@@ -4165,16 +4168,58 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
     // A ready order is cut before the goals are read, so a goal the cut makes is a candidate of this same pick.
     cutOrders();
     const items = cloud ? goalWork({ repos: names, passed }).filter(mayRunInCloud) : [...goalWork({ repos: names, passed }), ...mainMendWork(names, passed), ...deployMendWork(names, passed), ...decisionWork(names, passed), ...archiveWork(names, passed), ...managerWork(names, passed),
-      ...legalWork({ repos: names, taken: new Set([...passed, ...claims, ...stepsHeld().map((x) => x.name)]), env: deps.env, now: deps.now() })];
+      ...legalWork({ repos: names, taken: new Set([...passed, ...claims, ...stepsHeld().map((x) => x.name)]), env: deps.env, now: deps.now() }), ...sourceAuthorWork(names, passed)];
     const held = [...[...claimRepos].filter(([name]) => cloudClaims.has(name) === cloud).map(([, repoName]) => repoName), ...others.map((item) => item.repo)].filter(Boolean);
     const priorities = new Map();
     for (const item of items) {
-      if (item.mainMend || item.decision || item.deployMend || item.archiveTurn || item.managerTurn || item.legalCase) continue;
+      if (item.mainMend || item.decision || item.deployMend || item.archiveTurn || item.managerTurn || item.legalCase || item.sourceAuthor) continue;
       const programme = item.goal.programme;
       if (!priorities.has(programme)) priorities.set(programme, readProgrammePriority(programme, { home: programsHome(deps.env), read: deps.read }));
       item.priority = priorities.get(programme);
     }
     return pickWork({ items, held, lanes: cloud ? cloudSetting(deps).lanes : capNow(), carry });
+  }
+
+  function sourceAuthorWork(names, passed) {
+    if (!names.includes('memoro') || !deps.sourceAuthorRun || !deps.sourceAuthorEnabled?.() || passed.has(SOURCE_AUTHOR_NAME) || claims.has(SOURCE_AUTHOR_NAME) || stepsHeld().some(item => item.name === SOURCE_AUTHOR_NAME)) return [];
+    const batch = sourceAuthorBatch({ repo: repoOf('memoro'), root, git: deps.git, merges: deps.pendingMerges?.(root) });
+    return batch ? [{ name: SOURCE_AUTHOR_NAME, repo: 'memoro', kind: 'build', variant: 'goal', since: stamp(), priority: 0, sourceAuthor: batch }] : [];
+  }
+
+  async function sourceAuthorPass({ name, repo: repoName }, { lane }) {
+    const claimed = lock(root, () => {
+      if (claims.has(name) || stepsHeld().some(item => item.name === name)) return false;
+      claims.add(name); claimRepos.set(name, repoName); return true;
+    }, { strict: true, name: 'source-author-claim' });
+    if (!claimed) return { ran: 0 };
+    let slot = false, admission, currentPath;
+    try {
+      const waited = await waitForSlot(name, { repo: repoName, lane });
+      if (waited !== 'ok') return { ran: 0, stop: waited === 'stop' };
+      slot = true;
+      const stopped = () => stopRequested() || updateRequested() || offlineHeld();
+      if (stopped()) return { ran: 0 };
+      admission = disk ? await disk.admit({ trigger: 'session:start', what: 'no session', hold: true }) : { admitted: true };
+      if (!admission.admitted) return { ran: 0, waited: admission.busy ? 'skipped:disk-busy' : 'skipped:disk' };
+      const repo = repoOf(repoName);
+      const batch = sourceAuthorBatch({ repo, root, git: deps.git, merges: deps.pendingMerges?.(root) });
+      if (!batch || stopped()) return { ran: 0 };
+      currentPath = paths.currentFor(repoName, lane);
+      writeJson(currentPath, { name, kind: 'open-sources', repo: repoName, lane, pid, started: stamp(), tool: 'codex', billing: 'plan', worktree: batch.path,
+        ...(marked?.generation ? { generation: marked.generation } : {}), ...(deps.identity?.(pid) || {}) });
+      admission.release?.();
+      admission = null;
+      const ok = await deps.sourceAuthorRun({ repo, batch, git: deps.git, attachDeps: deps.attachDeps, env: deps.env, say, stopped, exists: deps.exists, read: deps.read });
+      return ok ? { ran: 1, name, goal: false } : { ran: 0, reason: 'source-author-not-complete' };
+    } catch (error) {
+      say(`${name}: ${error.message}`);
+      return { ran: 0, reason: 'source-author-failed' };
+    } finally {
+      if (currentPath) remove(currentPath);
+      admission?.release?.();
+      if (slot) dropSlot();
+      claims.delete(name); claimRepos.delete(name);
+    }
   }
 
   /**
@@ -4296,6 +4341,8 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
         ? await mainMendPass(pick, { lane })
         : pick.deployMend
         ? await deployMendPass(pick, { lane })
+        : pick.sourceAuthor
+        ? await sourceAuthorPass(pick, { lane })
         : await goalPass(pick, { lane, label, cloud });
       if (ran.ran || ran.stop || ran.waited) return ran;
       passed.add(pick.name);

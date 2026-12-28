@@ -102,6 +102,7 @@ ${commandReference('me')}
 ${commandReference('admin')}
 
 ${commandReference('image')}
+${commandReference('open-sources')}
 
 ${commandReference('deploy')}
 
