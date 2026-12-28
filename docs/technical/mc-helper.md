@@ -367,13 +367,27 @@ with its variables removed — pull request numbers, pids and commits become
 `N` and `<hash>` — so two rounds that both stopped on `lease` are one
 fingerprint seen twice. Without that the digest could never say "sixteen".
 
-A `runs.tsv` row is a finding unless its note says `success` and its exit is
-`0` or `143`. 143 is the runner's own SIGTERM: a session that lingers
-`resultGraceMs` after answering is killed with its result standing, and since
-that grace came in on 2026-09-25 about three quarters of all session rows end
-that way. Counting them made every newly started goal a new fingerprint and
-buried the sessions that did fail. A `success` row with any other exit is still
-named, exit code and all.
+A `runs.tsv` row is a finding unless its ending is normal, and what is normal
+depends on the row's kind. Three writers have notes of their own. Their row is
+normal only when its kind, its whole note and exit `0` match:
+
+| Kind | Normal notes | The note otherwise |
+|---|---|---|
+| `open-sources` | `source authoring` | always this one, so the exit alone decides |
+| `legal` | `reading`, `check`, `help`, `review`, `translation`, `relocate` (the step) | the step's problem |
+| `ask-reader` | `continue`, `defect`, `text` (the reader's verdict) | why there is no usable verdict |
+
+A nonzero exit is a finding with any of these notes, and so is any other note on
+these kinds. The rules for other kinds do not apply to them: a legal problem
+that says `success` is still a finding.
+
+A row of any other kind is normal when its note contains `success` and its exit
+is `0` or `143`, or when its note is `merged` or `pushed` and its exit is `0`.
+143 is the runner's own SIGTERM: a session that lingers `resultGraceMs` after
+answering is killed with its result standing, and since that grace came in on
+2026-09-25 about three quarters of all session rows end that way. Counting them
+made every newly started goal a new fingerprint and buried the sessions that did
+fail. A `success` row with any other exit is still named, exit code and all.
 
 One digest and signals file per repository: `repo:` is the routing identity.
 The signals pass reads both repositories, not one turn per digest.
