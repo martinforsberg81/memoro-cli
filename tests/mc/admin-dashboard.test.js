@@ -69,7 +69,7 @@ test('collector requests only fixed bounded GET destinations and produces safe t
   assert.match(text,/universeVectors: healthy; vectorCount=0/);
   assert.equal(model.sources.health.data.services.find(s=>s.name==='queues').status,'healthy');
   assert.match(text,/queues: healthy; Binding available \(binding availability only; not delivery health or backlog\)/);
-  assert.ok(!text.includes('\u001b')); assert.match(text,/Stored incident aggregates/); assert.match(text,/not delivery health or backlog/); assert.match(text,/support detail are not connected yet/); assert.match(text,/incidents acknowledged: 0 groups \/ 0 occurrences/); assert.match(text,/a.watch warning op_warn/);
+  assert.ok(!text.includes('\u001b')); assert.match(text,/Stored incident aggregates/); assert.match(text,/not delivery health or backlog/); assert.doesNotMatch(text,/WEB DETAIL|https:\/\/meetmemoro\.app\/admin(?:\/|\b)/); assert.match(text,/incidents acknowledged: 0 groups \/ 0 occurrences/); assert.match(text,/a.watch warning op_warn/);
   assert.equal(model.sources.health.data.services.find(s=>s.name==='secrets').status,'not_configured');
 });
 
