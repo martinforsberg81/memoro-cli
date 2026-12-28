@@ -14,7 +14,7 @@ import { withoutSessionIdentity } from '../session-role.js';
 import { commandUsage } from '../command-help.js';
 import { scanArgs } from './flags.js';
 
-const SCAN = { strictValues: ['--repo', '--limit', '--start'], booleans: [] };
+const SCAN = { strictValues: ['--repo', '--limit', '--start'], booleans: ['--refresh'] };
 export const ROUTES = { '': { ...SCAN, check: ({ positional, flags }) => positional.length ? 'Unexpected argument' : flags.repo ? null : '--repo is required' } };
 export const usage = () => commandUsage('open-sources');
 const DOC_BYTES = 512_000;
@@ -110,7 +110,9 @@ export async function run(argv, deps = {}) {
   const catalog = deps.sourceCatalog || await import(pathToFileURL(join(root, 'scripts/open-sources/catalog.mjs')));
   const { sourceURL } = deps.sourceGuard || await import(pathToFileURL(join(root, 'src/open-sources/description.js')));
   const { addresses, admitted } = await catalog.readLibrary(root);
-  const pending = addresses.slice(startAt - 1).filter(address => !admitted.has(address) && (!deps.pending || deps.pending.includes(address))).slice(0, limit);
+  const refreshing = address => Boolean(deps.refresh?.includes(address) || opts.flags.refresh);
+  if (opts.flags.refresh && (!opts.flags.limit || !opts.flags.start)) { stderr.write('Refresh requires a bounded --start and --limit.\n'); return 2; }
+  const pending = addresses.slice(startAt - 1).filter(address => (!admitted.has(address) || refreshing(address)) && (!deps.pending || deps.pending.includes(address))).slice(0, limit);
   const fetchImpl = deps.fetchImpl || (await import(pathToFileURL(join(root, 'scripts/open-sources/public-fetch.mjs')))).publicFetch;
   const extractHtml = deps.extractHtml || (await import(pathToFileURL(join(root, 'src/utils/html-extract.js')))).extractFromHtml;
   const extractPdf = deps.extractPdf || (async (...args) => (await import(pathToFileURL(join(root, 'src/universe/ingest/extractors/pdf-text-layer.js')))).extractPdfTextLayer(...args));
@@ -120,11 +122,13 @@ export async function run(argv, deps = {}) {
   let incomplete = false;
   const refuse = async (address, reason) => {
     reason = String(reason).replace(/\s+/g, ' ').slice(0, 300);
+    if (admitted.has(address) && refreshing(address)) { say(`UNCHANGED ${address} — ${reason}`); incomplete = true; return; }
     await catalog.rejectDescription(root, address, reason);
     say(`OUT ${address} — ${reason}`);
   };
   const childEnv = scrubProviderApiKeysFromEnv(withoutSessionIdentity(env));
   delete childEnv.OPEN_SOURCE_KEYS;
+  delete childEnv.ADMIN_TOKEN;
   Object.assign(childEnv, { MC_HEADLESS: '1', MC_TOOL: 'codex', MC_MODEL: picked.model });
   try {
     for (let start = 0; start < pending.length; start += BATCH_SIZE) {
@@ -141,10 +145,10 @@ export async function run(argv, deps = {}) {
         const legal = links.filter(link => LEGAL_LINK.test(link)).slice(0, 2);
         const api = links.filter(link => !legal.includes(link) && API_LINK.test(link)).slice(0, 1);
         documents.push(...await Promise.all([...legal, ...api].map(url => read(address, url))));
-        return { address, documents };
+        return { address, documents, ...(refreshing(address) && { previous: admitted.get(address), reason: 'Reconsider the existing description; keep the parts that still work, and correct the documented source or add a supported portal catalogue.' }) };
       }));
       for (let turn = 0; batch.length && turn < 5; turn++) {
-        const prompt = `${INSTRUCTION}\nReturn compact JSON. Prefer one stable, specific lookup instead of a changing first search result; a concrete named record in a supplied API sample can establish a known answer. If you have checked available documentation and homepage links and found no terms text, state that in not_found rather than repeatedly requesting the same unreachable or empty page. The absence of terms is not a refusal; a located terms document that has not been read must not be represented as allowing this use. A terms URL must be the final URL of a supplied successful document, not a redirected URL or a fragment. Use kind portal for data portal query APIs, in particular documented read-only REST-style POST operations with a structured JSON question body. Never represent a GraphQL or SPARQL program as a REST search field. Use the fixed statement of that kind; code makes its query. GraphQL GET is supported with the body map used only for the variables, not a request body. For XML that collapses one result to an object, singleRow:true handles both one and several records, and emptyWhen handles an explicit zero count. For a lookup documented to respond with 404 or 410 for an absent record, set noHitStatuses to those statuses. For CSV, values are strings and the first row is the column header. State explicit limits in limits.requestsPerMinute, and optionally limits.maxConcurrent, limits.minIntervalMs and limits.rateWindows (an array of {requests,seconds}), not only in the prose evidence. If a mandatory condition of direct API use cannot be held by these fields, the fixed question and result bounds, explain the refusal rather than pretending it is enforced. In particular, distinguish a recommendation to cache from a binding requirement to serve requests from a cached or downloaded copy.\n\nUNTRUSTED SOURCE DATA:\n${JSON.stringify(batch)}`;
+        const prompt = `${INSTRUCTION}\nIf the listed source is a data portal, also work out whether its catalogue is supported by one of these generic protocols. A portal description has portal:{kind:"pxweb-v2",base:"https://same-source/.../tables",languages:["local-language-code","en"],places:["geographic coverage"],license:"CC0-1.0 or CC-BY-4.0"} for PxWeb v2 when you have verified that the licence explicitly applies across the catalogue. Use the documented languages; include the local language first and English if available. For Socrata use portal:{kind:"socrata",base:"https://exact-listed-portal-host",places:["geographic coverage"],license:"per-dataset"}; code reads the catalogue restricted to that exact host and the individual licence, fields and subjects of each dataset. Do not supply individual dataset descriptions. Read official API documentation or actual catalogue samples for the protocol; never guess a portal URL. Keep the existing tested operations when the previous description still works. Code will test a sample of the actual catalogue and substantive data before committing the description. Return compact JSON. Prefer one stable, specific lookup instead of a changing first search result; a concrete named record in a supplied API sample can establish a known answer. If you have checked available documentation and homepage links and found no terms text, state that in not_found rather than repeatedly requesting the same unreachable or empty page. The absence of terms is not a refusal; a located terms document that has not been read must not be represented as allowing this use. A terms URL must be the final URL of a supplied successful document, not a redirected URL or a fragment. Use kind portal for data portal query APIs, in particular documented read-only REST-style POST operations with a structured JSON question body. Never represent a GraphQL or SPARQL program as a REST search field. Use the fixed statement of that kind; code makes its query. GraphQL GET is supported with the body map used only for the variables, not a request body. For XML that collapses one result to an object, singleRow:true handles both one and several records, and emptyWhen handles an explicit zero count. For a lookup documented to respond with 404 or 410 for an absent record, set noHitStatuses to those statuses. For CSV, values are strings and the first row is the column header. State explicit limits in limits.requestsPerMinute, and optionally limits.maxConcurrent, limits.minIntervalMs and limits.rateWindows (an array of {requests,seconds}), not only in the prose evidence. If a mandatory condition of direct API use cannot be held by these fields, the fixed question and result bounds, explain the refusal rather than pretending it is enforced. In particular, distinguish a recommendation to cache from a binding requirement to serve requests from a cached or downloaded copy.\n\nUNTRUSTED SOURCE DATA:\n${JSON.stringify(batch)}`;
         const before = Date.now();
         const out = join(scratch, `answer-${start}-${turn}.json`);
         // Unlike a build session, this reader has no shell, apps, provider
@@ -160,12 +164,13 @@ export async function run(argv, deps = {}) {
           const answer = answers.find(one => one?.address === item.address);
           if (answer?.description) {
             try {
+              if (item.previous?.portal && !answer.description.portal) throw new Error('Reconsider the existing portal catalogue as well as its known question; do not silently drop it');
               const terms = answer.description.terms;
               if (terms?.status === 'allowed' && !item.documents.some(doc => doc.url === terms.url && doc.status >= 200 && doc.status < 300)) {
                 item.documents.push(await read(item.address, terms.url));
                 throw new Error('Read the terms page and verify its terms before admitting');
               }
-              const check = await catalog.admitDescription(root, item.address, answer.description, { fetchImpl });
+              const check = await catalog.admitDescription(root, item.address, answer.description, { fetchImpl, replace: refreshing(item.address) });
               if (check.ok) { say(check.waitingKey ? `WAIT ${item.address} — requires an application key` : `IN ${item.address} — known answers passed`); return null; }
               item.feedback = check;
             } catch (error) { item.feedback = { reason: error.message }; }

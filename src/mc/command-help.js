@@ -359,8 +359,8 @@ export const COMMAND_USAGE = Object.freeze({
     "Exit 0 green, diagnostic or no changes, 1 red, 2 refused or already running, 3 still running.\n",
   ].join(''),
   'open-sources': [
-    "usage — mc open-sources --repo <memoro worktree> [--start <line>] [--limit <n>]\n",
-    "Work out listed public API addresses on the plan; check known answers before writing descriptions.\n",
+    "usage — mc open-sources --repo <memoro worktree> [--start <line>] [--limit <n>] [--refresh]\n",
+    "Work out listed public API addresses on the plan; check known answers and portal samples before writing descriptions. --refresh reconsiders an existing bounded --start/--limit slice.\n",
   ].join(''),
   image: [
     "usage — mc image --prompt \"<text>\" --out <file>   one image from Codex's built-in image tool, on the plan\n",

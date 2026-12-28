@@ -123,3 +123,33 @@ test('the plan author reports a keyed source as waiting and receives no applicat
   assert.match(f.output.join(''), /WAIT https:\/\/practice.example\/api — requires an application key/);
   assert.doesNotMatch(f.output.join(''), /not-for-a-model|IN https:\/\/practice.example/);
 });
+
+test('a bounded reconsideration keeps an existing checked description until a replacement is verified', async () => {
+  const f = fixture();
+  f.deps.pending = [OTHER];
+  f.deps.refresh = [OTHER];
+  f.deps.env.ADMIN_TOKEN = 'not-for-a-source-reader';
+  f.deps.session = async ({ args, input, env }) => {
+    assert.match(input, /"previous"/);
+    assert.doesNotMatch(input, /not-for-a-source-reader/);
+    assert.equal(env.ADMIN_TOKEN, undefined);
+    await writeFile(args[args.indexOf('-o') + 1], JSON.stringify([{ address: OTHER, description: { address: OTHER, terms: { status: 'not_found' } } }]));
+    return { status: 0, stdout: '', stderr: '' };
+  };
+  f.deps.sourceCatalog.admitDescription = async (_repo, address, description, options) => {
+    assert.equal(address, OTHER);
+    assert.equal(options.replace, true);
+    f.writes.push(description);
+    return { ok: true };
+  };
+  assert.equal(await run(['--repo', '/test'], f.deps), 0);
+  assert.equal(f.writes.length, 1);
+  // A transient failure never deletes or replaces the old description.
+  f.deps.session = async ({ args }) => {
+    await writeFile(args[args.indexOf('-o') + 1], JSON.stringify([{ address: OTHER, reason: 'Source did not answer today' }]));
+    return { status: 0, stdout: '', stderr: '' };
+  };
+  assert.equal(await run(['--repo', '/test'], f.deps), 1);
+  assert.equal(f.writes.length, 1);
+  assert.match(f.output.join(''), /UNCHANGED.*Source did not answer today/);
+});
