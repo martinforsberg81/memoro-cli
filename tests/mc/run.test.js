@@ -1,4 +1,5 @@
 import { readSignalsState, signalsLine, signalsStatePath } from '../../src/mc/signals-state.js';
+import { readDependencySignals } from '../../src/mc/dependency-signals.js';
 import { collectSignals, digestSignals, writeSignals } from '../../src/mc/helper-signals.js';
 import { parseState } from '../../src/mc/helper-collect.js';
 import { failureCountSignals } from '../../src/mc/helper-failure-counts.js';
@@ -9524,9 +9525,31 @@ test('weekly dependency signals survive both failed passes and unread sources, t
   const dates = ['2026-12-21', '2026-12-28', '2027-01-04', '2027-01-11'];
   const weeks = ['2026-W52', '2026-W53', '2027-W01', '2027-W02'];
   let reads = 0;
+  const copied = 'public/js/vendor/example.js';
+  const bytes = 'recorded bundle bytes';
+  const files = {
+    'package-lock.json': JSON.stringify({ packages: { '': {} } }),
+    'config/copied-libraries.json': JSON.stringify({ libraries: [{ name: 'outer', version: '1.0.0', files: { [copied]: createHash('sha256').update(bytes).digest('hex') }, embedded: [{ name: 'inner', version: '2.0.0' }] }] }),
+    [copied]: bytes,
+  };
   s.f.deps.deskSignals.readDependencySignals = async () => {
     reads++;
-    return reads === 2 ? { signals: [], unread: ['OSV unread — timeout'], sources: [] } : { signals: [row], unread: [], sources: [] };
+    return readDependencySignals({
+      repos: [{ name: 'memoro', path: '/recorded' }],
+      git: async args => {
+        if (args[0] === 'fetch') return { status: 0 };
+        if (args[0] === 'rev-parse') return { status: 0, stdout: 'recorded-sha\n' };
+        if (args[0] === 'ls-tree') return { status: 0, stdout: `${copied}\n` };
+        const text = files[args[1]?.replace('recorded-sha:', '')];
+        return { status: text === undefined ? 1 : 0, stdout: text };
+      },
+      request: async (path, body) => {
+        if (reads === 2) throw new Error('timeout');
+        if (path === 'querybatch') return { results: body.queries.map(q => q.package.name === 'inner' && q.version === '2.0.0' ? { vulns: [{ id: row.advisory }] } : {}) };
+        assert.equal(path, `vulns/${row.advisory}`);
+        return { id: row.advisory, database_specific: { severity: 'HIGH' }, affected: [{ package: { ecosystem: 'npm', name: row.package }, ranges: [{ type: 'SEMVER', events: [{ introduced: '0' }, { fixed: '2.1.0' }] }] }] };
+      },
+    });
   };
   s.f.deps.deskSignals.session = async call => {
     const pass = s.state().weekly[weeks[reads - 1]];
@@ -9535,10 +9558,11 @@ test('weekly dependency signals survive both failed passes and unread sources, t
     if (reads <= 3) {
       assert.ok(pass.keys.includes(key));
       assert.ok(offered.includes('2.1.0'));
+      assert.ok(offered.includes(`outer@1.0.0 inside ${copied}`));
     } else assert.ok(!pass.keys.includes(key));
     if (reads === 1) return { status: 1 };
     if (reads === 2) {
-      assert.ok(offered.includes('OSV unread — timeout'));
+      assert.match(offered, /OSV batch .* unread — timeout/u);
       // A nominally complete account that did not hand off a repair is not
       // enough to consume the dependency. The unread reason is retained.
       writeFileSync(pass.account, pass.keys.map(k => `- ${k} — read`).join('\n') + '\n');
@@ -9563,7 +9587,7 @@ test('weekly dependency signals survive both failed passes and unread sources, t
   assert.equal(state.weekly[weeks[1]].ok, false);
   assert.ok(state.weekly[weeks[1]].keys.includes(key), 'failed source did not erase pending dependency');
   assert.ok(!state.weekly[weeks[3]].keys.includes(key), 'measured repair is never signalled again');
-  assert.match(readFileSync(state.weekly[weeks[1]].account, 'utf8'), /Unread dependency sources\n- OSV unread/u);
+  assert.match(readFileSync(state.weekly[weeks[1]].account, 'utf8'), /Unread dependency sources\n- OSV batch .* unread — timeout/u);
   assert.deepEqual(state.weekly[weeks[2]].proposals.map(p => [p.keys, p.repair.outcome]), [[[key], 'released']]);
   assert.equal(state.weekly[weeks[3]].ok, true);
   assert.deepEqual(s.repairs, [['--proposal', s.proposal]]);
