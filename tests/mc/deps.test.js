@@ -9,7 +9,7 @@
  */
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { readDependencySignals } from '../../src/mc/dependency-signals.js';
+import { readDependencySignals, verifyDependencyException } from '../../src/mc/dependency-signals.js';
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -351,7 +351,8 @@ describe('weekly exact-version dependency advisories', () => {
       return { id: 'GHSA-recorded', database_specific: { severity: 'HIGH' }, affected: [{ package: { ecosystem: 'npm', name: 'inner' }, ranges: [{ type: 'SEMVER', events: [{ introduced: '0' }, ...(fix ? [{ fixed: '2.1.0' }] : [])] }] }] };
     };
     const exceptions = exception ? [{ repo: 'memoro', name: 'inner', version: '2.0.0', advisory: 'GHSA-recorded', reason: 'Only used by the isolated formatter', evidence: { 'src/no-data.js': digest } }] : [];
-    return { calls, read: () => readDependencySignals({ repos: [{ name: 'memoro', path: '/recorded' }], git, request, exceptions }) };
+    const repos = [{ name: 'memoro', path: '/recorded' }];
+    return { calls, read: () => readDependencySignals({ repos, git, request, exceptions }), verify: () => verifyDependencyException({ repo: 'memoro', sha: 'recorded-sha', evidence: { 'src/no-data.js': digest }, repos, git }) };
   }
   it('uses the fetched ref, joins the affected lock and copied instances, leaves the unaffected version alone', async () => {
     const f = fixture();
@@ -364,6 +365,8 @@ describe('weekly exact-version dependency advisories', () => {
   it('notes no fix, and an exception is valid only with the cited source still unchanged', async () => {
     const nofix = await fixture({ fix: false }).read();
     assert.deepEqual(nofix.signals.map(row => [row.status, row.fixes, row.reason]), [['no-fix', [], 'No fixed release is recorded']]);
+    assert.equal(await fixture().verify(), true);
+    assert.equal(await fixture({ changed: true }).verify(), false);
     const unreachable = await fixture({ exception: true }).read();
     assert.deepEqual(unreachable.signals.map(row => [row.status, row.reason]), [['unreachable', 'Only used by the isolated formatter']]);
     const changed = await fixture({ exception: true, changed: true }).read();

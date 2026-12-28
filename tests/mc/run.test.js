@@ -9561,6 +9561,8 @@ test('weekly dependency signals survive both failed passes and unread sources, t
   assert.equal(reads, 4);
   assert.equal(state.weekly[weeks[0]].ok, false);
   assert.equal(state.weekly[weeks[1]].ok, false);
+  assert.ok(state.weekly[weeks[1]].keys.includes(key), 'failed source did not erase pending dependency');
+  assert.ok(!state.weekly[weeks[3]].keys.includes(key), 'measured repair is never signalled again');
   assert.match(readFileSync(state.weekly[weeks[1]].account, 'utf8'), /Unread dependency sources\n- OSV unread/u);
   assert.deepEqual(state.weekly[weeks[2]].proposals.map(p => [p.keys, p.repair.outcome]), [[[key], 'released']]);
   assert.equal(state.weekly[weeks[3]].ok, true);
