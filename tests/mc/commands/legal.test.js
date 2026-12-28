@@ -1,7 +1,7 @@
 /**
  * `mc legal`: a need waits for the desk; the desk writes the text with its ground, one separate reading holds the
  * text against it, and only Martin's word, recorded at the desk, approves it. The approval reaches memoro as one
- * pull request. The reading, the translation runtime, `gh` and the merge queue are fixed answers; every case runs
+ * pull request. The reading, the translation, `gh` and the merge queue are fixed answers; every case runs
  * under a temporary mc home.
  */
 import assert from 'node:assert/strict';
@@ -15,7 +15,7 @@ import { listCases, openCase, parseNeed, readCase } from '../../../src/mc/legal-
 import { approvalRecord, publishApproval, replaceWording } from '../../../src/mc/legal-publish.js';
 import { legalWork } from '../../../src/mc/legal-runner.js';
 import { getAdapter } from '../../../src/adapters/index.js';
-import { answerTranslationCall, askModel } from '../../../src/mc/legal-session.js';
+import { askModel, translateUnits } from '../../../src/mc/legal-session.js';
 import { git, makeTempRepo } from '../_helpers/git-fixture.js';
 
 const NOW = new Date('2026-11-14T10:00:00Z');
@@ -48,7 +48,7 @@ function fixed(say = () => ({})) {
       tools.readings += 1;
       return { answer: { checks: CHECKS, facts: [{ id: 'F1', holds: true }], covered: [{ id: 'C1', holds: true }], positions: [], objections: [], beside: [], ...say(before) }, tool: 'fixed', model: 'fixed', other: true };
     },
-    translate: async ({ units }) => ({ status: 'model-clean', translationModel: 'fixed',
+    translate: async ({ units }) => ({ translationModel: 'fixed',
       translations: { 'sv-SE': Object.fromEntries(units.map((one) => [one.id, `sv: ${one.en}`])), 'da-DK': Object.fromEntries(units.map((one) => [one.id, `da: ${one.en}`])) } }),
   };
   return tools;
@@ -313,16 +313,20 @@ describe('approval', () => {
     } finally { memoro.cleanup(); a.done(); }
   });
 
-  it('answers each translation call with a session on the plan of the tool the call names', async () => {
+  it('translates with one session and takes the corrections of another, on another tool', async () => {
     const asked = [];
-    const ask = async (call) => { asked.push(call); return { answer: { translations: [] }, tool: call.only, model: 'fixed' }; };
-    const call = { system: 'Translate into sv-SE.', user: 'Connect', schema: { schema: { type: 'object' } } };
-    for (const provider of ['openai', 'anthropic']) {
-      assert.deepEqual(await answerTranslationCall({ ...call, provider }, { name: CASE, env: {}, deps: { ask } }), { data: { translations: [] }, meta: { id: null, model: 'fixed', usage: null } });
-    }
-    assert.deepEqual(asked.map((one) => one.only), ['codex', 'claude']);
-    assert.match(asked[0].prompt.text, /^Translate into sv-SE\.\n\nConnect\n/u);
-    await assert.rejects(answerTranslationCall({ ...call, provider: 'other' }, { name: CASE, env: {}, deps: { ask } }), /no plan answers/u);
+    const corrections = [{ locale: 'da-DK', unit: 'button', text: 'Forbind', why: 'The app says it so.' }];
+    const answers = [{ translations: { 'sv-SE': { button: 'Anslut' }, 'da-DK': { button: 'Tilslut' } } }, { corrections }];
+    const ask = async (call) => { asked.push(call); return { answer: answers[asked.length - 1], tool: ['claude', 'codex'][asked.length - 1], model: 'fixed' }; };
+    const translate = () => translateUnits({ name: CASE, units: [{ id: 'button', en: 'Connect', context: 'Button' }], env: {}, deps: { ask, snapshot: () => ({ dir: '/memoro' }) } });
+
+    assert.deepEqual(await translate(), { translations: { 'sv-SE': { button: 'Anslut' }, 'da-DK': { button: 'Forbind' } }, translationModel: 'claude fixed', reviewModel: 'codex fixed', changes: corrections });
+    assert.equal(asked[1].avoid, 'claude');
+    assert.match(asked[1].prompt.text, /Tilslut/u);
+
+    asked.length = 0;
+    answers[1] = { corrections: [{ ...corrections[0], unit: 'other' }] };
+    await assert.rejects(translate(), /no unit of the text/u);
   });
 
   it('writes, reads, translates and shows an edit of a shown text as that edit', async () => {
@@ -357,7 +361,7 @@ describe('approval', () => {
       assert.match(read.out, /keep \(rests on C1\), an edit of keep; 2 sentences unchanged:\n- Calls are live\.\n/u);
 
       // A translation that rewrites a sentence the English left alone is not taken.
-      const translated = (danish) => async () => ({ status: 'model-clean', translationModel: 'fixed', translations: { 'sv-SE': { keep: 'Vi sparar rubriker. Vi raderar på begäran.' }, 'da-DK': { keep: danish } } });
+      const translated = (danish) => async () => ({ translationModel: 'fixed', translations: { 'sv-SE': { keep: 'Vi sparar rubriker. Vi raderar på begäran.' }, 'da-DK': { keep: danish } } });
       tools.translate = translated('Vi opbevarer titler. Vi sletter efter anmodning.');
       const drifted = await mc(['translate', CASE], a.env, { tools });
       assert.equal(drifted.code, 1);
