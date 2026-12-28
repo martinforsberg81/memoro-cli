@@ -94,7 +94,7 @@ next deploy.
 ### The health report
 
 In its chores the runner reads memoro's source health report
-(`/admin/open-sources/status`, with the admin token; memoro
+(`/admin/open-sources/status`, with the totals key; memoro
 `docs/technical/mc-admin-door.md`), at most every five minutes and one page at a
 time. A report it cannot read is said once and read again later; it is not an
 empty report.

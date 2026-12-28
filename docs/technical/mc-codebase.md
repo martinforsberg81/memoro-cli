@@ -27,7 +27,8 @@ its last row should read `0%`.
 - Two commands (`package.json` `bin`): `mc` → `src/mc-cli.js`, the page and its
   verbs, falling through to `src/bin-mc.js`, which says that a word is not a command;
   and read-only `mc-admin` → `src/mc-admin-cli.js`, which delegates its fixed
-  dashboard child through `mc keys run` (see [mc-admin](mc-admin.md)). The
+  dashboard child through `mc keys run` with the totals key. The personal
+  `mc admin` verb is `src/mc/commands/admin.js` (see [mc admin](mc-admin.md)). The
   `memoro` and `memoro-cli` binaries went with ruling 24.
 
 ## Code conventions

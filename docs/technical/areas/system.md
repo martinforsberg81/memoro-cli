@@ -84,14 +84,14 @@ On main now:
 - The helper preserves anonymous app suggestions in intake before it acknowledges
   them. The drain catalogues them through jev and keeps the original files in
   area suggestion stores; it creates no proposal, programme or goal.
-- [`mc-admin`](../mc-admin.md) shows the latest completed nightly app and
+- [`mc admin`](../mc-admin.md) is the personal operator terminal, with an authenticator sign-in and separate account grants and approvals. The legacy [`mc-admin`](../mc-admin.md) shows the latest completed nightly app and
   assistant usage ahead of the other usage windows and distinguishes a missing
   rollup from a measured zero.
 - [`mc me`](../mc-admin.md#mc-me--the-owners-diagnostics) reads and repairs
   only the account it is signed in as, on production, through memoro's owner
   diagnostics door; it refuses any flag that names an account.
 - The helper reads production's [error and failure
-  counts](../mc-helper.md#failure-counts) through admin-token routes, not
+  counts](../mc-helper.md#failure-counts) through totals-key routes, not
   Wrangler, and reads no product or usage analytics. Each collect also writes
   [categorised signals](../mc-helper.md#daily-signals) per repository, with
   computed trends and a fixed rule for what is critical.
