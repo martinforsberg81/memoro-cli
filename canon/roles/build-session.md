@@ -85,6 +85,11 @@ read memoro's `docs/technical/writing-database-code.md`. User data is moving fro
 D1 to PostgreSQL, and the page says when both forms are written and how. Without
 SQL in the work, leave it unread.
 
+**What waits in memoro.** A page, press, job or tool that asks its databases, cache
+or other sources more than one question is declared in the engine: read memoro's
+`docs/technical/engine.md` before you write one or add a question to one. This
+holds also when the work has no SQL of its own.
+
 **Legal texts** in memoro me (a permission, an agreement, information about the
 user's data): read [legal-texts](../tasks/legal-texts.md) before you write or
 change one. A short one is yours, under `legal.`, and needs `mc legal review`.
