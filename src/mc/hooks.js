@@ -24,6 +24,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { adapterFor, declared, toolsDeclaring } from '../adapters/index.js';
 
 import { REVIEW_ROLE } from './goals.js';
+import { TOTAL_AREAS } from './admin-totals.js';
 import { run as runGit } from './git.js';
 import { sessionIdentity, sessionRoleLine } from './session-role.js';
 import { defaultRepos, gitDirOf } from './repos.js';
@@ -681,6 +682,14 @@ const begins = (command, ...want) => want.every((word, k) => (k === 0 ? basename
  * rule matches the command's position, never text in another command's
  * arguments; `act` is the name `mc ask --reserved` takes (`RESERVED_ACTS`).
  */
+// A repair session may use only the fixed aggregate read with its own narrow
+// key. No personal sign-in, unknown flag, selector, or action is exempted.
+function isTotalsRead(command) {
+  const args = command.words.slice(2);
+  if (TOTAL_AREAS.includes(args[0])) args.shift();
+  return args.includes('--totals-key') && args.every(arg => ['--totals-key', '--json'].includes(arg));
+}
+
 export const HEADLESS_RULES = [
   {
     id: 'headless-deploy',
@@ -692,7 +701,7 @@ export const HEADLESS_RULES = [
     id: 'headless-admin',
     act: 'admin',
     reason: 'administration (mc admin or a landing past the gate with --admin)',
-    test: (command) => (begins(command, 'mc', 'admin') && !command.words.includes('--help') && !command.words.includes('-h'))
+    test: (command) => (begins(command, 'mc', 'admin') && !command.words.includes('--help') && !command.words.includes('-h') && !isTotalsRead(command))
       || (begins(command, 'mc', 'merge') || begins(command, 'gh', 'pr', 'merge')) && command.words.includes('--admin'),
   },
   {

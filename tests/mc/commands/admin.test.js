@@ -11,7 +11,7 @@ function fixture(responses, env = {}) {
     stdout: { write: v => { out += v; } }, stderr: { write: v => { err += v; } },
     getSecret: async () => { lookups++; return 'mem_fixture'; },
     fetch: async (url, init) => {
-      calls.push({ url, init, body: JSON.parse(init.body) });
+      calls.push({ url, init, body: init.body ? JSON.parse(init.body) : null });
       const [status, payload] = responses.shift();
       return Response.json(payload, { status });
     },
@@ -110,7 +110,7 @@ test('the first admin login exchanges a pasted browser code for its own stored t
       return '123456';
     },
     fetch: async (url, init) => {
-      calls.push({ url, init, body: JSON.parse(init.body) });
+      calls.push({ url, init, body: init.body ? JSON.parse(init.body) : null });
       if (url.endsWith('/api/auth/tool-code')) return Response.json({ token: 'mem_fixture' }, { status: 201 });
       return Response.json({ ok: true, expiresAt: '2026-12-27T23:10:00Z' });
     },
@@ -129,4 +129,76 @@ test('the first admin login exchanges a pasted browser code for its own stored t
   assert.ok(calls.every(call => call.init.redirect === 'error'));
   assert.match(out, /Signed in until 23:10 UTC/);
   assert.ok(!out.includes(verifier) && !out.includes('mem_fixture') && !out.includes('123456') && !out.includes('23456789BCDF'));
+});
+
+const source = (title, data, status = 'available') => ({ title, status, data });
+const report = (area, sources, attention = []) => ({ ok: true, area, asOf: '2026-12-23T20:10:00Z', sources, attention, partial: Object.values(sources).some(s => !['available', 'quiet'].includes(s.status)) });
+
+test('overview reads the fixed GET and prints attention before the actual UTC session window and recorded income', async () => {
+  const h = fixture([[200, report('overview', {
+    users: source('Accounts', { currentTotal: 214, activeYesterday: 31, activeLastSevenDays: 96 }),
+    income: source('Revenue', { summary: { windows: { yesterday: { gross: [{ minor: 124000, currency: 'SEK' }], transactions: 1, unknown: 0 }, last7d: { gross: [{ minor: 1840000, currency: 'SEK' }], transactions: 8, unknown: 0 } } } }),
+    security: source('Security', { scannerProbes: { total: 0 } }),
+    ...Object.fromEntries(['operations', 'infrastructure', 'processing', 'emailActions', 'costSummary', 'reconciliation', 'estimateQuality'].map(name => [name, source(name, {})])),
+    ...Object.fromEntries(['claims', 'identity', 'improve'].map(name => [name, source(name, null, 'quiet')])),
+  }, [{ level: 'action', title: 'Nightly task costs failed', area: 'operations', task: 'costs', evidence: [] }, { level: 'action', title: 'Cost source quality needs review', area: 'finance', evidence: [] }])]]);
+  assert.equal(await h.run([]), 0);
+  const { out } = h.output();
+  assert.match(out, /MEMORO ADMIN.*20:10 UTC\n\nNEEDS YOU/);
+  assert.ok(out.indexOf('Nightly task costs failed') < out.indexOf('Users'));
+  assert.match(out, /mc admin nightly rerun costs/);
+  assert.match(out, /214 \(31 active yesterday, UTC; 96 in trailing 7 days\)/);
+  assert.match(out, /SEK\s+1,240\.00/);
+  assert.doesNotMatch(out, /active today|mem_fixture/);
+  assert.deepEqual(h.calls.map(c => [c.url, c.init.method, c.body]), [['https://meetmemoro.app/api/admin/operator/overview', 'GET', null]]);
+});
+
+test('each area keeps measured zero distinct from a missing result and returns a partial exit, in text or JSON', async () => {
+  for (const [area, name] of [['users', 'users'], ['finance', 'income'], ['operations', 'operations'], ['security', 'security']]) {
+    const values = { [name]: source('Measured', { total: 0, amount: 17, missing: null }, 'partial') };
+    const body = report(area, values);
+    const h = fixture([[200, body], [200, body]]);
+    assert.equal(await h.run([area]), 1);
+    assert.match(h.output().out, /total: 0/);
+    assert.match(h.output().out, /amount: 17/);
+    assert.match(h.output().out, /Measured: partial answer, not known/);
+    assert.match(h.output().out, /missing: not known/);
+    if (area !== 'security') assert.match(h.output().out, /no answer, not known/);
+    assert.equal(await h.run([area, '--json']), 1);
+    assert.match(h.output().out, /"missing": null/);
+    assert.ok(h.calls.every(c => c.url.endsWith('/' + area) && c.init.method === 'GET'));
+  }
+  const failure = fixture([[503, { error: 'PRIVATE_RESPONSE' }], [401, { error: 'sign_in_expired' }], [403, { error: 'phone_not_set_up' }], [503, { error: 'audit_record_required' }]]);
+  assert.equal(await failure.run(['operations']), 1);
+  assert.equal(await failure.run(['users']), 2);
+  assert.match(failure.output().err, /operations unavailable/);
+  assert.match(failure.output().err, /mc admin login/);
+  assert.equal(await failure.run(['users']), 2);
+  assert.equal(await failure.run(['security']), 1);
+  assert.match(failure.output().err, /mc admin setup-value/);
+  assert.match(failure.output().err, /audit could not be written/);
+  assert.doesNotMatch(failure.output().err, /PRIVATE_RESPONSE/);
+});
+
+test('figures that were never recorded are named in the overview, which then does not call the rest quiet', async () => {
+  const names = ['users', 'income', 'operations', 'security', 'infrastructure', 'processing', 'emailActions', 'reconciliation', 'estimateQuality'];
+  const costs = { ...source('Cost at a glance', { cards: { yesterday: { usd: null } } }, 'partial'), missing: ['AI cost this month', 'AI cost yesterday'] };
+  const h = fixture([[200, report('overview', { ...Object.fromEntries(names.map(name => [name, source(name, {})])), costSummary: costs,
+    ...Object.fromEntries(['claims', 'identity', 'improve'].map(name => [name, source(name, null, 'quiet')])) })]]);
+  assert.equal(await h.run([]), 1);
+  assert.match(h.output().out, /NEEDS YOU\n  Cost at a glance: not known: AI cost this month, AI cost yesterday\n/);
+  assert.doesNotMatch(h.output().out, /OTHERWISE QUIET|Nothing needs attention/);
+});
+
+test('an unattended totals read delegates only the validated area to the fixed trusted keys child', async () => {
+  const calls = [];
+  const deps = { env: { MC_HEADLESS: '1' }, stdout: { write() {} }, stderr: { write() {} },
+    getSecret: async () => assert.fail('must not read the personal token'), fetch: async () => assert.fail('must not fetch here'),
+    runScriptWithKeys: async (script, args) => { calls.push([script.split('/').at(-1), args]); return 0; } };
+  assert.equal(await run(['finance', '--totals-key', '--json'], deps), 0);
+  assert.equal(await run(['--totals-key'], deps), 0);
+  assert.equal(await run(['finance'], deps), 2);
+  assert.equal(await run(['finance', '--totals-key', '--account', account], deps), 2);
+  assert.equal(await run(['user', '--totals-key', '--account', account], deps), 2);
+  assert.deepEqual(calls, [['admin-totals.js', ['finance', '--json']], ['admin-totals.js', ['overview']]]);
 });

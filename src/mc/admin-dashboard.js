@@ -1,4 +1,5 @@
 const BASE = 'https://meetmemoro.app/admin';
+import { bodyText } from './admin-response.js';
 import { projectUsage, projectDailyUsage, laggingUsageDate, projectCosts, renderUsageCosts } from './admin-usage-costs.js';
 
 const SOURCES = { health: `${BASE}/health`, operations: `${BASE}/operations/status`, usage: `${BASE}/usage-summary`, costs: `${BASE}/costs/summary` };
@@ -6,7 +7,6 @@ const SERVICE_NAMES = ['secrets', 'd1', 'r2', 'kv', 'universeVectors', 'queues']
 // Explicit aggregate names from the operations status contract. New fields
 // need review before entering either output mode.
 const OPERATION_COUNTS = new Set(['tasksTotal', 'tasksCompleted', 'tasksFailed', 'tasksRunning', 'jobs', 'requests', 'completedRequests', 'failedRequests']);
-const MAX_BYTES = 1024 * 1024;
 const MAX_ITEMS = 200;
 const MAX_CODES = 50;
 const CONTROL = /[\u0000-\u001f\u007f-\u009f\u001b]/gu;
@@ -15,16 +15,6 @@ const numeric = (v) => typeof v === 'number' && Number.isFinite(v) ? v : null;
 const safeCodes = (v) => { if (v === undefined) return []; if (!Array.isArray(v) || v.length > MAX_CODES) throw Error('too_many_items'); return v.map(x => clean(String(x), 80)); };
 const sourceTime = value => { const text = clean(value, 64); return text && Number.isFinite(Date.parse(text)) ? text : null; };
 
-async function bodyText(response) {
-  if (response.body?.getReader) {
-    const reader = response.body.getReader(); const chunks = []; let size = 0;
-    while (true) { const { done, value } = await reader.read(); if (done) break; size += value.byteLength; if (size > MAX_BYTES) { await reader.cancel(); throw Error('oversized'); } chunks.push(value); }
-    return new TextDecoder().decode(Buffer.concat(chunks));
-  }
-  const text = await response.text();
-  if (Buffer.byteLength(text) > MAX_BYTES) throw Error('oversized');
-  return text;
-}
 function age(timestamp, now) {
   const ms = timestamp ? Date.parse(timestamp) : NaN;
   if (!Number.isFinite(ms)) return { ageSeconds: null, future: false };

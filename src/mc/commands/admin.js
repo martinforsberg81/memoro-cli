@@ -1,5 +1,8 @@
 /** The CLI is only a client of the server's admission and fixed projections. */
 import { randomBytes } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import { runScriptWithKeys } from '../keys-run.js';
+import { collectTotals, TOTAL_AREAS } from '../admin-totals.js';
 import { signInTool } from '../tool-sign-in.js';
 import { getSecret, setSecret } from '../../lib/keychain.js';
 import { promptSecret } from '../../lib/prompt.js';
@@ -21,7 +24,10 @@ const namedAccount = ({ flags }) => {
 const openingReason = ({ flags }) => flags.code && !flags.reason && !flags.case ? 'opening an account by its number needs --reason or --case' : null;
 export function usage() { return commandUsage('admin'); }
 
+const totalSpec = { booleans: ['--totals-key', '--json'], check: noWords };
 export const ROUTES = {
+  '': totalSpec,
+  ...Object.fromEntries(TOTAL_AREAS.map(area => [area, totalSpec])),
   login: { strictValues: ['--code'], check: noWords },
   logout: { check: noWords },
   'setup-value': { check: noWords },
@@ -166,16 +172,32 @@ export async function run(argv, deps = {}) {
   const stderr = deps.stderr || process.stderr;
   const env = deps.env || process.env;
   const fail = line => { stderr.write(`mc: ${line}\n`); return 2; };
-  if (argv.length === 0 || argv.length === 1 && ['--help', '-h'].includes(argv[0])) {
+  if (argv.length === 1 && ['--help', '-h'].includes(argv[0])) {
     stdout.write(commandUsage('admin')); return 0;
   }
-  const route = argv[0] === 'credits' ? argv.slice(0, 2).join(' ') : argv[0];
+  const overview = !argv.length || argv[0].startsWith('--');
+  const route = overview ? 'overview' : argv[0] === 'credits' ? argv.slice(0, 2).join(' ') : argv[0];
   const spec = ROUTES[route];
   if (!spec || !Object.hasOwn(ROUTES, route)) return fail('unknown admin command — mc admin --help');
-  const scanned = scanArgs(argv.slice(route === 'credits deposit' ? 2 : 1), spec);
+  const scanned = scanArgs(argv.slice(overview ? 0 : route === 'credits deposit' ? 2 : 1), spec);
   const error = scanned.error || spec.check(scanned);
   if (error) return fail(error);
   if (route === 'approve' && !/^[0-9a-f-]{36}$/.test(scanned.positional[0])) return fail('give one approval number');
+  if (TOTAL_AREAS.includes(route)) {
+    const json = scanned.flags.json;
+    if (scanned.flags['totals-key']) {
+      const script = fileURLToPath(new URL('../../../scripts/admin-totals.js', import.meta.url));
+      try {
+        return await (deps.runScriptWithKeys || runScriptWithKeys)(script, [route, ...(json ? ['--json'] : [])], { env, stdout, stderr, cwd: deps.cwd || process.cwd(), home: deps.home });
+      } catch { return fail('totals key runner unavailable'); }
+    }
+    if (env.MC_HEADLESS === '1') return fail('unattended sessions may read only with --totals-key');
+    try {
+      const token = await (deps.getSecret || getSecret)(TOKEN);
+      if (!token) return fail('your device is not signed in — mc admin login');
+      return await collectTotals(route, token, { json, stdout, stderr, fetch: deps.fetch });
+    } catch { return fail('totals read unavailable'); }
+  }
   if (env.MC_HEADLESS === '1') return fail('administration is refused to an unattended session');
   const personOnly = ['setup-value', 'setup-phone'].includes(route);
   const tty = deps.isTTY ?? process.stdin.isTTY;
