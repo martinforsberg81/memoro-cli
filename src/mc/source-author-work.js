@@ -71,7 +71,9 @@ export async function runSourceAuthorWork({ repo, batch, git, attachDeps, env, s
   if (result === 3) result = await gateRun(['--wait'], options);
   if (result !== 0 || head !== askGit(['rev-parse', 'HEAD']) || askGit(['status', '--porcelain'])) return fail('Catalogue gate did not pass on the clean published head');
   const outcomes = pending.map(address => exists(join(path, description(address)))
-    ? `IN ${address} — known answers passed`
+    ? JSON.parse(read(join(path, description(address)))).auth
+      ? `WAIT ${address} — requires an application key`
+      : `IN ${address} — known answers passed`
     : `OUT ${address} — ${JSON.parse(read(join(path, refusal(address)))).reason}`);
   const body = ['New addresses in the open source library, worked out by the unattended subscription-plan reader. Only validated descriptions enter the app.', ...outcomes, 'Gate:', ...checkLines].join('\n\n');
   const publishRun = publish || (await import('./commands/publish.js')).run;

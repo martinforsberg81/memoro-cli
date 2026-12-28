@@ -87,7 +87,7 @@ test('automatic admission publishes only after a gate on the committed descripti
   let written = false, committed = false, publications = 0;
   const opts = {
     repo: { name: 'memoro', path: '/repository' }, batch: { path, branch, pending: [ADDRESS] }, env: {}, say() {},
-    billing: () => ({ billing: 'plan' }), attachDeps: async () => ({ ok: true }),
+    billing: () => ({ billing: 'plan' }), read: () => '{}', attachDeps: async () => ({ ok: true }),
     exists: p => p === path || (written && p === `${path}/${file}`),
     git: (_path, args) => {
       let stdout = '';
@@ -107,4 +107,19 @@ test('automatic admission publishes only after a gate on the committed descripti
   // Retry uses the existing generated description, not another plan turn.
   assert.equal(await runSourceAuthorWork({ ...opts, author: () => assert.fail('known source was reauthored'), gate: async () => 0 }), true);
   assert.equal(publications, 1);
+});
+
+test('the plan author reports a keyed source as waiting and receives no application secret', async () => {
+  const f = fixture();
+  f.deps.env.OPEN_SOURCE_KEYS = 'not-for-a-model';
+  f.deps.session = async ({ args, input, env }) => {
+    assert.doesNotMatch(input, /not-for-a-model/);
+    assert.equal(env.OPEN_SOURCE_KEYS, undefined);
+    await writeFile(args[args.indexOf('-o') + 1], JSON.stringify([{ address: ADDRESS, description: { address: ADDRESS, terms: { status: 'not_found' }, auth: { in: 'header', name: 'X-Key' } } }]));
+    return { status: 0, stdout: '', stderr: '' };
+  };
+  f.deps.sourceCatalog.admitDescription = async () => ({ ok: true, waitingKey: true });
+  assert.equal(await run(['--repo', '/test'], f.deps), 0);
+  assert.match(f.output.join(''), /WAIT https:\/\/practice.example\/api — requires an application key/);
+  assert.doesNotMatch(f.output.join(''), /not-for-a-model|IN https:\/\/practice.example/);
 });
