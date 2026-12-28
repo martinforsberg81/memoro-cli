@@ -56,7 +56,7 @@ import { execFile } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { NO_TOKEN, readAdminToken, readAdminAccessKeyForOrigin } from './admin-token.js';
+import { NO_TOKEN, readAdminAccessKeyForOrigin } from './admin-token.js';
 import { attemptInFlight, checkWords } from './deploy-check.js';
 import { evaluationConditions } from './deploy-evaluation.js';
 import { lastDeploy } from './deploys.js';
@@ -200,7 +200,7 @@ export function baseUrl(env = process.env) {
   return env.MEMORO_BASE_URL || 'https://meetmemoro.app';
 }
 
-export { NO_TOKEN, readAdminToken };
+export { NO_TOKEN };
 
 /* -------------------------------------------------------------------- state */
 
