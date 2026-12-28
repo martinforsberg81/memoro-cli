@@ -48,7 +48,7 @@ need → written → read → ready → approved → published
 | `mc legal write <case> --file <path\|-> [--round <why>]` | Stores the English original and its ground. |
 | `mc legal read <case>` | One reading by a separate session. |
 | `mc legal answer <case> --file <path\|->` | Takes or declines each open objection. |
-| `mc legal translate <case>` | Swedish and Danish through memoro's translation runtime. |
+| `mc legal translate <case>` | Swedish and Danish: one session translates, one checks it. |
 | `mc legal page <case>` | Prints the page Martin reads and notes that it was printed. An approved case prints the page it was approved on. |
 | `mc legal approve <case> --words <text>` | Stores the approval with Martin's words and the page he read, and makes memoro's pull request. Refused until the page of the text as it stands has been printed. |
 | `mc legal drop <case> --reason <text>` | Ends a case nobody needs. |
@@ -161,14 +161,14 @@ reading's own edits.
 
 ## Martin's page and the approval
 
-`mc legal translate` runs when every objection is answered. A translation that
-is not clean after the runtime's attempts, or that rewrites more of an existing
-text than the English edit did, leaves the case as it was. Each of the
-runtime's model calls is a headless session on a plan, never a call to a
-provider's API (Martin, 2026-12-26): Codex translates and Claude reviews
-(`answerTranslationCall` in `legal-session.js`, run by
-`legal-translation-call.js`). When one of the two cannot run, the verb says so
-and nothing changes.
+`mc legal translate` runs when every objection is answered. One session
+translates, and one more reads the translation against the English and corrects
+it, on another tool when one can run (`translateUnits` in `legal-session.js`).
+Both are started as every reading here is: from the model list, on a plan,
+never through a provider's API (Martin, 2026-12-28: "mc legal ska använda precis
+samma upplägg som allting annat i mc runner(!). Inget specialkodat!"). They
+follow memoro's `docs/technical/translating.md`. A translation that rewrites
+more of an existing text than the English edit did leaves the case as it was.
 
 `mc legal page` prints, in Swedish: what the user gets; what happens to their
 data; each unit as its English original, which is what he approves (Martin,
@@ -207,7 +207,7 @@ while the order is designed.
 - Code: `src/mc/commands/legal.js` (the verbs and the page),
   `legal-case.js` (the case and its stages), `legal-desk.js` (write, read,
   answer, translate, approve), `legal-session.js` (the reading session, the
-  copy of memoro, the translation runtime), `legal-publish.js` (the pull
+  copy of memoro, the translation), `legal-publish.js` (the pull
   request), `legal-check.js` (whether the approved statements hold in the code
   when the words are placed), `legal-runner.js` (the runner's retry of a pull
   request), `legal-short.js` (`help` and `review`).

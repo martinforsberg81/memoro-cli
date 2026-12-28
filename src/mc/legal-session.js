@@ -1,16 +1,13 @@
 /**
  * What preparing a legal case reaches outside mc's own files for: a headless reading by a model in the role
- * `legal`, memoro's main as a read-only copy, and memoro's translation runtime. A test replaces all three.
+ * `legal`, and memoro's main as a read-only copy. A test replaces both.
  */
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 
 import { requireCapability, resolveLaunch } from '../adapters/index.js';
-import { writeJsonAtomic } from './atomic-write.js';
 import { billingRouteNow, gatewayLaunch } from './billing-route.js';
-import { runTool } from './child-async.js';
 import { caseDir, legalHome } from './legal-case.js';
 import { chooseCandidate } from './model-choice.js';
 import { readCapacity } from './model-capacity.js';
@@ -26,7 +23,6 @@ import { withoutSessionIdentity } from './session-role.js';
 
 export const LEGAL_ROLE = 'legal';
 const STEP_LIMIT_MS = 30 * 60_000;
-const TRANSLATION_LIMIT_MS = 90 * 60_000;
 const SNAPSHOT_PATHS = ['src', 'public/js', 'public/lang', 'scripts', 'config', 'cap-config', 'migrations', 'tail-worker', 'docs/legal', 'docs/technical', 'package.json', 'wrangler.toml'];
 
 /**
@@ -39,7 +35,7 @@ export function memoroRepo(env) {
   return found?.checkout && existsSync(found.checkout) ? { checkout: found.checkout, path: found.path } : null;
 }
 
-/** The ref the cases are read from: main, or `MC_LEGAL_REF` when a change to the runtime is tried before it lands. */
+/** The ref the cases are read from: main, or `MC_LEGAL_REF` when they are read from another. */
 export const memoroRef = (env) => env.MC_LEGAL_REF || 'origin/main';
 
 export function gitIn(cwd, args) {
@@ -65,8 +61,7 @@ export function readOnlyCopy(repo, sha, dir) {
 }
 
 /**
- * A read-only copy of memoro at the ref, one per commit, so a reading never runs in a live checkout. The
- * translation runtime runs from it with the checkout's installed packages.
+ * A read-only copy of memoro at the ref, one per commit, so a reading never runs in a live checkout.
  */
 export function memoroSnapshot(env) {
   const repo = memoroRepo(env)?.checkout;
@@ -118,17 +113,17 @@ export function jsonAnswer(text) {
  * One headless reading in the role `legal`: a separate session, so a text is never read back in the conversation
  * that wrote it. `cls` is the model list it is chosen from. `avoid` names the tool the text was written in,
  * or the one that asks for a build to be checked: a reader on another tool is taken first, and one on the same
- * tool only when no other can run. A tool whose plan turns out to be spent is passed over (`spent`). `only` names the one tool that may answer. Returns `{ answer, tool, model, other }`, `other` saying whether the reader
+ * tool only when no other can run. A tool whose plan turns out to be spent is passed over (`spent`). Returns `{ answer, tool, model, other }`, `other` saying whether the reader
  * ran on another tool than `avoid`, and throws when no model can run or the session gave no answer.
  */
-export async function askModel({ name, step, cls, prompt, avoid = null, only = null, spent = [], env, deps = {} }) {
+export async function askModel({ name, step, cls, prompt, avoid = null, spent = [], env, deps = {} }) {
   const now = deps.now ?? (() => new Date());
   const catalog = deps.catalog ?? readModels(env);
   const walk = (candidates) => readerWalk({
     cls, catalog: { ...catalog, [cls]: candidates }, capacity: deps.capacity ?? readCapacity({ root: runnerDir(env) }), now: now(), env,
     choose: deps.choose ?? chooseCandidate, launch: deps.launch ?? resolveLaunch, billing: deps.billingRoute ?? billingRouteNow,
   });
-  const all = (catalog[cls] ?? []).filter((one) => (!only || one.tool === only) && !spent.includes(one.tool));
+  const all = (catalog[cls] ?? []).filter((one) => !spent.includes(one.tool));
   const others = avoid ? all.filter((one) => one.tool !== avoid) : [];
   let walked = others.length ? walk(others) : null;
   if (!walked?.ok) walked = walk(all);
@@ -161,42 +156,41 @@ export async function askModel({ name, step, cls, prompt, avoid = null, only = n
   try { (deps.logRun ?? ((one) => appendRun(one, env)))(row); } catch { /* the reading stands; the ledger row is lost */ }
   // A plan can turn out to be spent only when it is asked: the next tool then reads instead.
   if (problem && summary.note === 'quota' && all.some((one) => one.tool !== candidate.tool)) {
-    return askModel({ name, step, cls, prompt, avoid, only, spent: [...spent, candidate.tool], env, deps });
+    return askModel({ name, step, cls, prompt, avoid, spent: [...spent, candidate.tool], env, deps });
   }
   if (problem) throw new Error(problem);
   return { answer, tool: candidate.tool, model: candidate.model, other: avoid ? candidate.tool !== avoid : null };
 }
 
-/** The tool whose plan answers a call the translation runtime names a provider for. */
-const TRANSLATION_TOOLS = { openai: 'codex', anthropic: 'claude' };
+/** The languages a legal text is translated to, from its English. */
+export const TRANSLATED = ['sv-SE', 'da-DK'];
+
+const FENCE = 'Answer with one JSON object in a ```json block, in exactly this shape:';
 
 /**
- * One model call of the translation runtime as a session on a plan. The runtime translates with one provider and
- * reviews with the other, so each call runs on that provider's own tool and on no other.
+ * The translation of a case's units: one session translates, and one more reads the translation against the English
+ * and mends it, on another tool when one can run. Both are the ordinary readings of `askModel`. Returns
+ * `{ translations, translationModel, reviewModel, changes }`, and throws when a session gives no answer.
  */
-export async function answerTranslationCall(call, { name, env, deps = {} }) {
-  const only = TRANSLATION_TOOLS[call?.provider];
-  if (!only) throw new Error(`no plan answers for the provider ${call?.provider}`);
-  const text = [call.system, call.user, 'You need no file and no tool for this. Answer with one JSON object in a ```json block, in exactly this shape:',
-    JSON.stringify(call.schema?.schema ?? {})].join('\n\n');
-  const done = await (deps.ask ?? askModel)({ name, step: 'translation', cls: 'review', prompt: { text }, only, env });
-  return { data: done.answer, meta: { id: null, model: done.model, usage: null } };
-}
-
-/** memoro's translation runtime on a case's text: the result it wrote, or an error when the run did not end. */
 export async function translateUnits({ name, units, env, deps = {} }) {
-  const { dir, repo } = memoroSnapshot(env);
-  const work = join(caseDir(env, name), 'work');
-  mkdirSync(work, { recursive: true });
-  const input = join(work, 'translate-in.json');
-  const output = join(work, 'translate-out.json');
-  rmSync(output, { force: true });
-  writeJsonAtomic(input, { name, units: units.map(({ id, en, context, previous }) => ({ id, en, ...(context ? { context } : {}), ...(previous ? { previous } : {}) })) });
-  const done = await (deps.run ?? runTool)(process.execPath, [join(dir, 'scripts/legal-translate.mjs'), '--text', input, '--out', output],
-    { cwd: repo, timeoutMs: TRANSLATION_LIMIT_MS, group: true, env: { ...env, MC_LEGAL_CASE: name,
-      LEGAL_TRANSLATION_COMMAND: JSON.stringify([process.execPath, fileURLToPath(new URL('./legal-translation-call.js', import.meta.url))]),
-      LEGAL_TRANSLATION_PROVIDER: 'openai', LEGAL_TRANSLATION_REVIEW_PROVIDER: 'anthropic', LEGAL_TRANSLATION_TIMEOUT_MS: String(STEP_LIMIT_MS) } });
-  const written = textOrNull(output);
-  if (written === null) throw new Error(`the translation runtime wrote no result (exit ${done.status}): ${String(done.stderr || done.stdout || '').trim().slice(-400)}`);
-  return JSON.parse(written);
+  const ask = deps.ask ?? ((call) => askModel({ ...call, env, deps }));
+  const { dir } = (deps.snapshot ?? memoroSnapshot)(env);
+  const ground = `memoro me's source stands read-only in ${dir}. Read docs/technical/translating.md there first. The app's legal documents stand under site.terms, site.privacy and site.subprocessors in public/lang/<language>.json: use the words they use for the same thing.`;
+  const rules = 'A translation says exactly what its English says, neither more nor less, sentence by sentence, with every tag and name as it stands. A unit with "previous" is a change of a text the app shows: a sentence the English left alone keeps its translation word for word, and only what the English changed is changed.';
+  const given = JSON.stringify(units, null, 2);
+  const shape = JSON.stringify({ translations: Object.fromEntries(TRANSLATED.map((locale) => [locale, { '<unit id>': '…' }])) });
+  const first = await ask({ name, step: 'translation', cls: 'review', prompt: { dir, text: [
+    `Translate each unit of this legal text from its English ("en") to ${TRANSLATED.join(' and ')}.`, ground, rules, given, FENCE, shape].join('\n\n') } });
+  const translations = Object.fromEntries(TRANSLATED.map((locale) => [locale, { ...first.answer?.translations?.[locale] }]));
+  const second = await ask({ name, step: 'translation check', cls: 'review', avoid: first.tool, prompt: { dir, text: [
+    `Read this translation of a legal text to ${TRANSLATED.join(' and ')} against its English, which is right. Name only what is wrong: another meaning, something added or missing, wording that is not natural in the language, another word than the app's legal documents use for the same thing. Give each correction as the whole unit, corrected; answer with an empty list when nothing is wrong.`,
+    ground, rules, given, `The translation:\n${JSON.stringify(translations, null, 2)}`, FENCE,
+    '{ "corrections": [ { "locale": "…", "unit": "…", "text": "the whole unit", "why": "…" } ] }'].join('\n\n') } });
+  if (!Array.isArray(second.answer?.corrections)) throw new Error('the translation check gave no list of corrections');
+  const changes = second.answer.corrections;
+  for (const one of changes) {
+    if (typeof translations[one?.locale]?.[one?.unit] !== 'string' || typeof one.text !== 'string' || !one.text.trim()) throw new Error(`the translation check corrects ${one?.locale} ${one?.unit}, which is no unit of the text`);
+    translations[one.locale][one.unit] = one.text;
+  }
+  return { translations, translationModel: `${first.tool} ${first.model}`, reviewModel: `${second.tool} ${second.model}`, changes };
 }

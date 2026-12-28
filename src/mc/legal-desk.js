@@ -461,7 +461,7 @@ export function answerObjections(env, name, answers, { now = new Date() } = {}) 
 // ------------------------------------------------------------------------ translate
 
 /**
- * The units as the translation runtime takes them. One that replaces a text the app already shows carries that
+ * The units as the translating session takes them. One that replaces a text the app already shows carries that
  * text's wording in each language, so the translation changes what the English changed and keeps the rest of an
  * approved translation as it stands. One whose edit mends the English alone is not handed over: its translations
  * stand.
@@ -510,7 +510,7 @@ export async function translateText(env, name, { now = () => new Date(), tools =
   const open = openObjections(found);
   if (open.length) return { refused: `${name} has ${open.length} unanswered objection${open.length === 1 ? '' : 's'} (${open.map((one) => one.id).join(', ')}) — mc legal answer ${name} --file <path>` };
   const units = unitsToTranslate(found.text);
-  let result = { status: 'model-clean', translationModel: null, translations: {} };
+  let result = { translationModel: null, translations: {} };
   if (units.length) {
     try { result = await tools.translate({ name, units }); } catch (error) { return { failed: error.message || String(error) }; }
   }
@@ -520,9 +520,7 @@ export async function translateText(env, name, { now = () => new Date(), tools =
     for (const locale of LOCALES.slice(1)) translations[locale][unit.id] = previousOf(found.text, unit)[locale];
   }
   const missing = LOCALES.slice(1).flatMap((locale) => found.text.units.filter((one) => !text(translations[locale][one.id])).map((one) => `${locale} ${one.id}`));
-  if (result.status !== 'model-clean' || missing.length) {
-    return { unclean: missing.length ? `no translation of ${missing.join(', ')}` : 'the translation is not clean after the runtime\'s attempts — write the English more simply (mc legal write)' };
-  }
+  if (missing.length) return { unclean: `no translation of ${missing.join(', ')}` };
   const drifted = drift(found.text, translations);
   if (drifted.length) return { unclean: `the translation did not change what the English edit changed; nothing changed, run it again\n  ${drifted.join('\n  ')}` };
   const at = now();
