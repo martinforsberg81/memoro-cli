@@ -1,15 +1,15 @@
 // Catalogue admission is ordinary lane work. Main supplies the address list;
 // the isolated plan reader writes only its validated descriptions or refusals.
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { addBranchWorktree } from './goals.js';
 import { withoutSessionIdentity } from './session-role.js';
 import { billingRouteNow } from './billing-route.js';
 import { run as authorRun } from './commands/open-sources.js';
-import { baseUrl, memoroRoot, getJsonDefault, intakeDir, intakeArchiveRoot } from './helper-collect.js';
+import { baseUrl, memoroRoot, getJsonDefault } from './helper-collect.js';
 import { readAdminToken } from './admin-token.js';
-import { writeFileAtomic, writeJsonAtomic } from './atomic-write.js';
+import { writeJsonAtomic } from './atomic-write.js';
 
 const DATA = 'data/open-sources';
 const digest = value => createHash('sha256').update(value).digest('hex').slice(0, 24);
@@ -66,20 +66,6 @@ export function createSourceHealthPoll({ read, now = Date.now, onUnread = () => 
   };
 }
 
-// One line goes to the existing intake inbox for the desk, not a new
-// proposal or goal. The episode filename survives retries and an intake
-// archive; ordinary admissions keep their existing reporting path.
-export function reportSourceReview(review, { env, exists = existsSync, list = readdirSync, write = writeFileAtomic }) {
-  const name = `open-source-${review.episode}.md`;
-  const target = join(intakeDir(env), name);
-  // Check the inbox before listing archives: a concurrently archived
-  // existing notice is already delivered, not a reason to redrop it.
-  if (exists(target)) return;
-  let archives;
-  try { archives = list(intakeArchiveRoot(env)); } catch (error) { if (error.code !== 'ENOENT') throw error; archives = []; }
-  if (exists(target) || archives.some(day => exists(join(intakeArchiveRoot(env), day, name)))) return;
-  write(target, `Open source ${review.address}${review.child ? ` dataset #${review.id}` : ''} — off; ${review.reason} (public-source review).\n`);
-}
 export const SOURCE_AUTHOR_NAME = 'open-sources:author';
 
 export function sourceAuthorBatch({ repo, git, root, merges = [], health = [] }) {
@@ -142,7 +128,7 @@ export function sourceAuthorBatch({ repo, git, root, merges = [], health = [] })
 
 export async function runSourceAuthorWork({ repo, batch, git, attachDeps, env, say, stopped = () => false, exists = existsSync,
   read = path => readFileSync(path, 'utf8'), author = authorRun, gate, publish, billing = billingRouteNow,
-  writeReview = writeJsonAtomic, report = reportSourceReview }) {
+  writeReview = writeJsonAtomic }) {
   const { branch, path, pending, repairs = [] } = batch;
   if (billing('codex', { env }).billing !== 'plan' || stopped()) return false;
   const fail = reason => { say(`open-sources: ${reason}`); return false; };
@@ -177,6 +163,7 @@ export async function runSourceAuthorWork({ repo, batch, git, attachDeps, env, s
       // The app has already tried a complete re-enumeration of this portal.
       // No model may author an individual dataset.
       save(repair.address, { outcome: 'unrepaired', reason: repair.failureReason });
+      say(`open-sources: OFF ${repair.address} dataset #${repair.id} — ${repair.failureReason}`);
     } else {
       const result = await author(['--repo', path], {
         env: childEnv, pending: [repair.address], refresh: [repair.address],
@@ -214,11 +201,12 @@ export async function runSourceAuthorWork({ repo, batch, git, attachDeps, env, s
       ? `WAIT ${address} — requires an application key`
       : `IN ${address} — known answers passed`
     : `OUT ${address} — ${JSON.parse(read(join(path, refusal(address)))).reason}`);
+  // As for a new address, the author receipt, runner line and ordinary PR
+  // carry the reason to the desk. Runner records do not become intake turns.
   for (const review of reviews) {
     const label = review.child ? `${review.address} dataset #${review.id}` : review.address;
     const state = review.outcome === 'unrepaired' ? 'OFF' : review.outcome === 'waiting_key' ? 'WAIT' : 'IN';
     outcomes.push(`${state} ${label} — ${review.reason}`);
-    if (review.outcome === 'unrepaired') await report(review, { env });
   }
   const body = [repairs.length ? 'Automatic public-source health reviews. Only checked replacements enter the next release; the app retains its own live source health.' :
     'New addresses in the open source library, worked out by the unattended subscription-plan reader. Only validated descriptions enter the app.',

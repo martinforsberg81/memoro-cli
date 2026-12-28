@@ -1,8 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { writeFile, mkdtemp, mkdir, rename, readFile, readdir, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { writeFile } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { run } from '../../../src/mc/commands/open-sources.js';
 import { sourceAuthorBatch, runSourceAuthorWork, readSourceHealth, createSourceHealthPoll } from '../../../src/mc/source-author-work.js';
@@ -238,6 +236,7 @@ function maintenanceFixture(previous = oldDescription, rejection) {
     },
   };
   let authors = 0;
+  const lines = [], published = [];
   const answer = output => {
     model.deps.session = async ({ args, input, env }) => {
       assert.doesNotMatch(input, /fixture-admin-secret|fixture-source-secret/);
@@ -249,7 +248,7 @@ function maintenanceFixture(previous = oldDescription, rejection) {
   };
   const opts = batch => ({
     repo, batch, git, attachDeps: async () => ({ ok: true }),
-    env: { ADMIN_TOKEN: 'fixture-admin-secret', OPEN_SOURCE_KEYS: 'fixture-source-secret' }, say() {},
+    env: { ADMIN_TOKEN: 'fixture-admin-secret', OPEN_SOURCE_KEYS: 'fixture-source-secret' }, say: line => lines.push(line),
     billing: () => ({ billing: 'plan' }),
     exists: path => path === batch.path || files.has(path.slice(batch.path.length + 1)),
     read: path => files.get(path.slice(batch.path.length + 1)),
@@ -260,10 +259,9 @@ function maintenanceFixture(previous = oldDescription, rejection) {
       assert.equal(env.ADMIN_TOKEN, undefined); assert.equal(env.OPEN_SOURCE_KEYS, undefined);
       return 0;
     },
-    publish: async args => { assert.equal(committed, true); main = new Map(files); committed = false; return 0; },
-    report: () => assert.fail('unexpected desk report'),
+    publish: async args => { assert.equal(committed, true); published.push(args[args.indexOf('--body') + 1]); main = new Map(files); committed = false; return 0; },
   });
-  return { files, pick, opts, answer, admitted, authors: () => authors, descFile, refusalFile };
+  return { files, pick, opts, answer, admitted, authors: () => authors, descFile, refusalFile, lines, published };
 }
 
 test('a changed field report automatically goes through the checked author and one repair release, not a stale revision', async () => {
@@ -282,28 +280,17 @@ test('a changed field report automatically goes through the checked author and o
   assert.equal(f.pick([next]).repairs[0].rootRevision, next.revision);
 });
 
-test('one unrepaired episode keeps its checked description off and tells the desk once even across a publication retry', async t => {
-  const root = await mkdtemp(join(tmpdir(), 'open-source-intake-'));
-  t.after(() => rm(root, { force: true, recursive: true }));
+test('one unrepaired episode keeps its checked description off and tells the desk once even across a publication retry', async () => {
   const f = maintenanceFixture();
   const row = health(oldDescription, { reason: 'source_unavailable' });
   const batch = f.pick([row]);
   f.answer({ address: ADDRESS, reason: 'Source still does not answer' });
   const opts = f.opts(batch);
-  const publish = opts.publish;
-  delete opts.report; // the actual intake path and atomic writer, in an isolated work root
-  opts.env.MC_WORK_ROOT = root;
   assert.equal(await runSourceAuthorWork({ ...opts, publish: async () => 1 }), false);
   assert.deepEqual(f.admitted().get(ADDRESS), oldDescription);
-  const names = await readdir(join(root, 'intake'));
-  assert.deepEqual(names, [`open-source-${batch.repairs[0].episode}.md`]);
-  const body = await readFile(join(root, 'intake', names[0]), 'utf8');
-  assert.match(body, /off; Source still does not answer/);
-  const archive = join(root, 'runner/log/intake/2026-01-01');
-  await mkdir(archive, { recursive: true });
-  await rename(join(root, 'intake', names[0]), join(archive, names[0]));
-  assert.equal(await runSourceAuthorWork({ ...opts, publish }), true);
-  assert.deepEqual(await readdir(join(root, 'intake')), []);
+  assert.equal(await runSourceAuthorWork(opts), true);
+  assert.deepEqual(f.lines.filter(line => line.includes('OFF ')), [`open-sources: OFF ${ADDRESS} — Source still does not answer`]);
+  assert.deepEqual(f.published[0].split('\n').filter(line => line.startsWith('OFF ')), [`OFF ${ADDRESS} — Source still does not answer`]);
   assert.equal(f.authors(), 1, 'a persisted review is not authored again');
   assert.equal(f.pick([row]), null, 'the same failure episode is acknowledged on main');
   assert.ok(f.pick([{ ...row, reason: 'known_answer_changed' }]), 'a new reason in the same outage is reviewed');
@@ -314,10 +301,9 @@ test('a confirmed terms prohibition removes the description instead of treating 
   const f = maintenanceFixture();
   const batch = f.pick([health(oldDescription)]);
   f.answer({ address: ADDRESS, reason: 'Commercial use is now prohibited', prohibited: true });
-  const reports = [];
-  assert.equal(await runSourceAuthorWork({ ...f.opts(batch), report: record => reports.push(record) }), true);
+  assert.equal(await runSourceAuthorWork(f.opts(batch)), true);
   assert.equal(f.admitted().has(ADDRESS), false);
-  assert.match(reports[0].reason, /prohibited/);
+  assert.match(f.published[0], /OFF .*Commercial use is now prohibited/);
   assert.equal(f.pick([health(oldDescription)]), null);
 });
 
@@ -326,12 +312,10 @@ test('a generated child still failing after catalogue refresh receives a reason 
   const f = maintenanceFixture(root);
   const child = health(root, { id: hash('child dataset'), parent_id: hash(ADDRESS), revision: hash('dataset revision') });
   const batch = f.pick([child]);
-  const reports = [];
-  assert.equal(await runSourceAuthorWork({ ...f.opts(batch), author: () => assert.fail('a generated dataset was model-authored'), report: record => reports.push(record) }), true);
+  assert.equal(await runSourceAuthorWork({ ...f.opts(batch), author: () => assert.fail('a generated dataset was model-authored') }), true);
   assert.equal(f.authors(), 0);
   assert.deepEqual(f.admitted().get(ADDRESS), root);
-  assert.equal(reports[0].id, child.id);
-  assert.equal(reports[0].reason, child.reason);
+  assert.deepEqual(f.published[0].split('\n').filter(line => line.startsWith('OFF ')), [`OFF ${ADDRESS} dataset #${child.id} — ${child.reason}`]);
   assert.equal(f.pick([child]), null);
 });
 
@@ -343,16 +327,11 @@ test('a pre-key 401 refusal is reconsidered automatically once, with a waiting c
     assert.equal(batch.repairs[0].key, true);
     f.answer(waiting ? { address: ADDRESS, description: { address: ADDRESS, terms: { status: 'not_found' }, auth: { in: 'header', name: 'X-Key' } } } :
       { address: ADDRESS, reason: 'No documented mechanism; HTTP 401' });
-    const reports = [], published = [];
-    const opts = f.opts(batch);
-    assert.equal(await runSourceAuthorWork({ ...opts, report: record => reports.push(record), publish: async args => {
-      published.push(args[args.indexOf('--body') + 1]); return opts.publish(args);
-    } }), true);
+    assert.equal(await runSourceAuthorWork(f.opts(batch)), true);
     assert.equal(f.admitted().has(ADDRESS), waiting);
     assert.equal(f.pick([]), null);
     assert.equal(f.authors(), 1);
-    assert.equal(reports.length, waiting ? 0 : 1);
-    assert.match(published[0], waiting ? /WAIT .*requires an application key/ : /OFF .*No documented mechanism/);
-    assert.doesNotMatch(published[0], /fixture-(?:admin|source)-secret/);
+    assert.match(f.published[0], waiting ? /WAIT .*requires an application key/ : /OFF .*No documented mechanism/);
+    assert.doesNotMatch(f.published[0], /fixture-(?:admin|source)-secret/);
   }
 });
