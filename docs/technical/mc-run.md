@@ -222,7 +222,9 @@ order without a model call:
    or mend, not just at the pick. A running session finishes normally; neither
    the merger's queued work nor the runner's landed-PR reconciliation is held.
 5. Take merge-failure mend and goal-less main-red and deploy mends
-   first, then decision, the desk's round, review, then an ordinary build; the
+   first, then decision, the desk's round, review, then an ordinary build, with
+   which the work on memoro's public source library ranks
+   ([mc-open-sources.md](mc-open-sources.md#the-runners-work)); the
    programme archive turn follows build ([below](#programme-archive-turn)),
    and the manager's turns ([below](#the-managers-turns)) come last. Pre-merge
    blocked work wakes no session and is reconciled to Martin. Within the
@@ -1085,6 +1087,10 @@ writes a `signals` run row. Repair delivery calls the existing repair
 entrance directly after the pass and on subsequent chores, capped at three
 attempts per mark, under the same ceiling. See [Signals pass](mc-martin.md#signals-pass)
 for the schedule, account, authority and outcomes.
+
+A chores round also reads memoro's public source health report, at most every
+five minutes, when the runner serves memoro and Codex has room on the plan
+([mc-open-sources.md](mc-open-sources.md#the-health-report)).
 
 After signals, each chores round reconciles legacy goal-linked lessons
 and outstanding area corrections. Pending PRs are observed independently of

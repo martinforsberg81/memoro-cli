@@ -241,6 +241,7 @@ On main now:
 - [mc-manager.md](../mc-manager.md)
 - [mc-martin.md](../mc-martin.md)
 - [mc-merge.md](../mc-merge.md)
+- [mc-open-sources.md](../mc-open-sources.md)
 - [mc-plan.md](../mc-plan.md)
 - [mc-roles.md](../mc-roles.md)
 - [mc-run.md](../mc-run.md)
