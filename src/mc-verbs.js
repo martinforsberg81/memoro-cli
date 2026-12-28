@@ -27,6 +27,7 @@ export const VERB_MODULES = {
   shot: './mc/commands/shot.js',
   me: './mc/commands/me.js',
   image: './mc/commands/image.js',
+  'open-sources': './mc/commands/open-sources.js',
   hook: './mc/commands/hook.js',
   publish: './mc/commands/publish.js',
   dev: './mc/commands/dev.js',

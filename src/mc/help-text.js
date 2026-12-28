@@ -101,6 +101,7 @@ ${commandReference('shot')}
 ${commandReference('me')}
 
 ${commandReference('image')}
+${commandReference('open-sources')}
 
 ${commandReference('deploy')}
 
