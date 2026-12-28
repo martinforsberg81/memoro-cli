@@ -46,6 +46,7 @@ function printObject(value, write, indent = '  ') {
   }
 }
 function statusLine(source) {
+  if (source.missing?.length) return `${source.title}: not known: ${source.missing.join(', ')}`;
   return `${source.title}: ${source.status === 'partial' ? 'partial answer' : 'no answer'}, not known`;
 }
 function printOverview(body, stdout) {
@@ -87,7 +88,8 @@ function envelope(body, area) {
       (source.status === 'available' && source.data === null) || (source.status === 'quiet' && !['claims', 'identity', 'improve'].includes(name))) {
       return [name, { title: title(name), status: 'unavailable', data: null }];
     }
-    return [name, { title: source.title, status: source.status, data: ['quiet', 'unavailable'].includes(source.status) ? null : source.data }];
+    return [name, { title: source.title, status: source.status, data: ['quiet', 'unavailable'].includes(source.status) ? null : source.data,
+      ...(source.status === 'partial' && Array.isArray(source.missing) && source.missing.length && source.missing.every(safeString) ? { missing: source.missing } : {}) }];
   }));
   return { ok: true, area, asOf: body.asOf, sources, attention: attention.map(({ level, title, area, task, evidence }) => ({ level, title, area, ...(task ? { task } : {}), evidence })),
     partial: body.partial !== false || attention.length !== body.attention.length || Object.values(sources).some(s => !['available', 'quiet'].includes(s.status)) };

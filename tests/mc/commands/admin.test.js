@@ -180,6 +180,16 @@ test('each area keeps measured zero distinct from a missing result and returns a
   assert.doesNotMatch(failure.output().err, /PRIVATE_RESPONSE/);
 });
 
+test('figures that were never recorded are named in the overview, which then does not call the rest quiet', async () => {
+  const names = ['users', 'income', 'operations', 'security', 'infrastructure', 'processing', 'emailActions', 'reconciliation', 'estimateQuality'];
+  const costs = { ...source('Cost at a glance', { cards: { yesterday: { usd: null } } }, 'partial'), missing: ['AI cost this month', 'AI cost yesterday'] };
+  const h = fixture([[200, report('overview', { ...Object.fromEntries(names.map(name => [name, source(name, {})])), costSummary: costs,
+    ...Object.fromEntries(['claims', 'identity', 'improve'].map(name => [name, source(name, null, 'quiet')])) })]]);
+  assert.equal(await h.run([]), 1);
+  assert.match(h.output().out, /NEEDS YOU\n  Cost at a glance: not known: AI cost this month, AI cost yesterday\n/);
+  assert.doesNotMatch(h.output().out, /OTHERWISE QUIET|Nothing needs attention/);
+});
+
 test('an unattended totals read delegates only the validated area to the fixed trusted keys child', async () => {
   const calls = [];
   const deps = { env: { MC_HEADLESS: '1' }, stdout: { write() {} }, stderr: { write() {} },
