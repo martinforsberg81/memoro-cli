@@ -169,6 +169,36 @@ describe('the four sources', () => {
     } finally { g.cleanup(); }
   });
 
+  it('only failed source authoring runs count toward the fingerprint', () => {
+    const g = ground();
+    try {
+      const succeeded = '2026-08-30T10:00:00Z\topen-sources\topen-sources\t0\t100\t-\t3\t-\t-\t-\t-\t-\tsource authoring';
+      const failed = '2026-08-30T09:00:00Z\topen-sources\topen-sources\t1\t100\t-\t3\t-\t-\t-\t-\t-\tsource authoring';
+      runs(g, [succeeded]);
+      assert.deepEqual(collect(g).rows, []);
+      runs(g, [failed, succeeded]);
+      assert.deepEqual(collect(g).rows.map(({ message, count, lastSeen }) => ({ message, count, lastSeen })), [
+        { message: 'runner step: open-sources open-sources — source authoring (exit N)', count: 1, lastSeen: '2026-08-30T09:00:00Z' },
+      ]);
+    } finally { g.cleanup(); }
+  });
+
+  it('source authoring needs the exact kind, whole note and exit 0 to be normal', () => {
+    const g = ground();
+    try {
+      runs(g, [
+        '2026-08-30T09:00:00Z\tother\tstep\t0\t100\t-\t3\t-\t-\t-\t-\t-\tsource authoring',
+        '2026-08-30T09:10:00Z\topen-sources\topen-sources\t0\t100\t-\t3\t-\t-\t-\t-\t-\tsource authoring failed',
+        '2026-08-30T09:20:00Z\topen-sources\topen-sources\t143\t100\t-\t3\t-\t-\t-\t-\t-\tsource authoring',
+      ]);
+      assert.deepEqual(collect(g).rows.map(({ message, count }) => ({ message, count })), [
+        { message: 'runner step: step other — source authoring (exit N)', count: 1 },
+        { message: 'runner step: open-sources open-sources — source authoring failed (exit N)', count: 1 },
+        { message: 'runner step: open-sources open-sources — source authoring (exit N)', count: 1 },
+      ]);
+    } finally { g.cleanup(); }
+  });
+
   it('a source that will not read is a note, never an empty digest', () => {
     const g = ground();
     try {

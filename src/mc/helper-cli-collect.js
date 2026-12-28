@@ -58,6 +58,10 @@ export const CLI_ROW_CAP = 60;
 /** A runner row that did its job without saying success: a merge that landed, and a mend that pushed (a row from before 2026-11-02). */
 export const LANDED_NOTES = new Set(['merged', 'pushed']);
 
+const NORMAL_NOTES_BY_KIND = new Map([
+  ['open-sources', new Set(['source authoring'])],
+]);
+
 /**
  * One failure, reduced to what repeats.
  *
@@ -187,6 +191,7 @@ export function cliRows({ root = mcHome(), work = workRoot(), since, now = new D
       if (/success/u.test(outcome) && (code === '0' || code === '143')) continue;
       // `merger.js` writes these notes for a landing (and the mend did, until 2026-11-02), so they are normal; a nonzero exit with the same note is still a finding.
       if (LANDED_NOTES.has(outcome) && code === '0') continue;
+      if (cell[exit] === '0' && NORMAL_NOTES_BY_KIND.get(cell[kind])?.has(outcome)) continue;
       // The exit code is always named, never only the note. A row saying
       // `success` that exited 1 is a real anomaly — the session reported it
       // had finished and the process disagreed — and it is invisible if the
