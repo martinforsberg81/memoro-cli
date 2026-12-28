@@ -54,12 +54,14 @@ test('key replacement sends only the hash and prints a separate code-approved pr
   const unattended = fixture([], { MC_HEADLESS: '1' });
   assert.equal(await unattended.run(['keys', 'replace', 'totals', '--reason', 'Compromised']), 2);
   assert.equal(unattended.output().lookups, 0);
+  const replacementHash = createHash('sha256').update('f'.repeat(64)).digest('hex');
   const h = fixture([
-    [200, { ok: true, outcome: 'not done', name: 'totals', action: 'replace', approval, expiresAt: '2026-12-27T20:24:00Z' }],
+    [200, { ok: true, outcome: 'not done', name: 'totals', action: 'replace', replacementHash, approval, expiresAt: '2026-12-27T20:24:00Z' }],
     [200, { ok: true, outcome: 'done', name: 'totals', action: 'replace', approval }],
   ]);
   assert.equal(await h.run(['keys', 'replace', 'totals', '--reason', 'Compromised']), 0);
-  assert.deepEqual(h.calls[0].body, { name: 'totals', action: 'replace', reason: 'Compromised', replacementHash: createHash('sha256').update('f'.repeat(64)).digest('hex') });
+  assert.deepEqual(h.calls[0].body, { name: 'totals', action: 'replace', reason: 'Compromised', replacementHash });
+  assert.match(h.output().out, new RegExp('New key SHA-256: ' + replacementHash));
   assert.match(h.output().out, /Nothing changed on the server.*mc admin approve/);
   assert.equal(await h.run(['approve', approval, '--code', '771520']), 0);
   assert.match(h.output().out, /Done. totals key replaced/);

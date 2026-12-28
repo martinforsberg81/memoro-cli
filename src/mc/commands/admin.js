@@ -229,6 +229,7 @@ function say(kind, result, stdout, stderr) {
   }
   if (kind === 'key-change') {
     stdout.write(`  ${body.name}   ${body.action === 'stop' ? 'stop this key' : 'replace with the value in the shared key store'}\n`);
+    if (body.action === 'replace') stdout.write(`  New key SHA-256: ${body.replacementHash}\n`);
     stdout.write(`  Nothing changed on the server. To do it: mc admin approve ${body.approval} --code <code>   (until ${until(body.expiresAt)})\n`);
   }
   if (['job-run', 'errors-purge', 'sensitive-act'].includes(kind)) {
