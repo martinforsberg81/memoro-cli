@@ -16,8 +16,8 @@ const refusal = address => file('rejections', address);
 const BATCH = 8;
 export const SOURCE_AUTHOR_NAME = 'open-sources:author';
 
-export function sourceAuthorBatch({ repo, git, root }) {
-  if (!repo) return null;
+export function sourceAuthorBatch({ repo, git, root, merges = [] }) {
+  if (!repo || merges.some(job => job.repo === repo.name && job.branch?.startsWith('sources/author-'))) return null;
   const list = git(repo.path, ['show', `origin/main:${DATA}/addresses.txt`]);
   if (!list.ok) return null; // catalogue not installed in this repository yet
   const tree = git(repo.path, ['ls-tree', '-r', '--name-only', 'origin/main', '--', `${DATA}/descriptions`, `${DATA}/rejections`]);
@@ -27,10 +27,10 @@ export function sourceAuthorBatch({ repo, git, root }) {
   if (!pending.length) return null;
   const key = digest(pending.join('\n'));
   const branch = `sources/author-${key}`;
-  // A published batch is the merger's work. Do not spend another plan turn
-  // on the same addresses while the ordinary pull request is in flight.
-  if (git(repo.path, ['show-ref', '--verify', '--quiet', `refs/remotes/origin/${branch}`]).ok) return null;
-  return { pending, branch, path: join(root, 'runner', 'work', `sources-author-${key}`, repo.name) };
+  // The merge queue, not a pushed ref, is the handoff. If publication stopped
+  // between the push and the queue, recover that same branch and finish it.
+  const start = git(repo.path, ['show-ref', '--verify', '--quiet', `refs/remotes/origin/${branch}`]).ok ? `origin/${branch}` : 'origin/main';
+  return { pending, branch, start, path: join(root, 'runner', 'work', `sources-author-${key}`, repo.name) };
 }
 
 export async function runSourceAuthorWork({ repo, batch, git, attachDeps, env, say, stopped = () => false, exists = existsSync,
@@ -39,7 +39,7 @@ export async function runSourceAuthorWork({ repo, batch, git, attachDeps, env, s
   if (billing('codex', { env }).billing !== 'plan' || stopped()) return false;
   const fail = reason => { say(`open-sources: ${reason}`); return false; };
   if (!exists(path)) {
-    const added = addBranchWorktree({ git, bare: repo.path, path, branch });
+    const added = addBranchWorktree({ git, bare: repo.path, path, branch, start: batch.start });
     if (!added.ok) return fail(added.stderr || 'Could not make the catalogue worktree');
   }
   const askGit = args => {

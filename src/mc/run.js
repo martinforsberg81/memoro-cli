@@ -4182,7 +4182,7 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
 
   function sourceAuthorWork(names, passed) {
     if (!names.includes('memoro') || !deps.sourceAuthorRun || !deps.sourceAuthorEnabled?.() || passed.has(SOURCE_AUTHOR_NAME) || claims.has(SOURCE_AUTHOR_NAME) || stepsHeld().some(item => item.name === SOURCE_AUTHOR_NAME)) return [];
-    const batch = sourceAuthorBatch({ repo: repoOf('memoro'), root, git: deps.git });
+    const batch = sourceAuthorBatch({ repo: repoOf('memoro'), root, git: deps.git, merges: deps.pendingMerges?.(root) });
     return batch ? [{ name: SOURCE_AUTHOR_NAME, repo: 'memoro', kind: 'build', variant: 'goal', since: stamp(), priority: 0, sourceAuthor: batch }] : [];
   }
 
@@ -4202,7 +4202,7 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
       admission = disk ? await disk.admit({ trigger: 'session:start', what: 'no session', hold: true }) : { admitted: true };
       if (!admission.admitted) return { ran: 0, waited: admission.busy ? 'skipped:disk-busy' : 'skipped:disk' };
       const repo = repoOf(repoName);
-      const batch = sourceAuthorBatch({ repo, root, git: deps.git });
+      const batch = sourceAuthorBatch({ repo, root, git: deps.git, merges: deps.pendingMerges?.(root) });
       if (!batch || stopped()) return { ran: 0 };
       currentPath = paths.currentFor(repoName, lane);
       writeJson(currentPath, { name, kind: 'open-sources', repo: repoName, lane, pid, started: stamp(), tool: 'codex', billing: 'plan', worktree: batch.path,

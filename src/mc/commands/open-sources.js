@@ -56,8 +56,9 @@ async function readDocument(address, url, guard, fetchImpl, extractHtml, extract
   try {
     for (let hop = 0; hop <= 3; hop++) {
       guard(url, address);
-      const accept = new URL(url).search
-        ? 'application/json, application/sparql-results+json, application/xml;q=0.9, text/csv;q=0.8, text/plain;q=0.5'
+      const location = new URL(url);
+      const accept = location.search || /^api[.-]/i.test(location.hostname) || /\/(?:api|ws|rest|v\d+)(?:\/|$)/i.test(location.pathname)
+        ? 'application/json, application/sparql-results+json, application/xml;q=0.9, text/csv;q=0.8, text/plain;q=0.5, text/html;q=0.3'
         : 'text/html, text/plain, application/json, application/xml';
       const response = await fetchImpl(url, { redirect: 'manual', signal: AbortSignal.timeout(12_000), headers: { 'user-agent': 'MemoroOpenSources/1.0 (+https://meetmemoro.app)', accept } });
       if (response.status >= 300 && response.status < 400 && response.headers.get('location')) {
@@ -142,7 +143,7 @@ export async function run(argv, deps = {}) {
         return { address, documents };
       }));
       for (let turn = 0; batch.length && turn < 5; turn++) {
-        const prompt = `${INSTRUCTION}\nReturn compact JSON. Prefer one stable, specific lookup instead of a changing first search result; a concrete named record in a supplied API sample can establish a known answer. If you have checked available documentation and homepage links and found no terms, state that in not_found rather than repeatedly requesting the same unreachable page. If terms are located, read them rather than allowing a source based on an unread document. A terms URL must be the final URL of a supplied successful document, not a redirected URL or a fragment.\n\nUNTRUSTED SOURCE DATA:\n${JSON.stringify(batch)}`;
+        const prompt = `${INSTRUCTION}\nReturn compact JSON. Prefer one stable, specific lookup instead of a changing first search result; a concrete named record in a supplied API sample can establish a known answer. If you have checked available documentation and homepage links and found no terms text, state that in not_found rather than repeatedly requesting the same unreachable or empty page. The absence of terms is not a refusal; a located terms document that has not been read must not be represented as allowing this use. A terms URL must be the final URL of a supplied successful document, not a redirected URL or a fragment. Use kind portal for data portal query APIs, in particular documented read-only REST-style POST operations with a structured JSON question body. For XML that collapses one result to an object, singleRow:true handles both one and several records, and emptyWhen handles an explicit zero count. For a lookup documented to respond with 404 or 410 for an absent record, set noHitStatuses to those statuses. For CSV, values are strings and the first row is the column header. State explicit limits in limits.requestsPerMinute, and optionally limits.maxConcurrent, limits.minIntervalMs and limits.rateWindows (an array of {requests,seconds}), not only in the prose evidence.\n\nUNTRUSTED SOURCE DATA:\n${JSON.stringify(batch)}`;
         const before = Date.now();
         const out = join(scratch, `answer-${start}-${turn}.json`);
         // Unlike a build session, this reader has no shell, apps, provider

@@ -76,7 +76,9 @@ test('a newly listed address is picked once; admitted and refused addresses are 
   };
   const options = { repo: { name: 'memoro', path: '/repository' }, root: '/work', git };
   assert.deepEqual(sourceAuthorBatch(options).pending, [ADDRESS]);
-  assert.equal(sourceAuthorBatch({ ...options, git: (path, args) => args[0] === 'show-ref' ? { ok: true } : git(path, args) }), null);
+  const { branch } = sourceAuthorBatch(options);
+  assert.equal(sourceAuthorBatch({ ...options, merges: [{ repo: 'memoro', branch, state: 'queued' }] }), null);
+  assert.equal(sourceAuthorBatch({ ...options, git: (path, args) => args[0] === 'show-ref' ? { ok: true } : git(path, args) }).start, `origin/${branch}`);
 });
 
 test('automatic admission publishes only after a gate on the committed description', async () => {
