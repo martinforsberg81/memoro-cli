@@ -57,7 +57,7 @@ async function readDocument(address, url, guard, fetchImpl, extractHtml, extract
     for (let hop = 0; hop <= 3; hop++) {
       guard(url, address);
       const accept = new URL(url).search
-        ? 'application/json, application/xml;q=0.9, text/csv;q=0.8, text/html;q=0.5, text/plain;q=0.5'
+        ? 'application/json, application/sparql-results+json, application/xml;q=0.9, text/csv;q=0.8, text/plain;q=0.5'
         : 'text/html, text/plain, application/json, application/xml';
       const response = await fetchImpl(url, { redirect: 'manual', signal: AbortSignal.timeout(12_000), headers: { 'user-agent': 'MemoroOpenSources/1.0 (+https://meetmemoro.app)', accept } });
       if (response.status >= 300 && response.status < 400 && response.headers.get('location')) {
