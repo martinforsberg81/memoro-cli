@@ -33,6 +33,22 @@ test('the client refuses an unattended session, and a request that names no acco
   assert.equal(c.output().lookups, 0);
 });
 
+test('keys lists the last recorded use with the closed-check exception, never in an unattended session', async () => {
+  const unattended = fixture([], { MC_HEADLESS: '1' });
+  assert.equal(await unattended.run(['keys']), 2);
+  assert.equal(unattended.output().lookups, 0);
+  const h = fixture([[200, { ok: true, keys: [
+    { name: 'totals', status: 'active', lastUsedAt: '2026-12-28T00:00:00.000Z' },
+    { name: 'suggestions', status: 'stopped', lastUsedAt: null },
+    { name: 'tests', status: 'not configured', lastUsedAt: null },
+  ], totalsLastUseExcludesClosedChecks: true }]]);
+  assert.equal(await h.run(['keys']), 0);
+  assert.deepEqual(h.calls.map(x => [x.url, x.body]), [['https://meetmemoro.app/api/admin/operator/keys', {}]]);
+  assert.match(h.output().out, /totals   active   last recorded use: 2026-12-28T00:00:00.000Z \(excludes checks while the app is closed\)/);
+  assert.match(h.output().out, /suggestions   stopped   last recorded use: none/);
+  assert.match(h.output().out, /tests   not configured/);
+});
+
 test('user, preview and replay use fixed routes; print no code, address or credential', async () => {
   const h = fixture([
     [200, { ok: true, account, status: 'active', created: '2026-10-02T00:00:00Z', lastActive: '2026-12-22T00:00:00Z', credits: 412, monthlyPurchase: 2000, deposits: [{ date: '2026-12-02T00:00:00Z', kind: 'purchase', amount: 2000 }], items: { done: 1204, waiting: 3, failed: 1 } }],

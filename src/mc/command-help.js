@@ -507,6 +507,7 @@ export const COMMAND_USAGE = Object.freeze({
     "        mc admin security [--json] [--totals-key]\n",
     "        mc admin login [--code <code>]    open administration for four hours\n",
     "        mc admin logout                  end the sign-in\n",
+    "        mc admin keys                    list the narrow keys and their last recorded use\n",
     "        mc admin setup-value             print a new value for Cloudflare (person only)\n",
     "        mc admin setup-phone             set up or replace the authenticator (person only)\n",
     "        mc admin user --case <n> | --account <account> [--reason <reason>] [--code <code>]\n",

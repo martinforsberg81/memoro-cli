@@ -30,6 +30,7 @@ export const ROUTES = {
   ...Object.fromEntries(TOTAL_AREAS.map(area => [area, totalSpec])),
   login: { strictValues: ['--code'], check: noWords },
   logout: { check: noWords },
+  keys: { check: noWords },
   'setup-value': { check: noWords },
   'setup-phone': { check: noWords },
   user: {
@@ -130,6 +131,11 @@ function say(kind, result, stdout, stderr) {
     printChoice(body, stdout);
   }
   if (kind === 'deposit') printPreview(body, stdout);
+  if (kind === 'keys') {
+    for (const key of body.keys) {
+      stdout.write(`  ${key.name}   ${key.status}   last recorded use: ${key.lastUsedAt || 'none'}${key.name === 'totals' ? ' (excludes checks while the app is closed)' : ''}\n`);
+    }
+  }
   if (kind === 'approve') stdout.write(`Done. ${body.account} has ${quantity(body.credits)} credits.\n`);
   return 0;
 }
