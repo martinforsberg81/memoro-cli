@@ -281,3 +281,35 @@ test('breach preview uses account numbers and the existing notice fields; the re
   assert.match(output, /Not known \(not resent\): usr_customer003/);
   assert.doesNotMatch(output, /771520|nothing changed, nothing changed/);
 });
+
+test('ordinary actions preview before apply and registered jobs require an approval', async () => {
+  const h = fixture([
+    [200, { ok: true, operation: 'ordinary.act', action: 'nightly.rerun', outcome: 'not done', preview: { task: 'costs' } }],
+    [200, { ok: true, operation: 'ordinary.act', action: 'nightly.rerun', outcome: 'done', result: { task: 'costs' } }],
+    [200, { ok: true, operation: 'maintenance.job', name: 'debug-captures', preview: { keys: 4 }, approval, expiresAt: '2026-12-27T20:24:00Z' }],
+    [200, { ok: true, operation: 'maintenance.job', name: 'debug-captures', outcome: 'done', approval, deleted: 4 }],
+  ]);
+  assert.equal(await h.run(['nightly', 'rerun', 'costs', '--apply']), 2);
+  assert.equal(await h.run(['nightly', 'rerun', 'costs']), 0);
+  assert.deepEqual(h.calls[0].body, { action: 'nightly.rerun', parameters: { task: 'costs' }, apply: false });
+  assert.match(h.output().out, /Nothing was run/);
+  assert.equal(await h.run(['nightly', 'rerun', 'costs', '--apply', '--reason', 'failed last night']), 0);
+  assert.equal(h.calls[1].body.apply, true);
+  assert.equal(await h.run(['jobs', 'run', 'debug-captures', '--parameters', '{"limit":4}', '--reason', 'remove old flags']), 0);
+  assert.deepEqual(h.calls[2].body, { name: 'debug-captures', parameters: { limit: 4 }, reason: 'remove old flags' });
+  assert.match(h.output().out, /Nothing changed.*mc admin approve/);
+  assert.equal(await h.run(['approve', approval, '--code', '771520']), 0);
+  assert.match(h.output().out, /"deleted": 4/);
+});
+
+test('sensitive account actions show the scope without applying and a separate approval is sent', async () => {
+  const h = fixture([
+    [200, { ok: true, operation: 'sensitive.act', action: 'surface.flag', account, preview: { before: null, after: 'on' }, approval, expiresAt: '2026-12-27T20:24:00Z' }],
+    [200, { ok: true, operation: 'sensitive.act', action: 'surface.flag', account, approval, outcome: 'done', result: { value: 'on' } }],
+  ]);
+  assert.equal(await h.run(['sensitive', 'surface.flag', '--account', account, '--parameters', '{"surfaceKey":"fixture","value":"on"}', '--reason', 'support']), 0);
+  assert.deepEqual(h.calls[0].body, { action: 'surface.flag', account, parameters: { surfaceKey: 'fixture', value: 'on' }, reason: 'support' });
+  assert.match(h.output().out, /Nothing changed.*mc admin approve/);
+  assert.equal(await h.run(['approve', approval, '--code', '771520']), 0);
+  assert.match(h.output().out, /surface.flag: done/);
+});

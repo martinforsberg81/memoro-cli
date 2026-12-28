@@ -259,6 +259,7 @@ export function refusal({ status, body = {} }, { kind = null } = {}) {
   if (error === 'reason_required') return line(LINES.reason(named));
   if (error === 'window_too_wide') return line(LINES.window);
   if (error === 'log_reader_unconfigured') return line(LINES.noLogReader);
+  if (error === 'operator_account_required') return line('this bookkeeping act is for a configured operator’s own book');
   if (error === 'owner_required') return line(LINES.ownerOnly(named));
   return { line: `production answered HTTP ${status}${error ? ` (${error})` : ''}`, code: 1 };
 }

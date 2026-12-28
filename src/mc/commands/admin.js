@@ -33,6 +33,13 @@ const keyActSpec = {
     ? 'give one narrow key name: totals, suggestions or tests'
     : !flags.reason?.trim() ? 'give --reason <why>' : null,
 };
+const ordinarySpec = {
+  strictValues: ['--reason', '--parameters', '--parameters-file'], booleans: ['--apply'],
+  check: ({ positional, flags }) => positional.length !== 1 ? 'give one named act' :
+    flags.apply && !flags.reason?.trim() ? 'give --reason <why> with --apply' : flags.parameters && flags['parameters-file'] ? 'use one parameter source' : null,
+};
+const requiredReason = ({ flags }) => !flags.reason?.trim() ? 'give --reason <why>' : null;
+const jobSpec = { strictValues: ['--reason', '--parameters'], check: input => input.positional.length !== 1 ? 'give one registered job name' : requiredReason(input) };
 const totalSpec = { booleans: ['--totals-key', '--json'], check: noWords };
 export const ROUTES = {
   '': totalSpec,
@@ -40,6 +47,13 @@ export const ROUTES = {
   login: { strictValues: ['--code'], check: noWords },
   logout: { check: noWords },
   keys: { check: noWords },
+  act: ordinarySpec,
+  sensitive: { strictValues: ['--reason', '--parameters', '--account'], check: input => input.positional.length !== 1 ? 'give one named sensitive act' : requiredReason(input) || (input.flags.account !== null && !ACCOUNT.test(input.flags.account) ? 'give one account number with --account' : null) },
+  'nightly rerun': { strictValues: ['--reason'], booleans: ['--apply'], check: ordinarySpec.check },
+  'errors status': { strictValues: ['--reason'], booleans: ['--apply'], check: input => input.positional.length !== 2 ? 'give a fingerprint and status' : input.flags.apply ? requiredReason(input) : null },
+  'errors analyse': { strictValues: ['--reason'], booleans: ['--apply'], check: input => noWords(input) || (input.flags.apply ? requiredReason(input) : null) },
+  'errors purge': { strictValues: ['--reason', '--older-than'], check: input => noWords(input) || requiredReason(input) || (!/^[1-9]\d{0,3}d$/.test(input.flags['older-than'] || '') ? 'give --older-than <days>d' : null) },
+  'jobs run': jobSpec,
   'keys stop': keyActSpec,
   'keys replace': keyActSpec,
   'setup-value': { check: noWords },
@@ -124,6 +138,10 @@ const errors = {
   invalid_notice: 'give unique account numbers and the existing notice fields: description, dataInvolved, actionsTaken and optional userActions',
   no_failed_recipients: 'there are no known failed recipients to retry, or unattempted recipients remain',
   reason_required: 'give --reason <why>',
+  invalid_act: 'give a known act and its parameters',
+  invalid_job_parameters: 'give a registered writing job, its parameters and a reason',
+  job_preview_refused: 'the registered job preview was refused or unavailable',
+  act_refused: 'the existing action was refused',
 };
 
 function until(value) {
@@ -145,6 +163,13 @@ function printPreview(body, stdout) {
 }
 
 function printActReceipt(body, stdout) {
+  if (['maintenance.job', 'errors.purge', 'sensitive.act'].includes(body.operation)) {
+    stdout.write(`  ${body.name || body.action || 'resolved errors'}: ${body.outcome}${body.status ? ` (${body.status})` : ''}.\n`);
+    const { approval, operation, outcome, name, ok, ...receipt } = body;
+    stdout.write(JSON.stringify(receipt, null, 2) + '\n');
+    if (outcome === 'not known') stdout.write(`  Read this approval: mc admin approve ${approval}\n`);
+    return true;
+  }
   if (body.operation === 'account.delete') {
     stdout.write(`  ${body.account}   deletion: ${body.deletionStatus.replaceAll('-', ' ')}\n`);
     if (body.error === 'audit_record_required') stdout.write('  The audit could not be written. Repair audit storage first.\n');
@@ -165,6 +190,16 @@ function printActReceipt(body, stdout) {
 
 function say(kind, result, stdout, stderr) {
   const body = result.body;
+  if (kind === 'act' && body?.operation === 'ordinary.act') {
+    if (body.preview) {
+      stdout.write(`  Would perform ${body.action}: ${JSON.stringify(body.preview)}. Nothing was run.\n  To do it: add --apply --reason "<why>"\n`);
+      return 0;
+    }
+    stdout.write(`  ${body.action}: ${body.outcome}.\n`);
+    if (body.result) stdout.write(JSON.stringify(body.result, null, 2) + '\n');
+    if (body.error) stderr.write(`mc: ${errors[body.error] || body.error}\n`);
+    return body.outcome === 'done' ? 0 : 1;
+  }
   if (['approve', 'breach-log'].includes(kind) && body?.operation && printActReceipt(body, stdout)) return body.outcome === 'done' || kind === 'breach-log' ? 0 : 1;
   if (!result.ok || !body?.ok) {
     if (body?.outcome === 'not known' || body?.outcome === 'partly done' || !body) {
@@ -195,6 +230,11 @@ function say(kind, result, stdout, stderr) {
   if (kind === 'key-change') {
     stdout.write(`  ${body.name}   ${body.action === 'stop' ? 'stop this key' : 'replace with the value in the shared key store'}\n`);
     stdout.write(`  Nothing changed on the server. To do it: mc admin approve ${body.approval} --code <code>   (until ${until(body.expiresAt)})\n`);
+  }
+  if (['job-run', 'errors-purge', 'sensitive-act'].includes(kind)) {
+    if (kind === 'errors-purge') stdout.write(`  ${quantity(body.preview.resolvedErrors)} resolved errors older than ${body.preview.olderThanDays} days would be erased.\n`);
+    else stdout.write(`  ${body.name || body.action} dry run:\n${JSON.stringify(body.preview, null, 2)}\n`);
+    stdout.write(`  Nothing changed. To do it: mc admin approve ${body.approval} --code <code>   (until ${until(body.expiresAt)})\n`);
   }
   if (kind === 'account-delete') {
     stdout.write(`  ${body.account}   ${quantity(body.items)} items   ${body.activePurchase ? 'active monthly purchase (cancelled by deletion)' : 'no active purchase'}\n`);
@@ -254,7 +294,7 @@ export async function run(argv, deps = {}) {
     stdout.write(commandUsage('admin')); return 0;
   }
   const overview = !argv.length || argv[0].startsWith('--');
-  const route = overview ? 'overview' : (argv[0] === 'credits' || argv[0] === 'account' || argv[0] === 'keys' && ['stop', 'replace'].includes(argv[1])) ? argv.slice(0, 2).join(' ') : argv[0];
+  const route = overview ? 'overview' : (['credits', 'account', 'nightly', 'errors', 'jobs'].includes(argv[0]) || argv[0] === 'keys' && ['stop', 'replace'].includes(argv[1])) ? argv.slice(0, 2).join(' ') : argv[0];
   const spec = ROUTES[route];
   if (!spec || !Object.hasOwn(ROUTES, route)) return fail('unknown admin command — mc admin --help');
   const scanned = scanArgs(argv.slice(overview ? 0 : route.includes(' ') ? 2 : 1), spec);
@@ -309,6 +349,24 @@ export async function run(argv, deps = {}) {
     }
     let kind = route;
     let body = {};
+    if (route === 'act' || ['nightly rerun', 'errors status', 'errors analyse'].includes(route)) {
+      kind = 'act';
+      const action = route === 'act' ? positional[0] : route === 'nightly rerun' ? 'nightly.rerun' : route === 'errors status' ? 'error.status' : 'errors.analyse';
+      const parameters = route === 'nightly rerun' ? { task: positional[0] } : route === 'errors status' ? { fingerprint: positional[0], status: positional[1] } : flags.parameters ? JSON.parse(flags.parameters) : flags['parameters-file'] ? JSON.parse(await (deps.readFile || readFile)(flags['parameters-file'], 'utf8')) : {};
+      body = { action, parameters, apply: flags.apply, ...(flags.reason && { reason: flags.reason }) };
+    }
+    if (route === 'sensitive') {
+      kind = 'sensitive-act';
+      body = { action: positional[0], parameters: flags.parameters ? JSON.parse(flags.parameters) : {}, reason: flags.reason, ...(flags.account && { account: flags.account }) };
+    }
+    if (route === 'jobs run') {
+      kind = 'job-run';
+      body = { name: positional[0], parameters: flags.parameters ? JSON.parse(flags.parameters) : {}, reason: flags.reason };
+    }
+    if (route === 'errors purge') {
+      kind = 'errors-purge';
+      body = { olderThanDays: Number(flags['older-than'].slice(0, -1)), reason: flags.reason };
+    }
     if (route === 'user' || route === 'credits deposit') {
       body = { ...(flags.account ? { account: flags.account } : {}), ...(flags.case ? { case: Number(flags.case) } : {}), ...(flags.reason ? { reason: flags.reason } : {}), ...(flags.code ? { code: flags.code } : {}) };
       if (route === 'credits deposit') {
