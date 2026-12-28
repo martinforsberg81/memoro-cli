@@ -199,6 +199,46 @@ describe('the four sources', () => {
     } finally { g.cleanup(); }
   });
 
+  it('the six completed legal steps are normal irrespective of the case name', () => {
+    const g = ground();
+    try {
+      const steps = ['reading', 'check', 'help', 'review', 'translation', 'relocate'];
+      for (const name of ['legal:privacy', 'legal:terms']) {
+        runs(g, steps.map((step) => ['2026-08-30T09:00:00Z', name, 'legal', 0, 100, '-', 3, '-', '-', '-', '-', '-', step].join('\t')));
+        assert.deepEqual(collect(g).rows, [], name);
+      }
+    } finally { g.cleanup(); }
+  });
+
+  it('legal failures stay findings even when their note would be normal for another kind', () => {
+    const g = ground();
+    try {
+      const cases = [
+        [3, 'check'],
+        [143, 'review'],
+        [0, 'the review reading: the answer is not one JSON object'],
+        [143, 'the review reading did not finish (success, exit 143)'],
+        [0, 'the review reading: unexpected success'],
+        [0, 'merged'],
+        [0, 'pushed'],
+        [0, 'draft'],
+        [0, 'coverage'],
+        [0, 'reading failed'],
+        [0, 'source authoring'],
+      ];
+      for (const [exit, note] of cases) {
+        runs(g, [['2026-08-30T09:00:00Z', 'legal:privacy', 'legal', exit, 100, '-', 3, '-', '-', '-', '-', '-', note].join('\t')]);
+        assert.deepEqual(collect(g).rows.map(({ message, count }) => ({ message, count })), [
+          { message: `runner step: legal legal:privacy — ${note.replace(/\d+/gu, 'N')} (exit N)`, count: 1 },
+        ], `${exit}: ${note}`);
+      }
+      runs(g, ['2026-08-30T09:00:00Z\tlegal:privacy\tstep\t0\t100\t-\t3\t-\t-\t-\t-\t-\treading']);
+      assert.deepEqual(collect(g).rows.map(({ message, count }) => ({ message, count })), [
+        { message: 'runner step: step legal:privacy — reading (exit N)', count: 1 },
+      ]);
+    } finally { g.cleanup(); }
+  });
+
   it('a source that will not read is a note, never an empty digest', () => {
     const g = ground();
     try {

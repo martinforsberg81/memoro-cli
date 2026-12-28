@@ -60,6 +60,7 @@ export const LANDED_NOTES = new Set(['merged', 'pushed']);
 
 const NORMAL_NOTES_BY_KIND = new Map([
   ['open-sources', new Set(['source authoring'])],
+  ['legal', new Set(['reading', 'check', 'help', 'review', 'translation', 'relocate'])],
 ]);
 
 /**
@@ -184,14 +185,20 @@ export function cliRows({ root = mcHome(), work = workRoot(), since, now = new D
       if (!inWindow(cell[at])) continue;
       const outcome = cell[note] || '';
       const code = String(cell[exit] ?? '0');
-      // 143 is the runner's own SIGTERM: `streamSession` kills a session that
-      // lingers `resultGraceMs` after it has answered, and a step that landed
-      // itself through `mc merge` often does — three quarters of all step rows
-      // since 2026-09-25. Its note is the session's verdict, so it is normal.
-      if (/success/u.test(outcome) && (code === '0' || code === '143')) continue;
-      // `merger.js` writes these notes for a landing (and the mend did, until 2026-11-02), so they are normal; a nonzero exit with the same note is still a finding.
-      if (LANDED_NOTES.has(outcome) && code === '0') continue;
-      if (cell[exit] === '0' && NORMAL_NOTES_BY_KIND.get(cell[kind])?.has(outcome)) continue;
+      const normalNotes = NORMAL_NOTES_BY_KIND.get(cell[kind]);
+      if (normalNotes) {
+        // A writer's own notes take precedence: a legal problem can contain
+        // the session's word `success` even though the reading failed.
+        if (cell[exit] === '0' && normalNotes.has(outcome)) continue;
+      } else {
+        // 143 is the runner's own SIGTERM: `streamSession` kills a session that
+        // lingers `resultGraceMs` after it has answered, and a step that landed
+        // itself through `mc merge` often does — three quarters of all step rows
+        // since 2026-09-25. Its note is the session's verdict, so it is normal.
+        if (/success/u.test(outcome) && (code === '0' || code === '143')) continue;
+        // `merger.js` writes these notes for a landing (and the mend did, until 2026-11-02), so they are normal; a nonzero exit with the same note is still a finding.
+        if (LANDED_NOTES.has(outcome) && code === '0') continue;
+      }
       // The exit code is always named, never only the note. A row saying
       // `success` that exited 1 is a real anomaly — the session reported it
       // had finished and the process disagreed — and it is invisible if the
