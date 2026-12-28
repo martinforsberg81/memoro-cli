@@ -1,3 +1,4 @@
+import { createHmac } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -29,11 +30,16 @@ export const ADMIN_KEY_VARIABLES = Object.freeze({ totals: 'ADMIN_TOTALS_KEY', s
 export function readAdminAccessKey(root, env = process.env, scope, environment = 'production') {
   if (!Object.hasOwn(ADMIN_KEY_VARIABLES, scope) || !['production', 'staging'].includes(environment)) throw new Error('Unknown admin key scope or environment');
   const name = (environment === 'staging' ? 'STAGING_' : '') + ADMIN_KEY_VARIABLES[scope];
+  let read = key => readNamedKey(root, env, key);
   if (env.MC_KEYS_FILE) {
-    try { return readKeysDotenv({ env }).values[name] || null; }
+    try { const values = readKeysDotenv({ env }).values; read = key => values[key] || null; }
     catch { return null; }
   }
-  return readNamedKey(root, env, name);
+  const explicit = read(name);
+  if (explicit || environment !== 'staging') return explicit;
+  const stagingRoot = Buffer.from(read('STAGING_TOKEN_ENCRYPTION_KEY') || '', 'base64');
+  if (stagingRoot.length !== 32) return null;
+  return createHmac('sha256', stagingRoot).update('memoro/staging/admin-access/v1/' + scope).digest('hex');
 }
 
 // Production tooling may be pointed at staging for a rehearsal, never at an

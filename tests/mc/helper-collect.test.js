@@ -16,6 +16,7 @@
  * No network, no model, no memoro checkout: every source is injected.
  */
 import assert from 'node:assert/strict';
+import { createHmac } from 'node:crypto';
 import { sameCommit } from '../../src/mc/helper-collect.js';
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, existsSync, appendFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -240,6 +241,12 @@ describe('mc helper --collect — the sources', () => {
     const { calls } = await collect(g);
     assert.equal(calls.auth.get('/admin/health'), 'staging-totals');
     assert.equal(calls.auth.get('/api/admin/suggestions'), 'staging-suggestions');
+    delete g.env.STAGING_ADMIN_TOTALS_KEY;
+    const root = Buffer.alloc(32, 9);
+    g.env.STAGING_TOKEN_ENCRYPTION_KEY = root.toString('base64');
+    const derived = await collect(g);
+    assert.equal(derived.calls.auth.get('/admin/health'), createHmac('sha256', root).update('memoro/staging/admin-access/v1/totals').digest('hex'));
+    assert.equal(derived.calls.auth.get('/api/admin/suggestions'), 'staging-suggestions');
     g.env.MEMORO_BASE_URL = 'https://elsewhere.example';
     const other = await collect(g);
     assert.equal(other.calls.auth.get('/admin/health'), null);
