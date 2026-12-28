@@ -232,6 +232,20 @@ describe('mc helper --collect — the sources', () => {
     assert.equal(calls.auth.get('/api/version'), '', 'what production says it is, is public');
   });
 
+  it('uses the staging keys only for staging and no credential for another origin', async () => {
+    const g = ground();
+    g.env.MEMORO_BASE_URL = 'https://staging.meetmemoro.app';
+    g.env.STAGING_ADMIN_TOTALS_KEY = 'staging-totals';
+    g.env.STAGING_ADMIN_SUGGESTIONS_KEY = 'staging-suggestions';
+    const { calls } = await collect(g);
+    assert.equal(calls.auth.get('/admin/health'), 'staging-totals');
+    assert.equal(calls.auth.get('/api/admin/suggestions'), 'staging-suggestions');
+    g.env.MEMORO_BASE_URL = 'https://elsewhere.example';
+    const other = await collect(g);
+    assert.equal(other.calls.auth.get('/admin/health'), null);
+    assert.equal(other.calls.auth.has('/api/admin/suggestions'), false);
+  });
+
   it('never asks for a route that writes', async () => {
     const g = ground();
     const { calls } = await collect(g);

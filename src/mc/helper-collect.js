@@ -56,7 +56,7 @@ import { execFile } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { NO_TOKEN, readAdminToken, readAdminAccessKey } from './admin-token.js';
+import { NO_TOKEN, readAdminToken, readAdminAccessKeyForOrigin } from './admin-token.js';
 import { attemptInFlight, checkWords } from './deploy-check.js';
 import { evaluationConditions } from './deploy-evaluation.js';
 import { lastDeploy } from './deploys.js';
@@ -869,10 +869,10 @@ export async function collectHelper({
   const haveCheckout = Boolean(memoro) && existsSync(join(memoro, 'scripts', 'admin', 'survey-errors.mjs'));
   const where = memoro ? `no memoro checkout at ${memoro}` : 'no memoro checkout — ~/mc/self/memoro is missing';
   if (!haveCheckout) notes.push(`${where} — the error survey cannot run`);
-  const token = readAdminAccessKey(memoro, env, 'totals');
   const base = baseUrl(env);
+  const token = readAdminAccessKeyForOrigin(memoro, env, 'totals', base);
   const suggestions = await collectImprovementSuggestions({
-    env, now, base, token: readAdminAccessKey(memoro, env, 'suggestions'), getJson, postJson,
+    env, now, base, token: readAdminAccessKeyForOrigin(memoro, env, 'suggestions', base), getJson, postJson,
   });
   if (suggestions.error) notes.push(suggestions.error);
   const missing = { ok: false, error: where };

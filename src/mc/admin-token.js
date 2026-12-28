@@ -26,13 +26,26 @@ function readNamedKey(root, env, name) {
 }
 
 export const ADMIN_KEY_VARIABLES = Object.freeze({ totals: 'ADMIN_TOTALS_KEY', suggestions: 'ADMIN_SUGGESTIONS_KEY', tests: 'ADMIN_TEST_KEY' });
-export function readAdminAccessKey(root, env = process.env, scope) {
-  if (!Object.hasOwn(ADMIN_KEY_VARIABLES, scope)) throw new Error('Unknown admin key scope');
+export function readAdminAccessKey(root, env = process.env, scope, environment = 'production') {
+  if (!Object.hasOwn(ADMIN_KEY_VARIABLES, scope) || !['production', 'staging'].includes(environment)) throw new Error('Unknown admin key scope or environment');
+  const name = (environment === 'staging' ? 'STAGING_' : '') + ADMIN_KEY_VARIABLES[scope];
   if (env.MC_KEYS_FILE) {
-    try { return readKeysDotenv({ env }).values[ADMIN_KEY_VARIABLES[scope]] || null; }
+    try { return readKeysDotenv({ env }).values[name] || null; }
     catch { return null; }
   }
-  return readNamedKey(root, env, ADMIN_KEY_VARIABLES[scope]);
+  return readNamedKey(root, env, name);
+}
+
+// Production tooling may be pointed at staging for a rehearsal, never at an
+// arbitrary host with an automation key.
+export function readAdminAccessKeyForOrigin(root, env, scope, base) {
+  try {
+    const url = new URL(base);
+    if (url.username || url.password) return null;
+    const environment = url.origin === 'https://meetmemoro.app' ? 'production'
+      : url.origin === 'https://staging.meetmemoro.app' ? 'staging' : null;
+    return environment ? readAdminAccessKey(root, env, scope, environment) : null;
+  } catch { return null; }
 }
 
 /** What to say when there is no token, without naming a value. */

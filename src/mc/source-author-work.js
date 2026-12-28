@@ -8,7 +8,7 @@ import { withoutSessionIdentity } from './session-role.js';
 import { billingRouteNow } from './billing-route.js';
 import { run as authorRun } from './commands/open-sources.js';
 import { baseUrl, memoroRoot, getJsonDefault } from './helper-collect.js';
-import { readAdminAccessKey } from './admin-token.js';
+import { readAdminAccessKeyForOrigin } from './admin-token.js';
 import { writeJsonAtomic } from './atomic-write.js';
 
 const DATA = 'data/open-sources';
@@ -32,7 +32,7 @@ function healthRow(row) {
   return { id, parent_id, revision, root_revision, reason, failure_since };
 }
 
-export async function readSourceHealth({ env, after = '', getJson = getJsonDefault, token = readAdminAccessKey(memoroRoot(env), env, 'totals') }) {
+export async function readSourceHealth({ env, after = '', getJson = getJsonDefault, token = readAdminAccessKeyForOrigin(memoroRoot(env), env, 'totals', baseUrl(env)) }) {
   if (!token || (after && !identity(after))) return null;
   const url = new URL('/admin/open-sources/status', baseUrl(env));
   if (after) url.searchParams.set('after', after);
