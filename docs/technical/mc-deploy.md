@@ -1061,6 +1061,28 @@ that cannot be read is not overwritten. The row in `deploys.tsv` carries the
 verdict ([The record](#the-record)), and the deploy panel shows the same words as
 the terminal.
 
+### Scoped administration credentials in releases
+
+Memoro's production release seeds the three initial automation key hashes
+after schema preparation, inserting only missing rows. It never reinstates
+stopped or replaced keys, including on a release retry. Staging provision and
+release seed their own missing rows, using explicit staging scope keys
+when present and otherwise deriving the initial values independently by
+scope from the staging site-login encryption secret. No production key can
+seed staging or local development. No new GitHub secret is needed for this
+initialization.
+
+The pre/post-deploy error-count reading uses the totals key
+(`ADMIN_TOTALS_KEY`), as does the still-running drain report; on staging
+they use its own totals key. The closed app's still-running read checks the
+live non-revoked hash without updating last use or writing audit, so the
+drain check does not itself become a database writer. The managed test
+evaluation uses the tests key (`ADMIN_TEST_KEY`, or its staging
+counterpart), restricted to the managed test account. Neither key performs
+personal acts; these require `mc admin` with its authenticator sign-in and
+code approvals as specified in [mc-admin.md](mc-admin.md).
+The retired shared admin token is no release or evaluation credential.
+
 ## No lease, and one deploy at a time
 
 Until ruling 26 the verb held memoro's repository lease for the whole deploy;

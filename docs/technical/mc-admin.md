@@ -1,4 +1,213 @@
-# `mc-admin` — read-only operations, usage and costs
+# `mc admin` — personal administration and scoped automation
+
+Memoro is administered from the terminal, not the web. `mc admin`
+(`src/mc/commands/admin.js`) presents the server's fixed projections and
+invokes its named acts, with no administration rights of its own. The
+server's [operator contract](https://github.com/martinforsberg81/memoro/blob/main/docs/technical/admin-operator-access.md)
+is the authority for scope, admission and receipts. The app's `admin` role
+grants restricted product features only. `mc me` remains the separate
+own-account door.
+
+## Sign in and set up the authenticator
+
+```sh
+mc admin setup-value
+mc admin setup-phone
+mc admin login [--code <code>]
+mc admin logout
+```
+
+Setup commands are person-only and require a terminal. The first prints a
+fresh value for the owner to set as `MC_ADMIN_SETUP_VALUE` at Cloudflare
+using their own login, not from an agent or mc-server's hosting login.
+`setup-phone` obtains the approved device bearer if needed, asks for the
+Cloudflare value, shows the key for a six-digit time-based authenticator,
+then checks a code. The setup value is single-use; replacement requires a
+new value, ends all prior administration sign-ins and sends an operator
+email. If that mail fails, the new authenticator may already be enrolled:
+check the mailbox and recover the notice with the same setup value,
+not a new enrollment.
+
+First sign-in (or a revoked device) uses the existing terminal-bound
+pasted-code browser tool sign-in under the tool name `mc-admin`.
+Only configured active operator accounts are admitted. The bearer is kept
+as `MEMORO_ADMIN_DEVICE_TOKEN` in the keychain, never printed or passed in
+argv. The CLI then asks for the authenticator code (or uses `--code`);
+the server opens four hours. Logout ends that session but leaves device
+approval revocable in product account settings. Codes are single-use across
+devices and operations; five wrong or used ones lock access for fifteen
+minutes. Times printed are UTC. The CLI refuses personal reads and acts in
+`MC_HEADLESS=1`; only explicitly scoped totals reads may run unattended.
+Help is offline.
+
+All personal requests go to `https://meetmemoro.app/api/admin/operator/`,
+with redirect rejection and a 30-second timeout for POSTs. The server,
+not the terminal, enforces expiry, account selection and action parameters.
+
+## Figures and faults
+
+```sh
+mc admin [overview|users|finance|operations|security] [--json] [--totals-key]
+```
+
+Default is overview: needs attention first, followed by user counts
+(active yesterday UTC and in the trailing seven days), gross income
+yesterday and trailing seven days in source currencies, and security
+conclusion. A nightly fault points at its rerun preview. Other findings
+point at the corresponding area. Detail areas show:
+
+- **users:** sign-ups over 24 hours, seven and thirty days, account status
+  and role totals, fixed managed profiles and disjoint usage groups
+  (regular, test, review, admin, other managed). The daily signed-in usage
+  and AI question rollups retain actual dates and coverage, not session
+  recency as daily activity. Incomplete weekly counts are unknown.
+- **finance:** gross income per currency and channel; vendor and AI costs
+  with actual/partial/estimated labels, periods and coverage; daily/monthly
+  and provider/service/operation costs, aggregate consumer buckets,
+  reconciliation, verification, estimated service credit margins and
+  metering summary of the latest 50 assistant debits for
+  `ai.assistant.small` in seven days. Overlapping vendor and AI amounts are not added;
+  estimated credit margin is not cash profit. No payment or debit references
+  or individual consumer identifiers.
+- **operations:** coded nightly/incident and watched operation status,
+  error counts, health/infrastructure, processing/sandbox/mail signals,
+  graph faults, runtime aggregates and engineering attention. Healthy
+  graph signals are quiet. Queue health means binding availability.
+  Analysis text and stored operation summary text are excluded.
+- **security:** aggregate security audit-event counts, rate limits, probes,
+  authentication events and privacy posture.
+
+Each GET returns a fixed server envelope of area, as-of time, sources
+(with status, data and missing fields), attention and partial flag.
+`src/mc/admin-totals.js` validates the envelope, admits the area's known
+source names and formats the result; JSON is that same envelope, not the
+old four-source dashboard schema. Each source can be unavailable or
+partial independently, never substituted with zero. A completed quiet
+source is not a failure. The client uses a 20-second timeout, 1 MiB
+response limit, no-store and redirect refusal. Exit 0 means accepted
+non-partial sources, not necessarily healthy; exit 1 means partial,
+unavailable or failed request, exit 2 usage or authorization refusal.
+
+By default the personal device bearer and active sign-in are used.
+`--totals-key` delegates only the named area and optional JSON flag to
+`scripts/admin-totals.js` through the existing keys-child boundary. It reads
+`ADMIN_TOTALS_KEY` and returns the same projection, never account data.
+The three automation keys are not interchangeable. The legacy count and
+deploy helper clients use the appropriate scope and environment, not this
+personal sign-in.
+
+## Help a customer
+
+```sh
+mc admin user --case 214 --code <code>
+mc admin user --account usr_7f3a0123 --reason "case 214" --code <code>
+mc admin credits deposit 500 --case 214
+mc admin approve <approval> --code <new-code>
+mc admin approve <approval>
+```
+
+The account opening lasts at most ten minutes, within the four-hour
+session. It accepts a support case accessible to the operator, with one
+sender and one confirmed matching account, or an explicit account and
+reason. A case beside a number supplies the reason only. The address never
+reaches this CLI; a case-selected answer always warns that the sender
+address is not proof of who wrote. The grant remains bound to the selected
+number even if the case changes. Read it again without a code while the
+grant is live. There is no account list or content read.
+
+The display is the account number, status, created and last-active dates,
+credits, monthly purchase credits, deposit history summaries and item
+counts by done/waiting/failed. A deposit preview prints before/after,
+grant cutoff and approval cutoff (at most ten minutes, no later than grant
+or session). Nothing is deposited before the fresh approval code.
+A changed balance snapshot refuses the write and supplies a fresh preview;
+repeating the same claimed approval reads its receipt, not another deposit.
+
+## Acts
+
+```sh
+mc admin nightly rerun <task> [--apply --reason "<why>"]
+mc admin errors status <fingerprint> <new|acknowledged|resolved> [--apply --reason "<why>"]
+mc admin errors analyse [--apply --reason "<why>"]
+mc admin act <name> [--parameters <json> | --parameters-file <file>] [--apply --reason "<why>"]
+mc admin sensitive <name> [--account <account>] [--parameters <json>] --reason "<why>"
+mc admin jobs run <registered-job> [--parameters <json>] --reason "<why>"
+mc admin errors purge --older-than <days>d --reason "<why>"
+mc admin approve <approval> [--code <code>]
+```
+
+Ordinary acts default to dry run and apply requires a reason. The named
+operations are error status/analysis, nightly rerun, cost reconciliation,
+backfill and verification, managed test reset, asset/voice review/reset,
+avatar voice and motion review and Telnyx voice listing/configuration.
+`mc admin --help` names their operation keys. Sensitive acts preview exact
+parameters, then require a fresh code on the approval id: invoice recovery,
+number assignment/release, Memoro address provisioning, surface flag,
+pseudonymous top-consumer reveal, Stripe diagnosis, registered writing jobs
+and resolved-error purge. The account-specific ones require the account
+already opened. Address-targeted maintenance preview shows only the
+supplied scope before approval; the server seals the input until claim.
+A timed-out apply is not a refusal. Review its same approval/status; known
+outcomes are reported as done, not done, partly done or not known.
+
+Deletion and breach notice follow the same preview/approval pattern:
+
+```sh
+mc admin account delete --account usr_91c40123 --reason "case 231" --owner-request-verified
+mc admin breach-notice --to <account-numbers.txt> --text <notice.json> --reason "<why>"
+mc admin log <approval> [--code <code>]
+mc admin breach-notice --continue <approval> --reason "<why>"
+```
+
+Before deletion, establish the owner's request independently of the case,
+open the account explicitly by number, and attest verification. The preview
+explains irreversibility and existing retention. A resume of the same
+approval follows the existing deletion record; running is not done. Reading
+or resuming after new sign-in needs a fresh code on the same operator/device.
+Breach recipients are unique account numbers, not addresses. The JSON
+contains `description`, `dataInvolved`, `actionsTaken` and optional
+`userActions`; preview is the English template, deliveries use recipient
+locale. The receipt reports per-recipient failures and unknowns; known
+failed deliveries may retry with a new preview and code. Unknown deliveries
+are never resent automatically. Other recipients continue.
+
+## Scoped keys and development
+
+```sh
+mc admin keys
+mc admin keys stop <totals|suggestions|tests> --reason "<why>"
+mc admin keys replace <totals|suggestions|tests> --reason "<why>"
+mc admin workbench --reason "<why>"
+```
+
+Keys list scope, status and last recorded use; totals excludes closed-app
+still-running checks which must not write. The shared keys source holds
+`ADMIN_TOTALS_KEY`, `ADMIN_SUGGESTIONS_KEY`, `ADMIN_TEST_KEY`.
+Replacement requires a fresh 32-byte hex value already placed there;
+the CLI previews and sends only its SHA-256. Stop/replace require code
+approval; only then does the live hash or revoked state change with an
+atomic receipt. There is no shared production admin token. Staging key
+names have the `STAGING_` prefix; missing initial values derive from the
+staging site-login encryption secret, never production. Local development
+has its own keys.
+
+Workbench exports only global catalogue and review data, without reviewer
+identity, as versioned JSON. Memoro's `scripts/admin/fetch-workbench.mjs`
+imports into a specified local dev server using its local key. Production
+candidate jobs/files are founder-owned and remain on
+`mc me avatar.catalogue-quality` and own file access; renders and synthetic
+previews are local. Global review changes are ordinary named operator acts.
+
+Company bookkeeping connector and posting policy acts instead use
+`mc me act accounting.connector`, `accounting.policy`,
+`accounting.automatic-booking` and `accounting.policy-apply`. The server
+requires configured operator account and book membership/role as well as
+owner diagnostics sign-in. These operate on the existing product book,
+not an administration-owned copy.
+
+## Legacy `mc-admin` snapshot
+
+The hyphenated executable remains a separate read-only compatibility client.
 
 `mc-admin` prints one production admin snapshot and exits; rerun it to
 refresh. `--json` emits the same safe projection in schema version 2. `--help`
@@ -8,7 +217,7 @@ The only reads are GETs under `https://meetmemoro.app/admin/`:
 `health`, `operations/status`, `usage-summary` and `costs/summary`, concurrently, with a
 10-second timeout, no-store cache headers, redirect rejection and a 1 MiB
 response limit per source. There are no retries, configurable destinations,
-request bodies, writes, polls or local cache. Exit 0 means all four sources
+request bodies, domain writes, polls or local cache. The server records key use. Exit 0 means all four sources
 were accepted and no lagging daily rollup was reported, not that the system
 is healthy. Exit 1 means invalid arguments, missing credentials, headless
 refusal, runner failure, an unavailable source, partial usage or a daily
@@ -16,7 +225,7 @@ usage rollup behind yesterday UTC.
 
 The parent delegates only `scripts/admin-dashboard.js` and an optional
 validated `--json` argument to the existing `runScriptWithKeys` boundary.
-Only that trusted child reads `ADMIN_TOKEN` from its inherited environment;
+Only that trusted child reads `ADMIN_TOTALS_KEY` from its inherited environment;
 the parent never reads dotenv or receives a token value. The child admits
 explicit aggregate fields and fixed failure codes; raw responses, errors,
 headers, identities and arbitrary nested metadata are excluded. Rerunning is
@@ -27,15 +236,12 @@ in both output modes, including zero.
 
 The page shows server-owned operation conclusions, source availability and
 age, incident group/occurrence aggregates and service statuses. Fetch time and
-source ages use the clock after both responses have been collected, so time
+source ages use the clock after all responses have been collected, so time
 spent waiting for responses does not mark fresh source timestamps as future.
 Queue health means binding availability only, not delivery health or backlog.
-Content, identity, security and account-specific support remain outside this page. The web
-links are fallback detail pages. Current production schema/token admission
-and terminal appearance remain unverified; fixtures do not establish
-production readiness.
+Content, identity, security and account-specific support remain outside the legacy snapshot; it has no web detail links. For those operator reports and acts use `mc admin`.
 
-## Selected usage and cost data
+### Selected usage and cost data
 
 Usage has five disjoint groups: regular, managed test, managed review, admin
 and other managed accounts (sandbox/service).
@@ -95,7 +301,7 @@ routes still reports those sources unavailable rather than omitting them.
 `mc me` reads and repairs the account it is signed in as, on production, and
 no other. It is the client of memoro's owner diagnostics door
 ([memoro `docs/technical/owner-diagnostics.md`](https://github.com/martinforsberg81/memoro/blob/main/docs/technical/owner-diagnostics.md));
-`mc-admin` reads metadata and counts across accounts and never content. The
+`mc admin` reads bounded metadata and counts across accounts and never account content. The
 verb is `src/mc/commands/me.js`.
 
 ```

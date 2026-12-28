@@ -210,8 +210,12 @@ mc: no database key is kept — printf %s "<token>" | mc language key set --acco
 All production reference children use the kept token and account as
 `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`; local children get neither.
 The grammar readiness count is separately authorized by the existing
-Worker admin-token route; the manifest's learner-reference migration uses
-its existing audited job, not the dictionary token. See memoro's
+Worker totals-key route; the manifest learner-reference migration uses
+a personal code-approved `mc admin jobs run language-chunk-references` job, not
+the dictionary token. The reference-only child strips remote admin credentials
+and passes only the totals key for readiness and approved receipt reads. Resume
+with `MEMORO_LANGUAGE_APPROVED_JOB` set to the completed job operation id;
+the same live practice lock must still hold. See memoro's
 [language-curated-content.md](https://github.com/martinforsberg81/memoro/blob/main/docs/technical/language-curated-content.md#grammar-practice-lock-and-readiness).
 The local run record remains the receipt for reference grammar promotion;
 no separate core operational credential is needed.

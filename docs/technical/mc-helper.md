@@ -92,18 +92,18 @@ must not cost us the other readings.
 
 | section | how it is read | credential | timeout |
 |---|---|---|---|
-| error fingerprints | `scripts/admin/survey-errors.mjs --env production --limit <n> --since <iso>`, JSON on stdout; the script reads the counts from `GET /admin/errors/counts` | the script resolves `ADMIN_TOKEN` itself | 60 s |
-| analysis items | `GET /admin/analysis` — the server's own LLM pass over errors and feedback | bearer `ADMIN_TOKEN` | 30 s |
-| AI-provider errors | `GET /admin/ai-usage/provider-errors?days=1` — counts only, no provider messages | bearer `ADMIN_TOKEN` | 30 s |
-| error codes | `GET /admin/errors/codes?hours=24` — per-code counts, affected-account counts and release | bearer `ADMIN_TOKEN` | 30 s |
-| failure analytics | `GET /admin/analytics/counts?days=1` — 5xx, assistant not-done and client-error counts | bearer `ADMIN_TOKEN` | 30 s |
-| sign-in failures | `GET /admin/security/signin-funnel?days=1` — failure totals only | bearer `ADMIN_TOKEN` | 30 s |
+| error fingerprints | `scripts/admin/survey-errors.mjs --env production --limit <n> --since <iso>`, JSON on stdout; the script reads the counts from `GET /admin/errors/counts` | the script resolves `ADMIN_TOTALS_KEY` itself | 60 s |
+| analysis items | `GET /admin/analysis` — analysis time and item priorities only (no sample or analysis text) | bearer `ADMIN_TOTALS_KEY` | 30 s |
+| AI-provider errors | `GET /admin/ai-usage/provider-errors?days=1` — counts only, no provider messages | bearer `ADMIN_TOTALS_KEY` | 30 s |
+| error codes | `GET /admin/errors/codes?hours=24` — per-code counts, affected-account counts and release | bearer `ADMIN_TOTALS_KEY` | 30 s |
+| failure analytics | `GET /admin/analytics/counts?days=1` — 5xx, assistant not-done and client-error counts | bearer `ADMIN_TOTALS_KEY` | 30 s |
+| sign-in failures | `GET /admin/security/signin-funnel?days=1` — failure totals only | bearer `ADMIN_TOTALS_KEY` | 30 s |
 | deploys | the last `deployed` row of `~/mc/runner/log/deploys.tsv`, which `mc deploy` wrote — read from disk | none | — |
 | evaluations | `~/mc/runner/log/evaluations.tsv`, the runner's record of the [evaluation after a deploy](mc-deploy.md#the-check-after-a-deploy) — read from disk | none | — |
 | what is live | `GET /api/version` — `{ commit, build, build_time }`, kept in `~/mc/runner/version.json` for the page | none | 30 s |
-| service health | `GET /admin/health` — secrets, D1, R2, KV, both Vectorize indexes, queues | bearer `ADMIN_TOKEN` | 30 s |
+| service health | `GET /admin/health` — secrets, D1, R2, KV, universe Vectorize index, queues | bearer `ADMIN_TOTALS_KEY` | 30 s |
 | D1 health | `GET /ping-d1` — the reading that does not depend on the token | none | 30 s |
-| operations | `GET /admin/operations/status` — the nightly scheduler and its tasks, the claims resolver, the AI batches, the incident summary | bearer `ADMIN_TOKEN` | 30 s |
+| operations | `GET /admin/operations/status` — the nightly scheduler/tasks, watched iCloud operation keys and coded conclusions, incident counts | bearer `ADMIN_TOTALS_KEY` | 30 s |
 
 A script that fails is named by how it ended and the first line of its stderr
 that says anything — `exit 1: <that line>`, or an uncaught exception's own
@@ -125,24 +125,14 @@ removed the webhook, the route and the nightly `checkDeployAge` that read it
 (memoro #12452). The flag went with them, and so did `deploy-failures`, which
 only that log could see.
 
-Three facts about that table are easy to get wrong and were measured, not
-assumed:
-
-- **`/admin/*` is the admin-token surface; `/api/admin/*` is session-admin.**
-  Measured against production on 2026-08-29, `/api/admin/health`,
-  `/api/admin/operations/status` and `/api/admin/analysis` all answered 401
-  to a bearer token — "Not logged in or session has expired." Only a browser
-  session opens them. memoro #12461 (production build 24645, 2026-10-03)
-  added `GET /admin/health` and `GET /admin/operations/status` to the token
-  surface; both answered 200 to the digest's token that day, and the digest
-  reads those two paths. The `/api/admin/*` ones are still not used.
-- **`--env` defaults to `local` on both admin scripts.** Collect passes
-  `--env production` explicitly, or it would silently digest an empty local
-  database.
-- **The token is never rendered, logged or returned.** It is read from the
-  environment, or from `ADMIN_TOKEN` in `.dev.vars` in the memoro checkout,
-  and handed to `fetch` as a bearer. With no token, the routes that require
-  one are *reported as unread*, not attempted.
+The helper's remote reports are the fixed totals-key routes. It cannot
+read a personal account or apply a repair; no ordinary browser session
+opens administration. The totals key is resolved through the shared keys
+source when configured, otherwise the environment or the memoro checkout's
+dotenv source. It is never rendered, logged or returned. Missing or
+refused credentials report the affected routes as unread. The survey
+script is always given `--env production` explicitly (its default is local).
+Suggestion transfer uses its own separate key.
 
 The digest also carries `origin/main`'s sha and date from the local memoro
 checkout, next to the deploy age, so "the site is behind main" is one line
@@ -151,9 +141,9 @@ rather than two windows.
 ### Health and operations
 
 - **Service health** is `/admin/health`'s overall `status` and one row per
-  service — `secrets`, `d1`, `r2`, `kv`, `knowledgeBaseVectors`,
-  `universeVectors`, `queues` — with its status and whatever detail it
-  carries: latency, present-of-total, a note, an error. `/ping-d1` stays
+  service — `secrets`, `d1`, `r2`, `kv`, `universeVectors`, `queues` —
+  with fixed projected status and numeric details (secret counts, latency
+  or vector count where supplied). No free-text errors. `/ping-d1` stays
   beside it, because it needs no credential: with the token gone, D1 is
   still read.
 - **Operations** is `/admin/operations/status` rendered compactly: one row
@@ -166,8 +156,7 @@ rather than two windows.
 
 ### Failure counts
 
-Error codes are the same counts as the session-admin Errors tab, not log
-lines. The eye keeps occurrences, number of accounts and since which release;
+Error codes are fixed aggregate counts, not log lines. The eye keeps occurrences, number of accounts and since which release;
 it does not use the owner-hit indicator. A truncated page is shown as lower
 bounds, not a complete comparison window.
 
@@ -192,7 +181,7 @@ series, even when the other analytics are readable.
 
 ## The delta, and why the digest is its own state
 
-**There is no delta anywhere in memoro.** `/api/admin/errors` takes a
+**There is no delta anywhere in memoro.** `/admin/errors/counts` takes a
 `since` and a `limit` and returns the top N by `last_seen`; nothing records
 what a previous run saw. So `--since` filters rows, but it cannot say what is
 *new*.
@@ -345,7 +334,7 @@ per-key quiet period.
 ## Two repositories, one eye
 
 memoro's production is the deployed service, read through the routes and
-admin token above. memoro-cli has no server, and for a week that was read as
+totals key above. memoro-cli has no server, and for a week that was read as
 "nothing to collect", so every failure in mc itself was found by a person
 noticing it. On 2026-08-30 sixteen gate rounds stopped on a held lease in one
 day, and that was a feeling rather than a number.
@@ -358,7 +347,7 @@ finished), `repo-leases/leases.log` (claims, releases, reaps) and
 
 The second half reads no network and holds no credential, which is why it can
 run every day without asking anybody for a token — and why a memoro collect
-that fails on a missing admin token does not cost memoro-cli its digest.
+that fails on a missing totals key does not cost memoro-cli its digest.
 
 It is the **same** delta, state block and threshold, deliberately: a second
 implementation of "new since yesterday" would be a second answer waiting to
@@ -677,7 +666,7 @@ making a human in a terminal into the queue. The helper has to earn it first.
 
 ## Anonymous app suggestions
 
-`collectHelper` for memoro also collects `suggest_improvement` through the ledgered token-only `GET /api/admin/suggestions`. This is the suggestion exception in memoro's production-data-access standard; it grants no access to account content. It runs on the existing runner collection cadence and on `mc helper --collect`. The retired user_feedback form is unrelated.
+`collectHelper` for memoro also collects `suggest_improvement` through the ledgered suggestions-key-only `GET /api/admin/suggestions` (`ADMIN_SUGGESTIONS_KEY`, not the totals key). This is the suggestion exception in memoro's production-data-access standard; it grants no access to account content. It runs on the existing runner collection cadence and on `mc helper --collect`. The retired user_feedback form is unrelated.
 
 Each exact kind/text pair becomes one `intake/suggestion-<sha256>.md`, retaining every original id, kind, text, build and UTC day. Existing copies are found in the inbox and the intake archive, so retries do not requeue an already judged file. Atomic write, file/directory sync and exact read-back precede `POST /api/admin/suggestions/receipt`, which names only that batch's copied ids. A receipt is a transfer acknowledgement, not a new approval request (Martin, 2026-11-16 and 2026-11-18). An unavailable list, invalid row, failed copy or unconfirmed receipt is visible in collection notes and the User feedback maintenance row; unrelated error collection continues. Next collection retries unacknowledged ids. No new programme or goal is created by collection.
 
