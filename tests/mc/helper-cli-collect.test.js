@@ -239,6 +239,23 @@ describe('the four sources', () => {
     } finally { g.cleanup(); }
   });
 
+  it('an ask reading that gave an answer is normal only with exit 0', () => {
+    const g = ground();
+    try {
+      const row = (exit, note) => ['2026-08-30T09:00:00Z', 'ask:p/g', 'ask-reader', exit, 100, '-', 3, '-', '-', '-', '-', '-', note].join('\t');
+      const found = () => collect(g).rows.map(({ message, count }) => ({ message, count }));
+      const finding = (note) => ({ message: `runner step: ask-reader ask:p/g — ${note.replace(/\d+/gu, 'N')} (exit N)`, count: 1 });
+      const cases = [
+        ...['continue', 'defect', 'text'].flatMap((note) => [[0, note, []], [1, note, [finding(note)]]]),
+        [0, 'the reader ended without a verdict (exit 0)', [finding('the reader ended without a verdict (exit 0)')]],
+      ];
+      for (const [exit, note, expected] of cases) {
+        runs(g, [row(exit, note)]);
+        assert.deepEqual(found(), expected, `${exit}: ${note}`);
+      }
+    } finally { g.cleanup(); }
+  });
+
   it('a source that will not read is a note, never an empty digest', () => {
     const g = ground();
     try {
