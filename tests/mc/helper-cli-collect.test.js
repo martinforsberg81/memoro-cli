@@ -187,12 +187,12 @@ describe('the four sources', () => {
     const g = ground();
     try {
       runs(g, [
-        '2026-08-30T09:00:00Z\tother\tstep\t0\t100\t-\t3\t-\t-\t-\t-\t-\tsource authoring',
+        '2026-08-30T09:00:00Z\topen-sources\tstep\t0\t100\t-\t3\t-\t-\t-\t-\t-\tsource authoring',
         '2026-08-30T09:10:00Z\topen-sources\topen-sources\t0\t100\t-\t3\t-\t-\t-\t-\t-\tsource authoring failed',
         '2026-08-30T09:20:00Z\topen-sources\topen-sources\t143\t100\t-\t3\t-\t-\t-\t-\t-\tsource authoring',
       ]);
       assert.deepEqual(collect(g).rows.map(({ message, count }) => ({ message, count })), [
-        { message: 'runner step: step other — source authoring (exit N)', count: 1 },
+        { message: 'runner step: step open-sources — source authoring (exit N)', count: 1 },
         { message: 'runner step: open-sources open-sources — source authoring failed (exit N)', count: 1 },
         { message: 'runner step: open-sources open-sources — source authoring (exit N)', count: 1 },
       ]);
