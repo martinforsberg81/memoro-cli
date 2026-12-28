@@ -37,7 +37,7 @@ export function readAdminAccessKey(root, env = process.env, scope, environment =
   }
   const explicit = read(name);
   if (explicit || environment !== 'staging') return explicit;
-  const stagingRoot = Buffer.from(read('STAGING_TOKEN_ENCRYPTION_KEY') || '', 'base64');
+  const stagingRoot = Buffer.from(read('STAGING_SITE_LOGIN_ENCRYPTION_KEY') || '', 'base64');
   if (stagingRoot.length !== 32) return null;
   return createHmac('sha256', stagingRoot).update('memoro/staging/admin-access/v1/' + scope).digest('hex');
 }

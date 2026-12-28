@@ -243,7 +243,7 @@ describe('mc helper --collect — the sources', () => {
     assert.equal(calls.auth.get('/api/admin/suggestions'), 'staging-suggestions');
     delete g.env.STAGING_ADMIN_TOTALS_KEY;
     const root = Buffer.alloc(32, 9);
-    g.env.STAGING_TOKEN_ENCRYPTION_KEY = root.toString('base64');
+    g.env.STAGING_SITE_LOGIN_ENCRYPTION_KEY = root.toString('base64');
     const derived = await collect(g);
     assert.equal(derived.calls.auth.get('/admin/health'), createHmac('sha256', root).update('memoro/staging/admin-access/v1/totals').digest('hex'));
     assert.equal(derived.calls.auth.get('/api/admin/suggestions'), 'staging-suggestions');
