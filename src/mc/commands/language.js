@@ -60,7 +60,7 @@ import { join } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 
 import { getSecret as realGetSecret, setSecret as realSetSecret } from '../../lib/keychain.js';
-import { ADMIN_TOKEN_ENV, readAdminToken } from '../admin-token.js';
+import { ADMIN_TOKEN_ENV, readAdminAccessKey } from '../admin-token.js';
 import { writeJsonAtomic } from '../atomic-write.js';
 import { defaultRepos } from '../brief-collect.js';
 import { runningDeploy } from '../deploys.js';
@@ -83,6 +83,14 @@ import {
 } from './deploy.js';
 import { scanArgs } from './flags.js';
 import { commandUsage } from '../command-help.js';
+
+const TOTALS_ENV = 'ADMIN_TOTALS_KEY';
+function stripAdminKeys(env) {
+  delete env[ADMIN_TOKEN_ENV];
+  for (const name of Object.keys(env)) {
+    if (/^(?:STAGING_|LOCAL_)?ADMIN_(?:TOTALS|SUGGESTIONS|TEST)_KEY$/.test(name)) delete env[name];
+  }
+}
 
 /** The keychain entries the key is kept under. */
 export const TOKEN_SECRET = 'cloudflare-d1-edit-token';
@@ -107,7 +115,7 @@ async function dictionarySlot({ env, key, worktree, deps, alive = deps.alive || 
   const spawnControl = deps.spawnControl || spawnReadDefault;
   const childEnv = keyEnv(withoutCloudflare(scrubRuntimeSecretsFromEnv(env)).env, key);
   delete childEnv.MEMORO_DICTIONARY_API_TOKEN;
-  delete childEnv[ADMIN_TOKEN_ENV];
+  stripAdminKeys(childEnv);
   const call = async (verb, name) => {
     const result = await spawnControl({ cmd: 'node', args: ['scripts/release/host-control.mjs', 'dictionary', verb, ...(name ? [name] : [])], cwd: worktree, env: childEnv });
     let data;
@@ -472,14 +480,14 @@ async function statusReads({ lang, worktree, git, stdout, stderr, env, deps }) {
   }
 
   let { env: childEnv, removed } = withoutCloudflare(env);
-  delete childEnv[ADMIN_TOKEN_ENV];
+  stripAdminKeys(childEnv);
   let release;
   let scrub = text => text;
   if (tagMode(env)) {
     const key = await keptKey(deps);
     if (!key) { stderr.write(`${MISSING_KEY}\n`); return 1; }
     childEnv = keyEnv(withoutCloudflare(scrubRuntimeSecretsFromEnv(env)).env, key);
-    delete childEnv[ADMIN_TOKEN_ENV];
+    stripAdminKeys(childEnv);
     delete childEnv[LOGIN_VARIABLE];
     scrub = scrubber([key.token]);
     try { release = await dictionarySlot({ env, key, worktree, deps }); }
@@ -895,7 +903,7 @@ async function conductHeld({
   // The environment every child gets: mc's own, without the runtime secrets
   // and without any CLOUDFLARE_* — the key is added to one child at a time.
   const { env: bare, removed } = withoutCloudflare(scrubRuntimeSecretsFromEnv(env));
-  delete bare[ADMIN_TOKEN_ENV];
+  stripAdminKeys(bare);
   if (removed.length || Object.keys(env).some((key) => key.startsWith('CLOUDFLARE_'))) {
     stdout.write('mc: CLOUDFLARE_* set in this shell are ignored — the key comes from the keychain or wrangler\'s login\n');
   }
@@ -914,8 +922,8 @@ async function conductHeld({
   if (newWay || needed.length) {
     const getSecret = deps.getSecret || realGetSecret;
     const [token, account] = [await getSecret(TOKEN_SECRET), await getSecret(ACCOUNT_SECRET)];
-    ctx.adminToken = readAdminToken(tokenRoot, env);
-    ctx.scrub = scrubber([token, ctx.adminToken]);
+    ctx.totalsKey = readAdminAccessKey(tokenRoot, env, 'totals');
+    ctx.scrub = scrubber([token, ctx.totalsKey]);
     if (token && account) {
       ctx.key = { token, account };
     } else if (newWay) {
@@ -1074,17 +1082,28 @@ async function child(ctx, act, argv) {
   const newWay = tagMode(ctx.env);
   if (newWay && ctx.key && act.target === 'production') {
     Object.assign(env, keyEnv(env, ctx.key));
-    // Only the learner-store checks and the authorized maintenance job need
-    // the existing operator token; reference-only children never receive it.
-    if (ctx.adminToken && /(?:promote-curated-grammar|language-grammar-promote|language-curated-grammar-apply|language-grammar-key-cutover-readiness|bulk-migrate-language-chunk-references)\.mjs$/.test(argv[1] || '')) env[ADMIN_TOKEN_ENV] = ctx.adminToken;
   } else if (!newWay && ctx.key && act.credentials.includes(CREDENTIAL) && !(act.check_without_key && argv === act.check)) {
-    if (ctx.adminToken) env[ADMIN_TOKEN_ENV] = ctx.adminToken;
     if (ctx.key.login) {
       env[LOGIN_VARIABLE] = LOGIN_VALUE;
     } else {
       env.CLOUDFLARE_API_TOKEN = ctx.key.token;
       env.CLOUDFLARE_ACCOUNT_ID = ctx.key.account;
     }
+  }
+  // These fixed scripts read the learner-store readiness counts; the
+  // reference-only children receive neither administration credential.
+  const source = argv[1] || '';
+  if (newWay && ctx.key && act.target === 'production' &&
+      /(?:promote-curated-grammar|language-grammar-promote|language-curated-grammar-apply|language-grammar-key-cutover-readiness|bulk-migrate-language-chunk-references)\.mjs$/.test(source)) {
+    if (ctx.totalsKey) env[TOTALS_ENV] = ctx.totalsKey;
+  }
+  // A learner-data write now belongs to the code-approved registered job.
+  // Its non-secret operation receipt is read by this exact execute child;
+  // reference-only children never receive an administration credential.
+  delete env.MEMORO_LANGUAGE_APPROVED_JOB;
+  if (act.target === 'production' && source.endsWith('/bulk-migrate-language-chunk-references.mjs') &&
+      argv.includes('--execute') && argv === act.execute && /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(ctx.env.MEMORO_LANGUAGE_APPROVED_JOB || '')) {
+    env.MEMORO_LANGUAGE_APPROVED_JOB = ctx.env.MEMORO_LANGUAGE_APPROVED_JOB;
   }
   mkdirSync(languageDir(ctx.env), { recursive: true });
   const onStderr = (chunk) => {

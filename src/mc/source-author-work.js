@@ -8,7 +8,7 @@ import { withoutSessionIdentity } from './session-role.js';
 import { billingRouteNow } from './billing-route.js';
 import { run as authorRun } from './commands/open-sources.js';
 import { baseUrl, memoroRoot, getJsonDefault } from './helper-collect.js';
-import { readAdminToken } from './admin-token.js';
+import { readAdminAccessKeyForOrigin } from './admin-token.js';
 import { writeJsonAtomic } from './atomic-write.js';
 
 const DATA = 'data/open-sources';
@@ -32,7 +32,7 @@ function healthRow(row) {
   return { id, parent_id, revision, root_revision, reason, failure_since };
 }
 
-export async function readSourceHealth({ env, after = '', getJson = getJsonDefault, token = readAdminToken(memoroRoot(env), env) }) {
+export async function readSourceHealth({ env, after = '', getJson = getJsonDefault, token = readAdminAccessKeyForOrigin(memoroRoot(env), env, 'totals', baseUrl(env)) }) {
   if (!token || (after && !identity(after))) return null;
   const url = new URL('/admin/open-sources/status', baseUrl(env));
   if (after) url.searchParams.set('after', after);
@@ -146,6 +146,9 @@ export async function runSourceAuthorWork({ repo, batch, git, attachDeps, env, s
   if (attached?.ok === false || stopped()) return fail(attached?.reason || 'Not starting the author');
   const childEnv = { ...withoutSessionIdentity(env), MC_HEADLESS: '1', MC_ROLE: 'source-author', MC_WORKAREA: path, MC_REPO: repo.name };
   delete childEnv.ADMIN_TOKEN;
+  for (const name of Object.keys(childEnv)) {
+    if (/^(?:STAGING_|LOCAL_)?ADMIN_(?:TOTALS|SUGGESTIONS|TEST)_KEY$/.test(name)) delete childEnv[name];
+  }
   delete childEnv.OPEN_SOURCE_KEYS;
   const sink = { write: text => { for (const line of String(text).trim().split('\n').filter(Boolean)) say(`open-sources: ${line}`); return true; } };
   const left = pending.filter(address => !exists(join(path, description(address))) && !exists(join(path, refusal(address))));

@@ -400,7 +400,7 @@ describe('mc language run', () => {
           call.onStderr(`deleting with ${call.env.CLOUDFLARE_API_TOKEN}\n`);
           call.onStderr(`admin call with ${call.env.ADMIN_TOKEN}\n`);
           world.remaining = 0;
-          return { remaining: 0, echo: call.env.ADMIN_TOKEN };
+          return { remaining: 0, echo: call.env.ADMIN_TOKEN || 'not supplied' };
         },
       },
     });
@@ -415,7 +415,7 @@ describe('mc language run', () => {
       const credentialed = ['purge.mjs', 'sync.mjs'].includes(call.argv[1].split('/').at(-1));
       assert.equal(call.env.CLOUDFLARE_API_TOKEN, credentialed ? TOKEN : undefined);
       assert.equal(call.env.CLOUDFLARE_ACCOUNT_ID, credentialed ? ACCOUNT : undefined);
-      assert.equal(call.env.ADMIN_TOKEN, credentialed ? ADMIN : undefined);
+      assert.equal(call.env.ADMIN_TOKEN, undefined);
       assert.equal(call.env.CLOUDFLARE_EMAIL, undefined, 'the parent\'s CLOUDFLARE_* are stripped');
       assert.ok(!Object.values(call.env).includes(PARENT_TOKEN));
     }
@@ -430,11 +430,11 @@ describe('mc language run', () => {
     const log = readFileSync(join(languageDir(env), logs[0]), 'utf8');
     assert.match(log, /deleting with <redacted>/u);
     assert.ok(!log.includes(TOKEN));
-    assert.match(log, /admin call with <redacted>/u);
+    assert.match(log, /admin call with undefined/u);
     assert.ok(!log.includes(ADMIN));
     const runFile = readdirSync(join(languageDir(env), 'runs'))[0];
     assert.ok(!readFileSync(join(languageDir(env), 'runs', runFile), 'utf8').includes(TOKEN), 'nor does the record');
-    assert.equal(readRuns(env)[0].acts.find(act => act.id === 'purge-forms' && act.phase === 'execute').observed.echo, '<redacted>');
+    assert.equal(readRuns(env)[0].acts.find(act => act.id === 'purge-forms' && act.phase === 'execute').observed.echo, 'not supplied');
     if (existsSync(logPath())) assert.ok(!readFileSync(logPath(), 'utf8').includes(TOKEN), 'mc.log never carries it');
   });
 
@@ -451,7 +451,7 @@ describe('mc language run', () => {
     for (const call of memoro.calls) {
       assert.equal(call.env.CLOUDFLARE_API_TOKEN, undefined);
       assert.equal(call.env.CLOUDFLARE_ACCOUNT_ID, undefined);
-      assert.equal(call.env.ADMIN_TOKEN, call.env.MEMORO_D1_WRITE_AUTH ? ADMIN : undefined);
+      assert.equal(call.env.ADMIN_TOKEN, undefined);
     }
     assert.ok(memoro.calls.some((call) => call.env.MEMORO_D1_WRITE_AUTH === undefined), 'an act that names no credential gets no marker');
   });
@@ -873,7 +873,7 @@ describe('mc language promote', () => {
     assert.equal(checkCall.env.CLOUDFLARE_API_TOKEN, undefined, 'the check reads on wrangler\'s login');
     assert.equal(checkCall.env.ADMIN_TOKEN, undefined, 'check_without_key omits both credentials');
     assert.equal(writeCall.env.CLOUDFLARE_API_TOKEN, TOKEN);
-    assert.equal(writeCall.env.ADMIN_TOKEN, ADMIN);
+    assert.equal(writeCall.env.ADMIN_TOKEN, undefined);
     assert.equal(writeCall.env.CLOUDFLARE_ACCOUNT_ID, ACCOUNT);
     for (const call of memoro.calls) {
       assert.ok(!call.argv.some((arg) => arg.includes(TOKEN)));

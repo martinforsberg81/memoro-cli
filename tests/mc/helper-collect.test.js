@@ -16,6 +16,7 @@
  * No network, no model, no memoro checkout: every source is injected.
  */
 import assert from 'node:assert/strict';
+import { createHmac } from 'node:crypto';
 import { sameCommit } from '../../src/mc/helper-collect.js';
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync, existsSync, appendFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -73,9 +74,8 @@ const HEALTH = {
     d1: { status: 'healthy', latency: 11 },
     r2: { status: 'healthy', latency: 65 },
     kv: { status: 'healthy', latency: 36 },
-    knowledgeBaseVectors: { status: 'healthy', latency: 178, vectorCount: 0 },
     universeVectors: { status: 'healthy', latency: 172, vectorCount: 0 },
-    queues: { status: 'healthy', note: 'Binding available' },
+    queues: { status: 'healthy' },
   },
   checkedAt: '2026-08-29T05:59:00.000Z',
 };
@@ -162,7 +162,7 @@ function ground() {
   const memoro = join(root, 'memoro');
   mkdirSync(join(memoro, 'scripts', 'admin'), { recursive: true });
   writeFileSync(join(memoro, 'scripts', 'admin', 'survey-errors.mjs'), '// stub\n');
-  return { root, memoro, env: { MC_WORK_ROOT: root, ADMIN_TOKEN: 'test-token' } };
+  return { root, memoro, env: { MC_WORK_ROOT: root, ADMIN_TOKEN: 'legacy-token', ADMIN_TOTALS_KEY: 'test-token', ADMIN_SUGGESTIONS_KEY: 'suggestions-key' } };
 }
 
 /** Every source answering, and a record of what was asked of each. */
@@ -228,8 +228,29 @@ describe('mc helper --collect — the sources', () => {
     assert.equal(calls.auth.get('/admin/security/signin-funnel'), 'test-token');
     assert.equal(calls.auth.get('/admin/health'), 'test-token');
     assert.equal(calls.auth.get('/admin/operations/status'), 'test-token');
+    assert.equal(calls.auth.get('/api/admin/suggestions'), 'suggestions-key');
     assert.equal(calls.auth.get('/ping-d1'), '', 'the D1 probe needs no credential');
     assert.equal(calls.auth.get('/api/version'), '', 'what production says it is, is public');
+  });
+
+  it('uses the staging keys only for staging and no credential for another origin', async () => {
+    const g = ground();
+    g.env.MEMORO_BASE_URL = 'https://staging.meetmemoro.app';
+    g.env.STAGING_ADMIN_TOTALS_KEY = 'staging-totals';
+    g.env.STAGING_ADMIN_SUGGESTIONS_KEY = 'staging-suggestions';
+    const { calls } = await collect(g);
+    assert.equal(calls.auth.get('/admin/health'), 'staging-totals');
+    assert.equal(calls.auth.get('/api/admin/suggestions'), 'staging-suggestions');
+    delete g.env.STAGING_ADMIN_TOTALS_KEY;
+    const root = Buffer.alloc(32, 9);
+    g.env.STAGING_SITE_LOGIN_ENCRYPTION_KEY = root.toString('base64');
+    const derived = await collect(g);
+    assert.equal(derived.calls.auth.get('/admin/health'), createHmac('sha256', root).update('memoro/staging/admin-access/v1/totals').digest('hex'));
+    assert.equal(derived.calls.auth.get('/api/admin/suggestions'), 'staging-suggestions');
+    g.env.MEMORO_BASE_URL = 'https://elsewhere.example';
+    const other = await collect(g);
+    assert.equal(other.calls.auth.get('/admin/health'), null);
+    assert.equal(other.calls.auth.has('/api/admin/suggestions'), false);
   });
 
   it('never asks for a route that writes', async () => {
@@ -250,7 +271,10 @@ describe('mc helper --collect — the sources', () => {
     const g = ground();
     const result = await collect(g);
     assert.equal(result.path, join(g.env.MC_WORK_ROOT, 'runner', 'log', 'intake', '2026-08-29', 'errors-memoro-2026-08-29.md'), 'no turn reads it, so it does not wait in the inbox');
-    assert.ok(readFileSync(result.path, 'utf8').startsWith('# Errors and maintenance'));
+    const written = readFileSync(result.path, 'utf8');
+    assert.ok(written.startsWith('# Errors and maintenance'));
+    assert.match(written, /\| critical \| 1 \|/);
+    assert.doesNotMatch(written, /Distillation drops the last turn|Await the flush|src\/ai\/distil\.js/);
     // Proposals wait in the areas (~/mc/areas/<repo>/<area>/proposals/); the collect makes no ownerless room for them.
     assert.equal(existsSync(join(g.env.MC_WORK_ROOT, 'proposals')), false, 'no ownerless proposals root is made');
   });
@@ -272,7 +296,7 @@ describe('mc helper --collect — health and operations', () => {
     assert.match(section, /\| kv \| healthy \| 36 ms \|/u);
     assert.match(section, /\| queues \| healthy \| Binding available \|/u);
     const order = [...section.matchAll(/^\| (\w+) \| healthy/gmu)].map((m) => m[1]);
-    assert.deepEqual(order, ['secrets', 'd1', 'r2', 'kv', 'knowledgeBaseVectors', 'universeVectors', 'queues']);
+    assert.deepEqual(order, ['secrets', 'd1', 'r2', 'kv', 'universeVectors', 'queues']);
     assert.match(section, /`\/ping-d1`, which needs no credential — D1: \*\*healthy\*\* \(43 ms\)/u);
     assert.doesNotMatch(section, /cannot reach|only service/u);
   });
@@ -346,7 +370,7 @@ describe('mc helper --collect — the failure domains', () => {
   it('says so per section when a route refuses, and still writes the file', async () => {
     const g = ground();
     const result = await collect(g, { analysis: { ok: false, error: '/admin/analysis returned 401' } });
-    assert.match(result.text, /## Analysis items\n\n_could not read: \/admin\/analysis returned 401_/u);
+    assert.match(result.text, /## Analysis attention\n\n_could not read: \/admin\/analysis returned 401_/u);
     assert.match(result.text, /\| `aaa111` \| 34 \|/u);
   });
 
@@ -613,8 +637,7 @@ describe('mc helper — the pure builders', () => {
 
   it('reads the analysis items the server already produced', () => {
     const rows = analysisRows(ANALYSIS);
-    assert.equal(rows[0].priority, 'critical');
-    assert.deepEqual(rows[0].refs, ['aaa111']);
+    assert.deepEqual(rows, [{ priority: 'critical', count: 1 }]);
     assert.deepEqual(analysisRows({ ok: true, items: [], message: 'No analysis available.' }), []);
   });
 

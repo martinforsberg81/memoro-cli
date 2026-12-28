@@ -138,6 +138,9 @@ export async function run(argv, deps = {}) {
   const childEnv = scrubProviderApiKeysFromEnv(withoutSessionIdentity(env));
   delete childEnv.OPEN_SOURCE_KEYS;
   delete childEnv.ADMIN_TOKEN;
+  for (const name of Object.keys(childEnv)) {
+    if (/^(?:STAGING_|LOCAL_)?ADMIN_(?:TOTALS|SUGGESTIONS|TEST)_KEY$/.test(name)) delete childEnv[name];
+  }
   Object.assign(childEnv, { MC_HEADLESS: '1', MC_TOOL: 'codex', MC_MODEL: picked.model });
   try {
     for (let start = 0; start < pending.length; start += BATCH_SIZE) {

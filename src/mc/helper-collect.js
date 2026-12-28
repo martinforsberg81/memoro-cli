@@ -56,7 +56,7 @@ import { execFile } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
-import { NO_TOKEN, readAdminToken } from './admin-token.js';
+import { NO_TOKEN, readAdminToken, readAdminAccessKeyForOrigin } from './admin-token.js';
 import { attemptInFlight, checkWords } from './deploy-check.js';
 import { evaluationConditions } from './deploy-evaluation.js';
 import { lastDeploy } from './deploys.js';
@@ -339,19 +339,15 @@ export function errorRows(survey) {
   })).filter((e) => e.fingerprint);
 }
 
-/** `/admin/analysis` → the items the server's own LLM pass produced. */
+/** The server's safe analysis projection contains priorities only. */
 export function analysisRows(analysis) {
   const items = Array.isArray(analysis?.items) ? analysis.items : [];
-  return items.map((item) => ({
-    priority: item.priority || 'unknown',
-    title: String(item.title || '').trim(),
-    category: item.category || null,
-    sourceType: item.source_type || null,
-    occurrences: Number(item.occurrence_count) || 0,
-    files: Array.isArray(item.affected_files) ? item.affected_files : [],
-    refs: Array.isArray(item.source_refs) ? item.source_refs : [],
-    suggestedFix: item.suggested_fix || null,
-  }));
+  const counts = new Map();
+  for (const { priority } of items) {
+    if (!['critical', 'high', 'medium', 'low'].includes(priority)) continue;
+    counts.set(priority, (counts.get(priority) || 0) + 1);
+  }
+  return [...counts].map(([priority, count]) => ({ priority, count }));
 }
 
 /**
@@ -442,7 +438,7 @@ export function serviceHealthState(body) {
         present: typeof s.present === 'number' ? s.present : null,
         total: typeof s.total === 'number' ? s.total : null,
         missing: Array.isArray(s.missing) ? s.missing.map(String) : [],
-        note: s.note || null,
+        note: name === 'queues' && s.status === 'healthy' ? 'Binding available' : s.note || null,
         error: s.error || null,
       };
     }),
@@ -594,15 +590,13 @@ export function renderDigest({
   }
   out.push('');
 
-  out.push('## Analysis items', '');
+  out.push('## Analysis attention', '');
   if (analysis.error) out.push(`_could not read: ${analysis.error}_`);
-  else if (!analysis.rows.length) out.push(`_no items${analysis.message ? ` — ${clip(analysis.message)}` : ''}_`);
+  else if (!analysis.rows.length) out.push('_no items_');
   else {
-    if (analysis.analyzedAt) out.push(`Analysed ${short(analysis.analyzedAt)} over ${analysis.errorsAnalyzed ?? '?'} errors.`, '');
-    out.push('| priority | title | occurrences | files |', '|---|---|---|---|');
-    for (const item of analysis.rows) {
-      out.push(`| ${item.priority} | ${clip(item.title, 80)} | ${item.occurrences} | ${clip(item.files.join(', '), 60)} |`);
-    }
+    if (analysis.analyzedAt) out.push(`Analysed ${short(analysis.analyzedAt)}.`, '');
+    out.push('| priority | items |', '|---|---|');
+    for (const item of analysis.rows) out.push(`| ${item.priority} | ${item.count} |`);
   }
   out.push('');
 
@@ -875,9 +869,11 @@ export async function collectHelper({
   const haveCheckout = Boolean(memoro) && existsSync(join(memoro, 'scripts', 'admin', 'survey-errors.mjs'));
   const where = memoro ? `no memoro checkout at ${memoro}` : 'no memoro checkout — ~/mc/self/memoro is missing';
   if (!haveCheckout) notes.push(`${where} — the error survey cannot run`);
-  const token = readAdminToken(memoro, env);
   const base = baseUrl(env);
-  const suggestions = await collectImprovementSuggestions({ env, now, base, token, getJson, postJson });
+  const token = readAdminAccessKeyForOrigin(memoro, env, 'totals', base);
+  const suggestions = await collectImprovementSuggestions({
+    env, now, base, token: readAdminAccessKeyForOrigin(memoro, env, 'suggestions', base), getJson, postJson,
+  });
   if (suggestions.error) notes.push(suggestions.error);
   const missing = { ok: false, error: where };
 
@@ -912,9 +908,7 @@ export async function collectHelper({
   const analysis = analysisRaw.ok
     ? {
       rows: analysisRows(analysisRaw.json),
-      message: analysisRaw.json?.message || null,
       analyzedAt: analysisRaw.json?.analyzedAt || null,
-      errorsAnalyzed: analysisRaw.json?.errorsAnalyzed ?? null,
     }
     : { rows: [], error: analysisRaw.error };
   const health = pingRaw.ok ? healthState(pingRaw.json) : { error: pingRaw.error };

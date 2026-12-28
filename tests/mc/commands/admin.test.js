@@ -10,6 +10,7 @@ function fixture(responses, env = {}) {
     env, cwd: '/tmp', isTTY: false,
     stdout: { write: v => { out += v; } }, stderr: { write: v => { err += v; } },
     getSecret: async () => { lookups++; return 'mem_fixture'; },
+    readKeysDotenv: () => ({ values: { ADMIN_TOTALS_KEY: 'f'.repeat(64) } }),
     fetch: async (url, init) => {
       calls.push({ url, init, body: init.body ? JSON.parse(init.body) : null });
       const [status, payload] = responses.shift();
@@ -31,6 +32,40 @@ test('the client refuses an unattended session, and a request that names no acco
     assert.equal(await c.run(['user', ...args]), 2, args.join(' '));
   }
   assert.equal(c.output().lookups, 0);
+});
+
+test('keys lists the last recorded use with the closed-check exception, never in an unattended session', async () => {
+  const unattended = fixture([], { MC_HEADLESS: '1' });
+  assert.equal(await unattended.run(['keys']), 2);
+  assert.equal(unattended.output().lookups, 0);
+  const h = fixture([[200, { ok: true, keys: [
+    { name: 'totals', status: 'active', lastUsedAt: '2026-12-28T00:00:00.000Z' },
+    { name: 'suggestions', status: 'stopped', lastUsedAt: null },
+    { name: 'tests', status: 'not configured', lastUsedAt: null },
+  ], totalsLastUseExcludesClosedChecks: true }]]);
+  assert.equal(await h.run(['keys']), 0);
+  assert.deepEqual(h.calls.map(x => [x.url, x.body]), [['https://meetmemoro.app/api/admin/operator/keys', {}]]);
+  assert.match(h.output().out, /totals   active   last recorded use: 2026-12-28T00:00:00.000Z \(excludes checks while the app is closed\)/);
+  assert.match(h.output().out, /suggestions   stopped   last recorded use: none/);
+  assert.match(h.output().out, /tests   not configured/);
+});
+
+test('key replacement sends only the hash and prints a separate code-approved preview and receipt', async () => {
+  const unattended = fixture([], { MC_HEADLESS: '1' });
+  assert.equal(await unattended.run(['keys', 'replace', 'totals', '--reason', 'Compromised']), 2);
+  assert.equal(unattended.output().lookups, 0);
+  const replacementHash = createHash('sha256').update('f'.repeat(64)).digest('hex');
+  const h = fixture([
+    [200, { ok: true, outcome: 'not done', name: 'totals', action: 'replace', replacementHash, approval, expiresAt: '2026-12-27T20:24:00Z' }],
+    [200, { ok: true, outcome: 'done', name: 'totals', action: 'replace', approval }],
+  ]);
+  assert.equal(await h.run(['keys', 'replace', 'totals', '--reason', 'Compromised']), 0);
+  assert.deepEqual(h.calls[0].body, { name: 'totals', action: 'replace', reason: 'Compromised', replacementHash });
+  assert.match(h.output().out, new RegExp('New key SHA-256: ' + replacementHash));
+  assert.match(h.output().out, /Nothing changed on the server.*mc admin approve/);
+  assert.equal(await h.run(['approve', approval, '--code', '771520']), 0);
+  assert.match(h.output().out, /Done. totals key replaced/);
+  assert.doesNotMatch(h.output().out + h.output().err, /f{64}|771520|replacementHash/);
 });
 
 test('user, preview and replay use fixed routes; print no code, address or credential', async () => {
@@ -201,4 +236,82 @@ test('an unattended totals read delegates only the validated area to the fixed t
   assert.equal(await run(['finance', '--totals-key', '--account', account], deps), 2);
   assert.equal(await run(['user', '--totals-key', '--account', account], deps), 2);
   assert.deepEqual(calls, [['admin-totals.js', ['finance', '--json']], ['admin-totals.js', ['overview']]]);
+});
+
+test('deletion preview requires attestation and prints count-only data and actual workflow outcome', async () => {
+  const absent = fixture([]);
+  assert.equal(await absent.run(['account', 'delete', '--account', account, '--reason', 'case 214']), 2);
+  assert.equal(absent.output().lookups, 0);
+  const h = fixture([
+    [200, { ok: true, operation: 'account.delete', account, items: 1208, activePurchase: false, approval, expiresAt: '2026-12-27T20:24:00Z' }],
+    [202, { ok: false, outcome: 'partly done', operation: 'account.delete', account, approval, deletionStatus: 'running' }],
+    [200, { ok: true, outcome: 'done', operation: 'account.delete', account, approval, deletionStatus: 'completed' }],
+  ]);
+  assert.equal(await h.run(['account', 'delete', '--account', account, '--reason', 'case 214', '--owner-request-verified']), 0);
+  assert.deepEqual(h.calls[0].body, { account, reason: 'case 214', ownerRequestVerified: true });
+  assert.match(h.output().out, /1,208 items   no active purchase/);
+  assert.match(h.output().out, /cannot be brought back/);
+  assert.equal(await h.run(['approve', approval, '--code', '771520']), 1);
+  assert.match(h.output().out, /deletion: running/);
+  assert.equal(await h.run(['approve', approval]), 0);
+  assert.match(h.output().out, /Done. The account deletion completed/);
+  assert.doesNotMatch(h.output().out + h.output().err, /771520|has unknown credits/);
+});
+
+test('breach preview uses account numbers and the existing notice fields; the result names failed and unknown recipients', async () => {
+  const failed = 'usr_customer002', unknown = 'usr_customer003';
+  const notice = { description: 'Incident details', dataInvolved: 'Account metadata', actionsTaken: 'Access removed' };
+  const responses = [
+    [200, { ok: true, operation: 'breach.notice', recipients: 3, subject: 'Notice', text: 'Incident details', approval, expiresAt: '2026-12-27T20:24:00Z' }],
+    [202, { ok: false, operation: 'breach.notice', outcome: 'partly done', approval, sent: 1, failed: [failed], unknown: [unknown], pending: 0, unavailable: 0 }],
+  ];
+  let output = '';
+  const calls = [];
+  const deps = {
+    env: {}, isTTY: false, getSecret: async () => 'mem_fixture',
+    stdout: { write: v => { output += v; } }, stderr: { write: v => { output += v; } },
+    readFile: async path => path === 'recipients.txt' ? [account, failed, unknown].join('\n') : JSON.stringify(notice),
+    fetch: async (_url, init) => { calls.push(JSON.parse(init.body)); const [status, payload] = responses.shift(); return Response.json(payload, { status }); },
+  };
+  assert.equal(await run(['breach-notice', '--to', 'recipients.txt', '--text', 'notice.json', '--reason', 'Incident 4'], deps), 0);
+  assert.deepEqual(calls[0], { accounts: [account, failed, unknown], notice, reason: 'Incident 4' });
+  assert.match(output, /3 recipients.*This is the mail/);
+  assert.match(output, /Incident details/);
+  assert.equal(await run(['approve', approval, '--code', '771520'], deps), 1);
+  assert.match(output, /1 sent, 1 failed, 1 not known/);
+  assert.match(output, /Failed: usr_customer002/);
+  assert.match(output, /Not known \(not resent\): usr_customer003/);
+  assert.doesNotMatch(output, /771520|nothing changed, nothing changed/);
+});
+
+test('ordinary actions preview before apply and registered jobs require an approval', async () => {
+  const h = fixture([
+    [200, { ok: true, operation: 'ordinary.act', action: 'nightly.rerun', outcome: 'not done', preview: { task: 'costs' } }],
+    [200, { ok: true, operation: 'ordinary.act', action: 'nightly.rerun', outcome: 'done', result: { task: 'costs' } }],
+    [200, { ok: true, operation: 'maintenance.job', name: 'debug-captures', preview: { keys: 4 }, approval, expiresAt: '2026-12-27T20:24:00Z' }],
+    [200, { ok: true, operation: 'maintenance.job', name: 'debug-captures', outcome: 'done', approval, deleted: 4 }],
+  ]);
+  assert.equal(await h.run(['nightly', 'rerun', 'costs', '--apply']), 2);
+  assert.equal(await h.run(['nightly', 'rerun', 'costs']), 0);
+  assert.deepEqual(h.calls[0].body, { action: 'nightly.rerun', parameters: { task: 'costs' }, apply: false });
+  assert.match(h.output().out, /Nothing was run/);
+  assert.equal(await h.run(['nightly', 'rerun', 'costs', '--apply', '--reason', 'failed last night']), 0);
+  assert.equal(h.calls[1].body.apply, true);
+  assert.equal(await h.run(['jobs', 'run', 'debug-captures', '--parameters', '{"limit":4}', '--reason', 'remove old flags']), 0);
+  assert.deepEqual(h.calls[2].body, { name: 'debug-captures', parameters: { limit: 4 }, reason: 'remove old flags' });
+  assert.match(h.output().out, /Nothing changed.*mc admin approve/);
+  assert.equal(await h.run(['approve', approval, '--code', '771520']), 0);
+  assert.match(h.output().out, /"deleted": 4/);
+});
+
+test('sensitive account actions show the scope without applying and a separate approval is sent', async () => {
+  const h = fixture([
+    [200, { ok: true, operation: 'sensitive.act', action: 'surface.flag', account, preview: { before: null, after: 'on' }, approval, expiresAt: '2026-12-27T20:24:00Z' }],
+    [200, { ok: true, operation: 'sensitive.act', action: 'surface.flag', account, approval, outcome: 'done', result: { value: 'on' } }],
+  ]);
+  assert.equal(await h.run(['sensitive', 'surface.flag', '--account', account, '--parameters', '{"surfaceKey":"fixture","value":"on"}', '--reason', 'support']), 0);
+  assert.deepEqual(h.calls[0].body, { action: 'surface.flag', account, parameters: { surfaceKey: 'fixture', value: 'on' }, reason: 'support' });
+  assert.match(h.output().out, /Nothing changed.*mc admin approve/);
+  assert.equal(await h.run(['approve', approval, '--code', '771520']), 0);
+  assert.match(h.output().out, /surface.flag: done/);
 });
