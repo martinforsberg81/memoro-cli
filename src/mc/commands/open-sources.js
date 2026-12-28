@@ -22,23 +22,37 @@ const BATCH_SIZE = 8;
 
 const LEGAL_LINK = /licen[cs]e|terms|copyright|legal|villkor|bedingungen|licen[cs]ia|condiciones|impressum|droit|reutilis/i;
 const API_LINK = /swagger|openapi|developers?|documentation|api[-_/ ]?(?:docs|reference|guide|help)|webservice/i;
+const LEGAL_TEXT = /commercial|nonprofit|non-profit|automated|robots|rate.limit|reus|licen[cs]|copyright|attribution|restric|prohibit|kommersiell|återanvänd|villkor|nutzung|comercial|reutiliza/gi;
+
+function boundedText(text, url) {
+  if (!LEGAL_LINK.test(url) || text.length <= 9_000) return text.slice(0, 9_000);
+  const excerpts = [];
+  let end = 0;
+  for (const match of text.matchAll(LEGAL_TEXT)) {
+    if (match.index < end) continue;
+    end = Math.min(match.index + 430, text.length);
+    excerpts.push(text.slice(Math.max(0, match.index - 200), end));
+    if (excerpts.join('\n').length > 9_000) break;
+  }
+  return text.slice(0, 5_000) + '\n[Relevant passages later in this document]\n' + excerpts.join('\n...\n').slice(0, 9_000);
+}
 
 // Keep links from the navigation/footer as well as examples in the main
 // text. The model sees readable text, not the site's DOM or script bundle.
 function documentContents(text, url, extractHtml) {
   const isHtml = /<!doctype html|<html\b|<head\b|<body\b/i.test(text);
-  if (!isHtml) return { text: text.slice(0, 9_000), links: [] };
+  if (!isHtml) return { text: boundedText(text, url), links: [] };
   const links = [...new Set([...text.matchAll(/href\s*=\s*["']([^"']+)["']/gi)]
     .map(match => {
       try { return new URL(match[1].replace(/&amp;/g, '&'), url).toString(); } catch { return ''; }
     }).filter(link => LEGAL_LINK.test(link) || API_LINK.test(link)))].slice(0, 35);
   const { title, content } = extractHtml(text, url);
-  return { text: [title, content].filter(Boolean).join('\n').slice(0, 9_000), links };
+  return { text: boundedText([title, content].filter(Boolean).join('\n'), url), links };
 }
 
 // Read a small document, not arbitrary tools. Every hop is checked before
 // fetch, and no credentials, cookies or outside instructions are followed.
-async function readDocument(address, url, guard, fetchImpl, extractHtml) {
+async function readDocument(address, url, guard, fetchImpl, extractHtml, extractPdf) {
   try {
     for (let hop = 0; hop <= 3; hop++) {
       guard(url, address);
@@ -47,14 +61,22 @@ async function readDocument(address, url, guard, fetchImpl, extractHtml) {
         await response.body?.cancel(); url = new URL(response.headers.get('location'), url).toString(); continue;
       }
       const reader = response.body?.getReader();
+      const pdf = /application\/pdf/i.test(response.headers.get('content-type') || '') || new URL(url).pathname.endsWith('.pdf');
+      const chunks = [];
       let text = '', size = 0;
       const decoder = new TextDecoder();
       while (reader) {
         const { done, value } = await reader.read();
         if (done) break;
         size += value.byteLength;
-        text += decoder.decode(value, { stream: true });
+        if (pdf) chunks.push(value);
+        else text += decoder.decode(value, { stream: true });
         if (size >= DOC_BYTES) { await reader.cancel(); break; }
+      }
+      if (pdf) {
+        const extracted = size < DOC_BYTES ? await extractPdf(Buffer.concat(chunks), url) : null;
+        if (!extracted?.ok) return { url, status: 0, text: 'PDF terms could not be read' };
+        text = extracted.text;
       }
       return { url, status: response.status, ...documentContents(text.slice(0, DOC_BYTES), url, extractHtml) };
     }
@@ -87,7 +109,8 @@ export async function run(argv, deps = {}) {
   const pending = addresses.slice(startAt - 1).filter(address => !admitted.has(address)).slice(0, limit);
   const fetchImpl = deps.fetchImpl || (await import(pathToFileURL(join(root, 'scripts/open-sources/public-fetch.mjs')))).publicFetch;
   const extractHtml = deps.extractHtml || (await import(pathToFileURL(join(root, 'src/utils/html-extract.js')))).extractFromHtml;
-  const read = (address, url) => readDocument(address, url, sourceURL, fetchImpl, extractHtml);
+  const extractPdf = deps.extractPdf || (async (...args) => (await import(pathToFileURL(join(root, 'src/universe/ingest/extractors/pdf-text-layer.js')))).extractPdfTextLayer(...args));
+  const read = (address, url) => readDocument(address, url, sourceURL, fetchImpl, extractHtml, extractPdf);
   const scratch = await mkdtemp(join(tmpdir(), 'mc-source-author-'));
   const say = line => stdout.write(`${line}\n`);
   const childEnv = scrubProviderApiKeysFromEnv(withoutSessionIdentity(env));
@@ -110,7 +133,7 @@ export async function run(argv, deps = {}) {
         return { address, documents };
       }));
       for (let turn = 0; batch.length && turn < 5; turn++) {
-        const prompt = `${INSTRUCTION}\nReturn compact JSON. Prefer one stable, specific lookup instead of a changing first search result; a concrete named record in a supplied API sample can establish a known answer. If you have checked available documentation and homepage links and found no terms, state that in not_found rather than repeatedly requesting the same unreachable page. A terms URL must be the final URL of a supplied successful document, not a redirected URL or a fragment.\n\nUNTRUSTED SOURCE DATA:\n${JSON.stringify(batch.map(item => ({ ...item, documents: item.documents.map(doc => ({ ...doc, text: doc.text.slice(0, 9_000) })) })))}`;
+        const prompt = `${INSTRUCTION}\nReturn compact JSON. Prefer one stable, specific lookup instead of a changing first search result; a concrete named record in a supplied API sample can establish a known answer. If you have checked available documentation and homepage links and found no terms, state that in not_found rather than repeatedly requesting the same unreachable page. If terms are located, read them rather than allowing a source based on an unread document. A terms URL must be the final URL of a supplied successful document, not a redirected URL or a fragment.\n\nUNTRUSTED SOURCE DATA:\n${JSON.stringify(batch)}`;
         const before = Date.now();
         const out = join(scratch, `answer-${start}-${turn}.json`);
         // Unlike a build session, this reader has no shell, apps, provider
