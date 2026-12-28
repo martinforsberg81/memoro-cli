@@ -10,6 +10,7 @@ function fixture(responses, env = {}) {
     env, cwd: '/tmp', isTTY: false,
     stdout: { write: v => { out += v; } }, stderr: { write: v => { err += v; } },
     getSecret: async () => { lookups++; return 'mem_fixture'; },
+    readKeysDotenv: () => ({ values: { ADMIN_TOTALS_KEY: 'f'.repeat(64) } }),
     fetch: async (url, init) => {
       calls.push({ url, init, body: init.body ? JSON.parse(init.body) : null });
       const [status, payload] = responses.shift();
@@ -47,6 +48,22 @@ test('keys lists the last recorded use with the closed-check exception, never in
   assert.match(h.output().out, /totals   active   last recorded use: 2026-12-28T00:00:00.000Z \(excludes checks while the app is closed\)/);
   assert.match(h.output().out, /suggestions   stopped   last recorded use: none/);
   assert.match(h.output().out, /tests   not configured/);
+});
+
+test('key replacement sends only the hash and prints a separate code-approved preview and receipt', async () => {
+  const unattended = fixture([], { MC_HEADLESS: '1' });
+  assert.equal(await unattended.run(['keys', 'replace', 'totals', '--reason', 'Compromised']), 2);
+  assert.equal(unattended.output().lookups, 0);
+  const h = fixture([
+    [200, { ok: true, outcome: 'not done', name: 'totals', action: 'replace', approval, expiresAt: '2026-12-27T20:24:00Z' }],
+    [200, { ok: true, outcome: 'done', name: 'totals', action: 'replace', approval }],
+  ]);
+  assert.equal(await h.run(['keys', 'replace', 'totals', '--reason', 'Compromised']), 0);
+  assert.deepEqual(h.calls[0].body, { name: 'totals', action: 'replace', reason: 'Compromised', replacementHash: createHash('sha256').update('f'.repeat(64)).digest('hex') });
+  assert.match(h.output().out, /Nothing changed on the server.*mc admin approve/);
+  assert.equal(await h.run(['approve', approval, '--code', '771520']), 0);
+  assert.match(h.output().out, /Done. totals key replaced/);
+  assert.doesNotMatch(h.output().out + h.output().err, /f{64}|771520|replacementHash/);
 });
 
 test('user, preview and replay use fixed routes; print no code, address or credential', async () => {

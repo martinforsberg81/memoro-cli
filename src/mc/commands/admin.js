@@ -1,5 +1,5 @@
 /** The CLI is only a client of the server's admission and fixed projections. */
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { runScriptWithKeys } from '../keys-run.js';
 import { collectTotals, TOTAL_AREAS } from '../admin-totals.js';
@@ -7,6 +7,8 @@ import { signInTool } from '../tool-sign-in.js';
 import { getSecret, setSecret } from '../../lib/keychain.js';
 import { promptSecret } from '../../lib/prompt.js';
 import { commandUsage } from '../command-help.js';
+import { readKeysDotenv } from '../keys-dotenv.js';
+import { ADMIN_KEY_VARIABLES } from '../admin-token.js';
 import { scanArgs } from './flags.js';
 import { personCommandRefusal } from '../session-role.js';
 
@@ -24,6 +26,12 @@ const namedAccount = ({ flags }) => {
 const openingReason = ({ flags }) => flags.code && !flags.reason && !flags.case ? 'opening an account by its number needs --reason or --case' : null;
 export function usage() { return commandUsage('admin'); }
 
+const keyActSpec = {
+  strictValues: ['--reason'],
+  check: ({ positional, flags }) => positional.length !== 1 || !Object.hasOwn(ADMIN_KEY_VARIABLES, positional[0])
+    ? 'give one narrow key name: totals, suggestions or tests'
+    : !flags.reason?.trim() ? 'give --reason <why>' : null,
+};
 const totalSpec = { booleans: ['--totals-key', '--json'], check: noWords };
 export const ROUTES = {
   '': totalSpec,
@@ -31,6 +39,8 @@ export const ROUTES = {
   login: { strictValues: ['--code'], check: noWords },
   logout: { check: noWords },
   keys: { check: noWords },
+  'keys stop': keyActSpec,
+  'keys replace': keyActSpec,
   'setup-value': { check: noWords },
   'setup-phone': { check: noWords },
   user: {
@@ -82,12 +92,16 @@ const errors = {
   parameters_refused: 'only the documented parameters are accepted',
   account_not_found: 'that account does not exist',
   account_not_active: 'that account has no active credit wallet',
-  approval_expired: 'open the account and make a new preview',
+  approval_expired: 'make a new preview in the current sign-in',
   approval_not_found: 'that approval does not belong to this sign-in',
   preview_changed: 'the account changed after the preview',
   audit_record_required: 'the audit could not be written — repair audit storage before retrying',
   phone_changed: 'the phone changed — mc admin login',
   try_again: 'a concurrent request changed the authorization — try again',
+  key_not_new: 'the shared key store must have a new value for that key',
+  key_not_active: 'that key is not active',
+  key_preview_changed: 'the key changed after the preview',
+  invalid_key_change: 'give one key, a valid reason, and a new value in the shared key store for replacement',
 };
 
 function until(value) {
@@ -136,7 +150,14 @@ function say(kind, result, stdout, stderr) {
       stdout.write(`  ${key.name}   ${key.status}   last recorded use: ${key.lastUsedAt || 'none'}${key.name === 'totals' ? ' (excludes checks while the app is closed)' : ''}\n`);
     }
   }
-  if (kind === 'approve') stdout.write(`Done. ${body.account} has ${quantity(body.credits)} credits.\n`);
+  if (kind === 'key-change') {
+    stdout.write(`  ${body.name}   ${body.action === 'stop' ? 'stop this key' : 'replace with the value in the shared key store'}\n`);
+    stdout.write(`  Nothing changed on the server. To do it: mc admin approve ${body.approval} --code <code>   (until ${until(body.expiresAt)})\n`);
+  }
+  if (kind === 'approve') {
+    if (Object.hasOwn(ADMIN_KEY_VARIABLES, body.name)) stdout.write(`Done. ${body.name} key ${body.action === 'stop' ? 'stopped' : 'replaced'}.\n`);
+    else stdout.write(`Done. ${body.account} has ${quantity(body.credits)} credits.\n`);
+  }
   return 0;
 }
 
@@ -182,10 +203,10 @@ export async function run(argv, deps = {}) {
     stdout.write(commandUsage('admin')); return 0;
   }
   const overview = !argv.length || argv[0].startsWith('--');
-  const route = overview ? 'overview' : argv[0] === 'credits' ? argv.slice(0, 2).join(' ') : argv[0];
+  const route = overview ? 'overview' : (argv[0] === 'credits' || argv[0] === 'keys' && ['stop', 'replace'].includes(argv[1])) ? argv.slice(0, 2).join(' ') : argv[0];
   const spec = ROUTES[route];
   if (!spec || !Object.hasOwn(ROUTES, route)) return fail('unknown admin command — mc admin --help');
-  const scanned = scanArgs(argv.slice(overview ? 0 : route === 'credits deposit' ? 2 : 1), spec);
+  const scanned = scanArgs(argv.slice(overview ? 0 : route.includes(' ') ? 2 : 1), spec);
   const error = scanned.error || spec.check(scanned);
   if (error) return fail(error);
   if (route === 'approve' && !/^[0-9a-f-]{36}$/.test(scanned.positional[0])) return fail('give one approval number');
@@ -242,6 +263,18 @@ export async function run(argv, deps = {}) {
       if (route === 'credits deposit') {
         kind = 'deposit';
         body.amount = Number(positional[0]);
+      }
+    }
+    if (route === 'keys stop' || route === 'keys replace') {
+      kind = 'key-change';
+      body = { name: positional[0], action: route.slice('keys '.length), reason: flags.reason };
+      if (body.action === 'replace') {
+        // The shared source is the one mc keys runs already use. The operator
+        // puts a new random value there; only its hash ever reaches this door.
+        const { values } = (deps.readKeysDotenv || readKeysDotenv)({ env, home: deps.home || env.HOME, cwd: deps.cwd || process.cwd() });
+        const newKey = values[ADMIN_KEY_VARIABLES[body.name]];
+        if (!/^[a-f0-9]{64}$/.test(newKey || '')) return fail('put a new 32-byte hex key in the shared mc keys source first');
+        body.replacementHash = createHash('sha256').update(newKey).digest('hex');
       }
     }
     if (route === 'approve') body = { approval: positional[0], ...(flags.code ? { code: flags.code } : {}) };

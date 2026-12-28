@@ -1,6 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
+import { readKeysDotenv } from './keys-dotenv.js';
+
 export const ADMIN_TOKEN_ENV = 'ADMIN_TOKEN';
 const TOKEN_FILE = '.dev.vars';
 
@@ -23,11 +25,15 @@ function readNamedKey(root, env, name) {
   return null;
 }
 
+export const ADMIN_KEY_VARIABLES = Object.freeze({ totals: 'ADMIN_TOTALS_KEY', suggestions: 'ADMIN_SUGGESTIONS_KEY', tests: 'ADMIN_TEST_KEY' });
 export function readAdminAccessKey(root, env = process.env, scope) {
-  const names = { totals: 'ADMIN_TOTALS_KEY', suggestions: 'ADMIN_SUGGESTIONS_KEY', tests: 'ADMIN_TEST_KEY' };
-  if (!Object.hasOwn(names, scope)) throw new Error('Unknown admin key scope');
-  return readNamedKey(root, env, names[scope]);
+  if (!Object.hasOwn(ADMIN_KEY_VARIABLES, scope)) throw new Error('Unknown admin key scope');
+  if (env.MC_KEYS_FILE) {
+    try { return readKeysDotenv({ env }).values[ADMIN_KEY_VARIABLES[scope]] || null; }
+    catch { return null; }
+  }
+  return readNamedKey(root, env, ADMIN_KEY_VARIABLES[scope]);
 }
 
 /** What to say when there is no token, without naming a value. */
-export const NO_TOKEN = `no ${ADMIN_TOKEN_ENV} in the environment or in the memoro checkout`;
+export const NO_TOKEN = 'no ADMIN_TOTALS_KEY in the environment or in the memoro checkout';
