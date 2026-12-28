@@ -13,6 +13,7 @@ const fixture = () => {
     launch: () => ({ ok: true, spec: { bin: 'codex' } }),
     stdout: { write: v => output.push(v) }, stderr: { write: v => output.push(v) },
     logRun: () => {},
+    extractHtml: html => ({ content: html }),
     sourceCatalog: {
       readLibrary: async () => ({ addresses: [OTHER, ADDRESS], admitted }),
       admitDescription: async (_, address, description) => { writes.push([address, description]); admitted.set(address, description); return { ok: true }; },

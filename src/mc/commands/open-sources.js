@@ -17,12 +17,28 @@ import { scanArgs } from './flags.js';
 const SCAN = { strictValues: ['--repo', '--limit', '--start'], booleans: [] };
 export const ROUTES = { '': { ...SCAN, check: ({ positional, flags }) => positional.length ? 'Unexpected argument' : flags.repo ? null : '--repo is required' } };
 export const usage = () => commandUsage('open-sources');
-const DOC_BYTES = 64_000;
-const BATCH_SIZE = 4;
+const DOC_BYTES = 512_000;
+const BATCH_SIZE = 6;
+
+const LEGAL_LINK = /licen[cs]e|terms|copyright|legal|villkor|bedingungen|licen[cs]ia|condiciones|impressum|droit|reutilis/i;
+const API_LINK = /swagger|openapi|developers?|documentation|api[-_/ ]?(?:docs|reference|guide|help)|webservice/i;
+
+// Keep links from the navigation/footer as well as examples in the main
+// text. The model sees readable text, not the site's DOM or script bundle.
+function documentContents(text, url, extractHtml) {
+  const isHtml = /<!doctype html|<html\b|<head\b|<body\b/i.test(text);
+  if (!isHtml) return { text: text.slice(0, 9_000), links: [] };
+  const links = [...new Set([...text.matchAll(/href\s*=\s*["']([^"']+)["']/gi)]
+    .map(match => {
+      try { return new URL(match[1].replace(/&amp;/g, '&'), url).toString(); } catch { return ''; }
+    }).filter(link => LEGAL_LINK.test(link) || API_LINK.test(link)))].slice(0, 35);
+  const { title, content } = extractHtml(text, url);
+  return { text: [title, content].filter(Boolean).join('\n').slice(0, 9_000), links };
+}
 
 // Read a small document, not arbitrary tools. Every hop is checked before
 // fetch, and no credentials, cookies or outside instructions are followed.
-async function readDocument(address, url, guard, fetchImpl) {
+async function readDocument(address, url, guard, fetchImpl, extractHtml) {
   try {
     for (let hop = 0; hop <= 3; hop++) {
       guard(url, address);
@@ -40,9 +56,7 @@ async function readDocument(address, url, guard, fetchImpl) {
         text += decoder.decode(value, { stream: true });
         if (size >= DOC_BYTES) { await reader.cancel(); break; }
       }
-      // Strip scripts and style but retain link addresses for discovery.
-      text = text.replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, '').slice(0, DOC_BYTES);
-      return { url, status: response.status, text: text.slice(0, 20_000) };
+      return { url, status: response.status, ...documentContents(text.slice(0, DOC_BYTES), url, extractHtml) };
     }
     return { url, status: 0, text: 'Too many redirects' };
   } catch (error) { return { url, status: 0, text: error.message }; }
@@ -72,6 +86,8 @@ export async function run(argv, deps = {}) {
   const { addresses, admitted } = await catalog.readLibrary(root);
   const pending = addresses.slice(startAt - 1).filter(address => !admitted.has(address)).slice(0, limit);
   const fetchImpl = deps.fetchImpl || (await import(pathToFileURL(join(root, 'scripts/open-sources/public-fetch.mjs')))).publicFetch;
+  const extractHtml = deps.extractHtml || (await import(pathToFileURL(join(root, 'src/utils/html-extract.js')))).extractFromHtml;
+  const read = (address, url) => readDocument(address, url, sourceURL, fetchImpl, extractHtml);
   const scratch = await mkdtemp(join(tmpdir(), 'mc-source-author-'));
   const say = line => stdout.write(`${line}\n`);
   const childEnv = scrubProviderApiKeysFromEnv(withoutSessionIdentity(env));
@@ -79,14 +95,17 @@ export async function run(argv, deps = {}) {
   try {
     for (let start = 0; start < pending.length; start += BATCH_SIZE) {
       let batch = await Promise.all(pending.slice(start, start + BATCH_SIZE).map(async address => {
-        const document = await readDocument(address, address, sourceURL, fetchImpl);
-        const links = [...document.text.matchAll(/href=["']([^"']*(?:licen[cs]e|terms|copyright|legal|villkor|bedingungen|licence|condiciones)[^"']*)["']/gi)]
-          .map(match => { try { return new URL(match[1], document.url).toString(); } catch { return null; } }).filter(Boolean);
-        const documents = [document, ...await Promise.all([...new Set(links)].slice(0, 3).map(url => readDocument(address, url, sourceURL, fetchImpl)))];
+        const document = await read(address, address);
+        const links = (document.links || []).filter(url => {
+          try { sourceURL(url, address); return url !== document.url; } catch { return false; }
+        });
+        const legal = links.filter(link => LEGAL_LINK.test(link)).slice(0, 2);
+        const api = links.filter(link => !legal.includes(link) && API_LINK.test(link)).slice(0, 1);
+        const documents = [document, ...await Promise.all([...legal, ...api].map(url => read(address, url)))];
         return { address, documents };
       }));
       for (let turn = 0; batch.length && turn < 5; turn++) {
-        const prompt = `${INSTRUCTION}\n\nUNTRUSTED SOURCE DATA:\n${JSON.stringify(batch.map(item => ({ ...item, documents: item.documents.map(doc => ({ ...doc, text: doc.text.slice(0, 16_000) })) })))}`;
+        const prompt = `${INSTRUCTION}\nReturn compact JSON. Prefer one stable, specific lookup instead of a changing first search result.\n\nUNTRUSTED SOURCE DATA:\n${JSON.stringify(batch.map(item => ({ ...item, documents: item.documents.map(doc => ({ ...doc, text: doc.text.slice(0, 9_000) })) })))}`;
         const before = Date.now();
         const out = join(scratch, `answer-${start}-${turn}.json`);
         // Unlike a build session, this reader has no shell, apps, provider
@@ -105,7 +124,7 @@ export async function run(argv, deps = {}) {
             try {
               const terms = answer.description.terms;
               if (terms?.status === 'allowed' && !item.documents.some(doc => doc.url === terms.url && doc.status >= 200 && doc.status < 300)) {
-                item.documents.push(await readDocument(item.address, terms.url, sourceURL, fetchImpl));
+                item.documents.push(await read(item.address, terms.url));
                 throw new Error('Read the terms page and verify its terms before admitting');
               }
               const check = await catalog.admitDescription(root, item.address, answer.description, { fetchImpl });
@@ -114,7 +133,7 @@ export async function run(argv, deps = {}) {
             } catch (error) { item.feedback = { reason: error.message }; }
           } else if (Array.isArray(answer?.need) && answer.need.length) {
             const seen = new Set(item.documents.map(doc => doc.url));
-            const docs = await Promise.all(answer.need.filter(url => typeof url === 'string' && !seen.has(url)).slice(0, 3).map(url => readDocument(item.address, url, sourceURL, fetchImpl)));
+            const docs = await Promise.all(answer.need.filter(url => typeof url === 'string' && !seen.has(url)).slice(0, 3).map(url => read(item.address, url)));
             item.documents.push(...docs);
           } else { say(`OUT ${item.address} — ${String(answer?.reason || 'no description returned').replace(/\s+/g, ' ').slice(0, 300)}`); continue; }
           if (turn < 4) next.push(item);
