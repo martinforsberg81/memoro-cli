@@ -353,11 +353,15 @@ export async function readDeps({
       }),
     ]);
 
-    // npm audit exits non-zero whenever it finds anything; only output that
-    // is not JSON is a failure.
+    // npm audit exits non-zero whenever it finds anything, but can also
+    // print a JSON error (for example a registry failure). Only an actual
+    // audit report is a reading.
     let audit = null;
     try { audit = JSON.parse(auditRun.stdout); } catch {
       throw new Error(`npm audit --json --package-lock-only printed no JSON for ${repo} (exit ${auditRun.status}): ${firstLine(auditRun.stderr) || firstLine(auditRun.stdout) || 'nothing'}`);
+    }
+    if (!audit?.vulnerabilities || !audit.metadata?.vulnerabilities || audit.error) {
+      throw new Error(`npm audit for ${repo} is unread — ${audit?.error?.summary || audit?.error?.code || 'no vulnerability report'}`);
     }
     const entries = auditEntries(audit, direct);
     const { groups, unread } = groupRows(packages, entries);

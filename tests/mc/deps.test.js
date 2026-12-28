@@ -8,6 +8,8 @@
  * through the tool.
  */
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { readDependencySignals, verifyDependencyException } from '../../src/mc/dependency-signals.js';
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -183,6 +185,7 @@ describe('mc deps: the reading', () => {
 
   it('fails with a message naming npm audit when its output is not JSON', async () => {
     await assert.rejects(read({ npmOptions: { auditStdout: 'npm ERR! network' } }), /npm audit/u);
+    await assert.rejects(read({ npmOptions: { auditStdout: JSON.stringify({ error: { summary: 'registry unavailable' } }) } }), /unread — registry unavailable/u);
   });
 
   it('goes on from the refs there are when the fetch fails', async () => {
@@ -316,5 +319,65 @@ describe('mc deps: the verb', () => {
     const streams = io();
     assert.equal(await run(['nope'], { ...streams, resolveRepo: async () => null }), 1);
     assert.match(streams.out.stderr, /no repository called "nope"/u);
+  });
+});
+
+// Recorded OSV replies at the boundary, including the actual package inside
+// a copied bundle and more than one installed version of the same package.
+describe('weekly exact-version dependency advisories', () => {
+  const bundled = 'public/js/vendor/example.js';
+  const copied = 'example bytes';
+  const digest = createHash('sha256').update(copied).digest('hex');
+  function fixture({ fix = true, exception = false, changed = false, failure = null } = {}) {
+    const files = {
+      'package-lock.json': JSON.stringify({ packages: { '': {}, 'node_modules/inner': { version: '2.0.0', dev: true }, 'node_modules/outer/node_modules/inner': { version: '3.0.0' } } }),
+      'config/copied-libraries.json': JSON.stringify({ libraries: [{ name: 'outer', version: '1.0.0', files: { [bundled]: digest }, embedded: [{ name: 'inner', version: '2.0.0' }] }] }),
+      [bundled]: copied,
+      'src/no-data.js': changed ? 'now reads data' : copied,
+    };
+    const calls = [];
+    const git = async args => {
+      calls.push(args);
+      if (args[0] === 'fetch') return { status: failure === 'fetch' ? 1 : 0 };
+      if (args[0] === 'rev-parse') return { status: 0, stdout: 'recorded-sha\n' };
+      if (args[0] === 'ls-tree') return { status: 0, stdout: `${bundled}\n` };
+      const text = files[args[1]?.replace('recorded-sha:', '')];
+      return { status: text === undefined ? 1 : 0, stdout: text };
+    };
+    const request = async (path, body) => {
+      if (failure === path) throw new Error('source unavailable');
+      if (path === 'querybatch') return { results: body.queries.map(q => q.package.name === 'inner' && q.version === '2.0.0' ? { vulns: [{ id: 'GHSA-recorded' }] } : {}) };
+      assert.equal(path, 'vulns/GHSA-recorded');
+      return { id: 'GHSA-recorded', database_specific: { severity: 'HIGH' }, affected: [{ package: { ecosystem: 'npm', name: 'inner' }, ranges: [{ type: 'SEMVER', events: [{ introduced: '0' }, ...(fix ? [{ fixed: '2.1.0' }] : [])] }] }] };
+    };
+    const exceptions = exception ? [{ repo: 'memoro', name: 'inner', version: '2.0.0', advisory: 'GHSA-recorded', reason: 'Only used by the isolated formatter', evidence: { 'src/no-data.js': digest } }] : [];
+    const repos = [{ name: 'memoro', path: '/recorded' }];
+    return { calls, read: () => readDependencySignals({ repos, git, request, exceptions }), verify: () => verifyDependencyException({ repo: 'memoro', sha: 'recorded-sha', evidence: { 'src/no-data.js': digest }, repos, git }) };
+  }
+  it('uses the fetched ref, joins the affected lock and copied instances, leaves the unaffected version alone', async () => {
+    const f = fixture();
+    const { signals, unread } = await f.read();
+    assert.deepEqual(unread, []);
+    assert.deepEqual(signals.map(row => [row.key, row.fixes, row.locations]), [['inner@2.0.0/GHSA-recorded/repair', ['2.1.0'], ['node_modules/inner', `outer@1.0.0 inside ${bundled}`]]]);
+    assert.deepEqual(f.calls[0], ['fetch', 'origin', 'main', '--quiet']);
+    assert.ok(f.calls.filter(args => args[0] === 'show').every(args => args[1].startsWith('recorded-sha:')));
+  });
+  it('notes no fix, and an exception is valid only with the cited source still unchanged', async () => {
+    const nofix = await fixture({ fix: false }).read();
+    assert.deepEqual(nofix.signals.map(row => [row.status, row.fixes, row.reason]), [['no-fix', [], 'No fixed release is recorded']]);
+    assert.equal(await fixture().verify(), true);
+    assert.equal(await fixture({ changed: true }).verify(), false);
+    const unreachable = await fixture({ exception: true }).read();
+    assert.deepEqual(unreachable.signals.map(row => [row.status, row.reason]), [['unreachable', 'Only used by the isolated formatter']]);
+    const changed = await fixture({ exception: true, changed: true }).read();
+    assert.deepEqual(changed.signals.map(row => row.status), ['repair']);
+  });
+  it('failed fetch, batch and detail are unread, not empty successful sources', async () => {
+    for (const failure of ['fetch', 'querybatch', 'vulns/GHSA-recorded']) {
+      const reading = await fixture({ failure }).read();
+      assert.deepEqual(reading.signals, []);
+      assert.equal(reading.unread.length, 1);
+      assert.match(reading.unread[0], /unread/u);
+    }
   });
 });

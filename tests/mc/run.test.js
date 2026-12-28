@@ -1,4 +1,5 @@
 import { readSignalsState, signalsLine, signalsStatePath } from '../../src/mc/signals-state.js';
+import { readDependencySignals } from '../../src/mc/dependency-signals.js';
 import { collectSignals, digestSignals, writeSignals } from '../../src/mc/helper-signals.js';
 import { parseState } from '../../src/mc/helper-collect.js';
 import { failureCountSignals } from '../../src/mc/helper-failure-counts.js';
@@ -9032,6 +9033,7 @@ function signalsFixture(t, { crash = false, repair = false } = {}) {
   const state = () => readSignalsState(env);
   f.deps.deskSignals = {
     ...f.deps.deskLearning,
+    readDependencySignals: async () => ({ signals: [], unread: [], sources: [] }),
     session: async call => {
       calls.push(call);
       assert.equal(state().weekly['2026-W52'].started_at, clock.toISOString(), 'start is durable before the model');
@@ -9512,4 +9514,147 @@ test('the cut adds the i18n goal beside documentation only when origin/main decl
   // The four legal documents are left out; a short legal text is not.
   assert.match(f.calls.sessions[0].prompt, /`site\.terms`, `site\.privacy`, `site\.subprocessors`, `onboarding\.steps\.consent`\) are never translated here/u);
   assert.match(f.calls.sessions[0].prompt, /short legal text \(under `legal`\) is translated/u);
+});
+
+// The actual runner/weekly pass and existing repair entrance; the registry
+// reader's recorded answers and the desk model are the external boundaries.
+test('weekly dependency signals survive both failed passes and unread sources, then deliver exactly one repair', async t => {
+  const s = signalsFixture(t);
+  const row = { repo: 'memoro', kind: 'dependency', key: 'inner@2.0.0/GHSA-recorded/repair', package: 'inner', version: '2.0.0', advisory: 'GHSA-recorded', status: 'repair', fixes: ['2.1.0'] };
+  const key = `${row.repo}/${row.kind}/${row.key}`;
+  const dates = ['2026-12-21', '2026-12-28', '2027-01-04', '2027-01-11'];
+  const weeks = ['2026-W52', '2026-W53', '2027-W01', '2027-W02'];
+  let reads = 0;
+  const copied = 'public/js/vendor/example.js';
+  const bytes = 'recorded bundle bytes';
+  const files = {
+    'package-lock.json': JSON.stringify({ packages: { '': {} } }),
+    'config/copied-libraries.json': JSON.stringify({ libraries: [{ name: 'outer', version: '1.0.0', files: { [copied]: createHash('sha256').update(bytes).digest('hex') }, embedded: [{ name: 'inner', version: '2.0.0' }] }] }),
+    [copied]: bytes,
+  };
+  s.f.deps.deskSignals.readDependencySignals = async () => {
+    reads++;
+    return readDependencySignals({
+      repos: [{ name: 'memoro', path: '/recorded' }],
+      git: async args => {
+        if (args[0] === 'fetch') return { status: 0 };
+        if (args[0] === 'rev-parse') return { status: 0, stdout: 'recorded-sha\n' };
+        if (args[0] === 'ls-tree') return { status: 0, stdout: `${copied}\n` };
+        const text = files[args[1]?.replace('recorded-sha:', '')];
+        return { status: text === undefined ? 1 : 0, stdout: text };
+      },
+      request: async (path, body) => {
+        if (reads === 2) throw new Error('timeout');
+        if (path === 'querybatch') return { results: body.queries.map(q => q.package.name === 'inner' && q.version === '2.0.0' ? { vulns: [{ id: row.advisory }] } : {}) };
+        assert.equal(path, `vulns/${row.advisory}`);
+        return { id: row.advisory, database_specific: { severity: 'HIGH' }, affected: [{ package: { ecosystem: 'npm', name: row.package }, ranges: [{ type: 'SEMVER', events: [{ introduced: '0' }, { fixed: '2.1.0' }] }] }] };
+      },
+    });
+  };
+  s.f.deps.deskSignals.session = async call => {
+    const pass = s.state().weekly[weeks[reads - 1]];
+    assert.ok(pass, 'the weekly state is durable before the model');
+    const offered = readFileSync(pass.input, 'utf8');
+    if (reads <= 3) {
+      assert.ok(pass.keys.includes(key));
+      assert.ok(offered.includes('2.1.0'));
+      assert.ok(offered.includes(`outer@1.0.0 inside ${copied}`));
+    } else assert.ok(!pass.keys.includes(key));
+    if (reads === 1) return { status: 1 };
+    if (reads === 2) {
+      assert.match(offered, /OSV batch .* unread — timeout/u);
+      // A nominally complete account that did not hand off a repair is not
+      // enough to consume the dependency. The unread reason is retained.
+      writeFileSync(pass.account, pass.keys.map(k => `- ${k} — read`).join('\n') + '\n');
+      return { status: 0 };
+    }
+    if (reads === 3) {
+      mkdirSync(dirname(s.proposal), { recursive: true });
+      writeFileSync(s.proposal, `# Dependency fault\nSignal keys: ${JSON.stringify([key])}\nRepair: taken by the signals pass of ${pass.date}\n`);
+      return { status: 1 }; // A crash after filing must not file again next week.
+    }
+    writeFileSync(pass.account, pass.keys.map(k => `- ${k} — covered by the existing repair`).join('\n') || 'No signals.');
+    return { status: 0 };
+  };
+  for (const date of dates) {
+    s.at(`${date}T06:01:00Z`);
+    await s.runner.chores();
+    await s.runner.chores();
+  }
+  const state = s.state();
+  assert.equal(reads, 4);
+  assert.equal(state.weekly[weeks[0]].ok, false);
+  assert.equal(state.weekly[weeks[1]].ok, false);
+  assert.ok(state.weekly[weeks[1]].keys.includes(key), 'failed source did not erase pending dependency');
+  assert.ok(!state.weekly[weeks[3]].keys.includes(key), 'measured repair is never signalled again');
+  assert.match(readFileSync(state.weekly[weeks[1]].account, 'utf8'), /Unread dependency sources\n- OSV batch .* unread — timeout/u);
+  assert.deepEqual(state.weekly[weeks[2]].proposals.map(p => [p.keys, p.repair.outcome]), [[[key], 'released']]);
+  assert.equal(state.weekly[weeks[3]].ok, true);
+  assert.deepEqual(s.repairs, [['--proposal', s.proposal]]);
+});
+
+test('weekly dependency notes are consumed once; a withdrawn and later restored fix follows the source', async t => {
+  const s = signalsFixture(t);
+  const base = { repo: 'memoro', kind: 'dependency', package: 'inner', version: '2.0.0', advisory: 'GHSA-recorded' };
+  const note = { ...base, key: 'inner@2.0.0/GHSA-recorded/no-fix', status: 'no-fix', fixes: [], reason: 'No fixed release is recorded' };
+  const fixed = { ...base, key: 'inner@2.0.0/GHSA-recorded/repair', status: 'repair', fixes: ['2.1.0'] };
+  const ids = row => `${row.repo}/${row.kind}/${row.key}`;
+  const weeks = ['2026-W52', '2026-W53', '2027-W01', '2027-W02'];
+  const dates = ['2026-12-21', '2026-12-28', '2027-01-04', '2027-01-11'];
+  let reads = 0;
+  s.f.deps.deskSignals.readDependencySignals = async () => ({ signals: [++reads === 2 || reads === 3 ? note : fixed], sources: [], unread: [] });
+  s.f.deps.deskSignals.session = async () => {
+    const pass = s.state().weekly[weeks[reads - 1]];
+    const keys = pass.keys.filter(k => k.includes('/dependency/'));
+    assert.deepEqual(keys, reads === 2 ? [ids(note)] : reads === 3 ? [] : [ids(fixed)]);
+    if (reads === 1) return { status: 1 };
+    if (reads === 4) {
+      mkdirSync(dirname(s.proposal), { recursive: true });
+      writeFileSync(s.proposal, `# Dependency fault\nSignal keys: ${JSON.stringify([ids(fixed)])}\nRepair: taken by the signals pass of ${pass.date}\n`);
+    }
+    writeFileSync(pass.account, pass.keys.map(k => `- ${k} — ${reads === 4 ? 'repair ' + s.proposal : 'no fixed release'}`).join('\n') || 'No signals.');
+    return { status: 0 };
+  };
+  for (const date of dates) {
+    s.at(`${date}T06:01:00Z`);
+    await s.runner.chores();
+  }
+  assert.deepEqual(weeks.map(week => s.state().weekly[week].ok), [false, true, true, true]);
+  assert.match(readFileSync(s.state().weekly[weeks[1]].account, 'utf8'), /inner@2\.0\.0 \(GHSA-recorded\): No fixed release is recorded/u);
+  assert.deepEqual(s.repairs, [['--proposal', s.proposal]]);
+});
+
+test('weekly dependency reachability is noted once and reopens when its source evidence changes', async t => {
+  const s = signalsFixture(t);
+  const row = { repo: 'memoro', kind: 'dependency', key: 'inner@2.0.0/GHSA-recorded/repair', package: 'inner', version: '2.0.0', advisory: 'GHSA-recorded', status: 'repair', fixes: ['2.1.0'], sha: 'scan-sha' };
+  const key = `${row.repo}/${row.kind}/${row.key}`;
+  const note = { reason: 'Used only by the isolated formatter', evidence: { 'src/formatter.js': 'a'.repeat(64) } };
+  const dates = ['2026-12-21', '2026-12-28', '2027-01-04'];
+  const weeks = ['2026-W52', '2026-W53', '2027-W01'];
+  let reads = 0;
+  const checks = [];
+  s.f.deps.deskSignals.verifyDependencyException = async input => { checks.push(input); return true; };
+  s.f.deps.deskSignals.readDependencySignals = async ({ exceptions }) => {
+    reads++;
+    if (reads === 1) assert.deepEqual(exceptions, []);
+    else assert.deepEqual(exceptions.map(x => [x.key, x.reason, x.evidence]), [[key, note.reason, note.evidence]]);
+    return reads === 2 ? { signals: [{ ...row, key: row.key.replace('/repair', '/unreachable'), status: 'unreachable', reason: note.reason }], unread: [], sources: [], exceptions } : { signals: [row], unread: [], sources: [], exceptions: [] };
+  };
+  s.f.deps.deskSignals.session = async () => {
+    const pass = s.state().weekly[weeks[reads - 1]];
+    assert.deepEqual(pass.keys.filter(k => k.includes('/dependency/')), reads === 2 ? [] : [key]);
+    if (reads === 3) {
+      mkdirSync(dirname(s.proposal), { recursive: true });
+      writeFileSync(s.proposal, `# Dependency fault\nSignal keys: ${JSON.stringify([key])}\nRepair: taken by the signals pass of ${pass.date}\n`);
+    }
+    writeFileSync(pass.account, pass.keys.map(k => `- ${k} — ${k === key && reads === 1 ? 'unreachable ' + JSON.stringify(note) : 'repair existing fault'}`).join('\n') || 'No signals.');
+    return { status: 0 };
+  };
+  for (const date of dates) {
+    s.at(`${date}T06:01:00Z`);
+    await s.runner.chores();
+  }
+  assert.deepEqual(checks.map(x => [x.repo, x.sha, x.evidence]), [['memoro', 'scan-sha', note.evidence]]);
+  assert.deepEqual(weeks.map(week => s.state().weekly[week].ok), [true, true, true]);
+  assert.deepEqual(s.repairs, [['--proposal', s.proposal]]);
 });
