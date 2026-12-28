@@ -115,10 +115,10 @@ async function prepareDependencies({ env, state, week, deps }) {
     for (const row of reading.signals) {
       const key = signalId(row);
       if (!consumed.has(key)) pending.set(key, row);
-      // A newer reading can supersede an undelivered informational note,
-      // but never erase a pending repair just because the next read is empty.
+      // Explicit new evidence can change a pending disposition, but an
+      // empty or failed reading must never erase the pending finding.
       for (const [oldKey, old] of pending) {
-        if (oldKey !== key && old.status !== 'repair' && old.repo === row.repo && old.package === row.package &&
+        if (oldKey !== key && old.repo === row.repo && old.package === row.package &&
             old.version === row.version && old.advisory === row.advisory) pending.delete(oldKey);
       }
     }
@@ -219,6 +219,13 @@ async function measure(pass, env, now, deps) {
     const note = '\n\n## Critical starts held by the desk ceiling\n\n' + pass.critical_holds.map(hold =>
       `- ${hold.date}: ${hold.keys.join(', ')} — ${hold.reason}`).join('\n') + '\n';
     if (!account.includes(note)) writeFileAtomic(pass.account, account.trimEnd() + note);
+  }
+  const dependencyNotes = dependencyRows.filter(row => row.status !== 'repair');
+  if (pass.ok && dependencyNotes.length) {
+    const note = '\n\n## Dependency notes\n' + dependencyNotes.map(row =>
+      `- ${row.package}@${row.version} (${row.advisory}): ${row.reason.replaceAll('\n', ' ')}`).join('\n') + '\n';
+    const current = readDeskText(pass.account);
+    if (!current.includes(note)) writeFileAtomic(pass.account, current.trimEnd() + note);
   }
   if (pass.kind === 'weekly' && account?.trim() && pass.dependency_unread?.length) {
     const note = '\n\n## Unread dependency sources\n' + pass.dependency_unread.map(reason => `- ${reason.replaceAll('\n', ' ')}`).join('\n') + '\n';

@@ -9593,32 +9593,34 @@ test('weekly dependency signals survive both failed passes and unread sources, t
   assert.deepEqual(s.repairs, [['--proposal', s.proposal]]);
 });
 
-test('weekly dependency notes are consumed once; a later fix yields one actionable key', async t => {
+test('weekly dependency notes are consumed once; a withdrawn and later restored fix follows the source', async t => {
   const s = signalsFixture(t);
   const base = { repo: 'memoro', kind: 'dependency', package: 'inner', version: '2.0.0', advisory: 'GHSA-recorded' };
-  const note = { ...base, key: 'inner@2.0.0/GHSA-recorded/no-fix', status: 'no-fix', fixes: [] };
+  const note = { ...base, key: 'inner@2.0.0/GHSA-recorded/no-fix', status: 'no-fix', fixes: [], reason: 'No fixed release is recorded' };
   const fixed = { ...base, key: 'inner@2.0.0/GHSA-recorded/repair', status: 'repair', fixes: ['2.1.0'] };
   const ids = row => `${row.repo}/${row.kind}/${row.key}`;
-  const weeks = ['2026-W52', '2026-W53', '2027-W01'];
-  const dates = ['2026-12-21', '2026-12-28', '2027-01-04'];
+  const weeks = ['2026-W52', '2026-W53', '2027-W01', '2027-W02'];
+  const dates = ['2026-12-21', '2026-12-28', '2027-01-04', '2027-01-11'];
   let reads = 0;
-  s.f.deps.deskSignals.readDependencySignals = async () => ({ signals: [++reads < 3 ? note : fixed], sources: [], unread: [] });
+  s.f.deps.deskSignals.readDependencySignals = async () => ({ signals: [++reads === 2 || reads === 3 ? note : fixed], sources: [], unread: [] });
   s.f.deps.deskSignals.session = async () => {
     const pass = s.state().weekly[weeks[reads - 1]];
     const keys = pass.keys.filter(k => k.includes('/dependency/'));
-    assert.deepEqual(keys, reads === 1 ? [ids(note)] : reads === 2 ? [] : [ids(fixed)]);
-    if (reads === 3) {
+    assert.deepEqual(keys, reads === 2 ? [ids(note)] : reads === 3 ? [] : [ids(fixed)]);
+    if (reads === 1) return { status: 1 };
+    if (reads === 4) {
       mkdirSync(dirname(s.proposal), { recursive: true });
       writeFileSync(s.proposal, `# Dependency fault\nSignal keys: ${JSON.stringify([ids(fixed)])}\nRepair: taken by the signals pass of ${pass.date}\n`);
     }
-    writeFileSync(pass.account, pass.keys.map(k => `- ${k} — ${reads === 3 ? 'repair ' + s.proposal : 'no fixed release'}`).join('\n') || 'No signals.');
+    writeFileSync(pass.account, pass.keys.map(k => `- ${k} — ${reads === 4 ? 'repair ' + s.proposal : 'no fixed release'}`).join('\n') || 'No signals.');
     return { status: 0 };
   };
   for (const date of dates) {
     s.at(`${date}T06:01:00Z`);
     await s.runner.chores();
   }
-  assert.deepEqual(weeks.map(week => s.state().weekly[week].ok), [true, true, true]);
+  assert.deepEqual(weeks.map(week => s.state().weekly[week].ok), [false, true, true, true]);
+  assert.match(readFileSync(s.state().weekly[weeks[1]].account, 'utf8'), /inner@2\.0\.0 \(GHSA-recorded\): No fixed release is recorded/u);
   assert.deepEqual(s.repairs, [['--proposal', s.proposal]]);
 });
 
