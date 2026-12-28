@@ -58,6 +58,7 @@ export const CLI_ROW_CAP = 60;
 /** A runner row that did its job without saying success: a merge that landed, and a mend that pushed (a row from before 2026-11-02). */
 export const LANDED_NOTES = new Set(['merged', 'pushed']);
 
+/** A runner row is normal when its kind, its whole note and exit 0 match an entry here; with any of these notes a nonzero exit is a finding. */
 const NORMAL_NOTES_BY_KIND = new Map([
   ['open-sources', new Set(['source authoring'])],
   ['legal', new Set(['reading', 'check', 'help', 'review', 'translation', 'relocate'])],
