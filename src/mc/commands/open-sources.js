@@ -109,13 +109,19 @@ export async function run(argv, deps = {}) {
   const catalog = deps.sourceCatalog || await import(pathToFileURL(join(root, 'scripts/open-sources/catalog.mjs')));
   const { sourceURL } = deps.sourceGuard || await import(pathToFileURL(join(root, 'src/open-sources/description.js')));
   const { addresses, admitted } = await catalog.readLibrary(root);
-  const pending = addresses.slice(startAt - 1).filter(address => !admitted.has(address)).slice(0, limit);
+  const pending = addresses.slice(startAt - 1).filter(address => !admitted.has(address) && (!deps.pending || deps.pending.includes(address))).slice(0, limit);
   const fetchImpl = deps.fetchImpl || (await import(pathToFileURL(join(root, 'scripts/open-sources/public-fetch.mjs')))).publicFetch;
   const extractHtml = deps.extractHtml || (await import(pathToFileURL(join(root, 'src/utils/html-extract.js')))).extractFromHtml;
   const extractPdf = deps.extractPdf || (async (...args) => (await import(pathToFileURL(join(root, 'src/universe/ingest/extractors/pdf-text-layer.js')))).extractPdfTextLayer(...args));
   const read = (address, url) => readDocument(address, url, sourceURL, fetchImpl, extractHtml, extractPdf);
   const scratch = await mkdtemp(join(tmpdir(), 'mc-source-author-'));
   const say = line => stdout.write(`${line}\n`);
+  let incomplete = false;
+  const refuse = async (address, reason) => {
+    reason = String(reason).replace(/\s+/g, ' ').slice(0, 300);
+    await catalog.rejectDescription(root, address, reason);
+    say(`OUT ${address} — ${reason}`);
+  };
   const childEnv = scrubProviderApiKeysFromEnv(withoutSessionIdentity(env));
   Object.assign(childEnv, { MC_HEADLESS: '1', MC_TOOL: 'codex', MC_MODEL: picked.model });
   try {
@@ -147,7 +153,7 @@ export async function run(argv, deps = {}) {
         (deps.logRun || (row => appendRun(row, env)))({ ...summary, ts: new Date().toISOString(), name: 'open-sources', kind: 'open-sources', exit: result.status, seconds: Math.round((Date.now() - before) / 1000), pr: '-', note: 'source authoring', model: picked.model, cls: '-', tool: 'codex', effort: 'low', billing: 'plan' });
         let answers;
         try { answers = JSON.parse((await readFile(out, 'utf8')).replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '')); } catch { answers = []; }
-        if (result.status !== 0 || !Array.isArray(answers) || !answers.length) { for (const item of batch) say(`OUT ${item.address} — plan session did not return descriptions (${result.status}): ${String(result.stderr || "").split("\n").filter(Boolean).at(-1)?.slice(0, 150) || "no diagnostic"}`); batch = []; break; }
+        if (result.status !== 0 || !Array.isArray(answers) || !answers.length) { for (const item of batch) say(`OUT ${item.address} — plan session did not return descriptions (${result.status}): ${String(result.stderr || "").split("\n").filter(Boolean).at(-1)?.slice(0, 150) || "no diagnostic"}`); incomplete = true; batch = []; break; }
         const next = await Promise.all(batch.map(async item => {
           const answer = answers.find(one => one?.address === item.address);
           if (answer?.description) {
@@ -167,9 +173,10 @@ export async function run(argv, deps = {}) {
             const docs = await Promise.all(requested.map(async url => ({ ...await read(item.address, url), requested: url })));
             item.documents.push(...docs);
             item.feedback = { reason: requested.length ? docs.map(doc => `${doc.status} ${doc.url}`).join(', ') : 'Requested documents were already supplied; use their evidence or explain why the source must be left out' };
-          } else { say(`OUT ${item.address} — ${String(answer?.reason || 'no description returned').replace(/\s+/g, ' ').slice(0, 300)}`); return null; }
+          } else if (answer?.reason) { await refuse(item.address, answer.reason); return null; }
+          else { item.feedback = { reason: 'No description or reason returned' }; }
           if (turn < 4) return item;
-          say(`OUT ${item.address} — ${String(item.feedback?.reason || 'documentation not resolved').replace(/\s+/g, ' ').slice(0, 300)}`);
+          await refuse(item.address, item.feedback?.reason || 'Documentation not resolved');
           return null;
         }));
         batch = next.filter(Boolean);
@@ -178,5 +185,5 @@ export async function run(argv, deps = {}) {
   } finally { await rm(scratch, { recursive: true, force: true }); }
   const after = await catalog.readLibrary(root);
   say(`${after.admitted.size}/${addresses.length} sources admitted`);
-  return 0;
+  return incomplete ? 1 : 0;
 }
