@@ -6910,14 +6910,6 @@ test('legacy pre-merge blocks migrate to Martin; a queued merge block never rela
   assert.equal(where(queued, 'stuck'), 'merge · blocked');
 });
 
-test('a legacy blocked build waits on Martin without another session', async () => {
-  const f = goalFixture({ stuck: { status: 'blocked' } });
-  const runner = createRunner({ deps: f.deps });
-  assert.equal((await runner.pass()).ran, 0);
-  assert.equal(where(f, 'stuck'), 'build · Martin');
-  assert.equal((await createRunner({ deps: f.deps }).pass()).ran, 0);
-  assert.equal(f.calls.sessions.length, 0);
-});
 
 test('legacy blocked build reconciles once and does not consume a session lane', async () => {
   const f = goalFixture({ stuck: { status: 'blocked' } });

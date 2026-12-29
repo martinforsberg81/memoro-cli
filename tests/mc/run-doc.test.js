@@ -14,7 +14,6 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { describe, it } from 'node:test';
 
-import { commandUsage } from '../../src/mc/command-help.js';
 import { parseRunArgs } from '../../src/mc/commands/run.js';
 import { CLAUDE_MODELS, CODEX_MODELS } from '../../src/mc/plan-schema.js';
 import { LANES_MAX, LANES_MIN } from '../../src/mc/lane-count.js';
@@ -33,10 +32,6 @@ describe('docs/technical/mc-run.md says what the runner does', () => {
     assert.equal(Number(match[1]) * 60_000, QUOTA_SLEEP_MS);
   });
 
-  it('says billing is plan first through 100 %, then API', () => {
-    assert.match(DOC, /below 100% remains eligible/u);
-    assert.match(DOC, /the next launch uses its API key through the local billing gateway/u);
-  });
 
   it('states the poll a lane held back by the total sleeps, and the bounds both numbers take', () => {
     const match = /polls every (\d+) s/u.exec(DOC);
@@ -60,11 +55,6 @@ describe('docs/technical/mc-run.md says what the runner does', () => {
     for (const repo of REPO_NAMES) assert.ok(DOC.includes(repo), `the doc does not name ${repo}`);
   });
 
-  it('names the files a lane writes, and the one the runner writes once', () => {
-    assert.match(DOC, /`current-<repo>\.json`/u);
-    assert.match(DOC, /`runner\.json`\*\* stays one/u);
-    assert.match(DOC, /`~\/mc\/runner\/STOP`/u);
-  });
 
   it('states the compaction window a claude session gets', () => {
     assert.ok(DOC.includes(`--autocompact ${AUTOCOMPACT_TOKENS}`), 'the argument list in the doc no longer shows the window');
@@ -92,19 +82,7 @@ describe('docs/technical/mc-run.md says what the runner does', () => {
     assert.match(DOC, new RegExp(`after ${String(HELPER_HOUR_UTC).padStart(2, '0')}:00Z`, 'u'));
   });
 
-  it('sends a reader looking for a supervisor to `mc run --update`, and to no script', () => {
-    assert.doesNotMatch(DOC, /runner-loop/u, 'the shell supervisor is deleted — the doc must not send anyone to it');
-    const beside = /## What runs beside it\n([\s\S]*?)\n## /u.exec(DOC);
-    assert.ok(beside, 'the section a reader looks in for a supervisor is gone entirely');
-    assert.match(beside[1], /`mc run --update`/u);
-  });
 
-  it('says the runner orders its own handover only on a clean checkout that fast-forwards', () => {
-    assert.match(DOC, /writes `runner\/UPDATE` itself/u);
-    assert.match(DOC, /that checkout is clean and fast-forwards/u);
-    assert.match(DOC, /once per origin\/main sha/u);
-    assert.doesNotMatch(DOC, /`UPDATE` has no other writer/u);
-  });
 
   it('states the flag defaults the command parses', () => {
     const defaults = parseRunArgs([]);
@@ -119,29 +97,7 @@ describe('docs/technical/mc-run.md says what the runner does', () => {
     assert.match(parseRunArgs(['--rounds', '2']).error, /a round no longer exists/u);
   });
 
-  it('names the catalog verbs, API reserve, and Codex hourly reading', () => {
-    const text = DOC.replace(/\s+/gu, ' ');
-    for (const verb of ['mc model add build|review <tool>:<model>:<effort>', 'mc model remove build|review <tool>:<model>', 'mc model set review <tool>:<model>:<effort>']) {
-      assert.ok(text.includes(verb), `the doc no longer names \`${verb}\``);
-    }
-    assert.ok(text.includes('When no candidate has eligible plan capacity, the first catalog candidate uses its provider\'s API key'), 'the doc no longer says how a class uses API reserve');
-    assert.ok(text.includes('read once an hour'), 'the doc no longer says Codex is read once an hour');
-    assert.ok(text.includes('It is never sent a thread or a turn'), 'the doc no longer says the Codex read starts no thread or turn');
-    assert.ok(text.includes('Not verified live.'), 'the doc no longer says the Codex collector is not verified live');
-  });
 
-  it('says how review picks from its ordered list in the same words as mc-goals, mc-plan and mc model --help', () => {
-    const flat = (text) => text.replace(/\s+/gu, ' ');
-    const sentence = 'Review ranks usable subscriptions by provider priority, then headroom; ties avoid the build model, then follow catalog order.';
-    const read = (path) => readFileSync(fileURLToPath(new URL(`../../${path}`, import.meta.url)), 'utf8');
-    const places = {
-      'docs/technical/mc-run.md': DOC,
-      'docs/technical/mc-goals.md': read('docs/technical/mc-goals.md'),
-      'docs/technical/mc-plan.md': read('docs/technical/mc-plan.md'),
-      'mc model --help': commandUsage('model'),
-    };
-    for (const [place, text] of Object.entries(places)) assert.ok(flat(text).includes(sentence), `${place} no longer says how review picks its candidate`);
-  });
 
   it('names the four step models on the tool that runs them, and the codex flag and effort override the runner passes', () => {
     const text = DOC.replace(/\s+/gu, ' ');

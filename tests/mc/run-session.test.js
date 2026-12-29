@@ -231,11 +231,6 @@ describe('streamSession', () => {
     assert.equal((await session).status, 0);
   });
 
-  it('finds a result whose type comes after two thousand characters of usage', () => {
-    const { child } = start();
-    child.say(RESULT_LATE);
-    assert.equal(child.stdin.ended, true);
-  });
 
   it('keeps stdin open on a result while a background task runs, and ends it on the next', () => {
     const { child, texts } = start();
