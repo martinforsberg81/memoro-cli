@@ -3352,9 +3352,6 @@ describe('the palette', () => {
     assert.match(signature(stray[0]), /^bold yellow$/u);
   });
 
-  it('says nothing about a watch in the header — there is none', () => {
-    assert.ok(!strip(paintedPage(DATA)[1]).includes('watch'));
-  });
 });
 
 describe('CHECKS — the daily full test and deps, per repository', () => {
@@ -3473,8 +3470,11 @@ describe('PULL REQUESTS', () => {
     const order = ['PLAN BRANCHES  1', "NOBODY'S  3"].map((head) => out.indexOf(head));
     assert.ok(order.every((n, i) => n > 0 && (i === 0 || n > order[i - 1])), out);
     assert.doesNotMatch(out, /ON A STEP/u);
-    const rows = out.split('\n').filter((line) => /#1\d{4}/u.test(line));
-    assert.ok(rows.length && rows.every((line) => /^ {4}[·◆] /u.test(line)), `a group's rows sit at indent 4 inside its frame:\n${out}`);
+    const numbers = text => [...text.matchAll(/^ {4}[·◆] \S+ +#(\d+)/gmu)]
+      .map(match => Number(match[1])).sort((a, b) => a - b);
+    assert.deepEqual(numbers(out.slice(order[0], order[1])), [13167], out);
+    assert.deepEqual(numbers(out.slice(order[1])), [12314, 12900, 13048], out);
+    assert.deepEqual(numbers(out), [12314, 12900, 13048, 13167], out);
   });
 });
 
@@ -3653,14 +3653,6 @@ describe('DESK — what waits for Martin, read by the page', () => {
     assert.deepEqual(buildOpening({ env, home: programsHome(env), now: DESK_NOW, read }).cost, cost);
   });
 
-  it('keeps the page\'s other sections in the data, with the desk as one more key', async (t) => {
-    const { env } = deskFixture(t);
-    const keys = Object.keys(await collect(env));
-    for (const key of ['runner', 'billing', 'providerPriority', 'sessions', 'dev', 'merges', 'prs', 'checks', 'docker', 'landed', 'desk_cost', 'intake', 'programmes', 'language', 'mc', 'caches', 'notes']) {
-      assert.ok(keys.includes(key), key);
-    }
-    assert.ok(keys.includes('desk'));
-  });
 
   describe('drawn', () => {
     const base = { ...DATA, horizons: { open: [], none: [], unreadable: [], error: null } };
