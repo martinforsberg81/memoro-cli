@@ -42,6 +42,7 @@ describe('docs/technical/mc-log.md says what the code does', () => {
       assert.equal(existsSync(path + '.1'), false);
       truncateSync(path, threshold);
       log('rotated');
+      assert.equal(existsSync(path + '.1'), true, 'rotate at the documented threshold');
       assert.equal(statSync(path + '.1').size, threshold);
       assert.equal(statSync(path + '.1').mode & 0o777, 0o600);
       assert.equal(statSync(path).mode & 0o777, 0o600);
