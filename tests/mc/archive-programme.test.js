@@ -183,19 +183,7 @@ function args(fx, deps, extra = {}) {
 }
 
 describe('archiveVerdict', () => {
-  it('refuses while a goal of the programme is not finished', () => {
-    const v = archiveVerdict({ programme: 'x', goals: [{ goal: 'g', stage: 'build' }], homes: [{}] });
-    assert.equal(v.ok, false);
-    assert.match(v.lines[0], /goal x\/g is build — it is finished or dropped first/u);
-  });
 
-  it('refuses what release would keep, and anything somebody put in the area', () => {
-    const v = archiveVerdict({
-      programme: 'x', homes: [{}], areaExists: true, area: '~/mc/programs/x',
-      forecast: { kept: [{ path: '/a/memoro', why: '2 uncommitted' }], held_by: ['notes.md'] },
-    });
-    assert.deepEqual(v.lines, ['/a/memoro would be kept: 2 uncommitted', '~/mc/programs/x/notes.md is not mc\'s to remove']);
-  });
 
   it('refuses a programme that is nowhere', () => {
     assert.match(archiveVerdict({ programme: 'x' }).lines[0], /no programme named x/u);

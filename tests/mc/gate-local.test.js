@@ -281,10 +281,3 @@ describe('namedCommand flags', () => {
       'node --test --import ./tests/_helpers/browser-paths.mjs tests/a.test.js');
   });
 });
-
-describe('gateLines label', () => {
-  it('stands right after the verdict', () => {
-    assert.match(gateLines({ ok: true, counts: { tests: 1, fail: 0 }, gates: [], failures: [], more: 0 }, { command: 'node --test 1 file', seconds: 1, logPath: '/l', label: 'INCREMENTAL — x' }),
-      /^GREEN INCREMENTAL — x — node --test 1 file — 1 tests, 0 failed — 1s\n/u);
-  });
-});

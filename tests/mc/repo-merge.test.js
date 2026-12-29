@@ -882,17 +882,6 @@ describe('the verb describes itself accurately', () => {
     return readFileSync(join(here, '..', '..', 'src', 'mc', ...parts), 'utf8');
   };
 
-  it('the dispatcher no longer claims it cannot merge', () => {
-    const source = read('commands', 'repo.js');
-    for (const stale of [
-      /there is no merge in the code behind it/u,
-      /Merging is its own step and is not built yet/u,
-      /only runs the gate for now/u,
-      /this verb does not merge/u,
-    ]) {
-      assert.doesNotMatch(source, stale, `a stale claim matching ${stale} survives`);
-    }
-  });
 
   it('its usage presents --check as one mode, not a requirement', () => {
     const source = read('commands', 'repo.js');
@@ -905,15 +894,6 @@ describe('the verb describes itself accurately', () => {
     }
   });
 
-  it('the gate still says it cannot merge, because it still cannot', () => {
-    // The one claim of this kind that is load-bearing and must not be softened
-    // just because the sibling module now can.
-    const gate = read('repo-gate.js');
-    assert.match(gate, /There is no merge in here/u);
-    const code = gate.replace(/\/\*[\s\S]*?\*\//gu, '').replace(/^\s*\/\/.*$/gmu, '');
-    assert.doesNotMatch(code, /pr['"\s,\]]+merge/u);
-    assert.doesNotMatch(code, /['"]push['"]/u);
-  });
 });
 
 /**

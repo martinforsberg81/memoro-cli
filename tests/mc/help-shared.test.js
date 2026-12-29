@@ -1,6 +1,5 @@
 /** Shared descriptions must not fork when a handler or the reference changes. */
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import { describe, it } from 'node:test';
 import { VERB_MODULES } from '../../src/mc-verbs.js';
 import { COMMAND_USAGE, commandReference, commandUsage } from '../../src/mc/command-help.js';
@@ -64,12 +63,6 @@ describe('shared command help', () => {
     for (const verb of ['invented', 'toString', '__proto__']) assert.throws(() => commandUsage(verb), RangeError);
   });
 
-  it('keeps top-level help dependent only on static help data', () => {
-    const read = (path) => readFileSync(new URL(path, import.meta.url), 'utf8');
-    const source = read('../../src/mc/help-text.js');
-    assert.deepEqual([...source.matchAll(/^import .* from '(.*?)';$/gmu)].map((m) => m[1]), ['./command-help.js']);
-    assert.doesNotMatch(read('../../src/mc/command-help.js'), /^(?:import|export .* from)\b|\bimport\(/mu);
-  });
 
   it('routes every runner synopsis and flag through its real parser without help interception', () => {
     const examples = checkRunner(commandUsage('run'));

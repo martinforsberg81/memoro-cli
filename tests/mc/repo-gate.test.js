@@ -825,25 +825,33 @@ describe('mc merge — the grammar', () => {
  * own suite is a test run.
  */
 describe('what the suite inherits, and what it must not', () => {
-  it('drops the test context and any reporter the caller already asked for', () => {
-    const here = dirname(fileURLToPath(import.meta.url));
-    const source = readFileSync(join(here, '..', '..', 'src', 'mc', 'repo-gate.js'), 'utf8');
-    const runner = source.slice(source.indexOf('function realSuite'));
-
-    assert.match(runner, /const clean = suiteEnv\(env\)/u, 'the test context is passed through');
-    assert.equal(suiteEnv({ NODE_TEST_CONTEXT: 'child' }).NODE_TEST_CONTEXT, undefined);
-    assert.match(runner, /--test-reporter\(-destination\)\?/u, 'an inherited reporter is passed through');
-
-    // The rule the two lines add up to, applied to the strings themselves.
-    const strip = (options) => String(options || '')
-      .replace(/--test-reporter(-destination)?[=\s]\S+/gu, '')
-      .trim();
-    assert.equal(strip('--test-reporter=tap'), '');
-    assert.equal(strip('--test-reporter=spec --test-reporter-destination=stdout'), '');
-    assert.equal(strip('--max-old-space-size=4096 --test-reporter=tap'), '--max-old-space-size=4096');
-    // What is not a reporter is the caller's and stays.
-    assert.equal(strip('--max-old-space-size=4096'), '--max-old-space-size=4096');
-    assert.equal(strip(''), '');
+  it('drops the test context and any reporter the caller already asked for', async () => {
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), 'mc-suite-env-')));
+    try {
+      writeFileSync(join(dir, 'one.test.js'), [
+        "import assert from 'node:assert/strict';",
+        "import { test } from 'node:test';",
+        "test('the actual suite runs with the intended environment', () => {",
+        "  assert.match(process.env.NODE_OPTIONS, /--max-old-space-size=4096/);",
+        "  assert.doesNotMatch(process.env.NODE_OPTIONS, /--test-reporter=spec/);",
+        "  assert.equal(process.env.MC_TEST_MODE, '1');",
+        "});",
+      ].join('\n'));
+      const run = await realSuite({
+        cwd: dir, command: 'node --test one.test.js', lanes: 1,
+        env: {
+          PATH: process.env.PATH,
+          NODE_TEST_CONTEXT: 'child',
+          NODE_OPTIONS: '--max-old-space-size=4096 --test-reporter=spec --test-reporter-destination=stdout',
+          MC_HOME: join(dir, 'home'), MC_WORK_ROOT: join(dir, 'work'),
+        },
+      });
+      assert.equal(run.code, 0, run.tap + run.stderr);
+      const totals = tapTotals(run.tap);
+      assert.equal(totals.finished, true, run.tap);
+      assert.equal(totals.tests, 1, run.tap);
+      assert.equal(totals.pass, 1, run.tap);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });
 

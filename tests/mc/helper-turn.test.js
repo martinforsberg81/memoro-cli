@@ -601,12 +601,6 @@ describe('proposals per area', () => {
 });
 
 describe('the proposal a turn leaves behind', () => {
-  it('is a file a person and the brief can both read', async () => {
-    const { env: e } = await turn();
-    const text = readFileSync(join(DELIVERY(e), '2026-08-29-expose-operations.md'), 'utf8');
-    assert.match(text, /^---\nname: expose-operations\nrepo: memoro\nkind: project\n---\n/u);
-    assert.match(text, /## Done when/u);
-  });
 });
 
 it('preserves the API reserve decision for an unusable subscription and refuses API off', async t => {

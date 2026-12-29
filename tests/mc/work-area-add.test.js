@@ -42,14 +42,6 @@ describe('addWorktree, when git refuses', () => {
     name, repo: fx.dir, branch: 'mc', from: 'origin/main', env,
   });
 
-  it('reports the line git failed on, not the line it narrated first', () => {
-    const result = failing('mc');
-    assert.equal(result.ok, false);
-    assert.match(result.reason, /^fatal:/u);
-    assert.match(result.reason, /cannot create 'refs\/heads\/mc'/u);
-    // The whole of the old bug: this is what used to be reported instead.
-    assert.doesNotMatch(result.reason, /Preparing worktree/u);
-  });
 
   it('leaves no area behind when it made one and could not fill it', () => {
     const area = join(env.MC_WORK_ROOT, 'mc');

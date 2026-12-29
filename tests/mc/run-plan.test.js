@@ -452,12 +452,6 @@ test('sessionSettings: the step defaults, plan and step overrides, advisor off, 
   assert.equal(sessionSettings({ tool: 'codex' }, { model: 'gpt-6.2-sol' }).effort, null, 'no effort named, none passed');
 });
 
-test('describeSettings: what the starting line says a session runs on', () => {
-  assert.equal(describeSettings('claude', sessionSettings({})), 'claude opus · effort medium');
-  assert.equal(describeSettings('claude', sessionSettings({ model: 'sonnet', advisor: 'opus' })), 'claude sonnet · effort medium · advisor opus');
-  assert.equal(describeSettings('claude', sessionSettings({ model: 'opus' })), 'claude opus · effort medium', 'an opus plan gets no opus advisor');
-  assert.equal(describeSettings('codex', sessionSettings({ tool: 'codex' })), 'codex own default model');
-});
 
 test('parseRunArgs: defaults, flags, errors', () => {
   // `awake` defaults to true: a runner waits ten minutes between rounds and

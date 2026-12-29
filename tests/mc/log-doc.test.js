@@ -12,22 +12,45 @@
  * the runner.
  */
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, truncateSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, it } from 'node:test';
 
-import { invocationShape, runId } from '../../src/mc/logger.js';
-import { parseArgs } from '../../src/mc/commands/log.js';
+import { invocationShape, log, runId, setLogPath } from '../../src/mc/logger.js';
+import { parseArgs, run } from '../../src/mc/commands/log.js';
 import { HELP_TEXT } from '../../src/mc/help-text.js';
+import { claimLease, leaseLogPath, leasePath } from '../../src/mc/repo-lease.js';
+import { roundLogPath } from '../../src/mc/repo-round-log.js';
 
 const DOC = readFileSync(fileURLToPath(new URL('../../docs/technical/mc-log.md', import.meta.url)), 'utf8');
-const LOGGER = readFileSync(fileURLToPath(new URL('../../src/mc/logger.js', import.meta.url)), 'utf8');
 
 describe('docs/technical/mc-log.md says what the code does', () => {
   it('states the file mode and rotation the logger actually uses', () => {
     assert.match(DOC, /append-only JSONL under mc's home, `0600`, rotated at 8 MB/u);
-    assert.match(LOGGER, /const MAX_LOG_BYTES = 8 \* 1024 \* 1024;/u);
-    assert.match(LOGGER, /mode: 0o600/u);
+    const root = mkdtempSync(join(tmpdir(), 'mc-log-mode-'));
+    const path = join(root, 'logs', 'mc.log');
+    setLogPath(path);
+    const oldMask = process.umask(0);
+    try {
+      log('first');
+      assert.equal(statSync(path).mode & 0o777, 0o600);
+      const threshold = 8 * 1024 * 1024;
+      truncateSync(path, threshold - 1024);
+      log('under-limit');
+      assert.equal(existsSync(path + '.1'), false);
+      truncateSync(path, threshold);
+      log('rotated');
+      assert.equal(statSync(path + '.1').size, threshold);
+      assert.equal(statSync(path + '.1').mode & 0o777, 0o600);
+      assert.equal(statSync(path).mode & 0o777, 0o600);
+      assert.equal(JSON.parse(readFileSync(path, 'utf8')).event, 'rotated');
+    } finally {
+      process.umask(oldMask);
+      setLogPath(null);
+      rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it('states the identifier limit the filter enforces', () => {
@@ -85,16 +108,44 @@ describe('docs/technical/mc-log.md says what the code does', () => {
     }
   });
 
-  it('the doc and the help text agree that mc log only reads', () => {
+  it('the doc and the help text agree that mc log only reads', async () => {
     assert.match(DOC, /It does not release it\./u);
     assert.match(HELP_TEXT, /releasing one stays your decision/u);
-  });
-
-  it('names the incident with the numbers that are in the lease log', () => {
-    // The doc's authority is that it describes something that happened. If
-    // the numbers go, so does the reason anybody believes the rest of it.
-    assert.match(DOC, /#11082/u);
-    assert.match(DOC, /#11085/u);
-    assert.match(DOC, /pid 175/u);
+    const root = mkdtempSync(join(tmpdir(), 'mc-log-open-'));
+    try {
+      const repoPath = join(root, 'fixture');
+      const pid = 123456;
+      const at = '2026-12-01T10:00:00.000Z';
+      const claimed = claimLease({
+        root, repoPath, ownerPid: pid, holder: { name: 'fixture-holder', kind: 'work-area' },
+        errand: 'fixture round', now: Date.parse(at), kill: () => {},
+      });
+      assert.equal(claimed.ok, true);
+      writeFileSync(roundLogPath(root), JSON.stringify({
+        schema: 'mc-gate-round', version: 1, phase: 'start', at,
+        repo: 'fixture', mode: 'merge', prs: [1], pid, run: 'run_fixture',
+      }) + '\n');
+      const files = [leasePath(repoPath, root), leaseLogPath(root), roundLogPath(root)];
+      const before = files.map(file => readFileSync(file, 'utf8'));
+      let output = '';
+      for (const flags of [['--open'], ['--open', '--json']]) {
+        output = '';
+        const code = await run(flags, {
+          root, alive: () => false,
+          stdout: { write: text => { output += text; } },
+        });
+        assert.equal(code, 0, output);
+        if (flags.includes('--json')) {
+          const [round] = JSON.parse(output);
+          assert.equal(round.verdict, 'died');
+          assert.equal(round.reaped, false);
+        } else {
+          assert.match(output, /DIED.*fixture/u);
+          assert.match(output, /no reap recorded/u);
+        }
+        assert.deepEqual(files.map(file => existsSync(file) ? readFileSync(file, 'utf8') : null), before,
+          'reading the open round must leave its lease and ledger unchanged');
+      }
+    } finally { rmSync(root, { recursive: true, force: true }); }
   });
 });

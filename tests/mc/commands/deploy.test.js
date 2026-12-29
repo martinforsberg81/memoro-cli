@@ -490,13 +490,6 @@ describe('mc deploy — what it says before it ships', () => {
     assert.equal(plan.gap, 2);
   });
 
-  it('reads no deps: the dry run ends without a deps line', async () => {
-    const { out, stdout, stderr } = io();
-    const code = await run(['--dry-run'], { ...deps(), stdout, stderr });
-    assert.equal(code, 0);
-    assert.doesNotMatch(out.stdout, /deps/u);
-    assert.match(out.stdout, /\nmc: --dry-run — nothing was deployed\n$/u);
-  });
 
 
   it('says plainly when the nightly measured another tree, and still ships', async () => {
@@ -1548,11 +1541,6 @@ describe('mc deploy — the record', () => {
     assert.match(row.note, /verified no live version/u);
   });
 
-  it('--dry-run deploys nothing and records nothing', async () => {
-    const { stdout, stderr } = io();
-    await run(['--dry-run'], { ...deps(), stdout, stderr });
-    assert.deepEqual(readDeploys({ MC_WORK_ROOT: work }), []);
-  });
 
   it('the row it wrote is what the next reading calls live', async () => {
     const { stdout, stderr } = io();

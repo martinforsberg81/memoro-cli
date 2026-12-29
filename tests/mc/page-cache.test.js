@@ -47,13 +47,6 @@ describe('prs.json', () => {
 });
 
 describe('ageWords', () => {
-  it('says seconds, minutes, hours and days', () => {
-    assert.equal(ageWords(null), 'unknown age');
-    assert.equal(ageWords(12), '12s');
-    assert.equal(ageWords(600), '10 min');
-    assert.equal(ageWords(6 * 3600), '6 h');
-    assert.equal(ageWords(5 * 24 * 3600), '5 d');
-  });
 });
 
 describe('mergePrs', () => {

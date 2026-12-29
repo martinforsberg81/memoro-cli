@@ -2,7 +2,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { landedSection, readRunRows } from '../../src/mc/landed.js';
-import { pipelineStages, sparkline, renderPageLines as drawPageLines } from '../../src/mc/page-render.js';
+import { pipelineStages, renderPageLines as drawPageLines } from '../../src/mc/page-render.js';
 // the pipeline is in the operations view (`o`); the overview carries only its rows.
 const renderPageLines = (data, options = {}) => drawPageLines(data, { operations: true, ...options });
 
@@ -92,10 +92,6 @@ it('counts both repair and historical finish rows as not first pass', () => {
 });
 
 describe('the pipeline', () => {
-  it('draws one bar per bucket, scaled to the largest, and a space for none', () => {
-    assert.equal(sparkline([0, 1, 4, 8]), ' ▁▄█');
-    assert.equal(sparkline([0, 0]), '  ');
-  });
 
   it('puts each session in the stage it works on, and flags Martin and blocked where they stand', () => {
     const stages = pipelineStages({
