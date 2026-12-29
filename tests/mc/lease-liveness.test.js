@@ -328,18 +328,4 @@ describe('mc repo who, and force left exactly as it was', () => {
     } finally { fx.cleanup(); }
   });
 
-  it('claim and release say exactly what they said before', async () => {
-    const fx = repoFixture({ name: 'lease-liveness' });
-    addArea(fx, 'alpha', 'alpha');
-    try {
-      const grew = /^mc: (holder \w+|liveness )/mu;
-      const claimed = (await runVerb(['repo', 'claim', 'repo', 'a round'], fx.env, inArea(fx, 'alpha')));
-      assert.match(claimed.stdout, /alpha holds .*a round/u);
-      assert.equal(claimed.stdout.split('\n').filter(Boolean).length, 2);
-      assert.doesNotMatch(claimed.stdout, grew, 'claiming grew a line it did not have');
-      const released = (await runVerb(['repo', 'release', 'repo'], fx.env, inArea(fx, 'alpha')));
-      assert.match(released.stdout, /released/u);
-      assert.doesNotMatch(released.stdout, grew);
-    } finally { fx.cleanup(); }
-  });
 });

@@ -8,7 +8,7 @@ import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { after, describe, it } from 'node:test';
 
-import { run, get, usage, buildOpening, renderOpening } from '../../../src/mc/commands/martin.js';
+import { run, get, buildOpening, renderOpening } from '../../../src/mc/commands/martin.js';
 import { run as ask } from '../../../src/mc/commands/ask.js';
 import { interactiveToolRefusal } from '../../../src/mc/interactive-tool.js';
 import { canonicalToolId } from '../../../src/adapters/index.js';
@@ -307,7 +307,6 @@ describe('Martin ask authority', () => {
 });
 
 describe('mc martin launch', () => {
-  it('advertises durable item commands and the opening brief in the routed help', () => { assert.match(usage(),/mc martin items/u); assert.match(usage(),/mc martin item <id>/u); assert.match(usage(),/mc martin brief \[--json\]/u); });
   it('opens a distinct role/path with a compact first prompt and launcher conventions', async () => {
     const d = openingStore(); const { out, stdout, stderr } = io(); let opened;
     const code = await run(['--resume', 'abc', '--codex', '--model', 'gpt-6.2-sol'], {

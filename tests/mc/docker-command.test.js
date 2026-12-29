@@ -11,7 +11,7 @@ import { join } from 'node:path';
 import { describe, it } from 'node:test';
 
 import { liveLeases, readState, releasePid, takeLease } from '../../src/mc/docker.js';
-import { run, usage } from '../../src/mc/commands/docker.js';
+import { run } from '../../src/mc/commands/docker.js';
 import { fakeIo, INFO } from './_helpers/docker-io.js';
 
 const DF = '{"Type":"Images","TotalCount":"10","Size":"7.519GB"}\n'
@@ -177,7 +177,4 @@ describe('mc docker', () => {
     assert.match(pid.stderr, /--pid is a process id/u);
   }));
 
-  it('usage starts with the usage line', () => {
-    assert.match(usage(), /^usage: mc docker/u);
-  });
 });

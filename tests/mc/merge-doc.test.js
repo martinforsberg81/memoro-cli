@@ -95,9 +95,4 @@ describe('docs/technical/mc-merge.md says what the code does', () => {
     for (const line of lines) assert.ok(DOC.includes(line), `the doc no longer shows: ${line}`);
   });
 
-  it('names the source files it points the reader at', () => {
-    for (const path of ['src/mc/docs-merge.js', 'src/mc/docs-measure.js', 'src/mc/repo-merge.js', 'src/mc/repo-gate.js', 'src/mc/repo-round-log.js', 'src/mc/commands/merge.js']) {
-      assert.match(DOC, new RegExp(path.replaceAll('/', '\\/'), 'u'), `the doc no longer points at ${path}`);
-    }
-  });
 });

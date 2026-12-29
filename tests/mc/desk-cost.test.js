@@ -53,9 +53,13 @@ describe('the interactive sessions\' cost', () => {
       + line({ type: 'turn_context', payload: { model: 'gpt-6.1-sol' } })
       + reading(30, 0, 0, 100_000) + reading(1, 0, 0, 300_000));
     writeFileSync(join(codex, 'sessions', '2026', '11', '09', 'exec.jsonl'),
-      line({ type: 'session_meta', payload: { originator: 'codex_exec' } }) + reading(1, 0, 0, 900_000));
+      line({ type: 'session_meta', payload: { originator: 'codex_exec' } })
+      + line({ type: 'turn_context', payload: { model: 'gpt-6.1-sol' } })
+      + reading(1, 0, 0, 900_000));
     // 200k output in the window at $10 per million.
-    assert.equal(deskCost({ codexDir: codex, now: NOW }).cost, 2);
+    const desk = deskCost({ codexDir: codex, now: NOW });
+    assert.equal(desk.cost, 2);
+    assert.equal(desk.sessions, 1);
   });
 
   it('spreads a large first reading over collects and says it is partial', () => {

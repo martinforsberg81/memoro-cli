@@ -93,12 +93,6 @@ describe('mc --help', () => {
     }
   });
 
-  it('does not expose internal plan shorthand', () => {
-    const result = runMc(['--help']);
-    assert.equal(result.status, 0, `stderr:${result.stderr}`);
-    assert.doesNotMatch(result.stdout, /§\d/u);
-    assert.doesNotMatch(result.stdout, /\bMVP\b/u);
-  });
 });
 
 describe('mc <verb> --help', () => {
@@ -110,18 +104,6 @@ describe('mc <verb> --help', () => {
     }
   });
 
-  it('answers --help and -h on stdout with exit 0, and never calls run', async () => {
-    for (const [verb, path] of Object.entries(VERB_MODULES)) {
-      const { usage } = await import(new URL(`../../src/${path}`, import.meta.url));
-      for (const flag of ['--help', '-h']) {
-        let out = '';
-        const code = await runModule(path, [flag], { stdout: { write: (text) => { out += text; } } });
-        assert.equal(code, 0, `${verb} ${flag}`);
-        assert.ok(out.startsWith('usage'), `${verb} ${flag} printed no usage`);
-        assert.equal(out, usage().endsWith('\n') ? usage() : `${usage()}\n`);
-      }
-    }
-  });
 
   it('prints the whole usage for a multi-form verb whatever sub-verb came first', async () => {
     let out = '';

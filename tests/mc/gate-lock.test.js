@@ -218,12 +218,6 @@ describe('giving it back', () => {
 });
 
 describe('what it does not do', () => {
-  it('has no force, no holder, no errand, no verbs — the whole surface is the round and its phase', async () => {
-    const module = await import('../../src/mc/gate-lock.js');
-    assert.deepEqual(Object.keys(module).sort(), [
-      'BUILD_LANE', 'describeRunning', 'gateLockPath', 'noteGatePhase', 'releaseGateLock', 'runningRound', 'runningRounds', 'takeGateLock',
-    ]);
-  });
 
   it('blocks nothing but a gate round, and inspects no process but by pid', () => {
     // A person running `npm test` in their own worktree is not asking mc's

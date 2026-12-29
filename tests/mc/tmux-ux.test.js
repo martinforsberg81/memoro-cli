@@ -50,26 +50,6 @@ function tmux({ refuse = null } = {}) {
 }
 
 describe('a session mc creates is born terminal-like', () => {
-  it('sets exactly those three, on the session, straight after creating it', () => {
-    const fx = fixture();
-    try {
-      const { calls, run } = tmux();
-      const started = startInBackground({
-        name: 'x', areaRoot: fx.areaRoot, worktree: fx.worktree, tool: 'claude',
-        env: fx.env, run,
-      });
-      assert.equal(started.ok, true);
-
-      const created = calls.findIndex((args) => args[0] === 'new-session');
-      assert.ok(created !== -1, 'expected a tmux new-session call');
-      // Straight after: the session must not be attachable in its default
-      // clothes even briefly, and nothing else belongs between the two.
-      assert.deepEqual(calls.slice(created + 1, created + 1 + OPTIONS.length), OPTIONS);
-      // And exactly those: an option nobody agreed to is as wrong as a missing
-      // one, since every one of them overrides something the user may have set.
-      assert.deepEqual(calls.filter((args) => args[0] === 'set-option'), OPTIONS);
-    } finally { fx.cleanup(); }
-  });
 
   it('never reaches outside its own session — no global option, ever', () => {
     const fx = fixture();

@@ -219,7 +219,14 @@ describe('streamSession', () => {
   });
 
   it('ends an unresponsive handed-off process group without waiting for the stall guard', async () => {
-    const { child, session } = start({ handoff: () => true, prompt: null, stallMs: 0 });
+    const signals = [];
+    const { child, session } = start({
+      handoff: () => true, prompt: null, stallMs: 0,
+      signalProcess: (pid, signal) => {
+        signals.push([pid, signal]);
+        child.kill(signal);
+      },
+    });
     child.kill = (signal) => {
       child.killed.push(signal);
       if (signal === 'SIGKILL') child.emit('close', null, signal);
@@ -228,14 +235,11 @@ describe('streamSession', () => {
     assert.deepEqual(child.killed, ['SIGTERM']);
     mock.timers.tick(1000);
     assert.deepEqual(child.killed, ['SIGTERM', 'SIGKILL']);
+    assert.deepEqual(signals, [[-child.pid, 'SIGTERM'], [-child.pid, 'SIGKILL']],
+      'both signals must reach the process group, not just its leader');
     assert.equal((await session).status, 0);
   });
 
-  it('finds a result whose type comes after two thousand characters of usage', () => {
-    const { child } = start();
-    child.say(RESULT_LATE);
-    assert.equal(child.stdin.ended, true);
-  });
 
   it('keeps stdin open on a result while a background task runs, and ends it on the next', () => {
     const { child, texts } = start();

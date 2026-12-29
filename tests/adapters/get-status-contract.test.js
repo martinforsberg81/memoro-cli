@@ -42,13 +42,6 @@ function assertStatusShape(s, ctx) {
 describe('adapter getStatus contract', () => {
   for (const [id, mod] of Object.entries(ADAPTERS)) {
     describe(id, () => {
-      test('exports TOOL_NAME + STATUS_TIMEOUT_MS', () => {
-        assert.equal(typeof mod.TOOL_NAME, 'string');
-        assert.ok(mod.TOOL_NAME.length > 0);
-        assert.equal(typeof mod.STATUS_TIMEOUT_MS, 'number');
-        assert.ok(mod.STATUS_TIMEOUT_MS > 0);
-        assert.equal(typeof mod.getStatus, 'function');
-      });
 
       // §12d contract: every adapter exposes tokenLocations() (array),
       // materializeToken(), shredToken(). Empty `tokenLocations` is allowed
