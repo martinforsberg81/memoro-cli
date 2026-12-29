@@ -1250,8 +1250,10 @@ who waits when both want the CPU.
 
 `tests/mc/run.test.js` drives the runner through injected file, git, GitHub,
 clock and process boundaries. `tests/mc/goals.test.js` covers phase and stage
-eligibility. `tests/mc/run-doc.test.js` compares the documented defaults and
-routing rules with the code. These tests start no real coding session.
+eligibility. `tests/mc/run-doc.test.js` compares selected documented defaults,
+timing bounds, session-row fields and model flags with the code; the runner's
+behaviour tests hold the routing decisions. These tests start no real coding
+session.
 
 ## The cut of a ready order
 

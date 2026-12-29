@@ -186,6 +186,39 @@ command (or a written file) that contains `MC_HOOK_ALLOW=1` passes — a
 `--force-with-lease` after rebasing a stack, a drag `mc shot` cannot do — and
 the session says why.
 
+### Test instructions
+
+After repository hooks and the other pre-tool rules have allowed a call, the
+first detected change to a `*.test.js` or `*.test.mjs` file is refused
+(`test-instructions`), with this lead and both instructions in full:
+
+> mc: before you change a test: the instructions for when and how tests exist follow. Read them, then make the change again.
+
+The texts come from mc's canon: `tasks/writing-tests.md` and
+`tasks/references/test-strategy.md`. A retry passes this rule; it remains
+subject to the other hooks. The rule applies to Claude and agy, interactive
+and headless, including the desk. Codex has no registered hook.
+
+- File writes and edits are detected by their path. Shell detection covers
+  redirection into a test, `tee`, in-place `sed` or `perl`, `mv`,
+  `rm`, `truncate` (also through git where applicable), and `cp` to a
+  test path. Writes made inside a script are not observed.
+- Once per context: Claude's `session_id` (with `agent_id` for a subagent),
+  or agy's `conversationId`. The two documents are read before an exclusive
+  mark is created in `mcHome/test-instructions/`
+  (normally `~/.memoro/mc/test-instructions/`). Marks are runtime state, not
+  restored by backup. An earlier refusal does not consume the mark; further
+  detected edits after the first refusal pass this rule, including calls
+  in the same turn. `MC_HOOK_ALLOW=1` does not bypass this reminder.
+- If the context has no session id, a document cannot be read, or the mark
+  cannot be written, the hook lets the call through. This is a reminder, not
+  a test-writing permission system or a guarantee of document comprehension.
+  The review checks that each new or changed test's PR gives the fault it
+  protects against and how it was seen to fail; no publish check judges it.
+
+`src/mc/test-instructions.js` implements this rule; the hook tests are in
+`tests/mc/hooks.test.js`.
+
 **Headless.** In a session with `MC_HEADLESS=1` four acts are refused, and `MC_HOOK_ALLOW=1` does not pass them: `mc deploy` without `--dry-run` (`headless-deploy`), `mc merge` or `gh pr merge` with `--admin` (`headless-admin`), setting `CLAUDE_ALLOW_PROD_WRANGLER` (`headless-production-data`) and `mc test token --set|--rm` (`headless-credentials`). A rule matches a command the line would run — after `;`, `&&`, `||`, `|` or a newline, inside `$(…)`, backticks, `eval` or `sh -c`, behind `env`, `sudo` and the like — and never text inside another command's quoted argument or a here-document: a question, a log entry or a commit message may name the act. The refusal names the way forward, `mc ask <programme>/<goal> --reserved <act> --reason "…" --option … --recommend …` (no `--kind`: the flag is ignored). An `ask-reader` session, which `mc ask` launches headless in a read-only copy, meets the same four refusals and may run only `mc goal show|list|areas` and `mc ask answer` ([mc-jev.md](mc-jev.md), *The reader*). A line that cannot be parsed is matched as one string.
 
 The runner's own retry of a repaired deploy ([`mc-deploy.md`](mc-deploy.md)) is not a session and these rules do not apply to it; the rules are unchanged, and `mc repo mend deploy <id> repaired --reason "…"`, the mend session's form, is no deploy and is never refused by `headless-deploy`.
