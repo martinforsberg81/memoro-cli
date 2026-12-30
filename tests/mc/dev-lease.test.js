@@ -42,7 +42,7 @@ const SHOT_JSON = {
 const TEST_JSON = {
   schema_version: 1,
   environments: { dev: { service: 'memoro-worker' }, prod: { base_url: 'https://meetmemoro.app/' } },
-  account: { token_env: 'TEST_SEEDED_TOKEN', url_env: 'MEMORO_TEST_ACCOUNT_URL', route: '/demo/' },
+  account: { token_env: 'TEST_SEEDED_TOKEN', url_env: 'MEMORO_TEST_ACCOUNT_URL', route: '/demo#' },
   base_url_env: 'MEMORO_BASE_URL',
   suites: [{ name: 'smoke', argv: ['true'], server: 'app' }],
 };

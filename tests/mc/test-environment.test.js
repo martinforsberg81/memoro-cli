@@ -40,7 +40,7 @@ const DECLARATION = {
     prod: { base_url: 'https://meetmemoro.app' },
   },
   base_url_env: 'MEMORO_BASE_URL',
-  account: { token_env: 'TEST_SEEDED_TOKEN', url_env: 'MEMORO_TEST_ACCOUNT_URL', route: '/demo/' },
+  account: { token_env: 'TEST_SEEDED_TOKEN', url_env: 'MEMORO_TEST_ACCOUNT_URL', route: '/demo#' },
   suites: [
     { name: 'signs-in', argv: ['npm', 'run', 'test:signs-in'], needs_account: true },
     { name: 'does-not', argv: ['npm', 'run', 'test:does-not'], needs_account: false },
@@ -279,14 +279,24 @@ describe('what a suite is handed', () => {
       declaration: DECLARATION,
       baseUrl: 'https://meetmemoro.app',
       needsAccount: true,
-      env: { TEST_SEEDED_TOKEN: 'tok', MEMORO_TEST_ACCOUNT_URL: 'http://127.0.0.1:9000/demo/other' },
+      env: { TEST_SEEDED_TOKEN: 'tok', MEMORO_TEST_ACCOUNT_URL: 'http://127.0.0.1:9000/demo#other' },
     });
-    assert.equal(env.MEMORO_TEST_ACCOUNT_URL, 'http://127.0.0.1:9000/demo/other');
+    assert.equal(env.MEMORO_TEST_ACCOUNT_URL, 'http://127.0.0.1:9000/demo#other');
+  });
+
+  it('defaults to a fragment and refuses an old declaration instead of building a credential address', () => {
+    const env = { TEST_SEEDED_TOKEN: 'synthetic-token' };
+    const baseUrl = 'https://meetmemoro.app';
+    const withRoute = route => ({ ...DECLARATION, account: { ...DECLARATION.account, route } });
+    assert.equal(suiteEnv({ declaration: withRoute(undefined), env, baseUrl, needsAccount: true }).MEMORO_TEST_ACCOUNT_URL,
+      baseUrl + '/demo#synthetic-token');
+    assert.throws(() => suiteEnv({ declaration: withRoute('/demo/'), env, baseUrl, needsAccount: true }),
+      error => !String(error).includes(env.TEST_SEEDED_TOKEN));
   });
 
   it('the production token is never handed to a local server', () => {
     // The first full round on the two tiers (2026-09-06): the write smoke got
-    // `http://127.0.0.1:8920/demo/<prod token>`, asked the fixture, and read
+    // `http://127.0.0.1:8920/demo#<prod token>`, asked the fixture, and read
     // the 404 as "is TEST_ACCOUNT_ENABLED on, and is the token current?".
     // Locally it has /dev/login, and takes it when no link is set.
     for (const baseUrl of ['http://127.0.0.1:8920', 'http://localhost:8787', 'http://[::1]:8787']) {
@@ -299,7 +309,7 @@ describe('what a suite is handed', () => {
     const prod = suiteEnv({
       declaration: DECLARATION, baseUrl: 'https://meetmemoro.app', env: { TEST_SEEDED_TOKEN: 'tok' }, needsAccount: true,
     });
-    assert.equal(prod.MEMORO_TEST_ACCOUNT_URL, 'https://meetmemoro.app/demo/tok', 'production is what the token is for');
+    assert.equal(prod.MEMORO_TEST_ACCOUNT_URL, 'https://meetmemoro.app/demo#tok', 'production is what the token is for');
     assert.equal(isLoopback('http://127.0.0.1:1'), true);
     assert.equal(isLoopback('https://meetmemoro.app'), false);
     assert.equal(isLoopback('not a url'), false);
@@ -311,7 +321,7 @@ describe('what a suite is handed', () => {
       suiteEnv({
         declaration: DECLARATION, baseUrl: 'https://meetmemoro.app', needsAccount: true, env: withToken,
       }).MEMORO_TEST_ACCOUNT_URL,
-      'https://meetmemoro.app/demo/tok',
+      'https://meetmemoro.app/demo#tok',
     );
     assert.equal(
       suiteEnv({

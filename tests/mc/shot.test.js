@@ -73,7 +73,7 @@ const PUBLIC_SHOT_JSON = {
 const TEST_JSON = {
   schema_version: 1,
   environments: { dev: { service: 'memoro-worker' }, prod: { base_url: 'https://meetmemoro.app/' } },
-  account: { token_env: 'TEST_SEEDED_TOKEN', url_env: 'MEMORO_TEST_ACCOUNT_URL', route: '/demo/' },
+  account: { token_env: 'TEST_SEEDED_TOKEN', url_env: 'MEMORO_TEST_ACCOUNT_URL', route: '/demo#' },
   suites: [{ name: 'smoke', argv: ['true'] }],
 };
 
@@ -234,7 +234,7 @@ describe('recording a scene file', () => {
             { kind: 'hover', selector: '.mail' }, { kind: 'fill', selector: 'input[type=search]', text: 'demo' },
             { kind: 'press', key: 'Enter' },
           ] },
-        ], sign_in: { kind: 'url', url: `https://meetmemoro.app/demo/${TOKEN}` } },
+        ], sign_in: { kind: 'url', url: `https://meetmemoro.app/demo#${TOKEN}` } },
     );
     assert.deepEqual(await shot(args, fx, {
       runCapture: () => reply({ ok: false, code: 'scene', error: 'scene 2 (Find mail), step 3: bad key' }),
@@ -954,7 +954,7 @@ describe('mc shot — the run', () => {
     const result = await shot(['prod', 'home', '--viewport', 'iphone', '--json'], fx);
     assert.equal(result.code, 0, result.stderr);
     const side = sideOf(fx);
-    assert.deepEqual(side.request.sign_in, { kind: 'url', url: `https://meetmemoro.app/demo/${TOKEN}` });
+    assert.deepEqual(side.request.sign_in, { kind: 'url', url: `https://meetmemoro.app/demo#${TOKEN}` });
     assert.equal(side.request.viewport, 'iphone');
     assert.equal(side.mode, 0o600, 'the request file is mode 0600');
     assert.equal(existsSync(side.file), false, 'and gone afterwards');
@@ -962,8 +962,19 @@ describe('mc shot — the run', () => {
     assert.ok(!JSON.stringify(side.env).includes(TOKEN), 'not in the environment');
     assert.ok(!side.file.includes(TOKEN), 'not in the file name');
     assert.ok(!result.stdout.includes(TOKEN) && !result.stderr.includes(TOKEN), 'not in mc\'s output');
-    assert.ok(!result.stdout.includes('/demo/'), 'nor the demo URL');
+    assert.ok(!result.stdout.includes('/demo#'), 'nor the demo URL');
     assert.equal(JSON.parse(result.stdout).file, side.request.out);
+  });
+
+  it('prod shot refuses an obsolete declaration rather than handing the token to its old address', async () => {
+    const fx = fixture();
+    writeFileSync(join(fx.worktree, '.mc', 'test.json'), JSON.stringify({
+      ...TEST_JSON, account: { ...TEST_JSON.account, route: '/demo/' },
+    }));
+    const result = await shot(['prod', 'home'], fx);
+    assert.equal(result.code, 1);
+    assert.equal(existsSync(fx.side), false);
+    assert.doesNotMatch(result.stdout + result.stderr, new RegExp(TOKEN));
   });
 
   it('a token exported in the shell is not handed on in the script\'s environment', async () => {
@@ -972,7 +983,7 @@ describe('mc shot — the run', () => {
     const result = await shot(['prod', 'home'], fx, { tokenFor, env: { TEST_SEEDED_TOKEN: TOKEN } });
     assert.equal(result.code, 0, result.stderr);
     const side = sideOf(fx);
-    assert.equal(side.request.sign_in.url, `https://meetmemoro.app/demo/${TOKEN}`);
+    assert.equal(side.request.sign_in.url, `https://meetmemoro.app/demo#${TOKEN}`);
     assert.ok(!JSON.stringify(side.env).includes(TOKEN));
   });
 

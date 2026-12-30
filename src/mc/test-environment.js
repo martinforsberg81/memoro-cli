@@ -964,8 +964,17 @@ export function suiteEnv({
   if (next[account.url_env]) return next;
   if (isLoopback(baseUrl)) return next;
   const token = String(env[account.token_env] || '').trim();
-  if (token) next[account.url_env] = `${baseUrl}${account.route || '/demo/'}${token}`;
+  if (token) next[account.url_env] = managedAccountLink(baseUrl, account, token);
   return next;
+}
+
+/** The declaration names an in-process fragment handoff, never a request path. */
+export function managedAccountLink(baseUrl, account, token) {
+  const route = account?.route || '/demo#';
+  if (!route.startsWith('/') || !route.endsWith('#') || route.slice(0, -1).includes('#') || route.startsWith('//')) {
+    throw new Error('The test-account declaration must name a fragment link');
+  }
+  return `${baseUrl.replace(/\/+$/, '')}${route}${token}`;
 }
 
 /** A server on this machine: the production token means nothing to it. */
