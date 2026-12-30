@@ -65,7 +65,7 @@ const SHOT_JSON = {
 const TEST_JSON = {
   schema_version: 1,
   environments: { dev: { service: 'memoro-worker' }, prod: { base_url: 'https://meetmemoro.app/' } },
-  account: { token_env: 'TEST_SEEDED_TOKEN', url_env: 'MEMORO_TEST_ACCOUNT_URL', route: '/demo/' },
+  account: { token_env: 'TEST_SEEDED_TOKEN', url_env: 'MEMORO_TEST_ACCOUNT_URL', route: '/demo#' },
   suites: [{ name: 'smoke', argv: ['true'] }],
 };
 
@@ -245,7 +245,7 @@ describe('mc shot --keep', () => {
     assert.equal(session.where, 'prod');
     assert.equal(session.target, 'vault');
     assert.equal(session.base_url, 'https://meetmemoro.app');
-    assert.doesNotMatch(text, new RegExp(`${TOKEN}|/demo/|sign_in"|cookie`, 'u'), 'no token, no cookie, no prod sign-in URL');
+    assert.doesNotMatch(text, new RegExp(`${TOKEN}|/demo[/#]|sign_in"|cookie`, 'u'), 'no token, no cookie, no prod sign-in URL');
     assert.equal(statSync(fx.sessions).mode & 0o777, 0o700);
     assert.equal(statSync(join(fx.sessions, 's1.json')).mode & 0o777, 0o600);
     assert.equal(statSync(join(fx.sessions, 's1.sock')).mode & 0o777, 0o600);

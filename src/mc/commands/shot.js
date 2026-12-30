@@ -45,7 +45,7 @@ import {
   resolveTarget, runCapture, shotWorktree,
 } from '../shot.js';
 import {
-  ensureAppServer, readDeclaration, tokenFor,
+  ensureAppServer, managedAccountLink, readDeclaration, tokenFor,
 } from '../test-environment.js';
 import { scanArgs } from './flags.js';
 import {
@@ -281,7 +281,12 @@ export async function run(argv, deps = {}) {
     const held = await (deps.tokenFor || tokenFor)(declaration, env);
     if (!held.token) { stderr.write('mc: no test-account token — printf %s <token> | mc test token --set\n'); return 1; }
     secrets.push(held.token);
-    signIn = { kind: 'url', url: `${baseUrl}${declaration.account?.route || '/demo/'}${held.token}` };
+    try {
+      signIn = { kind: 'url', url: managedAccountLink(baseUrl, declaration.account, held.token) };
+    } catch (error) {
+      stderr.write(`mc: ${error.message}\n`);
+      return 1;
+    }
   }
 
   const theme = video?.theme ?? flags.theme;

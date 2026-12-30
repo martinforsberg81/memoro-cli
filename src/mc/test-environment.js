@@ -960,12 +960,26 @@ export function suiteEnv({
 }) {
   const next = { ...env, [declaration.base_url_env || 'MEMORO_BASE_URL']: baseUrl };
   const account = declaration.account;
+  if (isLoopback(baseUrl)) {
+    // Do not hand a local script a production credential even as an unused
+    // variable. An explicitly supplied link still belongs to the caller.
+    if (account?.token_env) delete next[account.token_env];
+    return next;
+  }
   if (!needsAccount || !account?.token_env || !account?.url_env) return next;
   if (next[account.url_env]) return next;
-  if (isLoopback(baseUrl)) return next;
   const token = String(env[account.token_env] || '').trim();
-  if (token) next[account.url_env] = `${baseUrl}${account.route || '/demo/'}${token}`;
+  if (token) next[account.url_env] = managedAccountLink(baseUrl, account, token);
   return next;
+}
+
+/** The declaration names an in-process fragment handoff, never a request path. */
+export function managedAccountLink(baseUrl, account, token) {
+  const route = account?.route || '/demo#';
+  if (!route.startsWith('/') || !route.endsWith('#') || route.slice(0, -1).includes('#') || route.startsWith('//')) {
+    throw new Error('The test-account declaration must name a fragment link');
+  }
+  return `${baseUrl.replace(/\/+$/, '')}${route}${token}`;
 }
 
 /** A server on this machine: the production token means nothing to it. */
