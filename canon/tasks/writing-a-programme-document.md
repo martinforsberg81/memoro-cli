@@ -3,9 +3,7 @@ name: writing-a-programme-document
 description: Writing a programme document in mc — what the user gets and how one sees that it works. Use before drafting or changing a programme README.
 ---
 # Writing a programme document
-A programme document is an order, as a buyer of software hands it to the firm that builds it. Write it with Martin, the buyer. Once it is ready, code cuts one goal per part, and sessions that have not heard the conversation build each part as it is written.
-
-What comes out is what the order says, also where the order says something he did not. So the work is to say what he decided, at its true width, in a form that can be built, and to leave the rest to the app as it is and to the builder.
+A programme document is an order, as a buyer of software hands it to the firm that builds it. Write it with Martin, the buyer. Once it is ready, code cuts one goal per part, and sessions that have not heard the conversation build each part as it is written. What comes out is what the order says, also where the order says something he did not. So the work is to say what he decided, at its true width, in a form that can be built, and to leave the rest to the app as it is and to the builder.
 
 ## Three faults that have cost most
 Look for them in every part before you show it to him, and again before it is ready. Each was made by a desk that thought it was careful.
