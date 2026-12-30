@@ -32,6 +32,17 @@ any programme details. Programme SKILL.md files are not read or installed.
 There is no generated programme copy or separate programme skill. README
 changes need no skill regeneration.
 
+The programme-document and feature-design references
+([writing-a-programme-document](../../canon/tasks/writing-a-programme-document.md#a-part),
+[improving-a-feature](../../canon/tasks/improving-a-feature.md)) require each
+surface to be designed in both reading directions from the start: it turns,
+stays, or its named parts turn and the rest stays. The desk makes and judges
+the other-direction twin beside every agreed picture without showing that
+twin to Martin. Language chooses direction, not a user switch. This is a
+design instruction reached through the skill, not an automated picture
+checker or additional approval stage; memoro's technical design architecture
+owns the product's shared visual rules.
+
 ## Install and migration
 
 | Tool | Bundle |
