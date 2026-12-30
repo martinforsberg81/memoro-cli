@@ -304,6 +304,7 @@ describe('what a suite is handed', () => {
         declaration: DECLARATION, baseUrl, env: { TEST_SEEDED_TOKEN: 'tok' }, needsAccount: true,
       });
       assert.equal(env.MEMORO_TEST_ACCOUNT_URL, undefined, `${baseUrl}: no link, the suite finds its own door`);
+      assert.equal(env.TEST_SEEDED_TOKEN, undefined, 'the raw production credential is not passed on loopback either');
       assert.equal(env.MEMORO_BASE_URL, baseUrl);
     }
     const prod = suiteEnv({
