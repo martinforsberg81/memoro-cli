@@ -17,7 +17,10 @@ does the work, records each criterion it has checked as met, and publishes its
 pull request; a review session on another model runs the checks and decides;
 OK queues it for the merger, not OK sends it to the desk, where one session with the
 desk's authority over the goal and its order repairs it and sends it to review again; the goal is `done` when it lands, and it
-lands only with every criterion met. Only a merge failure (conflict, failed candidate check or moved judged head) starts mend. Legacy blocked work outside merge is reconciled to Martin without a diagnostic session (Martin, 2026-11-08). `mc plan` is gone (Martin, 2026-11-21); the runner starts no session on a draft, and it cuts a ready order by code, one goal in build per part, built as the part is written (*A goal that is a part*).
+lands only with every criterion met. A runner-cut i18n goal with verified text
+checks and nothing to publish can instead finish directly from build
+([Verified completion without changes](mc-run.md#verified-completion-without-changes));
+there is no change for a review to judge. Only a merge failure (conflict, failed candidate check or moved judged head) starts mend. Legacy blocked work outside merge is reconciled to Martin without a diagnostic session (Martin, 2026-11-08). `mc plan` is gone (Martin, 2026-11-21); the runner starts no session on a draft, and it cuts a ready order by code, one goal in build per part, built as the part is written (*A goal that is a part*).
 
 A goal has two fields where it had one status (Martin, 2026-11-03: *"Status
 måste innehålla även processen så att den inte går tillbaka."* *"Det kan
@@ -40,6 +43,7 @@ status: ready | blocked | Martin
 
 draft    ── its writer completes its brief ──────────────────▶ build
 build    ── build session: done with the task ────────────────▶ review
+build    ── runner: verified i18n with nothing to publish ───▶ done
 build    ── legacy blocked state ──────────────────────────────▶ build · Martin
 build    ── three sessions without a word (runner) ───────────▶ build · Martin
 build    ── three sessions without progress (runner) ──────────▶ build · Martin
@@ -80,7 +84,12 @@ synchronize it. Integration is ordinary delivery work when it resolves a
 concrete publication or merger conflict, brings in a named already-landed
 prerequisite, or resolves a demonstrated acceptance obstacle caused by an
 upstream change. A textual merge conflict is not required for a dependency
-or acceptance integration.
+or acceptance integration. For a runner-cut i18n goal's no-change handoff,
+verification at fetched main is itself required: the runner fast-forwards
+the existing clean goal branches only when they have no commits to land and
+no open goal PR, and refreshes the affected checks before completion
+([mc-run.md](mc-run.md#verified-completion-without-changes)). This is not a
+general synchronization rule for goals with changes to publish.
 
 The owning build or mend session, or the interactive session taking
 over the goal, establishes the need from code, gate evidence and landed
@@ -112,6 +121,7 @@ for ordinary integration alone does not.
 ~/mc/programs/<programme>/goals/<goal>/GOAL.json  the brief, its criteria, its stage and status
 ~/mc/programs/<programme>/goals/<goal>/REVIEW.md  the latest review's verdict, in the fixed form; REVIEW-<round>.md is each round's copy
 ~/mc/programs/<programme>/goals/<goal>/LOG.md     one entry per session, newest last
+~/mc/programs/<programme>/goals/<goal>/.i18n-completion.json  the runner-cut i18n goal's retained no-change handoff evidence, not a second goal state
 ~/mc/programs/<programme>/goals/<goal>/<repo>/    a worktree on goal/<goal>, from origin/main
 ~/mc/programs/<programme>/goals/.archive/<goal>/  an archived goal (mc goal archive, or the runner at its next pass once the goal is done or dropped and safe), its worktrees gone; `mc goal show` does not read it
 ~/mc/programs/<programme>/goals/goal_log.md       one row per archived goal
@@ -654,7 +664,11 @@ Twenty-one verbs: `stage` moves the stage; `blocked`, `ready`, `done` and
   `mc: <p>/<g>: it has an open pull request (memoro#123) — the merger sets
   done when it lands`, and GitHub that cannot be read is `mc: <p>/<g>: its pull
   requests could not be read (<reason>) — nothing was changed` (exit 1). The
-  decision pass and every session are refused `done`.
+  decision pass and every session are refused `done`. The runner's verified
+  no-change i18n completion is a separate internal stage transition, not
+  authority to call this verb. It uses the same open-PR check (`openGoalPrs`,
+  including unregistered branch PRs); an unread or malformed GitHub answer
+  cannot establish that there are no open PRs.
 - **`drop [<p>/<g>] --reason "…"`** — abandons delivery: stage `dropped`, never
   `done`; it holds no later phase back. The reason is required. Only a person, interactive Martin or decision
   drops a goal. After persisting the stage, the command closes
@@ -1065,7 +1079,8 @@ candidates ([mc-run.md](mc-run.md), *What a free lane takes*), and
    entry gets one from the runner: tool `runner`, stage and status unchanged,
    `Comment: session ended without a log entry (exit <n>, <s> s)`.
    A worktree that could not be made gets one too. When the last three entries
-   in the stage (`build` or `desk`) are all the runner's (skipping progress and decline entries),
+   in the stage (`build` or `desk`) are all the runner's (skipping progress,
+   decline and i18n verification wait/reopen entries),
    the goal is set `Martin`, and the stage stays.
    That is the guard against a session that fails the same way every time;
    there is no attempt counter.
@@ -1201,7 +1216,16 @@ internal status `Martin` for [automatic decision](mc-martin.md#unattended-decisi
 A remaining candidate temporarily unable to run is a capacity wait, not
 an all-declined stop.
 
-**A build that makes no progress stops.** After each build session that spoke
+**A build that makes no progress stops.** Before ordinary progress accounting,
+the runner verifies a runner-cut i18n goal's explicit no-change handoff. A
+verified goal leaves build for `done · ready`; an unread mechanical dependency
+waits with the submitted evidence retained. These machine waits and retries
+are not build sessions and do not count as silent ends or lack of progress.
+If the handoff is refused or needs refreshed checks, the unfinished build is
+counted by the ordinary rule, on the session's heads before any verification
+fast-forward ([mc-run.md](mc-run.md#verified-completion-without-changes)).
+
+After each ordinary build session that spoke
 (and did not decline or end by quota, login or interruption), the runner reads the goal's
 heads (`git rev-parse HEAD` of each repository worktree) and its met count. A
 session is *without progress* when it wrote a log entry, left the goal
@@ -1244,7 +1268,7 @@ lies between them; the desk's sessions are counted by themselves, from the move 
 three-silent rule covers the first.
 A [host-refused ending](mc-run.md#launch-settings) writes no goal entry and
 does not count toward any of these stops. The three-silent rule skips the
-runner's count, no-progress and decline entries. `blocked` is for
+runner's count, no-progress, decline and i18n verification wait/reopen entries. `blocked` is for
 compatibility only: a `blocked` goal before merge, left by an older session, is
 reconciled to Martin by the runner without a session and wakes no mend. A build session
 publishes; it never authorizes PR landing, sets `done` or moves the goal
@@ -1623,8 +1647,9 @@ Each stage has one owner, and a goal passes each once:
 - `finish` — no longer entered. A goal found in it (`finish · ready`) is moved to `desk` by the runner with a log entry.
 - `merge` — the merger's; the runner starts no session, except one mend session for an unqueued merge failure.
 - `done` — set by the merger or the runner when every pull request the goal
-  carries has landed, by a person, or by interactive Martin for a goal with
-  nothing to land (`done` under *The verbs*). Final.
+  carries has landed, by the runner for a verified no-change i18n handoff,
+  by a person, or by interactive Martin for a goal with nothing to land
+  (`done` under *The verbs*). Final.
 - `dropped` — delivery abandoned (`mc goal drop`), by a person, decision or interactive Martin, from any
   stage. Final; it holds no later phase back, and is immediately finalized and
   archived when cleanup is safe. A dropped goal never wakes a mend session or
@@ -1741,8 +1766,15 @@ land. A goal without `part` keeps every rule on this page.
 - **The i18n goal.** Where a repository of the order has the step, the cut also
   adds `<programme>-i18n`, titled `i18n`, with `"i18n": true` in place of
   `part`, in the same phase as Documentation. It holds no text: `mc goal show`
-  prints its task and then the order whole. It is reviewed by the one `part`
-  line, and runs on subscriptions only
+  prints its task and then the order whole. Changes go to review, judged by
+  the one `part` line; its sessions run on subscriptions only. For a result
+  with nothing to publish, the build submits the runner-issued evidence
+  handoff in its log without moving stage. The runner alone can complete this
+  handoff from `build · ready` to `done · ready`, with
+  `Done: Verified i18n completion without changes` and the verified revisions,
+  targets, results and evidence in LOG.md. Its ordinary `done` display and
+  lifecycle apply, including safe archival. No other kind of goal gains a
+  no-change completion handoff
   ([mc-run.md](mc-run.md#the-i18n-goal)).
 
 ## Drafts

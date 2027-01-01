@@ -1515,7 +1515,10 @@ goal for each order, which the cut adds beside the documentation goal
 
 `status` is run in a checkout of the revision asked about, prints
 `{ "pending": <n>, "languages": { "<tag>": { "missing": <n>, "selectable": <bool> } } }`
-and exits 0. `guide` is the technical document a translating session follows.
+and exits 0. Additional per-language fields are accepted. Memoro includes
+`excludedLegalDocumentKeys`, a sorted array of pending reserved legal-document
+app keys (memoro, `docs/technical/i18n.md`); it does not subtract these keys
+from either count. `guide` is the technical document a translating session follows.
 Without the file there is no step. A file that is not valid is no step either,
 and the runner says once `<repo>: .mc/i18n.json on origin/main <why> — it has
 no i18n step until that is corrected`.
@@ -1546,9 +1549,10 @@ unclear. It then translates to the app languages the register has open or being
 worked on ([mc-i18n.md](mc-i18n.md)), English (`en-US`) excepted, as the
 register stands when the task is given: in each, everything `status` counts,
 also what other changes than the order's left. There is no other list of
-languages. A language `status` does not name is left and named in the log. With
-no such language it translates to none, and with a register that does not read
-it says so in the log and ends.
+languages. A language a successfully read `status` does not name is unavailable
+in that repository, left and named in the log. With no commissioned language it
+translates to none, but still reads the English. An unread register is not an
+empty target list (see verification below).
 
 **The check is of the texts.** Nothing is missing, the placeholders are the
 English ones, every plural form the language needs is there and no text is too
@@ -1556,8 +1560,109 @@ long for its place. No screen is opened in any language: in the build and in the
 review this check stands in place of trying the app. The four legal
 documents are never translated here; they are left out and named. A short legal
 text is translated like any other. The session translates itself, with
-no paid key and no translation service. It publishes one pull request, and is
-reviewed by the one `part` line, as every goal cut from an order.
+no paid key and no translation service. Actual changes are published and
+independently reviewed by the one `part` line, as for any goal cut from an
+order. A checked result with nothing to change takes the following handoff
+instead; no dummy commit or move to review is needed.
+
+### Verified completion without changes
+
+Only a runner-cut version 2 i18n goal in `build · ready` can use this route:
+its title `i18n`, `i18n: true`, no part, no documentation flag, no criteria,
+nonempty repositories and original runner cut log entry identify it (`isTranslationCut`,
+`src/mc/i18n-completion.js`). The ordinary review and published-head gates
+are unchanged. Neither a zero count by itself nor a session saying it has
+nothing to publish finishes the goal.
+
+**Issue and submit.** For a clean goal with nothing to land, the runner
+reads the order (released snapshot for a repair order), the landed parts
+(including archived goals), and the language register. It requires the
+order's parts to be accounted for and finished (done or dropped). It fetches main in each goal
+repository and pins the revisions, fast-forwarding the existing clean goal
+branches to them (`merge --ff-only`); there is no branch replacement or second
+delivery checkout. The brief binds the commissioned targets, order digest,
+landed part PR identities and commits, and repository revisions to a ticket.
+The runner retains the issued context and evidence in `.i18n-completion.json`
+beside `GOAL.json`.
+
+After the English read and passing target text checks, the build's last act
+when there is nothing to change is:
+
+```
+mc goal log --done "i18n completion submitted" --comment-file <report.json>
+```
+
+The JSON report in `$MC_SCRATCH` uses the ticket and template in the issued
+brief. `english` gives `evidence` of the whole-order English read, including
+what was corrected (or none), and `inputs`, a map from repository to relative
+wording and call-site paths. `checks` maps repository to language to a result
+with `result` (`checked` or `unavailable`), `evidence` (commands and results),
+`inputs` (additional relative check input paths) and `excludedLegalDocumentKeys`
+(every excluded pending key, or `[]` for zero pending or unavailable texts).
+Name any additional source, catalogue, chapter, glossary and check inputs.
+Already retained answers at identical inputs may be omitted. This is a log
+submission in build, not a stage command. Only an explicit build submission
+answering the current issue with its ticket is accepted.
+
+**Verify.** Before ordinary build-progress accounting, the runner checks that
+every goal worktree is clean on its own goal branch, GitHub reports no open
+goal PR (both carried PRs and PRs on the branch), and there are no commits
+outside successfully fetched main in any goal repository. Existing changes
+belong to ordinary publication and review. It reads the register again and
+fast-forwards clean branches as above. It reads `.mc/i18n.json` and runs the
+declared status through the existing `i18nStatusAt` boundary at each fetched
+revision, not at a stale worktree or from an earlier register reading. For each
+commissioned target in each repository:
+
+- `missing: 0` with no excluded keys establishes zero pending, even for an
+  older producer that does not emit the new field.
+- A positive count establishes only excluded-document debt when the array
+  accounts for the entire count with distinct nonempty keys. A positive legacy
+  count, duplicate keys or incomplete accounting cannot establish this.
+- A target absent from a successful status is recorded as unavailable: no
+  texts there to check. A failed status read cannot establish unavailability.
+
+The status result and applicable submitted or retained passing evidence must
+agree for each language. Status independently rereads translation provenance;
+it is not a substitute for the session's text checks. Only the commissioned
+targets matter for this completion, not the aggregate count or ongoing work in
+other languages.
+
+**Refresh only what changed.** The English read is reusable when the order
+digest, landed part identities and commits, and the tracked inputs (landed-part
+changed paths in the goal repositories plus the named wording and call-site
+paths) are identical. Each language check is reusable independently when its
+inputs at the checked revision and fetched main are identical. For memoro,
+these include the English and target app and chapter catalogues, English and
+target locale files, chapter release markers, i18n declaration, guide,
+validator and synchronization inputs, and the additional paths reported by
+the session. For an unknown repository the check conservatively depends on
+all its tracked files. The retained answers keep their original checked
+revisions. Changed inputs, newly commissioned targets or differing status
+results reopen only the affected read or checks. The next brief states which
+answers need not be repeated.
+
+**Finish or wait.** Before recording success, the runner rechecks the goal,
+worktree heads and cleanliness, open PRs, fetched main refs, commissioned
+targets and order; a conflicting or unread reading cannot finish it. A
+successful verification sets the ordinary goal stage `done` and logs
+`Done: Verified i18n completion without changes` with the fetched revisions,
+targets, per-repository and per-language result, missing counts (null for
+unavailable), excluded keys, English read and text-check evidence. There is
+no review session or PR to merge.
+
+An unread mechanical dependency (including the register, GitHub, fetch,
+status or retained receipt) leaves the goal in `build · ready` with
+`i18n completion waits: <source and reason>`. An unread input to issuing the
+brief similarly waits. A submitted report survives a wait and a runner
+restart; recovery retries verification before selecting another model, with
+the normal lane and worktree ownership, without a model or billing requirement.
+The wait does not count as a session. An invalid handoff or unfinished text
+work logs `i18n completion reopens: …` and uses ordinary build-progress
+accounting once for the submitted session when that ending counts,
+measured on the session's heads,
+not a subsequent machine fast-forward. Other goals' progress rules do not
+change ([mc-goals.md](mc-goals.md#what-a-build-session-does)).
 
 **Subscriptions only.** Every session the runner starts on the goal runs on a
 plan. Where the plan cannot take it, the goal waits and `runner.log` says why,
