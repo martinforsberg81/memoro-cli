@@ -241,7 +241,7 @@ it('reads missing text counts, selectable languages and ASC storefronts, retaini
     return out;
   }
   const first = await fresh('de-DE');
-  assert.match(first.stdout, /app texts +missing 12 +read 26 Dec(?: 2026)? 14:02/u);
+  assert.match(first.stdout, /app texts +missing 12 +read 26 Dec 14:02/u);
   assert.deepEqual(calls.map((args) => args.join(' ')).sort(), ['mc asc status --json', command.join(' ')].sort());
   assert.equal(view(env, 'sv-SE').state, 'open');
   assert.equal(view(env, 'SE').state, 'open');
@@ -265,6 +265,9 @@ it('reads missing text counts, selectable languages and ASC storefronts, retaini
   assert.match(later.stderr, /storefront: .*unreachable/u);
   assert.equal(later.stdout, first.stdout);
   assert.equal(readFileSync(registerPath(env), 'utf8'), before);
+
+  // The same stored reading is dated relative to the command's clock, even across New Year.
+  assert.match(ok(env, ['de-DE'], '2027-01-01'), /app texts +missing 12 +read 26 Dec 2026\s+14:02/u);
 });
 
 /** A batch is new entries and their manual answers, not another register or source snapshot. */

@@ -98,7 +98,8 @@ A reading command shows what was last read and calls nothing. With `--fresh` it
 first reads both sources and keeps what each answered. A source that fails is
 named on stderr and its last reading stays. An entry that a reading does not
 name, or whose source was never read, shows `not read`, and the part is missing.
-The pages say when each source was read.
+The pages say when each source was read, in UTC, including the year when it
+differs from the command's current UTC year.
 
 ## Reading
 
