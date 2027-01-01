@@ -40,19 +40,24 @@ const TEXT = {
   facts: [{ id: 'F1', statement: 'Only event titles are read.', built: true, files: ['src/calendar.js'] }],
   units: [{ id: 'body', en: 'Memoro reads your event titles. Nothing is stored.', rests_on: ['C1', 'F1'] }],
 };
-const CHECKS = Object.fromEntries(['terminology', 'writing', 'commitments', 'providers', 'outside', 'reader', 'true', 'covered', 'needed', 'benefit', 'summary'].map((key) => [key, { ok: true }]));
-const objection = (extra = {}) => ({ unit: 'body', about: 'the second sentence', misled: 'that nothing is stored', find: 'Nothing is stored.', replace: 'The titles are stored.', returns: null,
-  summary_sv: 'Meningen om lagring vilseleder.', means_sv: 'Användaren tror att inget sparas.', recommendation_sv: 'Säg att det sparas.', ...extra });
+const CHECKS = Object.fromEntries(['place', 'whole', 'stands', 'reader', 'style', 'commitments', 'providers', 'outside'].map((key) => [key, { ok: true }]));
+/** A whole answer in which everything stands, for the sentences the prompt lists. */
+const clean = (prompt) => {
+  const units = JSON.parse(/## The text, sentence by sentence\n\n(\[[\s\S]*?\n\])\n/u.exec(prompt)[1]);
+  return { understood: { happens: 'Titles are read.', receives: 'Nobody else.', decides: 'Whether to connect.' }, sentences: units.flatMap((one) => one.sentences.map(({ n }) => ({ unit: one.unit, n, verdict: 'stands' }))),
+    missing: [], checks: CHECKS, account: { ok: true }, facts: [{ id: 'F1', holds: true }], covered: [{ id: 'C1', holds: true }], positions: [], rewrite: [], beside: [] };
+};
+const STRONG = { sentences: [{ unit: 'body', n: 1, verdict: 'stands' }, { unit: 'body', n: 2, verdict: 'too_strong', why: 'titles are kept for a day', why_sv: 'Rubrikerna sparas i ett dygn.' }] };
 
 /** The fixed answers: `say(before, text)` answers a reading, given how often it was asked before. */
 function fixed(say = () => ({})) {
   const tools = {
     readings: 0,
     context: () => ({ dir: null, privacy: { use: 'Memoro processes <b>calendar data</b> you connect.' }, terms: {}, positions: [] }),
-    ask: async () => {
+    ask: async ({ prompt }) => {
       const before = tools.readings;
       tools.readings += 1;
-      return { answer: { checks: CHECKS, facts: [{ id: 'F1', holds: true }], covered: [{ id: 'C1', holds: true }], positions: [], objections: [], beside: [], ...say(before) }, tool: 'fixed', model: 'fixed', other: true };
+      return { answer: { ...clean(prompt.text), ...say(before) }, tool: 'fixed', model: 'fixed', other: true };
     },
     translate: async ({ units }) => ({ translationModel: 'fixed',
       translations: { 'sv-SE': Object.fromEntries(units.map((one) => [one.id, `sv: ${one.en}`])), 'da-DK': Object.fromEntries(units.map((one) => [one.id, `da: ${one.en}`])) } }),
@@ -132,51 +137,75 @@ describe('a legal case moves only when the desk moves it', () => {
     } finally { a.done(); }
   });
 
-  it('applies a taken edit as the reading wrote it, shows Martin a declined one, and passes over nothing found untrue', async () => {
+  it('has every sentence judged, strikes a missing detail nobody needs, and meets a fault by a whole new text or a reason', async () => {
     const a = home();
     try {
       await mc(['need', '--file', '-'], a.env);
       const asked = [];
-      const tools = fixed(() => ({
-        // The Swedish account Martin reads is read too, and a fault in it is kept beside the other objections.
-        checks: { ...CHECKS, summary: { ok: false, why: 'the account says nothing is stored' } },
+      const tools = fixed(() => ({ ...STRONG,
+        missing: [{ unit: 'body', what: 'the cache', needed_for: '' }, { unit: 'body', what: 'the period', needed_for: 'GDPR Art. 13(2)(a)', why_sv: 'Tiden saknas.' }],
+        checks: { ...CHECKS, whole: { ok: false, why: 'the policy says it already' } },
+        account: { ok: false, why: 'the account says nothing is stored' },
         facts: [{ id: 'F1', holds: false, why: 'attendees are read too' }],
-        objections: [objection(), objection({ misled: '', about: 'the tone', find: '', replace: '' }), objection({ misled: '', requirement: 'the writing standard', about: 'the first sentence', find: 'Memoro', replace: 'memoro me' })],
+        rewrite: [{ unit: 'body', en: 'Memoro reads your event titles and keeps them for a day.' }],
         beside: ['one', 'two', 'three', 'four'],
       }));
       const ask = tools.ask;
       tools.ask = async (call) => { asked.push(call.prompt.text); return ask(call); };
       await mc(['write', CASE, '--file', '-'], a.env, { file: TEXT, tools });
       const read = await mc(['read', CASE], a.env, { tools });
-      assert.match(asked[0], /## The Swedish account Martin reads\n\n\{\s*"what the user gets": "Möten syns\.",\s*"what happens to the data": "Rubriker läses\."/u);
-      assert.match(read.out, /O1 {2}body: misleads — that nothing is stored\n {4}about: the second sentence\n {4}edit: “Nothing is stored\.” → “The titles are stored\.”/u);
+      assert.match(asked[0], /"n": 2,\s*"sentence": "Nothing is stored\."/u);
+      assert.match(read.out, /- what they decide: Whether to connect\./u);
+      assert.match(read.out, /O1 {2}body: titles are kept for a day\n {4}“Nothing is stored\.”\n {4}fails: the sentence promises more than Memoro can stand for/u);
+      assert.match(read.out, /The reading's own suggestion, whole:\nbody:\nMemoro reads your event titles and keeps them for a day\./u);
       const found = readCase(a.env, CASE);
-      assert.deepEqual(found.objections.map((one) => [one.id, one.unit, one.status]), [['O1', 'body', 'open'], ['O2', 'body', 'struck'], ['O3', 'body', 'open'], ['O4', 'summary', 'open'], ['O5', 'fact:F1', 'open']]);
+      assert.deepEqual(found.objections.map((one) => [one.id, one.unit, one.fault, one.status]), [
+        ['O1', 'body', 'too_strong', 'open'], ['O2', 'body', 'missing', 'struck'], ['O3', 'body', 'missing', 'open'], ['O4', 'check:whole', 'whole', 'open'], ['O5', 'fact:F1', 'ground', 'open'], ['O6', 'summary', 'account', 'open']]);
       // What a reading saw beside the text is kept as three lines at most and opens nothing.
       assert.deepEqual([found.reading.beside, listCases(a.env).map((one) => one.name)], [['one', 'two', 'three'], [CASE]]);
 
-      assert.match((await mc(['translate', CASE], a.env, { tools })).err, /4 unanswered objections \(O1, O3, O4, O5\)/u);
-      const declined = await mc(['answer', CASE, '--file', '-'], a.env, { file: [{ objection: 'O1', taken: true }, { objection: 'O3', taken: false, reason: 'Memoro is the company and acts here.' }, { objection: 'O4', taken: false, reason: 'no' }, { objection: 'O5', taken: false, reason: 'no' }] });
-      assert.match(declined.err, /O4 is about summary — correct the Swedish account and write the text again; it cannot be declined/u);
-      assert.match(declined.err, /O5 is about fact:F1 — correct the ground and write the text again; it cannot be declined/u);
-      assert.equal(readCase(a.env, CASE).text.units[0].en, TEXT.units[0].en, 'a refused answer changes nothing');
+      assert.match((await mc(['translate', CASE], a.env, { tools })).err, /5 unanswered objections \(O1, O3, O4, O5, O6\)/u);
+      const declined = await mc(['answer', CASE, '--file', '-'], a.env, { file: [{ objection: 'O1', taken: true }, { objection: 'O4', reason: 'It is said once.' }, { objection: 'O5', reason: 'no' }, { objection: 'O6', reason: 'no' }] });
+      assert.match(declined.err, /O1 is taken in by writing the whole text again/u);
+      assert.match(declined.err, /O5 is about fact:F1 — correct the ground/u);
+      assert.match(declined.err, /O6 is about the Swedish account/u);
+      assert.deepEqual(readCase(a.env, CASE).objections, found.objections, 'a refused answer changes nothing');
 
-      // The fact is corrected by writing again; the reading is then asked once more, and its edit is taken.
+      // Written again, it is read again. A sentence that is not true cannot be declined; one that is too strong can.
       const mended = { ...TEXT, facts: [{ ...TEXT.facts[0], statement: 'Event titles and attendees are read.' }] };
-      assert.equal((await mc(['write', CASE, '--file', '-'], a.env, { file: mended, tools })).code, 0);
-      tools.ask = async () => ({ answer: { checks: CHECKS, facts: [{ id: 'F1', holds: true }], covered: [{ id: 'C1', holds: true }], positions: [], objections: [objection({ returns: 'O1' }), objection({ misled: '', requirement: 'the writing standard', find: 'Memoro', replace: 'memoro me' })] }, tool: 'fixed', model: 'fixed', other: false });
-      await mc(['read', CASE], a.env, { tools });
+      for (const [verdict, code] of [['untrue', 1], ['too_strong', 0]]) {
+        tools.ask = fixed(() => ({ sentences: [STRONG.sentences[0], { ...STRONG.sentences[1], verdict }], account: { ok: false, why: 'the day is not told' } })).ask;
+        assert.equal((await mc(['write', CASE, '--file', '-'], a.env, { file: mended, tools })).code, 0);
+        assert.equal((await mc(['read', CASE], a.env, { tools })).code, 0);
+        const first = readCase(a.env, CASE).objections.find((one) => one.status === 'open');
+        assert.equal((await mc(['answer', CASE, '--file', '-'], a.env, { file: [{ objection: first.id, reason: 'The cache is no store.' }] })).code, code, verdict);
+        if (verdict === 'untrue') mended.benefit = 'The day is in view.';
+      }
       assert.equal((await mc(['page', CASE], a.env)).code, 2, 'no page before the text is translated');
-      assert.equal((await mc(['answer', CASE, '--file', '-'], a.env, { file: [{ objection: 'O6', taken: true }, { objection: 'O7', taken: false, reason: 'Memoro is the company and acts here.' }] })).code, 0);
-      assert.equal(readCase(a.env, CASE).text.units[0].en, 'Memoro reads your event titles. The titles are stored.');
+      // The account is mended by itself: the readings are spent, and the text keeps the one it had.
+      tools.ask = async () => { throw new Error('the text is not read again'); };
+      const account = await mc(['write', CASE, '--file', '-'], a.env, { file: { ...mended, data_sv: 'Rubriker läses och sparas ett dygn.' }, tools });
+      assert.deepEqual([account.code, readCase(a.env, CASE).stage, readCase(a.env, CASE).readings], [0, 'read', 3], account.err);
       assert.equal((await mc(['translate', CASE], a.env, { tools })).code, 0);
       const page = (await mc(['page', CASE], a.env)).out;
-      assert.match(page, /## Texten\n\n> Memoro reads your event titles\. The titles are stored\.\n/u);
+      assert.match(page, /Rubriker läses och sparas ett dygn\./u);
+      assert.match(page, /## Texten\n\n> Memoro reads your event titles\. Nothing is stored\.\n/u);
       assert.doesNotMatch(page, /sv: /u, 'he approves the English original');
-      assert.match(page, /## Invändningar som står kvar\n\n- Meningen om lagring vilseleder\. Användaren tror att inget sparas\.\n {2}Skrivbordet tog inte in den: Memoro is the company and acts here\./u);
-      assert.match(page, /Läst av fixed fixed \(samma verktyg som skrev den, i en egen session\)/u);
+      assert.match(page, /## Invändningar som står kvar\n\n- Rubrikerna sparas i ett dygn\.\n {2}Skrivbordet tog inte in den: The cache is no store\./u);
       await approveIt(a.env);
-      assert.deepEqual(readCase(a.env, CASE).approval.standing.map((one) => [one.id, one.declined_because]), [['O7', 'Memoro is the company and acts here.']]);
+      assert.deepEqual(readCase(a.env, CASE).approval.standing.map((one) => [one.about, one.declined_because]), [['titles are kept for a day', 'The cache is no store.']]);
+    } finally { a.done(); }
+  });
+
+  it('is no reading when a sentence is passed over or the reader does not say what a user understands', async () => {
+    const a = home();
+    try {
+      await mc(['need', '--file', '-'], a.env);
+      await mc(['write', CASE, '--file', '-'], a.env, { file: TEXT, tools: fixed() });
+      for (const [answer, said] of [[{ sentences: [STRONG.sentences[0]] }, /no verdict on sentence 2 of body/u], [{ understood: { happens: 'x', receives: 'y', decides: '' } }, /does not say what a user understands \(decides\)/u]]) {
+        const read = await mc(['read', CASE], a.env, { tools: fixed(() => answer) });
+        assert.deepEqual([read.code, said.test(read.err), readCase(a.env, CASE).stage], [1, true, 'written'], read.err);
+      }
     } finally { a.done(); }
   });
 
@@ -184,9 +213,9 @@ describe('a legal case moves only when the desk moves it', () => {
     const a = home();
     try {
       await mc(['need', '--file', '-'], a.env);
-      const tools = fixed(() => ({ objections: [objection({ find: '', replace: '' })] }));
+      const tools = fixed(() => STRONG);
       for (let reading = 1; reading <= 3; reading += 1) {
-        assert.equal((await mc(['write', CASE, '--file', '-'], a.env, { file: TEXT, tools })).code, 0, `write ${reading}`);
+        assert.equal((await mc(['write', CASE, '--file', '-'], a.env, { file: { ...TEXT, benefit: `b${reading}` }, tools })).code, 0, `write ${reading}`);
         assert.equal((await mc(['read', CASE], a.env, { tools })).code, 0, `read ${reading}`);
       }
       const fourth = await mc(['write', CASE, '--file', '-'], a.env, { file: TEXT, tools });
@@ -342,28 +371,37 @@ describe('approval', () => {
       const policy = { 'en-US': 'We keep titles. Calls are live. We delete on request.', 'sv-SE': 'Vi sparar rubriker. Samtal är direkta. Vi raderar på begäran.', 'da-DK': 'Vi gemmer titler. Opkald er direkte. Vi sletter efter anmodning.' };
       for (const [locale, words] of Object.entries(policy)) {
         mkdirSync(join(memoro.dir, 'public/lang'), { recursive: true });
-        writeFileSync(join(memoro.dir, `public/lang/${locale}.json`), JSON.stringify({ policy: { keep: words } }));
+        writeFileSync(join(memoro.dir, `public/lang/${locale}.json`), JSON.stringify({ site: { privacy: { keep: words } } }));
       }
       const tools = fixed();
-      tools.context = () => ({ dir: memoro.dir, privacy: { use: 'Memoro processes calendar data you connect.' }, terms: {}, positions: [] });
+      tools.context = () => ({ dir: memoro.dir, privacy: { use: 'Memoro processes calendar data you connect.', keep: policy['en-US'] }, terms: {}, positions: [] });
       const asked = [];
       const ask = tools.ask;
-      tools.ask = async (call) => { asked.push(call.prompt.text); return ask(call); };
+      tools.ask = async (call) => {
+        asked.push(call.prompt.text);
+        const done = await ask(call);
+        Object.assign(done.answer.sentences[0], { verdict: 'too_strong', why: 'for a day only' });
+        return done;
+      };
       const text = { ...TEXT, facts: [], removes: [{ key: 'calls.consent', sv: 'Samtycket i samtal' }],
         decided: [{ question: 'May the sentence go?', decision: 'Yes.', words: 'Ja, stryk den.', at: '2026-11-14' }],
-        existing: [{ ref: 'keep', key: 'policy.keep' }],
+        existing: [{ ref: 'keep', key: 'site.privacy.keep' }],
         units: [{ id: 'keep', en: 'We keep titles. We delete on request.', rests_on: ['C1'], replaces: 'keep' }] };
       await mc(['need', '--file', '-'], a.env);
       // A key the app does not have is no existing text.
-      const absent = await mc(['write', CASE, '--file', '-'], a.env, { tools, file: { ...text, existing: [{ ref: 'keep', key: 'policy.gone' }] } });
-      assert.match(absent.err, /the existing text keep: the app has no text at policy\.gone/u);
+      const absent = await mc(['write', CASE, '--file', '-'], a.env, { tools, file: { ...text, existing: [{ ref: 'keep', key: 'site.privacy.gone' }] } });
+      assert.match(absent.err, /the existing text keep: the app has no text at site\.privacy\.gone/u);
       assert.equal((await mc(['write', CASE, '--file', '-'], a.env, { tools, file: text })).code, 0);
-      assert.deepEqual(readCase(a.env, CASE).text.existing[0].files['da-DK'], { file: 'public/lang/da-DK.json', key: ['policy', 'keep'], text: policy['da-DK'] });
+      assert.deepEqual(readCase(a.env, CASE).text.existing[0].files['da-DK'], { file: 'public/lang/da-DK.json', key: ['site', 'privacy', 'keep'], text: policy['da-DK'] });
 
       // The reader is told what the edit takes out, and what leaves the app.
       const read = await mc(['read', CASE], a.env, { tools });
       assert.match(asked[0], /"taken_out": \[\s*"Calls are live\."\s*\],\s*"put_in": \[\],\s*"sentences_unchanged": 2/u);
       assert.match(asked[0], /calls\.consent/u);
+      // A fault in a sentence that stood there before is told, and holds nothing up.
+      assert.match(read.out, /No open objection\.[\s\S]*hold nothing up\):\n- keep: “We keep titles\.” — for a day only\n/u);
+      // And the document as it would read, with the text in its place.
+      assert.match(asked[0], /## The Privacy Policy as it would read \(en-US\)\n\n\{[^}]*"keep": "We keep titles\. We delete on request\."/u);
       assert.match(read.out, /keep \(rests on C1\), an edit of keep; 2 sentences unchanged:\n- Calls are live\.\n/u);
 
       // A translation that rewrites a sentence the English left alone is not taken.
@@ -382,10 +420,10 @@ describe('approval', () => {
       tools.translate = translated('Vi gemmer titler. Vi sletter efter anmodning.');
       assert.equal((await mc(['translate', CASE], a.env, { tools })).code, 0);
 
-      // Martin's page shows the sentence that goes, in English, and not the ones that stay.
+      // Martin's page shows the whole place as it will read, in English, and then the sentence that goes.
       const { out } = await mc(['page', CASE], a.env);
-      assert.match(out, /Ändring i en text som redan står i appen\. Resten av den, 2 meningar, står kvar som den är\.\n\nFörut:\n\n> Calls are live\.\n\nNu: \(borttaget\)\n/u);
-      assert.doesNotMatch(out, /We keep titles|Samtal är direkta/u);
+      assert.match(out, /Så här står det efter ändringen:\n\n> We keep titles\. We delete on request\.\n\nDet här går bort:\n\n> Calls are live\.\n/u);
+      assert.doesNotMatch(out, /Samtal är direkta/u);
       // What he has decided stands in his own words; the desk's English account of it is not his page's.
       assert.match(out, /## Det här har du redan bestämt\n\n- ”Ja, stryk den\.” \(2026-11-14\)\n/u);
       assert.doesNotMatch(out, /May the sentence go/u);

@@ -112,7 +112,7 @@ import { PR_LIST_ARGS } from './open-prs.js';
 import { mergePrs } from './page-cache.js';
 import { profileArgs } from './portrait.js';
 import { DEFAULT_LANES, readLaneCount } from './lane-count.js';
-import { CLOUD_LANE_BASE, readCloudConfig } from './cloud-config.js';
+import { CLOUD_LANE_BASE, STAYS_HERE_FILE, readCloudConfig } from './cloud-config.js';
 import { cloudPrompt } from './cloud-prompt.js';
 import { createCloudSession } from './cloud-registry.js';
 import { NOT_STARTED, settleCloudSessions } from './cloud-watch.js';
@@ -4387,9 +4387,11 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
 
   /**
    * Whether a goal session may go to the cloud: its kind is allowed there, a model that can run there is free, and it is
-   * a goal of one repository — the cloud's clone — that carries no released repair and no translation.
+   * a goal of one repository — the cloud's clone — that carries no released repair and no translation, and whose
+   * directory does not hold `STAYS_HERE_FILE`.
    */
   function mayRunInCloud({ goal, kind }) {
+    if (deps.read(join(goal.dir, STAYS_HERE_FILE)) != null) return false;
     if (!cloudSetting(deps).kinds.includes(kind) || goal.repos.length !== 1 || goal.i18n === true || goalRelease(goal)) return false;
     return Boolean(kind === 'review' ? reviewRoute(goal, { cloud: true }).ok : routeClass(kind === 'repair' ? 'finish' : kind, { cloud: true }).ok);
   }

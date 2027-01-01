@@ -14,7 +14,7 @@
 import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
-import { dirname, join, sep } from 'node:path';
+import { basename, dirname, join, posix, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { writeFileAtomic } from './atomic-write.js';
@@ -86,14 +86,71 @@ export async function takeBranch(record, head, { run = runChild } = {}) {
   return merged.status === 0 ? null : `${record.branch} was rewritten: it does not follow from what mc-server has — nothing was moved`;
 }
 
-/** The files and directories an order names under its own `designs/` and `evidence/` or the desk's `designs/`, the part's own first. */
-export function namedInOrder(text, part) {
-  const own = part ? text.split(/^(?=###? )/mu).filter((section) => new RegExp(`^### Part ${part}\\b`, 'u').test(section)).join('\n') : '';
-  const found = `${own}\n${text}`.matchAll(/(?:~\/mc\/martin\/|(?<![\w/.-]))(?:designs|evidence)\/[\w./-]+/gu);
-  return [...new Set([...found].map(([path]) => path.replace(/[./]+$/u, '')))].filter((path) => !path.split('/').includes('..'));
+/**
+ * What of the work root may leave this machine because an order names it: a programme's order, designs, evidence and
+ * logs (one archived too), and the desk's own designs and evidence. Nothing hidden but the archive of a programme's goals.
+ */
+const SENDABLE = /^(?:(?:archive\/)?programs\/[\w-][\w.-]*\/(?:README\.md|(?:designs|evidence)(?:\/.*)?|goals\/(?:goal_log\.md|(?:\.archive\/)?[\w-][\w.-]*\/LOG\.md))|martin\/(?:designs|evidence)(?:\/.*)?)$/u;
+const isSendable = (path) => SENDABLE.test(path)
+  && !path.replace(/^((?:archive\/)?programs\/[^/]+\/goals\/)\.archive\//u, '$1archived/').split('/').some((part) => part.startsWith('.'));
+const DATED = /^\d{4}-\d\d-\d\d-(.+?)(?:\.md)?$/u;
+
+const filesIn = (path) => { try { return readdirSync(path); } catch { return []; } };
+
+/** Whether `text` names the dated evidence `entry`, in full or the short way orders do: *the-orders*, `the-orders/`, `-the-orders/`. */
+function namesEvidence(text, entry) {
+  const short = DATED.exec(entry)?.[1];
+  if (!short) return false;
+  return text.includes(entry) || [`*${short}*`, `\`${short}\``, `\`${short}/`, `\`-${short}/`].some((form) => text.includes(form));
 }
 
-/** The goal's directory and its order, as `{ path: base64 }` under `programs/<programme>/`, with what the order names; a file of the desk's is under `~/mc/`. What did not fit is in `left`. */
+/**
+ * What an order names that may be sent, as paths under the work root, the part's own first and a whole `designs/` or
+ * `evidence/` last: under its own programme, by `../` or `~/mc/` under another, and dated evidence by its short name in
+ * the programmes it points to. `programme` is the order's own directory under `programs/`.
+ */
+export function namedInOrder(text, part, { programme, list = () => [] }) {
+  const own = part ? text.split(/^(?=###? )/mu).filter((section) => new RegExp(`^### Part ${part}\\b`, 'u').test(section)).join('\n') : '';
+  const home = `programs/${programme}`;
+  const named = [];
+  const programmes = new Set([home]);
+  for (const section of [own, text]) {
+    for (const [token] of section.matchAll(/(?:~\/mc\/|(?<![\w/.~-])(?:(?:\.\.\/)+|(?=(?:designs|evidence|goals)\/)))[\w./-]+/gu)) {
+      const clean = token.replace(/[./]+$/u, '');
+      // `..` only first, where it climbs from the order's own directory; never after a name.
+      if (clean.replace(/^(?:\.\.\/)+/u, '').split('/').includes('..')) continue;
+      const path = clean.startsWith('~/mc/') ? clean.slice(5) : posix.join(home, clean);
+      if (!isSendable(path)) continue;
+      named.push(path);
+      const other = /^(?:archive\/)?programs\/[^/]+/u.exec(path)?.[0];
+      if (other) programmes.add(other);
+    }
+    for (const from of programmes) {
+      for (const entry of list(`${from}/evidence`)) if (namesEvidence(section, entry)) named.push(`${from}/evidence/${entry}`);
+    }
+  }
+  const whole = (path) => /\/(?:designs|evidence)$/u.test(path);
+  return [...new Set(named)].sort((a, b) => Number(whole(a)) - Number(whole(b)));
+}
+
+/** Whether `path` is where it says under `work`: no symlink anywhere below it, so nothing leads out. */
+function standsUnder(work, path) {
+  try { return realpathSync(path) === join(realpathSync(work), relative(work, path)); } catch { return false; }
+}
+
+/** The goal logs of the programme: what its Documentation goal is told to read, archived goals among them. */
+function goalLogs(home) {
+  const goals = join(home, 'goals');
+  const of = (dir) => filesIn(dir).filter((name) => !name.startsWith('.') && lstatSync(join(dir, name), { throwIfNoEntry: false })?.isDirectory()).map((name) => join(dir, name, 'LOG.md'));
+  return [join(goals, 'goal_log.md'), ...of(goals), ...of(join(goals, '.archive'))];
+}
+
+const isDocumentation = (dir) => { try { return JSON.parse(readFileSync(join(dir, 'GOAL.json'), 'utf8')).documentation === true; } catch { return false; } };
+
+/**
+ * The goal's directory and its order, as `{ path: base64 }` under `programs/<programme>/`, with what the order names and,
+ * for a Documentation goal, the other goals' logs; a file outside the programme is under `~/mc/`. What did not fit is in `left`.
+ */
 export function goalFiles(record) {
   const home = dirname(dirname(record.dir));
   const work = dirname(dirname(home));
@@ -102,7 +159,7 @@ export function goalFiles(record) {
   let size = 0;
   const add = (path) => {
     const stat = lstatSync(path, { throwIfNoEntry: false });
-    if (!stat || stat.isSymbolicLink()) return;
+    if (!stat || stat.isSymbolicLink() || !standsUnder(work, path)) return;
     if (stat.isDirectory()) {
       for (const name of readdirSync(path)) {
         if (name.startsWith('.') || (path === record.dir && existsSync(join(path, name, '.git')))) continue;
@@ -118,9 +175,10 @@ export function goalFiles(record) {
   };
   for (const name of ['README.md', 'PROGRAMME.json', ...(record.part ? [`designs/part-${record.part}`] : ['designs'])]) add(join(home, name));
   add(record.dir);
+  if (isDocumentation(record.dir)) goalLogs(home).forEach(add);
   let order = '';
   try { order = readFileSync(join(home, 'README.md'), 'utf8'); } catch { order = ''; }
-  for (const path of namedInOrder(order, record.part)) add(path.startsWith('~/mc/') ? join(work, path.slice(5)) : join(home, path));
+  for (const path of namedInOrder(order, record.part, { programme: basename(home), list: (dir) => filesIn(join(work, dir)) })) add(join(work, path));
   return { files, left };
 }
 

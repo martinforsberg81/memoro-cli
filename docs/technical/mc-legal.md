@@ -11,8 +11,8 @@ legal texts under `legal` (and `ios.infoPlist`). How each is handled is the task
 
 | Verb | What it does |
 |---|---|
-| `mc legal help "<question>"` | Whether a legal text is needed, what it has to say, and whether a legal document would be untrue. Reads memoro's main. |
-| `mc legal review <name>…` | Whether the short text at each name, or at every name under it, is right in this build: true, understood by an ordinary user, and nothing missing. Reads the committed checkout. Exit 0 when all are ok, 1 with the exact new words or with what is the desk's. |
+| `mc legal help "<question>"` | Whether a legal text is needed, what it has to say, and whether a legal document would be untrue. Reads memoro's main; in a cloud session on a memoro goal, that of the session's own clone ([mc-cloud](mc-cloud.md)). |
+| `mc legal review <name>…` | Whether the short text at each name, or at every name under it, is right in this build: judged as [the role](../../canon/roles/legal.md) says, with what stands beside it. Reads the committed checkout. Exit 0 when all are ok, 1 with the whole text written again or with what is the desk's. |
 | `mc legal need --file <path\|->` | Reports to the desk what only it can settle: `# <name of the text>`, then `## Benefit`, `## What the app does with the data`, `## Where it is shown`. The case is opened and waits. The same words for an open case change nothing; new words join it. A need for an approved case opens it again. |
 
 `help` and `review` are one reading each by a separate session in the role
@@ -47,7 +47,7 @@ need → written → read → ready → approved → published
 | `mc legal` / `mc legal list`, `mc legal <case>` | Any session: every case and where it stands; one case with its need, text, objections and next step. |
 | `mc legal write <case> --file <path\|-> [--round <why>]` | Stores the English original and its ground. |
 | `mc legal read <case>` | One reading by a separate session. |
-| `mc legal answer <case> --file <path\|->` | Takes or declines each open objection. |
+| `mc legal answer <case> --file <path\|->` | Declines open objections, each with a reason. |
 | `mc legal translate <case>` | Swedish and Danish: one session translates, one checks it. |
 | `mc legal page <case>` | Prints the page Martin reads and notes that it was printed. An approved case prints the page it was approved on. |
 | `mc legal approve <case> --words <text>` | Stores the approval with Martin's words and the page he read, and makes memoro's pull request. Refused until the page of the text as it stands has been printed. |
@@ -94,8 +94,9 @@ place. Everything after that treats it as the sentences it changes (a text is
 cut at paragraph breaks and sentence ends):
 
 - `mc legal <case>` lists the sentences taken out (`-`) and put in (`+`);
-- the reading is given the same list, and the texts that leave the app, and
-  judges the change, not the sentences left alone;
+- the reading is given the same list, the texts that leave the app, and the
+  document as it would read with the unit in its place. It judges every
+  sentence of the unit, those left alone too;
 - the translation is handed the existing wording in each language, and is not
   taken when it does not change what the English edit changed: more sentences
   taken out or put in than the English edit's own, none where the English has
@@ -103,38 +104,46 @@ cut at paragraph breaks and sentence ends):
   sentences than the English edit's. `mc legal translate` then names them and
   changes nothing. A unit marked `english_only` is not handed to the
   translator: the Swedish and the Danish of its place stand;
-- Martin's page shows, in English, the sentences that go and the ones that come,
-  and says how many stand as they are.
+- Martin's page shows, in English, the whole place as it will read, and then
+  the sentences that go.
 
 ## The reading
 
 `mc legal read` starts one headless session in the role `legal`
 (`canon/roles/legal.md`) on a read-only copy of memoro's main. It is taken from
 the `review` model list: a reader on another tool than the desk's first, one on
-the same tool only when no other can run; the page says which. The reading
-holds the text against its ground and answers:
+the same tool only when no other can run; the page says which. How a text is
+judged stands in the role; the tool asks for it in a form that cannot be
+answered without reading the whole:
 
+- `understood`: what happens, who receives what and what the user decides, in
+  the reader's own words, from the text alone;
+- `sentences`: a verdict on every sentence of the text: it stands, or it is
+  untrue, too strong, repeated, unneeded, unclear, misplaced or out of style.
+  A sentence the app already shows that fails is told to the desk and holds
+  nothing up;
+- `missing`: what an article of law requires or a choice of the user needs,
+  named in `needed_for`;
+- `checks` of the whole: its place, the document as one text, whether Memoro can
+  stand for it, the ordinary reader, the style, the public commitments, the
+  provider and data facts, outside requirements;
 - for each fact, whether the code does what it states; for each covered
   passage, whether it covers what is claimed; for each position, whether it
   holds against its sources;
-- eleven checks: terminology, the writing standard, the public commitments, the
-  provider and data facts, outside requirements, the ordinary reader; that
-  every sentence is true, everything done with the data is covered, all data
-  fetched is needed, and the benefit survives; and that the Swedish account
-  at the top of Martin's page (what the user gets, what happens to the data,
-  where it stands, what a press means, the risks) says what the English text
-  and its ground say;
-- objections, each naming what an ordinary user would be misled about or which
-  requirement is broken, with the smallest exact edit (`find`, `replace`)
-  where one mends it;
+- `rewrite`: a unit that fails, written again as a whole. It is a suggestion
+  the desk sees; nothing applies it;
+- `account`: whether the Swedish account on Martin's page says what the
+  English says. It is an objection of its own, on the unit `summary`, and no
+  reason to change the text;
 - `beside`: at most three lines about a fault in the app that does not bear on
   the text. It is shown to the desk and starts nothing.
 
-An objection that names neither what misleads nor what is broken is struck.
-A fact, passage or position the reading failed without objecting to it
-becomes an objection of its own, as does a failed check when the reading
-raised no objection at all. A failed check of the Swedish account always
-becomes one, on the unit `summary`.
+Every new sentence that does not stand, every failed check and every fact, passage or
+position that does not hold becomes an objection. Something missing that names
+neither the law nor the user's choice is struck. The reading gives no exact
+edits: until 2027-01-01 it did, and in the cases then held all 55 of them made
+the text longer, while repetition and unclear words were no ground for an
+objection.
 
 A reading that does not end, or does not answer in the form, changes nothing
 and is run again.
@@ -145,19 +154,17 @@ The ceiling does not hold it: the desk runs it with Martin present.
 
 ## Answering
 
-`mc legal answer` takes a list: `{ "objection": "O1", "taken": true }` applies
-the reading's own edit as an exact replacement, and `{ "objection": "O2",
-"taken": false, "reason": "…" }` declines it. A declined objection stands on
-Martin's page with the desk's reason and in the approval record. An objection
-about a fact, a passage, a position or the Swedish account cannot be declined:
-the ground or the account is corrected and the text written again. So is an
-objection without an exact edit.
+What the desk takes in, it meets by writing the whole text again. `mc legal
+answer` takes a list of what it declines: `{ "objection": "O2", "reason": "…" }`.
+A declined objection stands on Martin's page with the desk's reason and in the
+approval record. An untrue sentence, and an objection about a fact, a passage, a
+position or the Swedish account, cannot be declined: it is corrected.
 
-A text the desk writes again is read again. A round has three readings; after
+A text the desk writes again is read again. Written again with nothing changed
+but the Swedish account, it keeps its reading. A round has three readings; after
 them, or once the case is ready, `mc legal write` needs `--round <why>`, which
 starts a new round and is shown at the top of Martin's page. The text on his
-page is therefore the text the last reading saw, changed only by that
-reading's own edits.
+page is therefore the text the last reading saw.
 
 ## Martin's page and the approval
 

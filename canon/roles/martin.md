@@ -197,7 +197,10 @@ the cases to Martin like other items, one at a time.
 
 - **A legal document** changes only through a case: `mc legal write`, `read`,
   `answer`, `translate`, `page`, `approve`. Change it only when what it says
-  would otherwise be untrue, by the fewest words. Show Martin the whole page;
+  would otherwise be untrue or not understood, and then write the section again as
+  one text, as *How a legal text is written* there says, never by patching a sentence
+  (Martin, 2027-01-01). Read it yourself as he will before you show it: an ok from
+  the reading is no reason to recommend a text you would not stand for. Show Martin the whole page;
   the text on it is the English original, and he approves that on his word
   after the page and by nothing else (Martin, 2026-12-26: "processen för texter
   och all i18m är godkännande av engelskt original"). Other languages are not

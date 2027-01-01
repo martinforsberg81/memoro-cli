@@ -6,11 +6,11 @@
  * The desk writes the English original together with what it rests on: the passages of the Privacy Policy and the
  * Terms that cover it, and the facts about the app, each with the files that make it true. The code checks that
  * ground before anything is stored: every quoted passage stands in the document, every file exists, every unit of
- * text names what it rests on. One reading by a separate session then holds the text against that ground and
- * answers with objections, each with the smallest exact edit where one mends it. The desk takes an edit, which
- * the code applies as written, or declines it with a reason, which Martin sees. Text the desk rewrites itself is
- * read again, at most three readings a round. So the page Martin reads is the text the last reading saw, changed
- * only by that reading's own edits, and his approval is stored only for a page that was printed as it stands.
+ * text names what it rests on. One reading by a separate session then reads the document as it would stand with the
+ * text in it, says in its own words what a user learns, and gives every sentence a verdict. What fails is met by
+ * writing the whole text again, never by an edit inside it, or declined with a reason, which Martin sees. A
+ * rewritten text is read again, at most three readings a round. So the text on Martin's page is the text the last
+ * reading saw, and his approval is stored only for a page that was printed as it stands.
  *
  * Nothing here runs by itself, and a reading is asked about this text only: it opens no other case.
  */
@@ -224,8 +224,19 @@ const fields = (input) => ({
   removes: list(input.removes).map((one) => ({ key: text(one.key), sv: text(one.sv) })),
 });
 
+/** What only the page Martin reads holds: the Swedish account of the text. */
+const ACCOUNT = ['benefit_sv', 'data_sv', 'where_sv', 'press_sv', 'risks_sv'];
+
+/** Whether `input` is the stored text and ground, with at most the Swedish account changed. */
+function sameText(stored, input, context) {
+  if (!stored || !input || typeof input !== 'object' || Array.isArray(input)) return false;
+  const bare = (value) => JSON.stringify(Object.fromEntries(Object.keys(fields({})).filter((key) => !ACCOUNT.includes(key)).map((key) => [key, value[key]])));
+  return bare(stored) === bare(fields(withPlaces(input, context)));
+}
+
 /**
- * Store the desk's text and its ground. `round` says why a new round starts, and is needed once the round's
+ * Store the desk's text and its ground. A text that changes nothing but the Swedish account keeps its reading.
+ * `round` says why a new round starts, and is needed once the round's
  * readings are used up or the case was ready. Returns `{ refused }`, `{ problems }` or `{ written }`.
  */
 export function writeText(env, name, input, { by, round = null, now = new Date(), context = memoroContext(env) }) {
@@ -234,7 +245,9 @@ export function writeText(env, name, input, { by, round = null, now = new Date()
   if (!found) return { refused: `no legal case ${name} — report the need with mc legal need --file <path|->` };
   if (!['need', 'written', 'read', 'ready', ...(found.rule ? ['stopped'] : [])].includes(found.stage)) return { refused: `${name} is ${found.stage}; a new need opens it again (mc legal need)` };
   const spent = found.stage === 'ready' || found.readings >= MAX_READINGS;
-  if (spent && !text(round)) {
+  // The account Martin reads is mended by itself: the text it tells of is read as it stands.
+  const accountAlone = found.stage === 'read' && !found.unread_need && sameText(found.text, input, context);
+  if (spent && !accountAlone && !text(round)) {
     return { refused: found.stage === 'ready'
       ? `${name} is ready as it was read — a change starts a new round: --round "<what Martin asked for, or what was found>"`
       : `${name} has had its ${MAX_READINGS} readings this round — answer what is open (mc legal answer) and show Martin the page, or start a new round: --round "<why>"` };
@@ -242,6 +255,17 @@ export function writeText(env, name, input, { by, round = null, now = new Date()
   input = withPlaces(input, context);
   const problems = textProblems(input, context);
   if (problems.length) return { problems };
+  if (accountAlone) {
+    const corrected = changeCase(env, name, (current) => {
+      if (current.seq !== found.seq) return false;
+      for (const one of current.objections) if (one.status === 'open' && one.unit === SUMMARY) one.status = 'corrected';
+      for (const key of ACCOUNT) current.text[key] = fields(input)[key];
+      delete current.shown;
+      current.seq += 1;
+      return true;
+    }, { now });
+    return corrected ? { written: corrected, account: true } : { refused: `${name} changed while the text was checked — run it again` };
+  }
   const written = changeCase(env, name, (current) => {
     if (current.seq !== found.seq) return false;
     if (spent) {
@@ -262,30 +286,51 @@ export function writeText(env, name, input, { by, round = null, now = new Date()
 
 // ----------------------------------------------------------------------------- read
 
-/** The fixed review: the check, and what the text is judged against. */
+/** The fixed review of the whole: the check, and what the text is judged against. */
 const REVIEW = [
-  ['terminology', 'memoro me is the service and Memoro the company, whoever acts is named rightly, and one thing has one name, as in docs/legal/legal-system-contract.md § Writing Standard and the Privacy Policy'],
-  ['writing', 'the Writing Standard in docs/legal/legal-system-contract.md'],
-  ['commitments', 'nothing goes against or promises more than docs/legal/public-commitments-register.md'],
+  ['place', 'the text belongs where it stands: each thing it says is in the section about that thing, and says nothing a policy does not have to say'],
+  ['whole', 'the document as it would read is one text: nothing is said twice in it, nothing in it contradicts the text, and the order follows the reader'],
+  ['stands', 'Memoro can stand for every claim: none is stronger than what the code does in every case, or than the text itself says elsewhere about mistakes and limits'],
+  ['reader', 'an ordinary user who reads it once can say what happens, who receives what, and what they decide'],
+  ['style', 'one voice with the document around it: the same words for the same thing, the same way of addressing the user, the same kind of sentence, whoever acts named rightly (memoro me is the service, Memoro the company), and the Writing Standard in docs/legal/README.md'],
+  ['commitments', 'nothing goes against docs/legal/public-commitments-register.md, except what Martin has decided'],
   ['providers', 'every fact about a provider or the data agrees with docs/legal/provider-register.md and docs/legal/data-ground-truth.md'],
-  ['outside', 'GDPR Art. 13 and 14, the Google API Services User Data Policy and the app stores\' rules, where they apply'],
-  ['reader', 'what an ordinary user understands it to say, not word for word; what the user does or sets themself is covered'],
-  ['true', 'every sentence is true of what the app does'],
-  ['covered', 'everything done with the data is covered by the text, the Privacy Policy or the Terms'],
-  ['needed', 'all data fetched is needed for the benefit'],
-  ['benefit', 'the benefit survives the text'],
-  [SUMMARY, 'the Swedish account Martin reads (what the user gets, what happens to the data, where it stands, what a press means, the risks) says what the English text and its ground say: nothing in it is untrue of them, and nothing that would change his decision is left out'],
+  ['outside', 'GDPR Art. 13 and 14, the Google API Services User Data Policy and the app stores\' rules, where they apply, are met by the document as a whole; one the text breaks is named by its article'],
 ];
 
-const OBJECTION_SHAPE = '{ "unit": "<unit id>", "about": "…", "misled": "what an ordinary user would be misled about, or empty", "requirement": "the requirement that is broken, or empty", "find": "exact words of the unit that stand in it once, or empty", "replace": "the words that take their place, or empty", "returns": null | "O3", "summary_sv": "…", "means_sv": "…", "recommendation_sv": "…" }';
-const READING_SHAPE = `{ "checks": { ${REVIEW.map(([key]) => `"${key}": { "ok": true | false, "why": "…" }`).join(', ')} }, "facts": [ { "id": "F1", "holds": true | false, "why": "…" } ], "covered": [ { "id": "C1", "holds": true | false, "why": "…" } ], "positions": [ { "slug": "…", "holds": true | false, "why": "…" } ], "objections": [ ${OBJECTION_SHAPE} ], "beside": [ "at most ${BESIDE_MAX} lines" ] }`;
+/** What a sentence can be, and how the fault is told. Only the first is right. */
+const VERDICTS = {
+  stands: null,
+  untrue: 'is not true of what the app does',
+  too_strong: 'promises more than Memoro can stand for',
+  repeated: 'is already said',
+  unneeded: 'is not needed by the reader',
+  unclear: 'cannot be understood by an ordinary reader',
+  misplaced: 'belongs somewhere else',
+  style: 'breaks the style of the document',
+};
+
+const READING_SHAPE = `{ "understood": { "happens": "…", "receives": "…", "decides": "…" }, "sentences": [ { "unit": "<unit id>", "n": 1, "verdict": ${Object.keys(VERDICTS).map((one) => `"${one}"`).join(' | ')}, "why": "… (empty when it stands)", "why_sv": "the same in Swedish" } ], "missing": [ { "unit": "<unit id>", "what": "…", "needed_for": "the article of law that requires it, or the choice the user cannot make without it", "why_sv": "…" } ], "checks": { ${REVIEW.map(([key]) => `"${key}": { "ok": true | false, "why": "…", "why_sv": "…" }`).join(', ')} }, "facts": [ { "id": "F1", "holds": true | false, "why": "…" } ], "covered": [ { "id": "C1", "holds": true | false, "why": "…" } ], "positions": [ { "slug": "…", "holds": true | false, "why": "…" } ], "rewrite": [ { "unit": "<unit id>", "en": "the whole unit written again, or empty when it should go" } ], "account": { "ok": true | false, "why": "…" }, "beside": [ "at most ${BESIDE_MAX} lines" ] }`;
+
+/** A legal document as it would read with the text in its place. */
+function asItWouldRead(document, root, written) {
+  if (!document) return document;
+  const whole = structuredClone({ site: { [root]: document } });
+  for (const unit of written.units) {
+    const key = unit.replaces ? written.existing.find((one) => one.ref === unit.replaces)?.files?.['en-US']?.key : null;
+    if (!Array.isArray(key)) continue;
+    const at = key.slice(0, -1).reduce((node, part) => (node && typeof node === 'object' ? node[part] : undefined), whole);
+    if (at && typeof at === 'object' && typeof at[key.at(-1)] === 'string') at[key.at(-1)] = unit.en;
+  }
+  return whole.site[root];
+}
 
 const block = (title, body) => `## ${title}\n\n${typeof body === 'string' ? body : JSON.stringify(body, null, 1)}\n`;
 
 function readingPrompt(env, found, context) {
   const { text: written } = found;
-  const earlier = found.objections.filter((one) => ['corrected', 'taken', 'standing'].includes(one.status))
-    .map(({ id, status, unit, about, misled, requirement, reason }) => ({ id, status, unit, about, misled, requirement, ...(reason ? { declined_because: reason } : {}) }));
+  const earlier = found.objections.filter((one) => one.cycle === found.cycle && ['corrected', 'standing'].includes(one.status))
+    .map(({ unit, sentence, about, requirement, reason }) => ({ unit, sentence, about, requirement, ...(reason ? { declined_because: reason } : {}) }));
   const changes = written.units.flatMap((unit) => {
     const previous = previousOf(written, unit);
     if (!previous) return [];
@@ -298,84 +343,87 @@ function readingPrompt(env, found, context) {
       'STEP: reading',
       context.dir ? `memoro's main is copied, read-only, at ${context.dir}. Read in it what the app does before you answer.` : '',
       '',
-      'The desk wrote this text and the ground it rests on. Hold the text against that ground, and nothing else:',
-      '- "facts": open the files each fact names. Does the code do what the fact states? A fact marked not built is judged against the need: is it what will be built.',
+      'The desk wrote this text. Judge it as your role says a text is judged, in this order:',
+      '- "understood": before you open any code, read the document as it would read, once, as an ordinary user. Say in your own words, from the text alone, what happens, who receives what, and what the user decides. Where the text does not let you say it, write that.',
+      '- "facts": open the files each fact names. Does the code do what the fact states, in every case? A fact marked not built is judged against the need: is it what will be built.',
       '- "covered": does each quoted passage cover what the desk says it covers?',
       '- "positions": open every source and try to refute each position. It holds unless you can show which requirement it breaks. One that goes against what Martin has decided does not hold.',
+      `- "sentences": give every sentence of the text its verdict, those kept from before too ("stood": true); judge each by the whole, and let a new sentence that says what another already says be "repeated": ${Object.entries(VERDICTS).map(([key, says]) => (says ? `"${key}" (it ${says})` : `"${key}" (it is true, needed, clear and in its place)`)).join(', ')}.`,
+      '- "missing": only what an article of law requires and the whole document does not say, or what the user needs for a choice they have. Name which in "needed_for". A detail of how the app works is not missing. Leaving something out is right when the reader does not need it.',
+      '- A check fails only for what no sentence verdict and nothing in "missing" already says, and only for a fault in this text. What is wrong in a register, in the app or in a sentence that stood before goes to "beside".',
       `- "checks": ${REVIEW.map(([key, against]) => `"${key}" — ${against}.`).join(' ')}`,
-      '- A unit that replaces wording the app already shows is judged by what it changes; the sentences it leaves alone are not this text\'s. A text that leaves the app is judged too: is it true that the app no longer needs it.',
-      '- "objections": object only where you can name what an ordinary user would be misled about or which requirement is broken. Where the smallest change is a replacement of words inside one unit, give it exactly in "find" and "replace"; it is applied as you write it. Set "returns" when an objection already dealt with is back.',
-      `- The Swedish account is what Martin reads before he approves. An objection to it names the unit "${SUMMARY}" and has no exact edit: the desk writes it again.`,
+      '- "rewrite": when a unit fails, the whole unit written again as one text, as a rule shorter, and passing every verdict above itself. Empty list when nothing fails. It is a suggestion to the desk, which writes the text.',
+      '- "account": the Swedish account Martin reads before he approves, judged by itself: is anything in it untrue of the English text, or left out that would change his decision? It says nothing about whether the text is right.',
       `- "beside": a fault in the app you could not avoid seeing that does not bear on this text, one line each, at most ${BESIDE_MAX}. You are not asked to look for any, and an empty list is the usual answer.`,
       '',
       'Answer with one JSON object in a ```json block, in exactly this shape:', '', '```', READING_SHAPE, '```', '',
       block('The need', needsOf(env, found)),
       block('What the user gets', written.benefit), block('What the app does with the data', written.data), block('Where the text is shown', written.where),
-      block('The text', written.units),
-      changes.length ? block('What the text changes in wording the app already shows (the rest of each stands as it is)', changes) : null,
-      written.removes.length ? block('Texts that leave the app with this one', written.removes.map((one) => one.key)) : null,
+      block('The text, sentence by sentence', written.units.map((unit) => ({ unit: unit.id, context: unit.context, rests_on: unit.rests_on, sentences: numbered({ units: [unit] }).map(({ n, sentence }) => ({ n, sentence, ...(stood(written, unit.id, sentence) ? { stood: true } : {}) })) }))),
+      changes.length ? block('What the text changes in wording the app shows today', changes) : null,
+      written.removes.length ? block('Texts that leave the app with this one: is it true that the app no longer needs them', written.removes.map((one) => one.key)) : null,
       block('Covered by', written.covered.length ? written.covered : 'Nothing is quoted.'),
       block('Facts about the app', written.facts.length ? written.facts : 'None stated.'),
       written.positions.length ? block('Positions', written.positions) : null,
       written.decided.length ? block('Martin has decided, and it is not reopened', written.decided) : null,
       block('The Swedish account Martin reads', { 'what the user gets': written.benefit_sv, 'what happens to the data': written.data_sv, 'where it stands': written.where_sv, 'what a press means': written.press_sv || '(nothing to press)', risks: written.risks_sv }),
-      earlier.length ? block('Objections already dealt with', earlier) : null,
-      block('The Privacy Policy (en-US)', context.privacy), block('The Terms (en-US)', context.terms),
+      earlier.length ? block('What earlier readings of this round found (do not ask back what one of them had taken out)', earlier) : null,
+      block('The Privacy Policy as it would read (en-US)', asItWouldRead(context.privacy, 'privacy', written)), block('The Terms as they would read (en-US)', asItWouldRead(context.terms, 'terms', written)),
       block('Approved positions', context.positions.length ? context.positions.map((one) => `### ${one.slug}\n\n${one.text}`).join('\n\n') : 'None yet.'),
       block('Outside rules (read their state; not approvals of text)', context.rules?.length ? context.rules.map((one) => `### ${one.slug}\n\n${one.text}`).join('\n\n') : 'None yet.'),
     ].filter((one) => one !== null).join('\n'),
   };
 }
 
+/** Every sentence of the text, by unit and number. */
+const numbered = (written) => written.units.flatMap((unit) => sentences(unit.en).map((sentence, at) => ({ unit: unit.id, n: at + 1, sentence })));
+/** Whether the sentence stands in the app today, in the place the unit replaces. */
+const stood = (written, id, sentence) => sentences(previousOf(written, written.units.find((one) => one.id === id))?.['en-US']).includes(sentence);
+const verdictOn = (answer, { unit, n }) => list(answer.sentences).find((one) => one?.unit === unit && one.n === n);
+
 /** What a reading must answer to be a reading: the first thing missing, or null. */
 function readingProblem(answer, written) {
+  for (const key of ['happens', 'receives', 'decides']) if (!text(answer.understood?.[key])) return `the reading does not say what a user understands (${key})`;
+  for (const one of numbered(written)) {
+    const said = verdictOn(answer, one);
+    if (!Object.hasOwn(VERDICTS, said?.verdict ?? '')) return `the reading gives no verdict on sentence ${one.n} of ${one.unit}`;
+    if (VERDICTS[said.verdict] && !text(said.why)) return `the reading does not say why sentence ${one.n} of ${one.unit} fails`;
+  }
   for (const [key] of REVIEW) if (typeof answer.checks?.[key]?.ok !== 'boolean') return `the reading does not answer the check ${key}`;
+  if (typeof answer.account?.ok !== 'boolean') return 'the reading does not judge the Swedish account';
   const each = (kind, wanted, id) => {
     const answered = new Map(list(answer[kind]).map((one) => [one?.[id], one]));
     const missing = wanted.find((one) => typeof answered.get(one[id])?.holds !== 'boolean');
     return missing ? `the reading does not say whether ${missing[id]} holds` : null;
   };
   return each('facts', written.facts, 'id') ?? each('covered', written.covered, 'id') ?? each('positions', written.positions, 'slug')
-    ?? (Array.isArray(answer.objections) ? null : 'the reading does not list its objections');
+    ?? (Array.isArray(answer.missing) ? null : 'the reading does not list what is missing');
 }
 
-const once = (whole, part) => Boolean(part) && whole.split(part).length === 2;
-
 /**
- * What the reading objected to, as the case keeps it. An objection counts only when it names what misleads or
- * what is broken; the others are struck. A fact, passage, position or check the reading failed without objecting
- * to it becomes an objection of its own, so nothing it found untrue is passed over. So does a failed check of
- * the Swedish account Martin reads, whatever else was objected to.
+ * What the reading found, as the case keeps it: each new sentence that does not stand (one the app already shows is
+ * told beside them and holds nothing up), each failed check of the whole,
+ * each fact, passage or position that does not hold, and a fault in the Swedish account. Something missing counts
+ * only when it names the law or the user's choice that needs it; the rest is struck, so a text does not grow by
+ * details.
  */
 function objectionsOf(found, answer, written) {
-  const units = new Map(written.units.map((one) => [one.id, one]));
-  const raised = list(answer.objections).map((one) => ({ ...one, unit: text(one?.unit) }));
-  const named = new Set(raised.filter((one) => text(one.misled) || text(one.requirement)).map((one) => one.unit));
-  const failed = (kind, id, label, requirement) => list(answer[kind]).filter((one) => one?.holds === false && !named.has(`${label}:${one[id]}`))
-    .map((one) => ({ unit: `${label}:${one[id]}`, about: text(one.why), requirement, summary_sv: text(one.why) }));
-  if (!named.size) {
-    for (const [key, against] of REVIEW) {
-      if (key !== SUMMARY && answer.checks[key].ok === false) raised.push({ unit: `check:${key}`, about: text(answer.checks[key].why), requirement: against, summary_sv: text(answer.checks[key].why) });
-    }
-  }
-  // What Martin is told is never passed over, whatever else the reading objected to.
-  if (answer.checks[SUMMARY].ok === false && !named.has(SUMMARY)) {
-    raised.push({ unit: SUMMARY, about: text(answer.checks[SUMMARY].why), requirement: REVIEW.find(([key]) => key === SUMMARY)[1], summary_sv: text(answer.checks[SUMMARY].why) });
-  }
-  raised.push(...failed('facts', 'id', 'fact', 'the code does what the fact states'), ...failed('covered', 'id', 'covered', 'the quoted passage covers what it is said to cover'),
-    ...failed('positions', 'slug', 'position', 'the position holds against its sources'));
+  const raised = [
+    ...numbered(written).flatMap((one) => {
+      const { verdict, why, why_sv: sv } = verdictOn(answer, one);
+      return VERDICTS[verdict] && !stood(written, one.unit, one.sentence) ? [{ unit: one.unit, sentence: one.sentence, fault: verdict, about: why, requirement: `the sentence ${VERDICTS[verdict]}`, summary_sv: sv }] : [];
+    }),
+    ...list(answer.missing).map((one) => ({ unit: text(one?.unit), fault: 'missing', about: one?.what, requirement: one?.needed_for, summary_sv: one?.why_sv })),
+    ...REVIEW.filter(([key]) => !answer.checks[key].ok).map(([key, against]) => ({ unit: `check:${key}`, fault: key, about: answer.checks[key].why, requirement: against, summary_sv: answer.checks[key].why_sv })),
+    ...[['facts', 'id', 'fact', 'the code does what the fact states'], ['covered', 'id', 'covered', 'the quoted passage covers what it is said to cover'], ['positions', 'slug', 'position', 'the position holds against its sources']]
+      .flatMap(([kind, id, label, requirement]) => list(answer[kind]).filter((one) => one?.holds === false).map((one) => ({ unit: `${label}:${one[id]}`, fault: 'ground', about: one.why, requirement }))),
+    ...(answer.account.ok ? [] : [{ unit: SUMMARY, fault: 'account', about: answer.account.why, requirement: 'the Swedish account says what the English text says' }]),
+  ];
   const before = found.objections.length;
-  return raised.map((one, at) => {
-    const earlier = found.objections.find((each) => each.id === one.returns);
-    const counts = Boolean(text(one.misled) || text(one.requirement));
-    const edit = units.has(one.unit) && once(units.get(one.unit).en, one.find) && typeof one.replace === 'string' && one.replace !== one.find
-      ? { find: one.find, replace: one.replace } : null;
-    return {
-      id: `O${before + at + 1}`, cycle: found.cycle, reading: found.readings + 1, returns: earlier?.id ?? null, status: counts ? 'open' : 'struck',
-      unit: one.unit, about: text(one.about), misled: text(one.misled), requirement: text(one.requirement), edit,
-      summary_sv: text(one.summary_sv), means_sv: text(one.means_sv), recommendation_sv: text(one.recommendation_sv),
-    };
-  });
+  return raised.map((one, at) => ({
+    id: `O${before + at + 1}`, cycle: found.cycle, reading: found.readings + 1, status: text(one.requirement) ? 'open' : 'struck',
+    unit: one.unit, fault: one.fault, ...(one.sentence ? { sentence: one.sentence } : {}), about: text(one.about), misled: '', requirement: text(one.requirement), summary_sv: text(one.summary_sv),
+  }));
 }
 
 /** Each fact as the approval keeps it: with the hash of every file the reading saw it in. */
@@ -412,7 +460,12 @@ export async function readText(env, name, { now = () => new Date(), tools = real
     writeJsonAtomic(join(caseDir(env, name), 'steps', `${String(current.steps).padStart(2, '0')}-reading.json`), { step: 'reading', at: at.toISOString(), cycle: current.cycle, ...by, answer });
     current.objections.push(...objectionsOf(current, answer, current.text));
     current.readings += 1;
-    current.reading = { by, at: at.toISOString(), beside: list(answer.beside).map(text).filter(Boolean).slice(0, BESIDE_MAX) };
+    const ids = new Set(current.text.units.map((one) => one.id));
+    current.reading = { by, at: at.toISOString(),
+      understood: Object.fromEntries(['happens', 'receives', 'decides'].map((key) => [key, text(answer.understood[key])])),
+      rewrite: list(answer.rewrite).filter((one) => ids.has(one?.unit) && typeof one.en === 'string').map((one) => ({ unit: one.unit, en: one.en.trim() })),
+      stood: numbered(current.text).filter((one) => stood(current.text, one.unit, one.sentence) && VERDICTS[verdictOn(answer, one).verdict]).map((one) => ({ unit: one.unit, sentence: one.sentence, why: text(verdictOn(answer, one).why) })),
+      beside: list(answer.beside).map(text).filter(Boolean).slice(0, BESIDE_MAX) };
     current.statements = statementsOf(current.text.facts, dir);
     Object.assign(current, { stage: 'read', seq: current.seq + 1 });
     return true;
@@ -423,9 +476,9 @@ export async function readText(env, name, { now = () => new Date(), tools = real
 // --------------------------------------------------------------------------- answer
 
 /**
- * The desk's answer to each open objection: `{ objection, taken: true }` applies the reading's own edit, and
- * `{ objection, taken: false, reason }` declines it, to be shown to Martin. An objection without an edit, or one
- * about the ground, is met by writing the text again. Returns `{ refused }`, `{ problems }` or `{ answered }`.
+ * The desk's reason for each open objection it declines: `{ objection, reason }`, to be shown to Martin. What is
+ * taken in is met by writing the whole text again. An untrue sentence, the ground and the Swedish account are
+ * corrected, never declined. Returns `{ refused }`, `{ problems }` or `{ answered }`.
  */
 export function answerObjections(env, name, answers, { now = new Date() } = {}) {
   const found = readCase(env, name);
@@ -434,30 +487,22 @@ export function answerObjections(env, name, answers, { now = new Date() } = {}) 
   if (found.stage !== 'read') return { refused: `${name} is ${found.stage}; objections are answered after a reading` };
   const open = new Map(openObjections(found).map((one) => [one.id, one]));
   const problems = [];
-  const units = new Map(found.text.units.map((one) => [one.id, one.en]));
   const seen = new Set();
   for (const one of list(answers)) {
     const objection = open.get(one?.objection);
     if (!objection || seen.has(objection.id)) { problems.push(`${one?.objection ?? '(none)'} is no open objection, or is answered twice`); continue; }
     seen.add(objection.id);
-    if (one.taken === true) {
-      if (!objection.edit) problems.push(`${objection.id} has no exact edit to take — meet it by writing the text again (mc legal write)`);
-      else if (!once(units.get(objection.unit) ?? '', objection.edit.find)) problems.push(`${objection.id}: its words no longer stand once in ${objection.unit} — write the text again`);
-      else units.set(objection.unit, units.get(objection.unit).replace(objection.edit.find, objection.edit.replace));
-    } else if (one.taken === false) {
-      if (!text(one.reason)) problems.push(`${objection.id} is declined without a reason`);
-      // What the text rests on is right or it is not: Martin is not asked to approve over an untrue fact.
-      else if (!found.text.units.some((unit) => unit.id === objection.unit) && !objection.unit.startsWith('check:')) problems.push(`${objection.id} is about ${objection.unit} — correct ${objection.unit === SUMMARY ? 'the Swedish account' : 'the ground'} and write the text again; it cannot be declined`);
-    } else problems.push(`${objection.id} is neither taken nor declined`);
+    if (one.taken === true) problems.push(`${objection.id} is taken in by writing the whole text again (mc legal write), not by an edit inside it`);
+    else if (!text(one.reason)) problems.push(`${objection.id} is declined without a reason`);
+    else if (objection.unit === SUMMARY) problems.push(`${objection.id} is about the Swedish account — correct it with mc legal write, the text as it stands; it cannot be declined`);
+    else if (/^(?:fact|covered|position):/u.test(objection.unit)) problems.push(`${objection.id} is about ${objection.unit} — correct the ground and write the text again; it cannot be declined`);
+    // Martin is never asked to approve a sentence over a finding that it is not true.
+    else if (objection.fault === 'untrue') problems.push(`${objection.id} says a sentence is not true — write the text again; it cannot be declined`);
   }
   if (problems.length) return { problems };
   const answered = changeCase(env, name, (current) => {
     if (current.seq !== found.seq) return false;
-    for (const one of list(answers)) {
-      const objection = current.objections.find((each) => each.id === one.objection);
-      Object.assign(objection, one.taken ? { status: 'taken' } : { status: 'standing', reason: text(one.reason) });
-    }
-    for (const unit of current.text.units) unit.en = units.get(unit.id);
+    for (const one of list(answers)) Object.assign(current.objections.find((each) => each.id === one.objection), { status: 'standing', reason: text(one.reason) });
     delete current.translations;
     delete current.shown;
     current.seq += 1;

@@ -1,5 +1,7 @@
 /** What a session in the cloud is told before the role and the task every session gets, and what it runs first. */
 
+import { STAYS_HERE_FILE } from './cloud-config.js';
+
 export const CLOUD_CLI_REPO = 'https://github.com/martinforsberg81/memoro-cli';
 
 const LAST = {
@@ -24,6 +26,7 @@ What differs here
 - \`mc gate\`, \`mc shot\` and \`mc dev\` run on this machine, which is yours alone. Give long commands a timeout of 600000 ms.
 - \`mc goal\` changes ${goal} only. The files you write in its directory are sent along with the next mc command; GOAL.json and LOG.md are mc's own.
 - Commit and push after each finished piece, from the first one: this machine can disappear. Push only ${branch}, never with force.
+- If the goal can only be finished on mc-server (it needs \`mc image\` or something else only that machine has), write why to \`${STAYS_HERE_FILE}\` in the goal's directory before your \`mc goal log\`, which sends it along. No cloud session is started on the goal while that file is there.
 - There are no provider, Stripe or production keys here, and there are to be none. Never deploy, never touch production.
 - To tell the desk something that is no question for \`mc ask\`: \`mc cloud message --text "…"\`. Go on working; an answer, if one comes, arrives in this session.
 - Nobody approves anything here. If something is refused, write down the exact words and take another allowed way, or say in your log entry what was not done.

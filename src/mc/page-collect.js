@@ -1867,7 +1867,7 @@ export async function collectPage({
     landing: roundsNow, queued: queuedForMerge, prs: prs.prs, now,
     repos: repos.map((repo) => repo.name),
     pauses: mergePauses({ repos: present, rounds: roundsNow, env, root: home, now, alive }),
-    merger: readMerger({ root, alive }), history: readRounds({ root: home }).rounds,
+    merger: readMerger({ root, alive }), history: readRounds({ root: home, lists: false }).rounds,
     alive, goals, recoverySessions: runner.sessions,
   });
   const records = recordReader(env);
