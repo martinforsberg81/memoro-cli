@@ -55,6 +55,7 @@ import { isDesk, releaseRepair, repairReleaseState } from '../repair-release.js'
 import { setDeskRepairState } from '../repair-reconcile.js';
 import { disposeRepair, REPAIR_DISPOSITIONS, stopRepair } from '../repair-stop.js';
 import { countedGoals, deskAdditions, goalParts, isDocumentationPart, partName, partSections, partsOrder, unreadablePartHeadings } from '../programme-turn.js';
+import { ruleOnMain } from '../legal-rules.js';
 import { approvalOnMain } from '../legal-publish.js';
 import { cutFromOrder } from '../goal-parts.js';
 import { isI18nPart, readI18n } from '../i18n-step.js';
@@ -505,6 +506,11 @@ function refusesUnapprovedLegalText(name, order, env, stderr) {
   let refused = false;
   for (const [number, section] of partSections(order)) {
     const prose = section.replace(/^(`{3,}|~{3,})[^\n]*\n[\s\S]*?^\1[^\n]*$/gmu, '');
+    for (const [, rule] of prose.matchAll(/^Rule: `([^`\n]+)`\.?[ \t]*$/gmu)) {
+      if (ruleOnMain(env, rule)) continue;
+      refused = true;
+      stderr.write(`mc: ${name} is not ready — Part ${number} needs the rule ${rule} tried; see mc legal ${rule}\n`);
+    }
     for (const [, text] of prose.matchAll(/^Legal text: `([^`\n]+)`\.?[ \t]*$/gmu)) {
       const found = approvalOnMain(env, text);
       if (found.read && found.record !== null) continue;

@@ -6,6 +6,7 @@
  * named repositories at origin/main, which writes PROGRAMME-REVIEW.md beside the programme.
  * The report is advice: it records no verdict, and no state, goal or turn reads it.
  */
+import { ruleReviewGround } from './legal-rules.js';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { appendFileSync, chmodSync, existsSync, lstatSync, mkdirSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -404,6 +405,8 @@ export async function programmeReviewCall({ target, ctx, text, repos, deps = {} 
       'The repositories are read-only exports at origin/main (no repository metadata):',
       ...repos.map(({ repo }) => `${repo}: ${join(checkout, repo)}`),
       `Write only ${join(target.dir, PROGRAMME_REVIEW_FILE)}: line one findings: <n>; then each finding with its part, entry and narrowest fix.`,
+      'Outside rules: identify each part changing any What we are row or adding a provider; report a missing Rule: `<case>`. line, but do not require a line for an unchanged scope.',
+      ruleReviewGround(env),
       'README.md follows:', text,
     ].join('\n\n'),
     store: () => null,

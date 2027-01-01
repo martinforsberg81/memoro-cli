@@ -4,6 +4,8 @@ description: What to do with something you found that is not your job in mc (mem
 ---
 # Proposals
 
+Whether an outside rule applies is not a proposal: read `mc legal rules` and report an unanswered question through `mc legal need` as [asking-martin](asking-martin.md) says. A programme names the resulting rule, not a second answer.
+
 What you found that is not your job is a proposal: one file per finding,
 `<date>-<system>-<slug>.md`, in the area it belongs to:
 `~/mc/areas/<repo>/<area>/proposals/`. An area is an area page a repository

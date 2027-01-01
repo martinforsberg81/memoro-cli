@@ -13,7 +13,10 @@ import { describe, it } from 'node:test';
 import { run } from '../../../src/mc/commands/legal.js';
 import { listCases, openCase, parseNeed, readCase } from '../../../src/mc/legal-case.js';
 import { approvalRecord, publishApproval, replaceWording } from '../../../src/mc/legal-publish.js';
-import { legalWork } from '../../../src/mc/legal-runner.js';
+import { run as programs } from '../../../src/mc/commands/programs.js';
+import { fingerprint } from '../../../src/mc/legal-rule-format.js';
+import { rulePage, ruleOpening, ruleReviewGround } from '../../../src/mc/legal-rules.js';
+import { legalWork, legalStep } from '../../../src/mc/legal-runner.js';
 import { getAdapter } from '../../../src/adapters/index.js';
 import { askModel, memoroContext, removeTree, translateUnits } from '../../../src/mc/legal-session.js';
 import { git, makeTempRepo } from '../_helpers/git-fixture.js';
@@ -644,5 +647,212 @@ describe('rules in the existing legal system of record', () => {
       assert.deepEqual(done, { state: 'failed', problem: 'new-rule is a rule page, not a text-case position' });
       assert.equal(git(memoro.dir, 'show origin/main:docs/legal/positions/new-rule.md'), page.trim());
     } finally { memoro.cleanup(); a.done(); }
+  });
+});
+
+// The existing case and publication fixture, with outside-rule reports instead of text needs.
+const RULE_QUOTE = 'An integration must keep its own control.';
+const RULE_REF = '[Provider](https://example.invalid/rule) — clause 1; from: 2026-11-01';
+const ruleNeed = ({ title = 'Outside control', ref = RULE_REF, words = RULE_QUOTE, why = 'Does the control apply?', facts = '' } = {}) =>
+  `# ${title}\n\n## Rule\n\n${ref}\n> ${words}\n\n## Why it is raised\n\n${why}\n${facts ? `\n## Changed facts\n\n${facts}\n` : ''}`;
+const ruleSeed = ({ ref = RULE_REF, baseline = true, state = 'met', decided = 'Martin 2026-11-01: keep the control.' } = {}) =>
+  `# Seed answer\n\n- Rule: ${ref}\n- Applies: yes — integration is used.\n- Asks: A control.\n- State: ${state} — ${state === 'met' ? '`src/control.js`' : 'no order'}\n- Due: none\n- Decided: ${decided}\n- Tried: 2026-11-01 by hand.${baseline ? `; quote-sha256: ${fingerprint(RULE_QUOTE)}` : ''}\n`;
+const ruleProposal = (extra = {}) => ({ prior_answer: false, applies: 'yes — integration is used.', asks: 'A control.', state: 'met', detail: '`src/control.js`', due: 'none', reason: 'Source and current control agree.', change: '', change_sv: '',
+  title_sv: 'En egen kontroll', applies_sv: 'Ja, tjänsten används.', asks_sv: 'En kontroll.', due_sv: 'Nu', otherwise_sv: 'Åtkomsten kan stängas.', recommendation_sv: 'Behåll kontrollen.', ...extra });
+const counterRule = (agree = true) => ({ agree, reason: agree ? 'The source and code agree.' : 'The source does not establish this.', reason_sv: agree ? 'Stämmer.' : 'Källan ger inte detta svar.' });
+
+function ruleFixture(seeds = {}) {
+  const a = home();
+  const memoro = makeTempRepo({ name: 'outside-rules' });
+  const dir = join(memoro.dir, 'docs/legal/positions');
+  mkdirSync(dir, { recursive: true });
+  mkdirSync(join(memoro.dir, 'src'), { recursive: true });
+  writeFileSync(join(memoro.dir, 'src/control.js'), 'export const control = true;\n');
+  writeFileSync(join(memoro.dir, 'docs/legal/data-ground-truth.md'), '# Ground\n\n## What we are — scope of outside rules\n\n| Fact | Current scope |\n|---|---|\n| AI providers in use | A provider |\n\n## Another section\nDetails.\n');
+  for (const [name, page] of Object.entries(seeds)) writeFileSync(join(dir, `${name}.md`), page);
+  git(memoro.dir, 'add -A'); git(memoro.dir, 'commit -qm "Rule fixture"'); git(memoro.dir, 'push -q origin main');
+  const env = { ...a.env, MC_LEGAL_MEMORO: memoro.dir };
+  const need = (file) => mc(['need', '--file', '-'], env, { file });
+  const step = (name, answer, now = () => NOW) => legalStep(name, { env, now, rules: {
+    snapshot: () => ({ dir: memoro.dir }),
+    ask: async (call) => ({ answer: typeof answer === 'function' ? await answer(call) : answer, tool: call.step.includes('counter') ? 'codex' : 'claude', model: 'fixed' }),
+  } });
+  return { ...a, dir, env, memoro, need, step, done: () => { memoro.cleanup(); a.done(); } };
+}
+
+function rulePublication(a) {
+  const prs = [];
+  let down = true;
+  const deps = { queue: () => {}, gh: (args) => {
+    if (args[1] === 'list') return { ok: true, stdout: JSON.stringify(prs) };
+    if (down) return { ok: false, stderr: 'HTTP 502' };
+    prs.push({ number: 7, url: 'https://example.invalid/memoro/pull/7', state: 'OPEN', mergeable: 'MERGEABLE' });
+    return { ok: true, stdout: prs[0].url };
+  } };
+  const publish = (name, now = later(1)) => publishApproval(name, { env: a.env, now, deps });
+  return { prs, publish, up: () => { down = false; }, land: async (name) => {
+    const { approval } = readCase(a.env, name);
+    git(a.memoro.dir, `push -q origin legal/${name}-${approval.id}:main`);
+    return publish(name, later(3));
+  } };
+}
+
+describe('trying outside rules in mc legal', () => {
+  it('answers a recorded quotation without a case and joins the same clause under new wording or titles; changes reopen it', async () => {
+    const a = ruleFixture({ 'seed-control': ruleSeed(), 'unknown-baseline': ruleSeed({ ref: RULE_REF.replace('clause 1', 'clause 2'), baseline: false }) });
+    try {
+      assert.deepEqual(await a.need(ruleNeed({ title: 'Different name', why: 'New wording of the question.' })), { code: 0, out: 'mc: seed-control — already answered: met\n', err: '' });
+      assert.deepEqual(listCases(a.env), []);
+      assert.match((await a.need(ruleNeed({ words: '' }))).err, /does not quote the rule/u);
+      assert.deepEqual(listCases(a.env), []);
+      const changed = ruleNeed({ words: 'An integration must keep two controls.' });
+      assert.match((await a.need(changed)).out, /seed-control — opened rule/u);
+      const initial = readCase(a.env, 'seed-control');
+      await a.need(ruleNeed({ title: 'Other title', words: 'An integration must keep two controls.', why: 'Same question another way.' }));
+      assert.deepEqual(readCase(a.env, 'seed-control'), initial);
+      await a.need(ruleNeed({ words: 'An integration must keep two controls.', ref: RULE_REF.replace('2026-11-01', '2027-02-01') }));
+      assert.equal(readCase(a.env, 'seed-control').cycle, 2);
+      const unknown = ruleNeed({ ref: RULE_REF.replace('clause 1', 'clause 2') });
+      assert.match((await a.need(unknown)).out, /unknown-baseline — opened rule/u);
+      await a.step('unknown-baseline', ruleProposal({ prior_answer: true }));
+      await a.step('unknown-baseline', counterRule());
+      const found = readCase(a.env, 'unknown-baseline');
+      assert.equal(found.stage, 'approved', 'the unknown baseline is read once, not sent to Martin');
+      assert.match(found.approval.rule_page, /Decided: Martin 2026-11-01: keep the control\./u);
+      assert.equal(rulePage('unknown-baseline', found.approval.rule_page).fingerprint, fingerprint(RULE_QUOTE));
+      assert.deepEqual(listCases(a.env).map((one) => one.name), ['seed-control', 'unknown-baseline']);
+    } finally { a.done(); }
+  });
+
+  it('publishes met and inapplicable answers automatically, retrying from the same decision and never opening a second PR', async () => {
+    const a = ruleFixture();
+    try {
+      await a.need(ruleNeed());
+      assert.deepEqual(legalWork({ repos: ['memoro'], env: a.env, now: NOW }).map((it) => it.legalCase), ['outside-control']);
+      await a.step('outside-control', (call) => { assert.match(call.prompt.text, /data-ground-truth.md/u); return ruleProposal(); });
+      await a.step('outside-control', (call) => { assert.equal(call.avoid, 'claude'); return counterRule(); });
+      const { approval } = readCase(a.env, 'outside-control');
+      assert.equal(readCase(a.env, 'outside-control').stage, 'approved');
+      const publication = rulePublication(a);
+      assert.equal((await publication.publish('outside-control')).state, 'failed');
+      assert.deepEqual(readCase(a.env, 'outside-control').approval, approval);
+      publication.up();
+      assert.equal((await publication.publish('outside-control', later(2))).state, 'queued');
+      const branch = `legal/outside-control-${approval.id}`;
+      assert.equal(git(a.memoro.dir, `show ${branch}:docs/legal/positions/outside-control.md`), approval.rule_page.trim());
+      assert.deepEqual(git(a.memoro.dir, `diff --name-only origin/main ${branch}`).split('\n'), ['docs/legal/positions/outside-control.md']);
+      await publication.publish('outside-control', later(3));
+      assert.equal(publication.prs.length, 1);
+      assert.equal((await publication.land('outside-control')).state, 'landed');
+      assert.match((await a.need(ruleNeed({ title: 'Renamed' }))).out, /outside-control — already answered: met/u);
+      assert.equal(readCase(a.env, 'outside-control').stage, 'published');
+      assert.deepEqual(readCase(a.env, 'outside-control').approval, approval);
+      await a.need(ruleNeed({ facts: 'Integration now handles another kind of data.' }));
+      assert.equal(readCase(a.env, 'outside-control').stage, 'need');
+      assert.equal(readCase(a.env, 'outside-control').cycle, 2);
+      await a.step('outside-control', ruleProposal({ state: 'not met', detail: 'no order' }));
+      assert.equal(readCase(a.env, 'outside-control').failures, 1, 'a previous decision cannot be replaced without naming what changed');
+      await a.need(ruleNeed({ title: 'No scope', ref: RULE_REF.replace('clause 1', 'clause 3') }));
+      await a.step('no-scope', ruleProposal({ applies: 'no — not offered.', state: 'not needed', detail: 'Outside scope.' }));
+      await a.step('no-scope', counterRule());
+      assert.equal(readCase(a.env, 'no-scope').stage, 'approved');
+      assert.match(readCase(a.env, 'no-scope').approval.rule_page, /State: not needed/u);
+      assert.deepEqual(legalWork({ repos: ['memoro'], env: a.env, now: NOW }).map((one) => one.legalCase), ['no-scope']);
+    } finally { a.done(); }
+  });
+
+  it('holds a scoped order until the decided page reaches main, presents the Swedish question, and leaves an unchanged order alone', async () => {
+    const a = ruleFixture();
+    const martin = { ...a.env, MC_ROLE: 'martin' };
+    const call = async (...argv) => {
+      let out = '', err = '';
+      const code = await programs(argv, { env: martin, now: NOW, stdout: { write: (text) => { out += text; } }, stderr: { write: (text) => { err += text; } } });
+      return { code, out, err };
+    };
+    try {
+      await a.need(ruleNeed());
+      await a.step('outside-control', ruleProposal({ state: 'not met', detail: 'no order', due: '2027-02-01', recommendation_sv: 'Bygg kontrollen.' }));
+      await a.step('outside-control', counterRule());
+      assert.equal(readCase(a.env, 'outside-control').stage, 'ready');
+      assert.match((await mc(['approve', 'outside-control', '--words', 'Ja.'], martin)).err, /print mc legal page/u);
+      const shown = await mc(['page', 'outside-control'], martin);
+      assert.match(shown.out, /Gäller oss: Ja.*\nVad som krävs: En kontroll\.\nSenast: Nu\. Annars: Åtkomsten kan stängas\.\nJag rekommenderar: Bygg kontrollen\./u);
+      assert.match((await mc(['approve', 'outside-control', '--words', 'Ja.'], martin)).err, /name the order/u);
+      for (const name of ['changed-scope', 'unchanged-scope']) {
+        assert.equal((await call('create', name, '--end', 'Done.')).code, 0);
+        writeFileSync(join(a.root, 'programs', name, 'README.md'), `# ${name}\n\nRepositories: memoro-cli.\n\n## Decided\n\n### Added by the desk\n\nNone.\n\n## Parts\n\n### Part 1 — One\n\n\`\`\`\nRule: \`example-only\`.\n\`\`\`\n\n### Part 2 — Two\n${name === 'changed-scope' ? 'Rule: `outside-control`.\n' : ''}`);
+      }
+      assert.match((await call('state', 'changed-scope', 'ready', '--no-acts')).err, /Part 2 needs the rule outside-control tried/u);
+      assert.equal((await call('state', 'unchanged-scope', 'ready', '--no-acts')).code, 0);
+      assert.equal((await mc(['approve', 'outside-control', '--words', 'Bygg den.', '--order', 'changed-scope'], martin)).code, 0);
+      const approved = readCase(a.env, 'outside-control').approval;
+      assert.match(approved.rule_page, /State: not met — Order: changed-scope\./u);
+      assert.match(approved.rule_page, /Decided: Martin 2026-11-14: “Bygg den\.”/u);
+      const publication = rulePublication(a); publication.up();
+      assert.equal((await publication.publish('outside-control')).state, 'queued');
+      assert.equal((await call('state', 'changed-scope', 'ready', '--no-acts')).code, 1);
+      await publication.land('outside-control');
+      assert.equal((await call('state', 'changed-scope', 'ready', '--no-acts')).code, 0);
+      assert.match(ruleReviewGround(a.env), /AI providers in use[\s\S]*outside-control/u);
+      assert.doesNotMatch(ruleReviewGround(a.env), /Another section/u);
+    } finally { a.done(); }
+  });
+
+  it('counts unusable answers, not outages, stops at five and does not work on a dropped case; disagreement is bounded', async () => {
+    const a = ruleFixture();
+    try {
+      await a.need(ruleNeed());
+      const name = 'outside-control';
+      const unavailable = () => { throw Object.assign(new Error('quota'), { code: 'LEGAL_UNAVAILABLE' }); };
+      for (let i = 0; i < 4; i += 1) await a.step(name, {}, later(i));
+      assert.equal(readCase(a.env, name).failures, 4);
+      await a.step(name, unavailable, later(4));
+      assert.equal(readCase(a.env, name).failures, 4);
+      assert.equal(readCase(a.env, name).stage, 'need');
+      await a.step(name, {}, later(5));
+      assert.equal(readCase(a.env, name).stage, 'stopped');
+      assert.deepEqual(legalWork({ repos: ['memoro'], env: a.env, now: later(6)() }), []);
+      assert.equal((await a.step(name, () => assert.fail('sixth try'), later(6))).ran, false);
+      for (const verb of ['again', 'drop']) assert.equal((await mc([verb, name, ...(verb === 'drop' ? ['--reason', 'no need'] : [])], { ...a.env, MC_HEADLESS: '1' })).code, 2);
+      assert.equal((await mc(['again', name], a.env)).code, 0);
+      for (let i = 0; i < 3; i += 1) {
+        await a.step(name, ruleProposal(), later(7));
+        await a.step(name, counterRule(false), later(7));
+      }
+      assert.deepEqual([readCase(a.env, name).stage, readCase(a.env, name).readings], ['ready', 3]);
+      assert.match((await mc(['page', name], a.env)).out, /Läsarna är inte överens/u);
+      assert.equal((await mc(['drop', name, '--reason', 'No longer needed'], a.env)).code, 0);
+      await a.need(ruleNeed({ words: 'A changed rule.' }));
+      assert.equal(readCase(a.env, name).stage, 'dropped');
+      assert.deepEqual(legalWork({ repos: ['memoro'], env: a.env, now: later(8)() }), []);
+    } finally { a.done(); }
+  });
+
+  it('shows dated, overdue, uncommissioned and stopped rules at their respective opening times', () => {
+    const due = rulePage('dated', ruleSeed({ state: 'not met' }).replace('- Due: none', '- Due: 2027-02-01'));
+    const noOrder = { ...due, slug: 'now', due: 'applies now' };
+    const met = { ...due, slug: 'met', state: 'met' };
+    let reminders = {};
+    const lines = (now) => {
+      const opening = ruleOpening([due, noOrder, met], [{ name: 'stopped', rule: {}, stage: 'stopped' }], new Date(now), reminders);
+      reminders = opening.reminders;
+      return opening.lines.join('\n');
+    };
+    assert.doesNotMatch(lines('2026-12-02'), /Rules with a date/u);
+    assert.match(lines('2026-12-03'), /dated — 2027-02-01, 60 days/u);
+    assert.doesNotMatch(lines('2026-12-04'), /Rules with a date/u);
+    assert.doesNotMatch(lines('2026-12-09'), /Rules with a date/u);
+    assert.match(lines('2026-12-10'), /dated — 2027-02-01, 53 days/u);
+    assert.match(lines('2027-01-18'), /dated — 2027-02-01, 14 days/u);
+    assert.match(lines('2027-01-19'), /dated — 2027-02-01, 13 days/u);
+    const weekly = lines('2027-02-01');
+    assert.match(weekly, /Rules that apply now without an order: 2 — mc legal rules/u);
+    assert.match(weekly, /Legal cases stopped: stopped, after five unusable answers — mc legal again stopped/u);
+    assert.doesNotMatch(weekly, /Rules with a date: met/u);
+    assert.match(lines('2027-02-04'), /Rules past their date: dated — 2027-02-01, 3 days ago/u);
+    assert.doesNotMatch(lines('2027-02-04'), /Rules that apply now without an order/u);
+    const unread = ruleOpening(null, [], new Date('2027-02-08'), reminders);
+    assert.deepEqual(unread.reminders, reminders, 'an unread register consumes no reminder');
+    assert.match(lines('2027-02-08'), /Rules that apply now without an order: 2/u);
   });
 });

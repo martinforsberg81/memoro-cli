@@ -25,6 +25,8 @@ import { areaKeysOnDisk, areaKeysToName, areasHome, FALLBACK_AREAS } from './are
 import { programmeRoutes } from './helper-turn.js';
 import { signalsSince } from './signals-state.js';
 import { backupLate, readBackupStatus } from './backup-status.js';
+import { readRules, ruleOpening } from './legal-rules.js';
+import { memoroRepo } from './legal-session.js';
 import { listCases, waitsForDesk } from './legal-case.js';
 
 export const DAY_MS = 24 * 60 * 60 * 1000;
@@ -35,14 +37,16 @@ const LAST_OPEN = 'last-open.json';
 export function lastOpenPath(env = process.env) { return join(martinDir(env), LAST_OPEN); }
 
 /** The time of the last successful opening, or null before the first. An unreadable file is an error, never a reason to show the history again. */
-export function readLastOpen({ env = process.env, read = readDeskText } = {}) {
+export function readLastOpenRecord({ env = process.env, read = readDeskText } = {}) {
   const text = read(lastOpenPath(env));
   if (text == null) return null;
   let value = null;
   try { value = JSON.parse(text); } catch { /* refused below */ }
   if (typeof value?.at !== 'string' || !Number.isFinite(Date.parse(value.at))) throw new Error(`${lastOpenPath(env)} does not hold a valid "at" time`);
-  return value.at;
+  return value;
 }
+
+export function readLastOpen(options = {}) { return readLastOpenRecord(options)?.at ?? null; }
 
 export const timeOf = (text) => Date.parse(text) || 0;
 export const oneLine = (text) => String(text ?? '').replace(/\s+/gu, ' ').trim();
@@ -265,10 +269,19 @@ export function buildOpening({ env = process.env, home = programsHome(env), now 
   const untested = openingUntested(items);
   const stopped = stoppedFollowUps(home, { env });
   // Only how many legal cases the desk has work on: mc legal list names them.
-  const legal = listCases(env).filter(waitsForDesk).length;
+  const legalCases = listCases(env);
+  const legal = legalCases.filter(waitsForDesk).length;
+  const previous = readLastOpenRecord({ env, read })?.rule_reminders ?? {};
+  let rules = ruleOpening(null, legalCases, now, previous);
+  if (memoroRepo(env)) {
+    try { rules = ruleOpening(readRules(env), legalCases, now, previous); }
+    catch (error) { rules.lines.push(`Rules could not be read: ${error.message}`); }
+  }
   return {
     generated_at: now.toISOString(), last_opened: last, since,
     ...(legal ? { legal_waiting: legal } : {}),
+    ...(rules.lines.length ? { legal_rules: rules.lines } : {}),
+    ...(Object.keys(rules.reminders).length ? { legal_rule_reminders: rules.reminders } : {}),
     texts: openingTexts({ items, env, home, goals }), acts: openingActs({ items, env, home, goals }),
     ...(repairStops.length ? { repair_stops: repairStops } : {}),
     ...(reviewStops.length ? { review_stops: reviewStops } : {}),

@@ -2306,7 +2306,7 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
   }
   /* ------------------------------------------------------------- legal cases */
 
-  /** One step of one approved legal case (legal-runner.js) in a lane: its pull request towards memoro's main. */
+  /** One step of a legal case (legal-runner.js) in a lane: a rule reading or a stored decision towards main. */
   async function legalPass(item, { lane }) {
     const { name, repo: repoName } = item;
     const claimed = lock(root, () => {

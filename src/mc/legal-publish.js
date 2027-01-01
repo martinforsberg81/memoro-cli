@@ -10,7 +10,9 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
-import { caseDir, changeCase, readCase, reopen } from './legal-case.js';
+import { caseDir, changeCase, readCase, reopen, resetRule } from './legal-case.js';
+import { readRules, rulePage } from './legal-rules.js';
+import { overlaps, textHash } from './legal-rule-format.js';
 import { approvalPath, fileHash, readStatements } from './legal-check.js';
 import { PLACE_RULE, PLACE_SHAPE, placeProblem, putWording } from './legal-place.js';
 import { askModel, gitIn, isTextPosition, memoroRepo, memoroSnapshot } from './legal-session.js';
@@ -169,21 +171,38 @@ async function buildBranch({ name, approval, env, repo, branch, openPr, git, gh,
   mkdirSync(dirname(tree), { recursive: true });
   must(git(repo, ['worktree', 'add', '--force', '-q', '-B', branch, tree, 'origin/main']), 'the worktree could not be made');
   try {
-    const { release } = await releasable({ name, approval, tree, env, ask, snapshot });
-    const lost = release ? replaceWording(tree, approval.units) : [];
-    if (lost.length) return { lost };
-    mkdirSync(join(tree, 'docs/legal/approvals'), { recursive: true });
-    writeFileSync(join(tree, approvalPath(name)), approvalRecord(name, approval));
-    writePositions(tree, name, approval);
+    let body;
+    let title;
+    if (approval.rule_page) {
+      const slug = approval.rule_slug ?? name;
+      const path = join(tree, positionPath(slug));
+      const before = existsSync(path) ? readFileSync(path, 'utf8') : null;
+      if ((before === null) !== (approval.prior === null) || (before !== null && textHash(before) !== textHash(approval.prior))) throw new Error(`${name}: the rule page changed since the reading`);
+      const parsed = rulePage(slug, approval.rule_page);
+      const others = readRules({ ...env, MC_LEGAL_MEMORO: tree, MC_LEGAL_REF: 'HEAD' });
+      if (others.some((page) => page.slug !== slug && overlaps(page.refs, parsed.refs))) throw new Error(`${name}: another page holds this clause`);
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, approval.rule_page);
+      title = `Legal: rule ${name}`;
+      body = `The rule decision recorded by mc legal (${approval.id}) on ${approval.at.slice(0, 10)}. The counter-read page is published as stored, without changing any legal text.`;
+    } else {
+      const { release } = await releasable({ name, approval, tree, env, ask, snapshot });
+      const lost = release ? replaceWording(tree, approval.units) : [];
+      if (lost.length) return { lost };
+      mkdirSync(join(tree, 'docs/legal/approvals'), { recursive: true });
+      writeFileSync(join(tree, approvalPath(name)), approvalRecord(name, approval));
+      writePositions(tree, name, approval);
+      const words = release || !approval.units.some((unit) => unit.replaces)
+        ? 'and, where the app already shows the text, the new wording.'
+        : `The new wording is not placed: the code does not yet do all the text states. The build places it.`;
+      body = `Martin approved the text \`${name}\` on ${approval.at.slice(0, 10)} (approval ${approval.id}), recorded by the desk with \`mc legal approve\`.\n\nThis pull request is made from the stored approval: the record in \`${approvalPath(name)}\`, the positions it rests on ${words}\n`;
+      title = `Legal: approved text ${name}`;
+    }
     must(git(tree, ['add', '-A']), 'git add');
-    must(git(tree, ['commit', '-q', '-m', `Record the approval of the legal text ${name}`]), 'git commit');
+    must(git(tree, ['commit', '-q', '-m', approval.rule_page ? `Record the legal rule ${name}` : `Record the approval of the legal text ${name}`]), 'git commit');
     must(git(tree, ['push', '-q', '--force', 'origin', branch]), 'git push');
     if (openPr) return { pr: openPr };
-    const words = release || !approval.units.some((unit) => unit.replaces)
-      ? 'and, where the app already shows the text, the new wording.'
-      : `The new wording is not placed: the code does not yet do all the text states. The build places it.`;
-    const body = `Martin approved the text \`${name}\` on ${approval.at.slice(0, 10)} (approval ${approval.id}), recorded by the desk with \`mc legal approve\`.\n\nThis pull request is made from the stored approval: the record in \`${approvalPath(name)}\`, the positions it rests on ${words}\n`;
-    const url = must(gh(['pr', 'create', '--head', branch, '--base', 'main', '--title', `Legal: approved text ${name}`, '--body', body], tree), 'gh pr create').split('\n').at(-1);
+    const url = must(gh(['pr', 'create', '--head', branch, '--base', 'main', '--title', title, '--body', body], tree), 'gh pr create').split('\n').at(-1);
     const number = Number(/\/pull\/(\d+)/u.exec(url)?.[1]);
     if (!number) throw new Error(`gh pr create named no pull request: ${url}`);
     return { pr: { number, url } };
@@ -241,11 +260,21 @@ export async function publishApproval(name, { env, now = () => new Date(), deps 
   const attempts = found.publication?.attempts ?? 0;
   try {
     const memoro = memoroRepo(env);
-    const main = approvalOnMain(env, name, { git });
-    if (!main.read) throw new Error(main.reason);
-    if (main.record?.includes(`Approval: ${found.approval.id}`)) {
+    let landed;
+    if (found.rule) {
+      if (!memoro) throw new Error('memoro has no checkout here');
+      git(memoro.checkout, ['fetch', '-q', 'origin', 'main']);
+      const shown = git(memoro.checkout, ['show', `origin/main:${positionPath(found.approval.rule_slug ?? name)}`]);
+      landed = shown.ok && textHash(shown.stdout) === textHash(found.approval.rule_page);
+    } else {
+      const main = approvalOnMain(env, name, { git });
+      if (!main.read) throw new Error(main.reason);
+      landed = main.record?.includes(`Approval: ${found.approval.id}`);
+    }
+    if (landed) {
       save({ ...found.publication, state: 'landed', next_check: null, retry_after: null, last_error: null }, (current) => {
         current.stage = 'published';
+        if (current.pending) resetRule(current, { ...current.pending, prior: current.approval.rule_page });
         if (current.reopen) { delete current.reopen; reopen(current); }
       });
       return { state: 'landed' };

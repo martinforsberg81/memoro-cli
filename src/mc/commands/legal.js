@@ -12,6 +12,7 @@ import { MAX_READINGS, listCases, needsOf, openCase, openObjections, parseNeed, 
 import { TEXT_SHAPE, answerObjections, approve, dropCase, edit, pageShown, previousOf, readText, translateText, writeText } from '../legal-desk.js';
 import { publishApproval } from '../legal-publish.js';
 import { help, review } from '../legal-short.js';
+import { approveRule, againRule, ruleDecisionPage } from '../legal-rule-case.js';
 import { readRules, ruleList } from '../legal-rules.js';
 import { sessionIdentity } from '../session-role.js';
 import { scanArgs } from './flags.js';
@@ -21,7 +22,7 @@ const FILE = { strictValues: ['--file'] };
 export const ROUTES = {
   '': {}, list: {}, rules: { check: ({ positional }) => (positional.length > 1 ? 'mc legal rules takes at most one word' : null) }, need: FILE, help: FILE, review: { check: ({ positional }) => (positional.length ? null : 'mc legal review takes the name of each text') },
   write: { strictValues: ['--file', '--round'], check: one }, read: { check: one }, answer: { ...FILE, check: one },
-  translate: { check: one }, page: { check: one }, approve: { strictValues: ['--words'], check: one }, drop: { strictValues: ['--reason'], check: one },
+  translate: { check: one }, page: { check: one }, approve: { strictValues: ['--words', '--state', '--order'], check: one }, again: { check: one }, drop: { strictValues: ['--reason'], check: one },
   '*': { check: ({ positional }) => (positional.length > 1 ? 'mc legal takes one case at most' : null) },
 };
 
@@ -85,8 +86,11 @@ function need(argv, io) {
   if (text === null) return 2;
   const parsed = parseNeed(text);
   if (parsed.error) { io.stderr.write(`mc: ${parsed.error}\n`); return 2; }
-  const done = openCase(io.env, parsed, { now: io.now() });
-  io.stdout.write(`mc: ${done.name} — ${OUTCOMES[done.outcome]}\n`);
+  let done;
+  try { done = openCase(io.env, parsed, { now: io.now() }); }
+  catch (error) { io.stderr.write(`mc: could not report the need — ${error.message}\n`); return 1; }
+  if (done.error) { io.stderr.write(`mc: ${done.error}\n`); return 2; }
+  io.stdout.write(`mc: ${done.name} — ${OUTCOMES[done.outcome] ?? done.outcome}\n`);
   return 0;
 }
 
@@ -161,6 +165,17 @@ const objectionLine = (one) => [
 
 /** Where the case stands and what the desk does next, in English: this is the desk's working view, not Martin's. */
 function show(found, { env, stdout }) {
+  if (found.rule) {
+    stdout.write([`${found.name} — ${statusOf(found)}`, `round ${found.cycle}, reading ${found.readings} of ${MAX_READINGS}`, '', needsOf(env, found),
+      ...(found.proposal ? ['', '## Preparation', JSON.stringify(found.proposal.answer, null, 2)] : []),
+      ...(found.counter ? ['', '## Counter-reading', JSON.stringify(found.counter.answer, null, 2)] : []),
+      ...(found.failure ? [`Last failure: ${found.failure.problem}`] : []),
+      ...(found.approval ? ['', found.approval.rule_page] : []),
+      ...(found.stage === 'ready' ? [`Next: mc legal page ${found.name}; record Martin's decision with mc legal approve ${found.name} --words "<his words>" [--state <state>] [--order <programme>]`] : []),
+      ...(found.stage === 'stopped' ? [`Next: mc legal again ${found.name} or mc legal drop ${found.name} --reason "…"`] : []), '',
+    ].join('\n'));
+    return 0;
+  }
   const out = [`${found.name} — ${statusOf(found)}`, `round ${found.cycle}, reading ${found.readings} of ${MAX_READINGS}`, '', needsOf(env, found), ''];
   if (found.text) {
     // A unit that changes a shown text is listed by the sentences it takes out and puts in.
@@ -198,6 +213,7 @@ const section = (title, body) => `## ${title}\n\n${body}\n`;
 
 /** The page the desk shows Martin, in Swedish and without technical detail. The text itself is its English original: he approves that, and the other languages are translations of it (Martin, 2026-12-26). */
 export function page(found) {
+  if (found.rule) return ruleDecisionPage(found);
   const written = found.text;
   const quote = (words) => `> ${words.split('\n').join('\n> ')}`;
   // A unit that changes a text already in the app is shown as that change: the sentences that go and the ones that come.
@@ -282,7 +298,7 @@ const DESK = {
     if (!found) { io.stderr.write(`mc: no legal case ${got.name}\n`); return 2; }
     // An approved text keeps the page it was approved on.
     if (found.approval?.page && ['approved', 'published'].includes(found.stage)) { io.stdout.write(`${found.approval.page}\n`); return 0; }
-    if (found.stage !== 'ready') { io.stderr.write(`mc: ${got.name} is ${statusOf(found)} — Martin is shown a text that is read and translated\n`); return 2; }
+    if (found.stage !== 'ready') { io.stderr.write(`mc: ${got.name} is ${statusOf(found)} — ${found.rule ? 'Martin is shown a rule only when it needs a decision' : 'Martin is shown a text that is read and translated'}\n`); return 2; }
     const text = page(found);
     // The approval is given on this page: printing it is what lets `approve` name it.
     if (!pageShown(io.env, got.name, text, { now: io.now() })) { io.stderr.write(`mc: ${got.name} changed meanwhile — run it again\n`); return 1; }
@@ -292,13 +308,29 @@ const DESK = {
   async approve(argv, io) {
     const got = caseAnd(argv, io, 'approve');
     if (typeof got === 'number') return got;
-    const done = approve(io.env, got.name, { words: got.flags.words, render: page, now: io.now() });
+    const found = readCase(io.env, got.name);
+    if (!found?.rule && (got.flags.state || got.flags.order)) { io.stderr.write('mc: --state and --order are for rule cases\n'); return 2; }
+    const done = found?.rule ? approveRule(io.env, got.name, { words: got.flags.words, state: got.flags.state, order: got.flags.order, now: io.now() })
+      : approve(io.env, got.name, { words: got.flags.words, render: page, now: io.now() });
     const code = refused(done, got.name, io);
     if (code !== null) return code;
     io.stdout.write(`mc: ${got.name} — the approval is stored\n`);
+    if (found?.rule) {
+      io.stdout.write('mc: the runner publishes the stored rule decision\n');
+      return 0;
+    }
     const published = await io.publish(got.name, { env: io.env, now: io.now });
     if (published?.state === 'queued') io.stdout.write(`mc: pull request ${published.pr} in memoro is queued for the merger\n`);
     else if (published?.state === 'failed') io.stdout.write(`mc: the pull request could not be made yet (${published.problem}); the runner tries again from the stored approval\n`);
+    return 0;
+  },
+  again(argv, io) {
+    const got = caseAnd(argv, io, 'again');
+    if (typeof got === 'number') return got;
+    const done = againRule(io.env, got.name, { now: io.now() });
+    const code = refused(done, got.name, io);
+    if (code !== null) return code;
+    io.stdout.write(`mc: ${got.name} — ready for another reading\n`);
     return 0;
   },
   drop(argv, io) {
@@ -337,6 +369,9 @@ export async function run(argv, deps = {}) {
   if (Object.hasOwn(DESK, first)) {
     const refusal = deskRefusal(first, io);
     if (refusal) { io.stderr.write(`mc: ${refusal}\n`); return 2; }
+    if (['write', 'read', 'answer', 'translate'].includes(first) && readCase(io.env, rest[0])?.rule) {
+      io.stderr.write('mc: rule cases are prepared and counter-read by the runner\n'); return 2;
+    }
     return DESK[first](rest, io);
   }
   if (rest.length) { io.stderr.write(`mc: mc legal ${first} is no verb — mc legal --help\n`); return 2; }
