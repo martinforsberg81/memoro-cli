@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { answerHeldMend, answerMainMend, attributeMainRepair, landOnProduction, mainMendBranch, mainMendPrompt, mainRepairWaits, publishMainMend, readMainMends,
-  requestMainRepair, shapeMainRedTest, updateMainMends, wayBackHeld } from '../../src/mc/main-repair.js';
+  requestMainRepair, shapeMainRedTest, trimMainMends, updateMainMends, wayBackHeld } from '../../src/mc/main-repair.js';
 import { run as runRepo } from '../../src/mc/commands/repo.js';
 import { endRepairRecord, openRepairRecord, readProductionRepairs } from '../../src/mc/production-repair.js';
 import { settleProductionRepairs } from '../../src/mc/production-return.js';
@@ -507,5 +507,27 @@ describe('the way back from production', () => {
     mergeToMain('merge');
     settle();
     assert.equal(mend().state, 'landed');
+  });
+});
+
+describe('the main-mend record stays readable', () => {
+  const long = 'x'.repeat(500_000);
+  const evidence = { tests: [{ name: 'a red', error: Array(500).fill('line') }], cut: long, explanation: { actual: long } };
+
+  it('a write cuts the evidence of finished entries and leaves open ones whole', () => {
+    const state = stateWith([landed(evidence), { ...landed(evidence), id: 'open', state: 'queued' }]);
+    updateMainMends(state, () => {});
+    const [done, open] = state.entries();
+    assert.ok(JSON.stringify(done).length < 5000);
+    assert.deepEqual([done.id, done.state, done.pr, done.landed_commit, done.tests[0].name], ['prior-id', 'landed', 1539, 'repair-commit', 'a red']);
+    assert.equal(open.cut, long);
+  });
+
+  it('an oversized file is rewritten once, without waiting for another write to it', () => {
+    const state = stateWith([landed(evidence)]);
+    const stat = () => ({ size: 100 });
+    assert.equal(trimMainMends(state, { over: 1000, stat }), false, 'a small file is left alone');
+    assert.equal(trimMainMends(state, { over: 10, stat }), true);
+    assert.equal(trimMainMends(state, { over: 10, stat }), false, 'nothing more to cut');
   });
 });

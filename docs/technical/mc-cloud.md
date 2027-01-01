@@ -22,6 +22,10 @@ same work in the same order, narrowed to goals whose kind is allowed, that have 
 repair, and a candidate in the kind's model list whose adapter declares `CLOUD_SESSION`. It waits for no memory; disk
 admission holds as for every session. A slot there and a slot here never count against each other.
 
+A goal with `STAYS-ON-MC-SERVER.md` in its directory is never started there. A cloud session that finds the goal can only
+be finished on mc-server (it needs `mc image`, say) writes why to that file, which is sent with its next mc command; a
+person or the desk may write or remove it by hand.
+
 The runner installs no dependencies in the goal's worktree for it. Before the start it pushes the goal's branch, makes a record in `~/mc/runner/cloud/<id>.json`, and writes the
 prompt: what differs in the cloud (`cloud-prompt.js`), then the role and the task word for word as a session here gets
 them. Its child is `mc cloud watch`, which runs `claude --cloud` in the environment and waits for the record to end.
@@ -36,7 +40,19 @@ the desk do not (Martin, 2026-12-03 and 2026-12-27). They are billed to the plan
 ## What the session does where
 
 Its first act clones mc and runs `cloud-setup.sh`: node, mc and its skills, the goal's directory and order from
-mc-server with the `designs/` and `evidence/` files the order names (60 MB at most, the part's own first), the branch, dependencies, a browser, and a throwaway encryption key for local test accounts.
+mc-server with the files the order names, the branch, dependencies, a browser, and a throwaway encryption key for local
+test accounts. On a memoro goal `mc legal` reads the clone, there being no shared checkout.
+
+What is sent, 60 MB at most, the part's own first:
+
+- the programme's `README.md`, `PROGRAMME.json` and `designs/` (a part's own), and the goal's directory;
+- what the order names under `designs/` and `evidence/`, its own or by `../` another programme's (an archived one too),
+  another programme's `README.md`, and the desk's `~/mc/martin/designs/`;
+- dated evidence the order names the short way (*the-orders*, `the-orders/`), in its own and the programmes it points to;
+- for a Documentation goal, `goals/goal_log.md` and every goal's `LOG.md`, archived goals among them.
+
+Nothing else leaves this way. The door is public, so a path is sent only when it is one of these and no symlink stands
+anywhere on it.
 
 - **Answered by mc-server:** `mc goal`, `mc ask`, `mc publish`, `mc prs`, `mc programs`, `mc proposals`,
   `mc martin propose`. The client pushes the branch first and sends the arguments, the text of every file flag and the
@@ -68,6 +84,14 @@ What a session may run is a closed list (`cloud-policy.js`):
 
 Each call is logged with the session, the goal, the verb and the exit code, never the arguments:
 `journalctl --user -u mc-cloud-door`.
+
+## Memory
+
+The door's unit has `MemoryHigh=1G`, and the verbs it starts are in its cgroup: Node gives each a heap of about 590 MB
+(a terminal here, about 4.5 GB). A forwarded verb therefore reads mc's growing records without holding them whole:
+the runner's logs line by line (`file-lines.js`), the gate rounds without their file lists, and `runner/main-mend/`
+with the evidence of finished entries cut short (on every write, and by the runner when the file passes 32 MB). On
+2027-01-01 those three records were 350, 116 and 173 MB, and `mc prs` and `mc goal list` ran out of memory.
 
 ## Limits
 

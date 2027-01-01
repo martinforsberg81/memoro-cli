@@ -11,6 +11,7 @@ import { test } from 'node:test';
 
 import { createDoor, goalFiles, runForCloud, takeBranch } from '../../src/mc/cloud-door.js';
 import { cloudRefusal } from '../../src/mc/cloud-policy.js';
+import { writeWrapper } from '../../src/mc/commands/cloud.js';
 import { WATCHED_MS, createCloudSession, endCloudSession, readCloudSession, sessionOfTicket, sha256 } from '../../src/mc/cloud-registry.js';
 import { DONE_QUIET_MS, NOT_STARTED, SILENT_LIMIT_MS, settleCloudSessions, watchCloud, watchEnd } from '../../src/mc/cloud-watch.js';
 
@@ -154,4 +155,40 @@ test('a pushed branch with a symlink that leads out of the repository is not tak
     assert.deepEqual(got.moved, []);
   }
   assert.deepEqual(await taking('docs/CLAUDE.md', '../AGENTS.md'), { why: null, moved: [head] });
+});
+
+test('an order brings what it names in other programmes and by short name, and nothing outside the programmes however it is named', (t) => {
+  const w = world(t);
+  const at = (path) => { const to = join(w.root, path); mkdirSync(join(to, '..'), { recursive: true }); writeFileSync(to, 'x'); };
+  for (const path of ['programs/q/README.md', 'programs/q/evidence/2026-12-24-the-orders/a.md', 'programs/q/evidence/2026-12-24-unnamed/a.md', 'programs/q/goals/g/LOG.md',
+    'archive/programs/old/evidence/e.md', 'programs/p/evidence/2026-12-24-near/a.md', 'areas/secret.md', 'martin/notes.md', 'outside/key']) at(path);
+  symlinkSync(join(w.root, 'outside'), join(w.root, 'programs', 'p', 'evidence', 'dir-link'));
+  symlinkSync(join(w.root, 'outside', 'key'), join(w.root, 'programs', 'p', 'evidence', 'file-link'));
+  writeFileSync(join(w.root, 'programs', 'p', 'README.md'), [
+    'In [q](../q/README.md): *the-orders*, `-near/`. [old](../../archive/programs/old/evidence/e.md).',
+    'Not ../../areas/secret.md, ../q/goals/g/LOG.md, ~/mc/martin/notes.md, ../../../../etc/passwd, ~/mc/programs/../areas/secret.md,',
+    'evidence/dir-link/key, evidence/dir-link or evidence/file-link.',
+  ].join('\n'));
+  assert.deepEqual(Object.keys(goalFiles(w.record).files).sort(), ['README.md', 'evidence/2026-12-24-near/a.md', 'goals/mine/LOG.md',
+    '~/mc/archive/programs/old/evidence/e.md', '~/mc/programs/q/README.md', '~/mc/programs/q/evidence/2026-12-24-the-orders/a.md']);
+});
+
+test('only a Documentation goal gets the other goals\' logs and the goal log, archived ones among them', (t) => {
+  const w = world(t);
+  const at = (path, text = 'x') => { const to = join(w.root, 'programs', 'p', 'goals', path); mkdirSync(join(to, '..'), { recursive: true }); writeFileSync(to, text); };
+  for (const path of ['goal_log.md', 'other/LOG.md', 'other/GOAL.json', '.archive/done/LOG.md', '.archive/done/GOAL.json']) at(path);
+  const got = () => Object.keys(goalFiles(w.record).files).filter((name) => name.startsWith('goals/')).sort();
+  assert.deepEqual(got(), ['goals/mine/LOG.md']);
+  at('mine/GOAL.json', '{"documentation":true}');
+  assert.deepEqual(got(), ['goals/.archive/done/LOG.md', 'goals/goal_log.md', 'goals/mine/GOAL.json', 'goals/mine/LOG.md', 'goals/other/LOG.md']);
+});
+
+test('on a memoro cloud machine mc legal reads the session\'s own clone, which has origin/main', (t) => {
+  const w = world(t);
+  const wrapper = (repo) => {
+    writeWrapper({ bin: join(w.root, repo), home: w.root, at: 'cloud.json', identity: {}, link: '/clone', repo });
+    return readFileSync(join(w.root, repo, 'mc'), 'utf8');
+  };
+  assert.match(wrapper('memoro'), /^export MC_LEGAL_MEMORO='\/clone'$/mu);
+  assert.doesNotMatch(wrapper('memoro-cli'), /MC_LEGAL_MEMORO/u);
 });
