@@ -272,3 +272,18 @@ describe('a round that was killed is still a fact', () => {
     } finally { rmSync(root, { recursive: true, force: true }); }
   });
 });
+
+describe('the readers that never look at a round\'s file lists leave them out', () => {
+  it('without lists a round keeps its outcome, also one appended after the first read; with lists nothing is lost', () => {
+    const root = home();
+    const round = (pr) => recordRound({ repo: '/x/memoro', pr: { number: pr }, ok: true, merged: true, gate: { selection: { selected: ['a.test.js'] } } }, { root, now: NOW });
+    const read = (lists) => readRounds({ root, lists }).rounds.map((one) => [one.merged, one.selected]);
+    try {
+      round(1);
+      assert.deepEqual(read(false), [[[1], undefined]]);
+      round(2);
+      assert.deepEqual(read(false), [[[1], undefined], [[2], undefined]]);
+      assert.deepEqual(read(true), [[[1], ['a.test.js']], [[2], ['a.test.js']]]);
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+});

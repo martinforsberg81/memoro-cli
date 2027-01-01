@@ -112,11 +112,11 @@ import { PR_LIST_ARGS } from './open-prs.js';
 import { mergePrs } from './page-cache.js';
 import { profileArgs } from './portrait.js';
 import { DEFAULT_LANES, readLaneCount } from './lane-count.js';
-import { CLOUD_LANE_BASE, readCloudConfig } from './cloud-config.js';
+import { CLOUD_LANE_BASE, STAYS_HERE_FILE, readCloudConfig } from './cloud-config.js';
 import { cloudPrompt } from './cloud-prompt.js';
 import { createCloudSession } from './cloud-registry.js';
 import { NOT_STARTED, settleCloudSessions } from './cloud-watch.js';
-import { answerMainMend, buildWaitsForMain, dropQueuedOfMain, failMainMend, mainMendBranch, mainMendPrompt, mainRepairWaits, readMainMends, removeFinishedWorktrees, updateMainMends } from './main-repair.js';
+import { answerMainMend, buildWaitsForMain, dropQueuedOfMain, failMainMend, mainMendBranch, mainMendPrompt, mainRepairWaits, readMainMends, removeFinishedWorktrees, trimMainMends, updateMainMends } from './main-repair.js';
 import { productionHold } from './production-hold.js';
 import { settleProductionRepairs } from './production-return.js';
 import { PRODUCTION_BRANCH, PRODUCTION_REPO } from './production-name.js';
@@ -2614,6 +2614,7 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
         if (repo === PRODUCTION_REPO && deps.moveTick) {
           for (const entry of dropQueuedOfMain(mendState(repo), { now: () => deps.now() })) say(`${repo}: main-red ${entry.id.slice(0, 8)} (${entry.file}) dropped — ${entry.answered.reason}`);
         }
+        if (trimMainMends(mendState(repo))) say(`${repo}: main-mend history had grown large — the evidence of finished entries is cut short`);
         entries = readMainMends(mendState(repo));
       }
       catch (error) { say(`${repo}: main-mend state unreadable — ${error.message}`); return []; }
@@ -4387,9 +4388,11 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
 
   /**
    * Whether a goal session may go to the cloud: its kind is allowed there, a model that can run there is free, and it is
-   * a goal of one repository — the cloud's clone — that carries no released repair and no translation.
+   * a goal of one repository — the cloud's clone — that carries no released repair and no translation, and whose
+   * directory does not hold `STAYS_HERE_FILE`.
    */
   function mayRunInCloud({ goal, kind }) {
+    if (deps.read(join(goal.dir, STAYS_HERE_FILE)) != null) return false;
     if (!cloudSetting(deps).kinds.includes(kind) || goal.repos.length !== 1 || goal.i18n === true || goalRelease(goal)) return false;
     return Boolean(kind === 'review' ? reviewRoute(goal, { cloud: true }).ok : routeClass(kind === 'repair' ? 'finish' : kind, { cloud: true }).ok);
   }

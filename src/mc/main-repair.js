@@ -1,6 +1,6 @@
 /** Main's red is runner lane work, never a goal (Martin, 2026-11-13). */
 import { createHash, randomUUID } from 'node:crypto';
-import { readdirSync } from 'node:fs';
+import { readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { writeJsonAtomic } from './atomic-write.js';
 import { readTextOrNull, WAITS_FOR_MAIN } from './goals.js';
@@ -60,12 +60,39 @@ export function buildWaitsForMain(goal, state) {
   return waiting ? mainRepairWaits(goal, state) : [];
 }
 
+const EVIDENCE_CHARS = 1000;
+const EVIDENCE_LINES = 40;
+
+/**
+ * A finished entry is history: its state, pull request, reason and the start of its evidence. Its long strings and
+ * line lists are cut, or the file grows without end and every reader parses all of it (173 MB on 2027-01-01).
+ */
+function bounded(value) {
+  if (typeof value === 'string') return value.length > EVIDENCE_CHARS ? `${value.slice(0, EVIDENCE_CHARS)}… (cut)` : value;
+  if (Array.isArray(value)) return (value.every((one) => typeof one === 'string') ? value.slice(0, EVIDENCE_LINES) : value).map(bounded);
+  if (!value || typeof value !== 'object') return value;
+  return Object.fromEntries(Object.entries(value).map(([key, one]) => [key, bounded(one)]));
+}
+
+const evidenceBounded = (entry) => (FINISHED.includes(entry.state) ? bounded(entry) : entry);
+/** Past this size the runner rewrites the file without waiting for the next write to it. */
+export const TRIM_OVER_BYTES = 32 * 2 ** 20;
+
+/** Rewrites an oversized file with its finished entries bounded; true when it did. One that cannot be made much smaller is left. */
+export function trimMainMends(state, { over = TRIM_OVER_BYTES, stat = statSync } = {}) {
+  try { if (stat(mainMendPath(state.root ?? workRoot(), state.repo)).size <= over) return false; } catch { return false; }
+  const entries = readMainMends(state);
+  if (JSON.stringify(entries.map(evidenceBounded)).length > JSON.stringify(entries).length * 0.9) return false;
+  updateMainMends(state, () => {});
+  return true;
+}
+
 /** Every read-patch-write uses the runner's lock and whole-file atomic write. */
 export function updateMainMends({ root = workRoot(), repo, read = readTextOrNull, write = writeJsonAtomic, lock = realLock }, change) {
   return lock(root, () => {
     const entries = readMainMends({ root, repo, read });
     const result = change(entries);
-    write(mainMendPath(root, repo), { version: 1, entries });
+    write(mainMendPath(root, repo), { version: 1, entries: entries.map(evidenceBounded) });
     return result;
   }, { name: 'main-mend', strict: true });
 }

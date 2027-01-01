@@ -109,7 +109,7 @@ export async function run(argv, deps = {}) {
       const { client, env: identity, left } = await forwarding.openClient({ address, ticket, home, clone, at });
       const link = join(client.dir, client.repo);
       if (!existsSync(link)) symlinkSync(clone, link);
-      if (flags.bin) writeWrapper({ bin: flags.bin, home, at, identity, link });
+      if (flags.bin) writeWrapper({ bin: flags.bin, home, at, identity, link, repo: client.repo });
       say(`${client.goal} · ${client.dir}`);
       if (left.length) say(`not fetched, more than one start carries: ${left.join(', ')}`);
       return 0;
@@ -136,9 +136,9 @@ export async function run(argv, deps = {}) {
 const shellWord = (value) => `'${String(value).replaceAll("'", "'\\''")}'`;
 
 /** The `mc` of a cloud machine: this checkout, with the session's identity and the way to mc-server. */
-function writeWrapper({ bin, home, at, identity, link }) {
+export function writeWrapper({ bin, home, at, identity, link, repo }) {
   const root = join(home, 'mc');
-  const env = { MC_WORK_ROOT: root, MC_CLOUD_CLIENT: at, MC_HEADLESS: '1', MC_WORKAREA: link, MC_SCRATCH: join(root, 'scratch'), ...Object.fromEntries(Object.entries(identity).filter(([, value]) => value)) };
+  const env = { MC_WORK_ROOT: root, MC_CLOUD_CLIENT: at, MC_HEADLESS: '1', MC_WORKAREA: link, MC_SCRATCH: join(root, 'scratch'), ...(repo === 'memoro' ? { MC_LEGAL_MEMORO: link } : {}), ...Object.fromEntries(Object.entries(identity).filter(([, value]) => value)) };
   const lines = Object.entries(env).map(([name, value]) => `export ${name}=${shellWord(value)}`);
   mkdirSync(bin, { recursive: true });
   writeFileSync(join(bin, 'mc'), `#!/usr/bin/env bash\nexport PATH=${shellWord(bin)}:"$PATH"\n${lines.join('\n')}\nexec node ${shellWord(CLI)} "$@"\n`);

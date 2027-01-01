@@ -1,5 +1,7 @@
 /** Read-only evidence about a goal's build dispatches from existing runner logs. */
 import { join } from 'node:path';
+import { fileLines } from './file-lines.js';
+import { readTextOrNull } from './goals.js';
 import { agyInit } from './run-plan.js';
 import { runsKind } from './session-kind.js';
 
@@ -35,9 +37,14 @@ export function dispatchRecords({ root, read, list }) {
   const dir = join(root, 'runner', 'log');
   const announcements = [];
   for (const name of ['runner.log.1', 'runner.log']) {
-    for (const line of (read(join(dir, name)) ?? '').split('\n')) {
-      const match = line.match(/^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)\s+goal:([a-z0-9-]+)\/([a-z0-9-]+): (build|repair|review|plan|draft|mend) starting \(/u);
-      if (match) announcements.push({ at: match[1], programme: match[2], goal: match[3], kind: match[4], line });
+    // Line by line from disk: these are the runner's whole history. A caller's own reader is asked for the text.
+    const path = join(dir, name);
+    for (const line of read === readTextOrNull ? fileLines(path) : (read(path) ?? '').split('\n')) {
+      if (!line.includes(' starting (')) continue;
+      // A copy: a slice of a chunk would keep the whole chunk in memory.
+      const kept = Buffer.from(line).toString();
+      const match = kept.match(/^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ)\s+goal:([a-z0-9-]+)\/([a-z0-9-]+): (build|repair|review|plan|draft|mend) starting \(/u);
+      if (match) announcements.push({ at: match[1], programme: match[2], goal: match[3], kind: match[4], line: kept });
     }
   }
   const rows = String(read(join(dir, 'runs.tsv')) ?? '').trim().split('\n').map((line) => line.split('\t'));
