@@ -160,10 +160,14 @@ function textProblems(input, context) {
   }
   for (const one of list(input.positions)) {
     if (!ID.test(text(one?.slug))) { say('a position has no slug of letters, digits, - and _'); continue; }
+    if (context.rules?.some((rule) => rule.slug === one.slug)) say(`the position ${one.slug} is a rule page, not a text-case position`);
     for (const field of ['question', 'position']) if (!text(one[field])) say(`the position ${one.slug} has no ${field}`);
     if (!list(one.sources).some((source) => /^https?:\/\//u.test(text(source?.url)) && text(source.quote))) say(`the position ${one.slug} cites no source with its words`);
   }
-  for (const one of list(input.decided)) for (const field of ['question', 'decision', 'words']) if (!text(one?.[field])) say(`a decision of Martin's has no ${field}`);
+  for (const one of list(input.decided)) {
+    for (const field of ['question', 'decision', 'words']) if (!text(one?.[field])) say(`a decision of Martin's has no ${field}`);
+    for (const slug of list(one?.replaces)) if (context.rules?.some((rule) => rule.slug === slug)) say(`the position ${slug} is a rule page, not a text-case position`);
+  }
 
   const refs = new Set();
   const places = new Set();
@@ -317,6 +321,7 @@ function readingPrompt(env, found, context) {
       earlier.length ? block('Objections already dealt with', earlier) : null,
       block('The Privacy Policy (en-US)', context.privacy), block('The Terms (en-US)', context.terms),
       block('Approved positions', context.positions.length ? context.positions.map((one) => `### ${one.slug}\n\n${one.text}`).join('\n\n') : 'None yet.'),
+      block('Outside rules (read their state; not approvals of text)', context.rules?.length ? context.rules.map((one) => `### ${one.slug}\n\n${one.text}`).join('\n\n') : 'None yet.'),
     ].filter((one) => one !== null).join('\n'),
   };
 }

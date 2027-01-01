@@ -82,6 +82,12 @@ export function memoroSnapshot(env) {
 
 const textOrNull = (path) => { try { return readFileSync(path, 'utf8'); } catch { return null; } };
 
+// The existing legal-text publisher also keeps its approved positions here.
+// They are not outside-rule pages, nor are rule pages approvals of a text.
+export function isTextPosition(text) {
+  return /^# [^\n]+\n\n(?:Position: \S|No longer applies\. Martin decided otherwise with the case `)/u.test(text);
+}
+
 /** What a case starts from: the Privacy Policy, the Terms and the approved positions. */
 export function memoroContext(env) {
   const { dir } = memoroSnapshot(env);
@@ -90,11 +96,13 @@ export function memoroContext(env) {
   const site = JSON.parse(english).site ?? {};
   let names = [];
   try { names = readdirSync(join(dir, 'docs/legal/positions')).filter((name) => name.endsWith('.md')).sort(); } catch { /* none yet */ }
+  const pages = names.map((name) => ({ slug: name.slice(0, -3), text: readFileSync(join(dir, 'docs/legal/positions', name), 'utf8') }));
   return {
     dir,
     privacy: site.privacy ?? null,
     terms: site.terms ?? null,
-    positions: names.map((name) => ({ slug: name.slice(0, -3), text: readFileSync(join(dir, 'docs/legal/positions', name), 'utf8') })),
+    positions: pages.filter((page) => isTextPosition(page.text)),
+    rules: pages.filter((page) => !isTextPosition(page.text)),
   };
 }
 

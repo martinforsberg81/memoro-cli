@@ -15,7 +15,7 @@ import { listCases, openCase, parseNeed, readCase } from '../../../src/mc/legal-
 import { approvalRecord, publishApproval, replaceWording } from '../../../src/mc/legal-publish.js';
 import { legalWork } from '../../../src/mc/legal-runner.js';
 import { getAdapter } from '../../../src/adapters/index.js';
-import { askModel, translateUnits } from '../../../src/mc/legal-session.js';
+import { askModel, memoroContext, removeTree, translateUnits } from '../../../src/mc/legal-session.js';
 import { git, makeTempRepo } from '../_helpers/git-fixture.js';
 
 const NOW = new Date('2026-11-14T10:00:00Z');
@@ -561,5 +561,88 @@ describe('what any session asks about a short legal text', () => {
       await assert.rejects(ask('none'), /did not finish/u);
       assert.deepEqual(asked, ['codex', 'claude'], 'each tool is asked once');
     } finally { a.done(); }
+  });
+});
+
+describe('rules in the existing legal system of record', () => {
+  it('lists every rule under its state, reads matching pages from the selected ref and distinguishes text positions', async () => {
+    const a = home();
+    const memoro = makeTempRepo({ name: 'rules' });
+    try {
+      const dir = join(memoro.dir, 'docs/legal/positions');
+      mkdirSync(dir, { recursive: true });
+      const entries = [
+        ['open-rule', 'not met', 'no order'], ['uncertain-rule', 'not settled', 'needs reading'],
+        ['declined-rule', 'decided not to', 'not pursued'], ['met-rule', 'met', '`src/control.js`'], ['exempt-rule', 'not needed', 'outside scope'],
+      ];
+      for (const [slug, state, detail] of entries) {
+        writeFileSync(join(dir, `${slug}.md`), `# ${slug}\n\n- Rule: [Example](https://example.invalid/rule) — ${slug}; from: 2026-01-01\n- Applies: ${slug === 'exempt-rule' ? 'no' : 'yes'} — scope.\n- Asks: control.\n- State: ${state} — ${detail}\n- Due: ${slug === 'open-rule' ? '2027-02-01' : 'none'}\n- Decided: ${slug === 'declined-rule' ? 'Martin 2026-12-25' : 'none'}\n- Tried: 2026-01-01, ${slug === 'uncertain-rule' ? 'Needle in body' : 'by hand'}.\n`);
+      }
+      writeFileSync(join(dir, 'text-position.md'), '# A text position\n\nPosition: Covers text.\n');
+      mkdirSync(join(memoro.dir, 'public/lang'), { recursive: true });
+      writeFileSync(join(memoro.dir, 'public/lang/en-US.json'), JSON.stringify({ site: { privacy: { use: 'calendar data you connect' }, terms: {} } }));
+      git(memoro.dir, 'add docs public'); git(memoro.dir, 'commit -qm "Rule pages"');
+      const env = { ...a.env, MC_LEGAL_MEMORO: memoro.dir, MC_LEGAL_REF: 'HEAD' };
+      const list = await mc(['rules'], env);
+      assert.equal(list.code, 0, list.err);
+      assert.deepEqual(list.out.trimEnd().split('\n').map((line) => line.startsWith('  ') ? line.trim().split(/\s+/u)[0] : line), [
+        'Asks for something', 'open-rule', 'uncertain-rule', 'Decided not to', 'declined-rule', 'Met', 'met-rule', 'Does not apply', 'exempt-rule',
+      ]);
+      assert.match(list.out, /open-rule\s+not met\s+2027-02-01\s+no order/u);
+      assert.match(list.out, /declined-rule\s+Martin 2026-12-25/u);
+      assert.match(list.out, /met-rule\s+`src\/control.js`/u);
+      const found = await mc(['rules', 'NEEDLE'], env);
+      assert.equal(found.code, 0);
+      assert.equal(found.out, `uncertain-rule\n${readFileSync(join(dir, 'uncertain-rule.md'), 'utf8')}`);
+      assert.deepEqual(await mc(['rules', 'missing'], env), { code: 1, out: '', err: 'mc: no rule about "missing" has been tried\n' });
+      assert.equal((await mc(['rules', 'too', 'many'], env)).code, 2);
+      assert.equal((await mc(['rules'], { ...env, MC_LEGAL_REF: 'origin/main' })).out, 'mc: no rules have been tried\n');
+      // The text-case reader gets each rule as a rule, never as an approved covering passage.
+      const context = memoroContext(env);
+      try {
+        assert.deepEqual(context.positions.map(({ slug }) => slug), ['text-position']);
+        assert.deepEqual(context.rules.map(({ slug }) => slug).sort(), entries.map(([slug]) => slug).sort());
+        await mc(['need', '--file', '-'], env);
+        const tools = { ...fixed(), context: () => context };
+        const file = { ...TEXT, covered: [{ id: 'C1', doc: 'position:uncertain-rule', quote: 'needs reading', covers: 'calendar' }], facts: [], units: [{ ...TEXT.units[0], rests_on: ['C1'] }] };
+        const unapproved = await mc(['write', CASE, '--file', '-'], env, { tools, file });
+        assert.equal(unapproved.code, 1);
+        assert.match(unapproved.err, /not the Privacy Policy, the Terms or an approved position/u);
+        const collision = await mc(['write', CASE, '--file', '-'], env, { tools, file: { ...file, covered: TEXT.covered,
+          positions: [{ slug: 'uncertain-rule', question: 'Calendar?', position: 'Covered.', sources: [{ url: 'https://example.invalid/rule', quote: 'a rule' }] }] } });
+        assert.equal(collision.code, 1);
+        assert.match(collision.err, /uncertain-rule is a rule page, not a text-case position/u);
+      } finally { removeTree(context.dir); }
+
+      writeFileSync(join(dir, 'open-rule.md'), 'uncommitted corruption');
+      assert.deepEqual(await mc(['rules'], env), list);
+      git(memoro.dir, 'add docs'); git(memoro.dir, 'commit -qm "Damaged page"');
+      const damaged = await mc(['rules'], env);
+      assert.equal(damaged.code, 1);
+      assert.match(damaged.err, /open-rule: expected a heading and seven rule lines/u);
+    } finally { memoro.cleanup(); a.done(); }
+  });
+
+  it('does not replace a rule that was recorded after the text approval was prepared', async () => {
+    const a = home();
+    const memoro = makeTempRepo({ name: 'rules-approval' });
+    try {
+      const env = { ...a.env, MC_LEGAL_MEMORO: memoro.dir };
+      await ready(env, { text: { ...TEXT,
+        decided: [{ question: 'A position?', decision: 'Replaced.', words: 'Godkänns.', at: '2026-11-14', replaces: ['new-rule'] }],
+      } });
+      await approveIt(env);
+      const dir = join(memoro.dir, 'docs/legal/positions');
+      mkdirSync(dir, { recursive: true });
+      const page = '# A rule\n\n- Rule: [Example](https://example.invalid/rule) — art. 1; from: 2026-01-01\n- Applies: yes — scope.\n- Asks: control.\n- State: not settled — no order.\n- Due: none\n- Decided: none\n- Tried: 2026-01-01 by hand.\n';
+      writeFileSync(join(dir, 'new-rule.md'), page);
+      git(memoro.dir, 'add docs'); git(memoro.dir, 'commit -qm "Rule page"'); git(memoro.dir, 'push -q origin main');
+      const done = await publishApproval(CASE, { env, now: later(1), deps: {
+        gh: (args) => { assert.equal(args[1], 'list'); return { ok: true, stdout: '[]' }; },
+        queue: () => { assert.fail('must not queue a rule replacement'); },
+      } });
+      assert.deepEqual(done, { state: 'failed', problem: 'new-rule is a rule page, not a text-case position' });
+      assert.equal(git(memoro.dir, 'show origin/main:docs/legal/positions/new-rule.md'), page.trim());
+    } finally { memoro.cleanup(); a.done(); }
   });
 });
