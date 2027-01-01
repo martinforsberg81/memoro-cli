@@ -32,19 +32,16 @@ Both kinds follow the same rules as every reading (`canon/roles/legal.md`; Marti
   the company only when the user needs to know that it is the company.
 
 ## A short legal text
-1. **Is one needed?** Mostly not: the Privacy Policy and Terms cover ordinary app behaviour. One is needed
-   if the user lets the app do something new, agrees to something, or would be surprised by what happens to
-   their data. If uncertain: `mc legal help "<what is built, and what happens to the data>"`.
+1. **Is one needed?** The Privacy Policy and Terms cover ordinary behaviour. Write one for a new permission,
+   an agreement or surprising data use. If uncertain: `mc legal help "<what is built, and what happens to the data>"`.
 2. **Write it in English, under `legal.`**, grouped by feature. Use words Martin approved in the order or
    `docs/legal/approvals/` unchanged. Apply *How a legal text is written* above; say what the user allows,
    loses and how it is undone, not what they see. Change only if otherwise untrue or unclear; rewrite it whole.
-3. **Commit, then `mc legal review <name>`** (a group reviews all under it) against your build. Ok: go on
-   and say so in the PR. New words: take them or write better ones, then review again. After two non-ok
-   reviews, or if no words mend it, the text is the desk's: `mc legal need`.
+3. **Commit, then `mc legal review <name>`** against your build (a group reviews all under it). Record ok in the PR;
+   otherwise revise and review again. After two non-ok reviews or if no words mend it: `mc legal need` for the desk.
 4. **Other languages** are translated as other app texts are, saying neither more nor less.
 
-A new permission is in the order, where Martin saw it. If the feature needs one the order lacks,
-report it with `mc legal need`; build the rest meanwhile.
+A new permission must be in the order Martin saw. Report a missing one with `mc legal need`; build the rest meanwhile.
 
 ## A legal document
 Never change one, even a word or translation, in a build, repair or merge conflict (take main's).
