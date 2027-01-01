@@ -21,7 +21,7 @@ import { runnerDir } from './paths.js';
 import { quotaFields, refusePlanOnRead } from './plan-refusal.js';
 import { profileArgs } from './portrait.js';
 import { readerWalk, sayWalk, walkStop } from './programme-review.js';
-import { addedLines, difference, readPage, readRetsinformation } from './radar-pages.js';
+import { addedLines, difference, readPage, readRetsinformation, retsinformationCovers } from './radar-pages.js';
 import { readSources, withinHours } from './radar-sources.js';
 import { lawDue, monthOf, radarDue, radarOf } from './radar-state.js';
 import { takeClaim, releaseClaim } from './resource-claim.js';
@@ -306,8 +306,10 @@ export async function runRadarPass({ env = process.env, now = () => new Date(), 
     // network read, including the weeks when the monthly reading is not due.
     for (const entry of collection.filter(listsHistory)) {
       const source = sourceOf(entry);
-      if (!source.gap_since && source.attempted_at && (!source.collected_at || source.attempted_at > source.collected_at
-        || signalDay(time) > earlierDay(signalDay(new Date(source.collected_at)), -7))) {
+      const beyondList = source.collected_at && (entry.reader === 'retsinformation'
+        ? !retsinformationCovers(source.collected_at, time)
+        : signalDay(time) > earlierDay(signalDay(new Date(source.collected_at)), -7));
+      if (!source.gap_since && source.attempted_at && (!source.collected_at || source.attempted_at > source.collected_at || beyondList)) {
         source.gap_since = source.collected_at ?? source.attempted_at;
       }
       source.attempted_at = run.started_at;
@@ -335,6 +337,9 @@ export async function runRadarPass({ env = process.env, now = () => new Date(), 
       else {
         // First collection is only stored. Every later list is retained before moving coverage.
         if (!existsSync(stored(entry.id))) writeFileAtomic(stored(entry.id), got.text);
+        // A complete overlapping ten-day Danish list itself recovers the missed days. Only an older
+        // gap requires the archive; never move coverage just because today's list was available.
+        if (entry.reader === 'retsinformation' && source.gap_since && source.collected_at && retsinformationCovers(source.gap_since, time)) delete source.gap_since;
         if (!source.gap_since) source.collected_at = run.started_at;
       }
       persist();

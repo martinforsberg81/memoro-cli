@@ -399,6 +399,22 @@ describe('when mc radar runs', () => {
     assert.equal(world.cases()[0].title, 'Archived Danish order');
   }));
 
+  it('recovers a shorter Danish gap with the overlapping API list itself', () => using(async (world) => {
+    await world.pass('2026-12-13T08:00:00Z');
+    world.pages[DK] = 503;
+    await world.pass(W2);
+    delete world.pages[DK];
+    world.listed['2026-12-13'] = [{ accessionsnummer: 'B1', reasonForChange: 'NewDocument', documentType: { shortName: 'BEK H' } }];
+    world.titles.B1 = 'Order released after the previous collection';
+    world.say = () => ({ recovered: [] });
+    const result = await world.pass(W3);
+    assert.deepEqual(result.run.unread, []);
+    assert.match(world.sessions.at(-1), /\+BEK H 1\/2026 — Order released after the previous collection/u);
+    assert.deepEqual(result.run.recoveries, []);
+    const source = Object.values(world.state().sources).find((one) => one.label === 'Denmark, Retsinformation');
+    assert.equal(source.collected_at, new Date(W3).toISOString());
+  }));
+
   it('counts the Danish list as unread when the API refuses', () => using(async (world) => {
     world.pages[DK] = 500;
     const out = await world.pass(W1);

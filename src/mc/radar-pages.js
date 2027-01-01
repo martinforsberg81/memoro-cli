@@ -176,6 +176,8 @@ const DAYS_LISTED = 10;
 const LIST_PACE_MS = 10_500;
 const DOCUMENT_PACE_MS = 300;
 const danishDay = (date) => new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Copenhagen' }).format(date);
+/** The first date this full list can recover, inclusive, in the API's own calendar. */
+export const retsinformationCovers = (from, now) => danishDay(new Date(from)) >= danishDay(new Date(now - (DAYS_LISTED - 1) * 86_400_000));
 const wait = (ms, signal) => delay(ms, undefined, { signal });
 
 /**
