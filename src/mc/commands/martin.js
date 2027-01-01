@@ -152,7 +152,7 @@ export async function run(argv, deps = {}) {
     defaultModel: role.model, defaultModelTool: role.tools?.[0] || null,
   });
   if (!opened.ok) { stderr.write(`mc: ${opened.reason}${opened.hint ? ` — ${opened.hint}` : ''}\n`); return opened.code ?? 1; }
-  (deps.writeLastOpen || writeJsonAtomic)(lastOpenPath(env), { at: now.toISOString() });
+  (deps.writeLastOpen || writeJsonAtomic)(lastOpenPath(env), { at: now.toISOString(), ...(data.legal_rule_reminders ? { rule_reminders: data.legal_rule_reminders } : {}) });
   return opened.code ?? 0;
 }
 
@@ -622,6 +622,7 @@ function renderLaunchSnapshot(data) {
       ...(data.stopped_follow_ups?.length ? [plural(data.stopped_follow_ups.length, 'stopped follow-up')] : [])].join(', ')}.`,
     ...(data.backup ? [backupDeskLine(data.backup)] : []),
     ...(data.legal_waiting ? [legalDeskLine(data.legal_waiting)] : []),
+    ...(data.legal_rules ?? []),
     ...(data.untested?.length ? ['', ...renderUntested(data.untested)] : []),
     ...(data.repair_stops?.length ? ['', ...renderRepairStops(data.repair_stops)] : []),
     ...(data.review_stops?.length ? ['', ...renderReviewStops(data.review_stops)] : []),
@@ -672,6 +673,7 @@ export function renderOpening(data) {
   out.push(`Martin's desk, opened ${data.generated_at}. Decided-without-you covers ${data.since} to ${data.generated_at}${data.last_opened ? '' : ' (first opening)'}.`);
   if (data.backup) out.push('', backupDeskLine(data.backup));
   if (data.legal_waiting) out.push('', legalDeskLine(data.legal_waiting));
+  if (data.legal_rules?.length) out.push('', ...data.legal_rules);
   if (data.untested?.length) out.push('', ...renderUntested(data.untested));
   if (data.horizons) out.push('', ...renderHorizons(data.horizons));
   out.push('', `## Proposed changes to your texts (${data.texts.length})`);

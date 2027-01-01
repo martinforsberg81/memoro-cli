@@ -157,8 +157,12 @@ export async function askModel({ name, step, cls, prompt, avoid = null, spent = 
   const summary = readSessionOutput({ toolId: launched.id, stdout: result.stdout || '', stderr: result.stderr || '', exitCode: result.status, timedOut: result.timedOut, now: now(), model: candidate.model });
   let answer = null;
   let problem = null;
-  if (!sessionFinished(result, summary)) problem = result.timedOut ? `the ${step} reading did not end within its limit` : `the ${step} reading did not finish (${summary.note}, exit ${result.status})`;
-  else { try { answer = jsonAnswer(sessionAnswer(launched.id, result.stdout)); } catch (error) { problem = `the ${step} reading: ${error.message}`; } }
+  let unusable = false;
+  if (!sessionFinished(result, summary)) {
+    problem = result.timedOut ? `the ${step} reading did not end within its limit` : `the ${step} reading did not finish (${summary.note}, exit ${result.status})`;
+    unusable = !summary.quota && !summary.interrupted && (result.timedOut || result.status === 0);
+  }
+  else { try { answer = jsonAnswer(sessionAnswer(launched.id, result.stdout)); } catch (error) { problem = `the ${step} reading: ${error.message}`; unusable = true; } }
   const row = { ...summary, ts: now().toISOString(), name: `legal:${name}`, kind: 'legal', exit: result.status ?? 1, seconds: Math.round((now().getTime() - started.getTime()) / 1000),
     pr: '-', note: problem ?? step, model: candidate.model, cls, tool: candidate.tool, effort: candidate.effort, billing: billing.billing };
   try { (deps.logRun ?? ((one) => appendRun(one, env)))(row); } catch { /* the reading stands; the ledger row is lost */ }
@@ -166,7 +170,7 @@ export async function askModel({ name, step, cls, prompt, avoid = null, spent = 
   if (problem && summary.note === 'quota' && all.some((one) => one.tool !== candidate.tool)) {
     return askModel({ name, step, cls, prompt, avoid, spent: [...spent, candidate.tool], env, deps });
   }
-  if (problem) throw new Error(problem);
+  if (problem) throw Object.assign(new Error(problem), { code: unusable ? 'LEGAL_UNUSABLE' : 'LEGAL_UNAVAILABLE' });
   return { answer, tool: candidate.tool, model: candidate.model, other: avoid ? candidate.tool !== avoid : null };
 }
 

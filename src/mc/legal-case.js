@@ -1,8 +1,8 @@
 /**
- * The cases of `mc legal`: one directory per legal text under `<mc home>/legal/<case>/`.
+ * The cases of `mc legal`: one directory per legal text or outside rule under `<mc home>/legal/<case>/`.
  *
  * `CASE.json` says where the case stands, `need-<n>.md` is what a session reported, `steps/` holds each reading
- * and translation as it was answered. A case moves only when the desk moves it:
+ * and translation as it was answered. A text case moves only when the desk moves it:
  *
  *   need → written → read → ready → approved → published
  *
@@ -12,6 +12,9 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 
+import { parseRuleNeed, sameRefs, overlaps, fingerprint } from './legal-rule-format.js';
+import { readRuleStore, settledRule } from './legal-rules.js';
+import { gitIn, memoroRef, memoroRepo } from './legal-session.js';
 import { writeFileAtomic, writeJsonAtomic } from './atomic-write.js';
 import { workRoot } from './paths.js';
 import { realLock } from './runner-lock.js';
@@ -53,6 +56,13 @@ export function parseNeed(text) {
     if (heading?.[1] === '##') { at = heading[2].toLowerCase(); sections.set(at, []); continue; }
     if (at !== null) sections.get(at).push(line);
   }
+  if (sections.has('rule') || sections.has('why it is raised') || sections.has('changed facts')) {
+    const rule = parseRuleNeed((sections.get('rule') ?? []).join('\n'), (sections.get('why it is raised') ?? []).join('\n'), (sections.get('changed facts') ?? []).join('\n'));
+    if (rule.error) return rule;
+    const name = title === null ? '' : slug(title);
+    if (!NAME.test(name)) return { error: 'the need does not name the rule — add # <name> as its first heading' };
+    return { name, title, rule };
+  }
   const need = {};
   for (const [key, heading, said] of NEED_SECTIONS) {
     need[key] = (sections.get(heading.toLowerCase()) ?? []).join('\n').trim();
@@ -63,7 +73,8 @@ export function parseNeed(text) {
   return { name, title, ...need };
 }
 
-export function needText({ title, benefit, data, where }) {
+export function needText({ title, benefit, data, where, rule }) {
+  if (rule) return `# ${title}\n\n## Rule\n\n${rule.reference}\n> ${rule.quote}\n\n## Why it is raised\n\n${rule.why}\n${rule.facts ? `\n## Changed facts\n\n${rule.facts}\n` : ''}`;
   return `# ${title}\n\n${NEED_SECTIONS.map(([key, heading]) => `## ${heading}\n\n${{ benefit, data, where }[key]}`).join('\n\n')}\n`;
 }
 
@@ -118,6 +129,7 @@ export function reopen(found) {
  * `{ name, outcome: 'opened'|'joined'|'reopened'|'already approved'|'joined, reopens' }`.
  */
 export function openCase(env, need, { now = new Date(), lock = realLock, source = 'session' } = {}) {
+  if (need.rule) return openRuleCase(env, need, { now, lock, source });
   const name = need.name;
   const text = needText(need);
   return lock(workRoot(env), () => {
@@ -130,6 +142,7 @@ export function openCase(env, need, { now = new Date(), lock = realLock, source 
         seq: 1, steps: 0, needs: [{ file: 'need-1.md', at: now.toISOString() }], objections: [], rounds: [] }, now);
       return { name, outcome: 'opened' };
     }
+    if (found.rule) return { error: `${name} is a rule case, not a text case` };
     const done = found.stage === 'approved' || found.stage === 'published';
     const same = found.needs.some((one) => existsSync(join(dir, one.file)) && readFileSync(join(dir, one.file), 'utf8') === text);
     if (same && found.stage !== 'dropped') return { name, outcome: done ? 'already approved' : 'joined' };
@@ -148,18 +161,83 @@ export function openCase(env, need, { now = new Date(), lock = realLock, source 
   }, { strict: true, name: 'legal-case' });
 }
 
+/** One case for a linked clause, irrespective of how the report was titled. A seed has no fabricated baseline. */
+function openRuleCase(env, need, { now, lock, source }) {
+  const checkout = memoroRepo(env)?.checkout;
+  if (checkout && memoroRef(env) === 'origin/main') gitIn(checkout, ['fetch', '-q', 'origin', 'main']);
+  return lock(workRoot(env), () => {
+    const { pages, textPositions } = readRuleStore(env);
+    const related = pages.filter((page) => overlaps(page.refs, need.rule.refs));
+    const cases = listCases(env).filter((one) => one.rule && overlaps(one.rule.refs, need.rule.refs));
+    if (related.length > 1 || cases.length > 1 || [...related, ...cases.map((one) => one.rule)].some((one) => !sameRefs(one.refs, need.rule.refs))) {
+      return { error: 'report the same complete set of linked clauses as the existing rule page or case' };
+    }
+    const page = related[0];
+    const found = cases[0];
+    const desired = page?.slug ?? need.name;
+    const occupied = readCase(env, desired) || (!page && (pages.some((one) => one.slug === desired) || textPositions.includes(desired)));
+    const name = found?.name ?? (occupied ? `${desired.slice(0, 35)}-${fingerprint(need.rule.refs.join('\n')).slice(0, 12)}` : desired);
+    const rule = { ...need.rule, page: page?.slug ?? found?.rule.page ?? name, prior: page?.text ?? null };
+    // The rule's own words and date are compared here. Whether two accounts of changed facts mean the same is for the readers.
+    const sameRule = (one) => one && one.fingerprint === rule.fingerprint && one.from === rule.from;
+    const same = (one) => sameRule(one) && one.facts.includes(rule.facts);
+    if (found?.stage === 'dropped') return { name, outcome: 'dropped' };
+    if (found && found.stage !== 'published' && (same(found.pending) || same(found.rule))) return { name, outcome: found.stage === 'stopped' ? 'stopped — mc legal again' : 'joined rule' };
+    if (page && settledRule(page) && page.fingerprint === rule.fingerprint && page.from === rule.from && (!found || found.stage === 'published') && (!rule.facts || found?.facts_read?.includes(rule.facts))) {
+      return { name: page.slug, outcome: `already answered: ${page.state}` };
+    }
+    if (readCase(env, name) && !found) return { error: `${name} is already a different case` };
+    const dir = caseDir(env, name);
+    const current = found ?? { schema: 2, name, title: need.title, source, created: now.toISOString(), stage: 'need', cycle: 0, readings: 0, seq: 0, steps: 0, needs: [], objections: [], rounds: [] };
+    mkdirSync(join(dir, 'steps'), { recursive: true });
+    const file = `need-${current.needs.length + 1}.md`;
+    writeFileAtomic(join(dir, file), needText(need));
+    current.needs.push({ file, at: now.toISOString() });
+    if (['approved', 'stopped'].includes(current.stage) || (current.stage === 'ready' && sameRule(current.rule))) {
+      current.pending = sameRule(current.pending) ? withFacts(current.pending, rule.facts)
+        : current.stage === 'stopped' && sameRule(current.rule) ? withFacts(current.rule, rule.facts) : rule;
+      save(env, current, now);
+      return { name, outcome: current.stage === 'stopped' ? 'stopped — mc legal again' : 'joined, reopens' };
+    }
+    // More facts about a rule being read join the round and its readings; they never start it over.
+    if (['need', 'written'].includes(current.stage) && sameRule(current.rule)) {
+      current.rule = withFacts(current.rule, rule.facts);
+      save(env, current, now);
+      return { name, outcome: 'joined rule' };
+    }
+    resetRule(current, rule);
+    save(env, current, now);
+    return { name, outcome: found ? 'reopened rule' : 'opened rule' };
+  }, { strict: true, name: 'legal-case' });
+}
+
+const withFacts = (rule, facts) => ({ ...rule, facts: [rule.facts, facts].filter(Boolean).join('\n\n') });
+
+export function resetRule(found, rule) {
+  for (const key of ['proposal', 'counter', 'approval', 'publication', 'shown', 'failure', 'pending', 'dropped', 'stop_reason']) delete found[key];
+  Object.assign(found, { rule, stage: 'need', cycle: found.cycle + 1, readings: 0, seq: found.seq + 1, failures: 0 });
+}
+
 export function needsOf(env, found) {
   return found.needs.map((one) => readFileSync(join(caseDir(env, found.name), one.file), 'utf8').trim()).join('\n\n---\n\n');
 }
 
 /** Whether the desk has work on the case: a text to write, have read, translate or show Martin. */
-export const waitsForDesk = (found) => OPEN.includes(found.stage);
+export const waitsForDesk = (found) => !found.rule && OPEN.includes(found.stage);
 
 export const openObjections = (found) => (found.objections ?? []).filter((one) => one.status === 'open');
 export const standingObjections = (found) => (found.objections ?? []).filter((one) => one.status === 'standing' && one.cycle === found.cycle);
 
 /** The case's words in `mc legal list`. */
 export function statusOf(found) {
+  if (found.rule) {
+    if (found.stage === 'need') return 'rule to prepare';
+    if (found.stage === 'written') return 'rule to counter-read';
+    if (found.stage === 'ready') return 'rule ready for Martin';
+    if (found.stage === 'stopped') return `stopped: ${found.stop_reason ?? 'after five unusable answers'}`;
+    if (found.stage === 'approved') return 'rule decision on its way to memoro';
+    if (found.stage === 'published') return 'rule published';
+  }
   const more = found.unread_need ? ' — a new need to take in' : '';
   if (found.stage === 'need') return 'needs a text';
   if (found.stage === 'written') return `written, not read yet${more}`;

@@ -12,6 +12,8 @@ step, gives what you read from and says what to answer.
 
 We are the lawyer. No answer says "ask a lawyer", and no question waits for one.
 
+**An outside rule.** When the prompt names rule preparation or counter-reading, read the primary source against the quoted words, the ten scope rows and the code, and obey the answer form in the prompt. Do not write a legal text, open another case or an order. An earlier decision is not reconsidered without a changed rule or changed facts.
+
 **A translation.** When the prompt asks you to translate a text, or to read a
 translation against its English, that is the whole step: do it as the prompt
 says, and nothing below but *Your answer*. You translate yourself: no paid key

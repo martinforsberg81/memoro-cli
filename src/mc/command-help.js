@@ -154,7 +154,7 @@ export const COMMAND_USAGE = Object.freeze({
   legal: [
     'usage — mc legal help "<question>" | --file <path|->   any session: is a legal text needed here, and what must it say\n',
     '        mc legal review <name>…   any session, in its memoro checkout with the text committed: is the short legal text at each name (legal.…) right for this build; answers ok (exit 0), or the whole text written again\n',
-    '        mc legal need --file <path|->   any session: report to the desk what only it can settle: a legal document that has to change, or a text no words mend\n',
+    '        mc legal need --file <path|->   any session: report to the desk what only it can settle: a legal document that has to change, a text no words mend, or an outside rule (## Rule and ## Why it is raised)\n',
     '        mc legal [list]   every case at the desk and where it stands\n',
     '        mc legal rules [<word>]   outside rules already tried: their states, or the matching pages\n',
     '        mc legal <case>   one case: its need, its text, the reading\'s objections and the next step\n',
@@ -167,6 +167,8 @@ export const COMMAND_USAGE = Object.freeze({
     '        mc legal page <case>   the page Martin reads, in Swedish with the English original: show all of it in the conversation; an approved case prints the page it was approved on\n',
     '        mc legal approve <case> --words <text>   on what he says after the page: store the approval with that page and make memoro\'s pull request; refused until the page of the text as it stands has been printed\n',
     '        mc legal drop <case> --reason <text>\n',
+    '        mc legal again <case>   retry a stopped or withdrawn rule case\n',
+    '        mc legal approve <case> --words <text> [--state <state>] [--order <programme>]   decide a rule after its page is shown; the order names work to build\n',
     'The need is `# <name of the text>` and then `## Benefit`, `## What the app does with the data` and `## Where it is shown`. A text the desk rewrites is read again, at most three readings a round; --round starts a new one and says why.\n',
   ].join(''),
   tidy: [

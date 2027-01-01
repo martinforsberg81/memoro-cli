@@ -186,6 +186,8 @@ setting it ready; after decline, landed work follows ordinary write-back.
 
 ## Legal texts
 
+Outside rules are tried in `mc legal`, not on a proposal or an order page. The opening names rule decisions and stopped readings; `mc legal page <case>` is the Swedish decision account. When building is recommended, prepare the draft order through ordinary planning before asking him; do not set it ready before the rule page lands. Show the Swedish account, then record Martin’s actual words with `mc legal approve <case> --words "…"`. Where he decides something must be built, make the order using the ordinary planning process and name it with `--order <programme>`; `--state "decided not to"` records a decision not to meet a demand. An order changing one of the scope rows or adding a provider names ``Rule: `<case>`.`` in its part. Do not request a decision the existing page and facts already settle. Only the desk withdraws a case or runs another round after the five-answer stop (`mc legal drop` or `again`). No filing with an authority is done by a case.
+
 Before raising a law or provider rule, read `mc legal rules <word>`. A rule that is met, does not apply or already has a decision under the current facts is not raised to Martin again. A `not settled` page is not such an answer; keep the earlier decision and resolve the remaining question through `mc legal`.
 
 [legal-texts](../tasks/legal-texts.md) says what a legal text is and how each

@@ -241,8 +241,9 @@ function sameText(stored, input, context) {
  */
 export function writeText(env, name, input, { by, round = null, now = new Date(), context = memoroContext(env) }) {
   const found = readCase(env, name);
+  if (found?.rule) return { refused: 'this is a rule case, not a legal text' };
   if (!found) return { refused: `no legal case ${name} — report the need with mc legal need --file <path|->` };
-  if (!['need', 'written', 'read', 'ready'].includes(found.stage)) return { refused: `${name} is ${found.stage}; a new need opens it again (mc legal need)` };
+  if (!['need', 'written', 'read', 'ready', ...(found.rule ? ['stopped'] : [])].includes(found.stage)) return { refused: `${name} is ${found.stage}; a new need opens it again (mc legal need)` };
   const spent = found.stage === 'ready' || found.readings >= MAX_READINGS;
   // The account Martin reads is mended by itself: the text it tells of is read as it stands.
   const accountAlone = found.stage === 'read' && !found.unread_need && sameText(found.text, input, context);
@@ -436,6 +437,7 @@ const statementsOf = (facts, dir) => facts.map((one) => ({
  */
 export async function readText(env, name, { now = () => new Date(), tools = realTools(env), avoid = null } = {}) {
   const found = readCase(env, name);
+  if (found?.rule) return { refused: 'this is a rule case, not a legal text' };
   if (!found) return { refused: `no legal case ${name}` };
   if (found.stage !== 'written') {
     return { refused: found.stage === 'need' ? `${name} has no text yet — mc legal write ${name} --file <path>`
@@ -480,6 +482,7 @@ export async function readText(env, name, { now = () => new Date(), tools = real
  */
 export function answerObjections(env, name, answers, { now = new Date() } = {}) {
   const found = readCase(env, name);
+  if (found?.rule) return { refused: 'this is a rule case, not a legal text' };
   if (!found) return { refused: `no legal case ${name}` };
   if (found.stage !== 'read') return { refused: `${name} is ${found.stage}; objections are answered after a reading` };
   const open = new Map(openObjections(found).map((one) => [one.id, one]));
@@ -555,6 +558,7 @@ function drift(written, translations) {
 /** The translation to Swedish and Danish. Returns `{ refused }`, `{ failed }`, `{ unclean }` or `{ ready }`. */
 export async function translateText(env, name, { now = () => new Date(), tools = realTools(env) } = {}) {
   const found = readCase(env, name);
+  if (found?.rule) return { refused: 'this is a rule case, not a legal text' };
   if (!found) return { refused: `no legal case ${name}` };
   if (found.stage !== 'read') return { refused: found.stage === 'ready' ? `${name} is already translated` : `${name} is ${found.stage}; a text is translated when it has been read` };
   const open = openObjections(found);
@@ -600,6 +604,7 @@ const coveredWords = (written) => (written.covered.length
  */
 export function approve(env, name, { words, render, now = new Date() }) {
   const found = readCase(env, name);
+  if (found?.rule) return { refused: 'this is a rule case, not a legal text' };
   if (!found) return { refused: `no legal case ${name}` };
   if (found.stage !== 'ready') return { refused: `${name} is ${found.stage}, not ready: Martin approves a text that is read and translated (mc legal page ${name})` };
   if (found.unread_need) return { refused: `${name} has a new need the text has not taken in — read it (mc legal ${name}) and write the text again` };
@@ -653,11 +658,12 @@ export function pageShown(env, name, page, { now = new Date() } = {}) {
 export function dropCase(env, name, { reason, now = new Date() }) {
   const found = readCase(env, name);
   if (!found) return { refused: `no legal case ${name}` };
-  if (!['need', 'written', 'read', 'ready'].includes(found.stage)) return { refused: `${name} is ${found.stage} and cannot be dropped` };
+  if (!['need', 'written', 'read', 'ready', ...(found.rule ? ['stopped'] : [])].includes(found.stage)) return { refused: `${name} is ${found.stage} and cannot be dropped` };
   if (!text(reason)) return { refused: 'a drop says why: --reason "<text>"' };
   const dropped = changeCase(env, name, (current) => {
+    if (current.seq !== found.seq || current.stage !== found.stage) return false;
     Object.assign(current, { stage: 'dropped', dropped: { reason: text(reason), at: now.toISOString() }, seq: current.seq + 1 });
     return true;
   }, { now });
-  return { dropped };
+  return dropped ? { dropped } : { refused: `${name} changed meanwhile — try again` };
 }
