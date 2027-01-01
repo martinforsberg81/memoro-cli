@@ -14,6 +14,7 @@ import { join } from 'node:path';
 
 import { parseRuleNeed, sameRefs, overlaps, fingerprint } from './legal-rule-format.js';
 import { readRuleStore, settledRule } from './legal-rules.js';
+import { gitIn, memoroRef, memoroRepo } from './legal-session.js';
 import { writeFileAtomic, writeJsonAtomic } from './atomic-write.js';
 import { workRoot } from './paths.js';
 import { realLock } from './runner-lock.js';
@@ -162,6 +163,8 @@ export function openCase(env, need, { now = new Date(), lock = realLock, source 
 
 /** One case for a linked clause, irrespective of how the report was titled. A seed has no fabricated baseline. */
 function openRuleCase(env, need, { now, lock, source }) {
+  const checkout = memoroRepo(env)?.checkout;
+  if (checkout && memoroRef(env) === 'origin/main') gitIn(checkout, ['fetch', '-q', 'origin', 'main']);
   return lock(workRoot(env), () => {
     const { pages, textPositions } = readRuleStore(env);
     const related = pages.filter((page) => overlaps(page.refs, need.rule.refs));
@@ -201,7 +204,7 @@ function openRuleCase(env, need, { now, lock, source }) {
 }
 
 export function resetRule(found, rule) {
-  for (const key of ['proposal', 'counter', 'approval', 'publication', 'shown', 'failure', 'pending', 'dropped']) delete found[key];
+  for (const key of ['proposal', 'counter', 'approval', 'publication', 'shown', 'failure', 'pending', 'dropped', 'stop_reason']) delete found[key];
   Object.assign(found, { rule, stage: 'need', cycle: found.cycle + 1, readings: 0, seq: found.seq + 1, failures: 0 });
 }
 
@@ -221,7 +224,7 @@ export function statusOf(found) {
     if (found.stage === 'need') return 'rule to prepare';
     if (found.stage === 'written') return 'rule to counter-read';
     if (found.stage === 'ready') return 'rule ready for Martin';
-    if (found.stage === 'stopped') return 'stopped after five unusable answers';
+    if (found.stage === 'stopped') return `stopped: ${found.stop_reason ?? 'after five unusable answers'}`;
     if (found.stage === 'approved') return 'rule decision on its way to memoro';
     if (found.stage === 'published') return 'rule published';
   }

@@ -87,8 +87,9 @@ export function ruleOnMain(env, name) {
     const page = readRules({ ...env, MC_LEGAL_REF: 'origin/main' }).find((one) => one.slug === (current?.rule?.page ?? name));
     if (!page || !page.fingerprint || page.state === 'not settled') return false;
     if (!current) return settledRule(page);
-    return Boolean(current.rule && ['approved', 'published'].includes(current.stage) && !current.pending && current.approval?.rule_page
-      && textHash(page.text) === textHash(current.approval.rule_page));
+    if (!current.rule || current.pending) return false;
+    if (current.stage === 'published') return settledRule(page) && page.fingerprint === current.rule.fingerprint && page.from === current.rule.from;
+    return Boolean(current.stage === 'approved' && current.approval?.rule_page && textHash(page.text) === textHash(current.approval.rule_page));
   } catch { return false; }
 }
 
@@ -121,7 +122,7 @@ export function ruleOpening(pages, cases, now, previous = {}) {
     lines.push(`Rules that apply now without an order: ${noOrder.length} — mc legal rules`);
     reminders.count = stamp;
   }
-  for (const found of cases.filter((one) => one.rule && one.stage === 'stopped')) lines.push(`Legal cases stopped: ${found.name}, after five unusable answers — mc legal again ${found.name}`);
+  for (const found of cases.filter((one) => one.rule && one.stage === 'stopped')) lines.push(`Legal cases stopped: ${found.name}, ${found.stop_reason ?? 'after five unusable answers'} — mc legal again ${found.name}`);
   for (const found of cases.filter((one) => one.rule && one.stage === 'ready')) lines.push(`Legal rule to decide: ${found.name} — mc legal page ${found.name}`);
   return { lines, reminders };
 }

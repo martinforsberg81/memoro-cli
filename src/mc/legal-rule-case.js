@@ -127,7 +127,7 @@ export function againRule(env, name, { now = new Date() } = {}) {
 }
 
 const PREPARE = 'Answer with one JSON object: {"prior_answer": false, "applies": "yes|no|not settled — reason and what changes it", "asks": "what is required", "state": "met|not needed|not met|not settled", "detail": "for met, existing file paths in backticks; for not met, Order: name, Action: name, Matrix: `path` or no order", "due": "none|applies now|YYYY-MM-DD", "reason": "reading and evidence", "change": "specific changed law or fact that makes a prior answer no longer answer the question, or empty string", "change_sv": "same account in Swedish or empty string", "title_sv": "…", "applies_sv": "…", "asks_sv": "…", "due_sv": "…", "otherwise_sv": "…", "recommendation_sv": "…"}. Keep the seven-line page below 120 words including the prior decision. Use prior_answer=true only if the existing settled answer still answers the question, not simply because the title is the same. In that case the existing answer stays unchanged except the quotation baseline and a changed effective date with its counter-read due date. A missing historical quotation alone is not a change.';
-const COUNTER = 'Answer with one JSON object: {"agree": true|false, "reason": "evidence for agreement or the precise fault to mend", "reason_sv": "same account in Swedish"}. Agree only when the page and the recommendation follow the primary source and actual code and respect the prior decision.';
+const COUNTER = 'Answer with one JSON object: {"agree": true|false, "reason": "evidence for agreement or the precise fault to mend", "reason_sv": "same account in Swedish", "change": "specific evidence of a changed rule or facts if a prior answer no longer holds, else empty string"}. Agree only when the page and the recommendation follow the primary source and actual code and respect the prior decision.';
 
 /** One model reading at most per lane step. A bad answer counts; no answer from the service waits. */
 export async function readRuleStep(name, { env, now = () => new Date(), deps = {} }) {
@@ -149,7 +149,7 @@ export async function readRuleStep(name, { env, now = () => new Date(), deps = {
       prompt: { dir, text: `${ground}\n\n${writing ? PREPARE : COUNTER}` } });
     const by = { tool: result.tool, model: result.model, other: result.other };
     const answer = writing ? prepared(found, result.answer, now(), dir) : result.answer;
-    if (!writing && (typeof answer?.agree !== 'boolean' || !line(answer.reason) || !line(answer.reason_sv))) unusable('the counter-reading did not give agreement or an objection');
+    if (!writing && (typeof answer?.agree !== 'boolean' || !line(answer.reason) || !line(answer.reason_sv) || typeof answer.change !== 'string')) unusable('the counter-reading did not give agreement or an objection');
     if (!writing && answer.agree) validatePage(found, renderRule(found, found.proposal.answer, now()), dir);
     const changed = change((current) => {
       const file = `${String(++current.steps).padStart(2, '0')}-${writing ? 'rule-preparation' : 'rule-reading'}.json`;
@@ -165,7 +165,15 @@ export async function readRuleStep(name, { env, now = () => new Date(), deps = {
           const p = current.proposal.answer;
           if (p.prior_answer || ['met', 'not needed'].includes(p.state)) storeDecision(current, renderRule(current, p, now()), now());
           else current.stage = 'ready';
-        } else current.stage = current.readings >= MAX_READINGS ? 'ready' : 'need';
+        } else if (current.readings < MAX_READINGS) current.stage = 'need';
+        else {
+          const prior = priorPage(current);
+          if (prior && !prior.fingerprint && current.proposal.answer.prior_answer && !answer.change.trim() && !current.rule.facts && prior.from === current.rule.from) {
+            // An unestablished baseline is not a new decision for Martin. The desk can retry or withdraw the report.
+            current.stage = 'stopped';
+            current.stop_reason = 'prior answer not overturned after three readings';
+          } else current.stage = 'ready';
+        }
       }
     });
     return { ran: true, line: changed ? `rule ${changed.stage}` : 'the case changed during the reading' };

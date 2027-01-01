@@ -15,6 +15,9 @@ import { listCases, openCase, parseNeed, readCase } from '../../../src/mc/legal-
 import { approvalRecord, publishApproval, replaceWording } from '../../../src/mc/legal-publish.js';
 import { run as programs } from '../../../src/mc/commands/programs.js';
 import { fingerprint } from '../../../src/mc/legal-rule-format.js';
+import { setDeskCeiling } from '../../../src/mc/desk-budget.js';
+import { buildOpening } from '../../../src/mc/desk-opening.js';
+import { renderOpening } from '../../../src/mc/commands/martin.js';
 import { rulePage, ruleOpening, ruleReviewGround } from '../../../src/mc/legal-rules.js';
 import { legalWork, legalStep } from '../../../src/mc/legal-runner.js';
 import { getAdapter } from '../../../src/adapters/index.js';
@@ -659,7 +662,7 @@ const ruleSeed = ({ ref = RULE_REF, baseline = true, state = 'met', decided = 'M
   `# Seed answer\n\n- Rule: ${ref}\n- Applies: yes — integration is used.\n- Asks: A control.\n- State: ${state} — ${state === 'met' ? '`src/control.js`' : 'no order'}\n- Due: none\n- Decided: ${decided}\n- Tried: 2026-11-01 by hand.${baseline ? `; quote-sha256: ${fingerprint(RULE_QUOTE)}` : ''}\n`;
 const ruleProposal = (extra = {}) => ({ prior_answer: false, applies: 'yes — integration is used.', asks: 'A control.', state: 'met', detail: '`src/control.js`', due: 'none', reason: 'Source and current control agree.', change: '', change_sv: '',
   title_sv: 'En egen kontroll', applies_sv: 'Ja, tjänsten används.', asks_sv: 'En kontroll.', due_sv: 'Nu', otherwise_sv: 'Åtkomsten kan stängas.', recommendation_sv: 'Behåll kontrollen.', ...extra });
-const counterRule = (agree = true) => ({ agree, reason: agree ? 'The source and code agree.' : 'The source does not establish this.', reason_sv: agree ? 'Stämmer.' : 'Källan ger inte detta svar.' });
+const counterRule = (agree = true) => ({ agree, change: '', reason: agree ? 'The source and code agree.' : 'The source does not establish this.', reason_sv: agree ? 'Stämmer.' : 'Källan ger inte detta svar.' });
 
 function ruleFixture(seeds = {}) {
   const a = home();
@@ -699,7 +702,7 @@ function rulePublication(a) {
 
 describe('trying outside rules in mc legal', () => {
   it('answers a recorded quotation without a case and joins the same clause under new wording or titles; changes reopen it', async () => {
-    const a = ruleFixture({ 'seed-control': ruleSeed(), 'unknown-baseline': ruleSeed({ ref: RULE_REF.replace('clause 1', 'clause 2'), baseline: false }) });
+    const a = ruleFixture({ 'seed-control': ruleSeed(), 'unknown-baseline': ruleSeed({ ref: RULE_REF.replace('clause 1', 'clause 2'), baseline: false }), 'older-answer': ruleSeed({ ref: RULE_REF.replace('clause 1', 'clause 3'), baseline: false }) });
     try {
       assert.deepEqual(await a.need(ruleNeed({ title: 'Different name', why: 'New wording of the question.' })), { code: 0, out: 'mc: seed-control — already answered: met\n', err: '' });
       assert.deepEqual(listCases(a.env), []);
@@ -721,6 +724,14 @@ describe('trying outside rules in mc legal', () => {
       assert.match(found.approval.rule_page, /Decided: Martin 2026-11-01: keep the control\./u);
       assert.equal(rulePage('unknown-baseline', found.approval.rule_page).fingerprint, fingerprint(RULE_QUOTE));
       assert.deepEqual(listCases(a.env).map((one) => one.name), ['seed-control', 'unknown-baseline']);
+      await a.need(ruleNeed({ ref: RULE_REF.replace('clause 1', 'clause 3') }));
+      for (let i = 0; i < 3; i += 1) {
+        await a.step('older-answer', ruleProposal({ prior_answer: true }));
+        await a.step('older-answer', counterRule(false));
+      }
+      assert.equal(readCase(a.env, 'older-answer').stage, 'stopped');
+      assert.match(renderOpening(buildOpening({ env: a.env, now: NOW })), /older-answer, prior answer not overturned after three readings/u);
+      assert.equal((await mc(['page', 'older-answer'], a.env)).code, 2, 'the still-settled seed is not shown as a new decision');
     } finally { a.done(); }
   });
 
@@ -728,11 +739,18 @@ describe('trying outside rules in mc legal', () => {
     const a = ruleFixture();
     try {
       await a.need(ruleNeed());
+      setDeskCeiling(0, { env: a.env });
+      assert.deepEqual(legalWork({ repos: ['memoro'], env: a.env, now: NOW }), []);
+      assert.equal((await a.step('outside-control', () => assert.fail('ceiling must stop this reading'))).ran, false);
+      setDeskCeiling(null, { env: a.env });
       assert.deepEqual(legalWork({ repos: ['memoro'], env: a.env, now: NOW }).map((it) => it.legalCase), ['outside-control']);
       await a.step('outside-control', (call) => { assert.match(call.prompt.text, /data-ground-truth.md/u); return ruleProposal(); });
       await a.step('outside-control', (call) => { assert.equal(call.avoid, 'claude'); return counterRule(); });
       const { approval } = readCase(a.env, 'outside-control');
       assert.equal(readCase(a.env, 'outside-control').stage, 'approved');
+      setDeskCeiling(0, { env: a.env });
+      assert.deepEqual(legalWork({ repos: ['memoro'], env: a.env, now: NOW }).map((it) => it.legalCase), ['outside-control'], 'publication does not spend model budget');
+      setDeskCeiling(null, { env: a.env });
       const publication = rulePublication(a);
       assert.equal((await publication.publish('outside-control')).state, 'failed');
       assert.deepEqual(readCase(a.env, 'outside-control').approval, approval);
