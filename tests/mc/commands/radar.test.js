@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { describe, it } from 'node:test';
 
 import { run } from '../../../src/mc/commands/radar.js';
-import { listCases } from '../../../src/mc/legal-case.js';
+import { listCases, openCase } from '../../../src/mc/legal-case.js';
 import { runnerDir } from '../../../src/mc/paths.js';
 import { runRadarPass } from '../../../src/mc/radar.js';
 import { deskLines, radarDue } from '../../../src/mc/radar-state.js';
@@ -40,17 +40,30 @@ const SOURCES = {
     dk: [{ name: 'Retsinformation', url: DK, reader: 'retsinformation', hours: { from: '03:00', to: '23:45', zone: 'Europe/Copenhagen' } }],
   },
 };
+const INCIDENT_REFS = '[SFS 2025:1506](https://data.riksdagen.se/dokument/sfs-2025-1506.html) — 2:9–10 and incident reporting; [Act 435/2025](https://www.retsinformation.dk/eli/lta/2025/435) — §§8(2), 9, 11';
+const INCIDENT_PAGE = `# Cybersecurity incident reporting
+
+- Rule: ${INCIDENT_REFS}; from: 2026-01-15 (SE), 2025-07-01 (DK)
+- Applies: yes — public mail addresses; Danish incident duties if offered there, irrespective of registration. Reread when addresses end.
+- Asks: Report significant incidents within 24h, 72h and one month; inform users as required.
+- State: not met — \`docs/legal/incident-response.md\` covers personal data; no order.
+- Due: applies now
+- Decided: none
+- Tried: 2026-12-25, hand reading and counter-reading; facts checked on main 2027-01-01.
+`;
+
 const REGISTER = '# Register\n\n| Stable ID | State |\n|---|---|\n| `acme` | active |\n| `gone` | removed |\n| `sleeping` | dormant |\n';
 
 const page = (...lines) => `<html><body><h1>A document</h1><p>${'This paragraph stays as it is. '.repeat(10)}</p>${lines.map((line) => `<p>${line}</p>`).join('')}</body></html>`;
 
-function fixture({ sources = SOURCES, register = REGISTER } = {}) {
+function fixture({ sources = SOURCES, register = REGISTER, positions = {} } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'mc-radar-'));
   const memoro = makeTempRepo({ name: 'radar' });
   mkdirSync(join(memoro.dir, 'docs/legal/positions'), { recursive: true });
   writeFileSync(join(memoro.dir, 'docs/legal/sources.json'), JSON.stringify(sources));
   writeFileSync(join(memoro.dir, 'docs/legal/provider-register.md'), register);
   writeFileSync(join(memoro.dir, 'docs/legal/data-ground-truth.md'), '# Ground\n\n## What we are\n\n| Fact | Scope |\n|---|---|\n| AI providers in use | Acme |\n| Decided | Martin 2026-12-25: no |\n');
+  for (const [name, text] of Object.entries(positions)) writeFileSync(join(memoro.dir, 'docs/legal/positions', `${name}.md`), text);
   git(memoro.dir, 'add docs'); git(memoro.dir, 'commit -qm "Radar ground"');
   const env = { MC_WORK_ROOT: root, MC_HOME: join(root, 'mc-home'), MC_LEGAL_MEMORO: memoro.dir, MC_LEGAL_REF: 'HEAD' };
 
@@ -85,16 +98,21 @@ function fixture({ sources = SOURCES, register = REGISTER } = {}) {
     world.sessions.push(text);
     world.calls.push(call);
     const differences = [...text.matchAll(/^### ([0-9a-f]{10}): /gmu)].map(([, id]) => id);
-    const searches = [...text.matchAll(/^- ([0-9a-f]{10}): /gmu)].map(([, id]) => id);
-    const said = world.say({ text, differences, searches });
+    const searches = [...text.split('## Searches')[1].split('## Differences')[0].matchAll(/^- ([0-9a-f]{10}): /gmu)].map(([, id]) => id);
+    const recovered = [...text.matchAll(/^- ([0-9a-f]{10}): .*; from (\d{4}-\d{2}-\d{2}) through (\d{4}-\d{2}-\d{2})\./gmu)].map(([, id, from, to]) => ({ id, from, to, archive: 'https://law.invalid/archive', evidence: 'Read the dated archive from start to end.' }));
+    const said = world.say({ text, differences, searches, recovered });
     if (said.crash) return { status: 1, stdout: '', stderr: 'broke' };
-    const answer = { findings: differences.map((id) => ({ source: id, concerns: 'no', title: 'Wording', why: 'Same meaning.' })), searched: searches, ...said };
+    const answer = { findings: differences.map((id) => ({ source: id, concerns: 'no', title: 'Wording', why: 'Same meaning.' })), searched: searches, recovered, ...said };
     return { status: 0, stderr: '', stdout: JSON.stringify({ type: 'result', subtype: 'success', is_error: false, num_turns: 3, total_cost_usd: 0.4, result: `Done.\n\`\`\`json\n${JSON.stringify(answer)}\n\`\`\`` }) };
   };
   world.deps = { fetch, session, sleep: async () => {}, billingRoute: () => ({ billing: 'plan' }), stderr: { write: () => {} } };
   world.pass = (at, extra = {}) => {
     world.at = at;
     return runRadarPass({ env, now: () => new Date(at), deps: world.deps, ...extra });
+  };
+  world.addPosition = (name, text) => {
+    writeFileSync(join(memoro.dir, 'docs/legal/positions', `${name}.md`), text);
+    git(memoro.dir, 'add docs'); git(memoro.dir, 'commit -qm "Rule arrived during radar"');
   };
   world.state = () => readSignalsState(env).radar;
   world.cases = () => listCases(env);
@@ -150,7 +168,8 @@ describe('what mc radar reads and reports', () => {
     const at = call.args.indexOf('--tools');
     assert.deepEqual(call.args.slice(at, at + 4), ['--tools', 'WebSearch,WebFetch', '--allowedTools', 'WebSearch,WebFetch']);
     assert.equal(call.args.filter((arg) => arg === '--tools').length, 1);
-    assert.deepEqual([call.env.MC_ROLE, call.env.MC_MODEL, call.timeoutMs], ['martin', 'sonnet', 60 * 60_000]);
+    assert.deepEqual([call.env.MC_ROLE, call.env.MC_MODEL], ['martin', 'sonnet']);
+    assert.ok(call.timeoutMs <= 60 * 60_000 && call.timeoutMs > 0);
     assert.match(world.sessions[0], /AI providers in use \| Acme/u);
     assert.match(world.sessions[0], /the owner 2026-12-25: no/u);
     assert.doesNotMatch(world.sessions[0], /Martin \d/u);
@@ -209,6 +228,45 @@ describe('what mc radar reads and reports', () => {
     const out = await world.pass(W2);
     assert.deepEqual(world.cases(), []);
     assert.deepEqual(out.run.unread.map((one) => one.why), ['not sorted']);
+  }));
+
+  it('reports the complete canonical incident rule to the existing legal page, not another case', () => using(async (world) => {
+    await world.pass(W1);
+    assert.match(world.sessions[0], /cybersecurity-incidents: \[SFS 2025:1506\].*; \[Act 435\/2025\]/u);
+    world.pages[TERMS] = page('Incident time changed.');
+    world.say = ({ text }) => ({ findings: [may(idOf(text, 'Acme, terms'), 1, { reference: `${INCIDENT_REFS.split('; ')[0]}; from: 2027-01-01` })] });
+    const partial = await world.pass(W2);
+    assert.deepEqual(world.cases(), []);
+    assert.equal(partial.run.unread[0].why, 'not sorted');
+    const quotes = ['Swedish clause changed.', 'Danish clause unchanged.'];
+    world.say = ({ text }) => ({ findings: [may(idOf(text, 'Acme, terms'), 1, { reference: `${INCIDENT_REFS}; from: 2027-01-01 (SE), 2025-07-01 (DK)`, quotes })] });
+    await world.pass(W3);
+    const [found] = world.cases();
+    assert.deepEqual(world.cases().map((one) => one.name), ['cybersecurity-incidents']);
+    assert.equal(found.rule.page, 'cybersecurity-incidents');
+    assert.equal(found.rule.reference, `${INCIDENT_REFS}; from: 2027-01-01 (SE), 2025-07-01 (DK)`);
+    assert.equal(found.rule.quote, quotes.join(' '));
+  }, { positions: { 'cybersecurity-incidents': INCIDENT_PAGE } }));
+
+  it('corrects a handover refused by the real case store on the next weekly reading', () => using(async (world) => {
+    world.say = ({ searches }) => ({ findings: [may(searches[0], 1, { reference: `${INCIDENT_REFS.split('; ')[0]}; from: 2027-01-01` })] });
+    world.deps.openCase = (...args) => {
+      world.addPosition('cybersecurity-incidents', INCIDENT_PAGE);
+      delete world.deps.openCase;
+      return openCase(...args);
+    };
+    await world.pass(W1);
+    assert.deepEqual(world.cases(), []);
+    assert.match(world.state().findings[0].problem, /same complete set/u);
+    world.say = ({ text }) => {
+      const id = /^- ([0-9a-f]{10}): the earlier report below was refused/mu.exec(text)?.[1];
+      assert.ok(id);
+      return { findings: [may(id, 1, { reference: `${INCIDENT_REFS}; from: 2027-01-01 (SE), 2025-07-01 (DK)`, quotes: ['Swedish clause changed.', 'Danish clause unchanged.'] })] };
+    };
+    await world.pass(W2);
+    assert.deepEqual(world.cases().map((one) => one.name), ['cybersecurity-incidents']);
+    assert.ok(world.state().findings[0].superseded);
+    assert.deepEqual(deskLines({ env: world.env, now: new Date(W2) }), []);
   }));
 
   it('logs every finding from a date with its source and reason', () => using(async (world) => {
@@ -316,6 +374,31 @@ describe('when mc radar runs', () => {
     assert.doesNotMatch(text, /accn\/B[345]/u);
   }));
 
+  it('does not advance law coverage across a missed weekly collection without archive recovery', () => using(async (world) => {
+    await world.pass(W1);
+    const id = Object.entries(world.state().sources).find(([, one]) => one.label === 'Denmark, Retsinformation')[0];
+    assert.equal(world.state().sources[id].collected_at, new Date(W1).toISOString());
+    world.pages[DK] = 503;
+    const missed = await world.pass(W2);
+    assert.deepEqual(missed.run.unread.map((one) => one.label), ['Denmark, Retsinformation']);
+    assert.equal(world.state().sources[id].collected_at, new Date(W1).toISOString());
+    assert.equal(world.state().law.left, 1);
+    delete world.pages[DK];
+    world.say = () => ({ recovered: [] });
+    const incomplete = await world.pass(W3);
+    assert.match(world.sessions.at(-1), /Denmark, Retsinformation.*; from 2026-12-07 through 2026-12-21\./u);
+    assert.match(incomplete.run.unread[0].why, /collection gap/u);
+    assert.equal(world.state().sources[id].collected_at, new Date(W1).toISOString());
+    assert.equal(world.state().sources[id].read_at, new Date(W1).toISOString());
+    assert.deepEqual(deskLines({ env: world.env, now: new Date(NEXT_MONTH) }), ['Radar cannot read: Denmark, Retsinformation — 4 weeks']);
+    world.say = () => ({ findings: [may(id, 1, { title: 'Archived Danish order' })] });
+    const recovered = await world.pass('2026-12-28T08:00:00Z');
+    assert.deepEqual(recovered.run.unread, []);
+    assert.equal(world.state().sources[id].collected_at, '2026-12-28T08:00:00.000Z');
+    assert.equal(world.state().law.left, 0);
+    assert.equal(world.cases()[0].title, 'Archived Danish order');
+  }));
+
   it('counts the Danish list as unread when the API refuses', () => using(async (world) => {
     world.pages[DK] = 500;
     const out = await world.pass(W1);
@@ -331,12 +414,48 @@ describe('when mc radar runs', () => {
     assert.equal(world.fetched.length, 0);
   }));
 
-  it('reads the part asked for by hand, whatever the week says', () => using(async (world) => {
-    await world.pass(W1);
-    const out = await world.command(['run', '--providers']);
-    assert.equal(out.code, 0, out.err);
-    assert.match(out.out, /last run +providers 2026-12-07 · law 2026-12-07\nread +3 of 3 addresses\nnew +0\nnext run +providers 2026-12-14 · law 2027-01-04\n/u);
-    assert.deepEqual(world.state().runs.at(-1).parts, ['providers']);
+  it('shares the weekly admission between terminal and runner, including all due parts', () => using(async (world) => {
+    const first = await world.command(['run', '--providers']);
+    assert.equal(first.code, 0, first.err);
+    assert.deepEqual(world.state().runs[0].parts, ['providers', 'law']);
+    const calls = world.fetched.length;
+    const out = await world.command(['run', '--law']);
+    assert.equal(out.code, 1);
+    assert.match(out.err, /already run this week/u);
+    assert.equal((await world.pass(W1)).started, false);
+    assert.equal(world.fetched.length, calls);
+    await world.pass(W2);
+    assert.equal((await world.command(['run', '--providers'])).code, 1);
+  }));
+
+  it('records admission before reading pages, including a failed collection', () => using(async (world) => {
+    const fetch = world.deps.fetch;
+    world.deps.readPage = async () => {
+      assert.equal(world.state().runs[0].started_at, new Date(W1).toISOString());
+      throw new Error('collection broke');
+    };
+    assert.equal((await world.pass(W1)).ok, false);
+    assert.equal(world.state().runs[0].reason, 'collection broke');
+    assert.equal((await world.command(['run', '--providers'])).code, 1);
+    assert.equal((await world.pass(W1)).started, false);
+    delete world.deps.readPage;
+    world.deps.fetch = fetch;
+    assert.equal((await world.pass(W2)).ok, true);
+  }));
+
+  it('spends collection time out of the one-hour budget and stops before Sonnet if exhausted', () => using(async (world) => {
+    let at = new Date(W1);
+    const fetch = world.deps.fetch;
+    world.deps.fetch = async (...args) => { at = new Date(Date.parse(W1) + 10 * 60_000); return fetch(...args); };
+    await world.pass(W1, { now: () => at });
+    assert.ok(world.calls[0].timeoutMs <= 50 * 60_000 && world.calls[0].timeoutMs > 0);
+    at = new Date(W2);
+    world.deps.fetch = async (...args) => { at = new Date(Date.parse(W2) + 60 * 60_000); return fetch(...args); };
+    const result = await world.pass(W2, { now: () => at });
+    assert.equal(result.ok, false);
+    assert.match(result.run.reason, /sixty minutes/u);
+    assert.equal(world.calls.length, 1);
+    assert.equal((await world.pass(W2)).started, false);
   }));
 
   it('names at the desk an address that has not been read for four weeks', () => using(async (world) => {

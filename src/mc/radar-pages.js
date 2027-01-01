@@ -5,10 +5,12 @@
  */
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { setTimeout as delay } from 'node:timers/promises';
 
 const FETCH_MS = 45_000;
 const MOST_BYTES = 30 * 1024 * 1024;
 const LEAST_TEXT = 200;
+const fetchSignal = (signal) => signal ? AbortSignal.any([signal, AbortSignal.timeout(FETCH_MS)]) : AbortSignal.timeout(FETCH_MS);
 const AGENT = 'Mozilla/5.0 (compatible; radar)';
 
 const MONTH = '(?:jan|feb|mar|apr|may|maj|jun|jul|aug|sep|oct|okt|nov|dec)[a-z]*\\.?';
@@ -75,9 +77,9 @@ export function pageText(bytes, type = '') {
 }
 
 /** `{ text }`, or `{ unread }` saying why the address was not read. Never throws. */
-export async function readPage(url, { fetch = globalThis.fetch } = {}) {
+export async function readPage(url, { fetch = globalThis.fetch, signal } = {}) {
   try {
-    const answer = await fetch(url, { redirect: 'follow', signal: AbortSignal.timeout(FETCH_MS), headers: { 'user-agent': AGENT, accept: 'text/html,application/xhtml+xml,application/xml,application/json,text/markdown,application/pdf;q=0.9,*/*;q=0.8', 'accept-language': 'en,sv;q=0.8,da;q=0.7' } });
+    const answer = await fetch(url, { redirect: 'follow', signal: fetchSignal(signal), headers: { 'user-agent': AGENT, accept: 'text/html,application/xhtml+xml,application/xml,application/json,text/markdown,application/pdf;q=0.9,*/*;q=0.8', 'accept-language': 'en,sv;q=0.8,da;q=0.7' } });
     if (answer.status !== 200) return { unread: `answered ${answer.status}` };
     const bytes = Buffer.from(await answer.arrayBuffer());
     if (bytes.length > MOST_BYTES) return { unread: 'too large' };
@@ -174,22 +176,24 @@ const DAYS_LISTED = 10;
 const LIST_PACE_MS = 10_500;
 const DOCUMENT_PACE_MS = 300;
 const danishDay = (date) => new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Copenhagen' }).format(date);
-const wait = (ms) => new Promise((done) => { setTimeout(done, ms); });
+const wait = (ms, signal) => delay(ms, undefined, { signal });
 
 /**
  * Retsinformation lists what changed on one day, by number, at most ten days back. Read as the laws and
  * executive orders that are new in those days, each with its title.
  */
-export async function readRetsinformation(url, { fetch = globalThis.fetch, now = new Date(), sleep = wait } = {}) {
+export async function readRetsinformation(url, { fetch = globalThis.fetch, now = new Date(), sleep = wait, signal, clock = () => now, hoursOpen = () => true } = {}) {
   const get = async (address) => {
-    const answer = await fetch(address, { redirect: 'follow', signal: AbortSignal.timeout(FETCH_MS), headers: { 'user-agent': AGENT } });
+    signal?.throwIfAborted();
+    if (!hoursOpen(clock())) throw new Error('outside its hours');
+    const answer = await fetch(address, { redirect: 'follow', signal: fetchSignal(signal), headers: { 'user-agent': AGENT } });
     if (answer.status !== 200) throw new Error(`answered ${answer.status}`);
     return answer;
   };
   try {
     const acts = new Map();
     for (let back = DAYS_LISTED - 1; back >= 0; back--) {
-      if (back < DAYS_LISTED - 1) await sleep(LIST_PACE_MS);
+      if (back < DAYS_LISTED - 1) await sleep(LIST_PACE_MS, signal);
       for (const one of await (await get(`${url}?date=${danishDay(new Date(now - back * 86_400_000))}`)).json()) {
         const type = String(one.documentType?.shortName ?? '');
         if (one.reasonForChange === 'NewDocument' && /^(?:LOV|BEK)\b/u.test(type) && /^[A-Z0-9]+$/u.test(one.accessionsnummer)) acts.set(one.accessionsnummer, type);
@@ -198,9 +202,12 @@ export async function readRetsinformation(url, { fetch = globalThis.fetch, now =
     const lines = [];
     for (const [number, type] of acts) {
       const page = `https://www.retsinformation.dk/eli/accn/${number}`;
-      await sleep(DOCUMENT_PACE_MS);
+      await sleep(DOCUMENT_PACE_MS, signal);
       let xml = '';
-      try { xml = await (await get(`${page}/xml`)).text(); } catch { /* listed without its title, for the session to fetch */ }
+      try { xml = await (await get(`${page}/xml`)).text(); } catch (error) {
+        if (signal?.aborted || !hoursOpen(clock())) throw error;
+        /* listed without its title, for the session to fetch */
+      }
       const field = (name) => decode(new RegExp(`<${name}>([^<]*)</${name}>`, 'u').exec(xml)?.[1] ?? '').replace(/\s+/gu, ' ').trim();
       lines.push(`${type} ${field('Number')}/${field('Year')} — ${field('DocumentTitle') || 'title not read'} — ${page}`);
     }

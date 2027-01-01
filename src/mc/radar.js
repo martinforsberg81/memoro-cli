@@ -3,7 +3,7 @@
  * what changed, one Sonnet session sorts that and searches for what no page announces, and what may concern us
  * is reported to `mc legal`. The search judges nothing and asks nothing.
  */
-import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { requireCapability, resolveLaunch } from '../adapters/index.js';
@@ -12,8 +12,9 @@ import { billingRouteNow, gatewayLaunch, gatewayRefusal } from './billing-route.
 import { readCapacity } from './model-capacity.js';
 import { deskBudget, deskBudgetReason } from './desk-budget.js';
 import { appendRun, realSession } from './desk-learning.js';
-import { openCase, parseNeed } from './legal-case.js';
-import { ruleReviewGround } from './legal-rules.js';
+import { listCases, openCase, parseNeed } from './legal-case.js';
+import { readRules, ruleReviewGround } from './legal-rules.js';
+import { fingerprint, overlaps, sameRefs } from './legal-rule-format.js';
 import { jsonAnswer } from './legal-session.js';
 import { readModels } from './model-config.js';
 import { runnerDir } from './paths.js';
@@ -22,7 +23,7 @@ import { profileArgs } from './portrait.js';
 import { readerWalk, sayWalk, walkStop } from './programme-review.js';
 import { addedLines, difference, readPage, readRetsinformation } from './radar-pages.js';
 import { readSources, withinHours } from './radar-sources.js';
-import { monthOf, radarDue, radarOf } from './radar-state.js';
+import { lawDue, monthOf, radarDue, radarOf } from './radar-state.js';
 import { takeClaim, releaseClaim } from './resource-claim.js';
 import { chooseCandidate } from './model-choice.js';
 import { instructionsFor, readCanonRole } from './roles.js';
@@ -36,7 +37,6 @@ const TIMEOUT_MS = 60 * 60_000;
 const READER = Object.freeze([Object.freeze({ tool: 'claude', model: 'sonnet', effort: 'medium' })]);
 /** The session reads no file and runs nothing: a page that tells it to has nothing to do it with. */
 export const SESSION_TOOLS = 'WebSearch,WebFetch';
-const PER_PAGE = 150_000;
 const PER_RUN = 400_000;
 const AT_ONCE = 6;
 
@@ -49,13 +49,14 @@ const unnamed = (ground) => String(ground).replace(/\bMartin\b/gu, 'the owner');
 export function reportText(finding) {
   const label = oneLine(finding.label).replace(/[[\]]/gu, '');
   const url = oneLine(finding.url).replaceAll(' ', '%20').replaceAll('(', '%28').replaceAll(')', '%29');
-  const clause = oneLine(finding.clause).replaceAll(';', ',');
+  const clause = oneLine(finding.clause);
   const from = oneLine(finding.from) || 'not stated';
-  const quote = oneLine(finding.quote);
-  return `# ${oneLine(finding.title)}\n\n## Rule\n\n[${label}](${url}) — ${clause}; from: ${from}\n${quote ? `> ${quote}\n` : ''}\n## Why it is raised\n\n${String(finding.why ?? '').trim()}\n`;
+  const reference = oneLine(finding.reference) || `[${label}](${url}) — ${clause}; from: ${from}`;
+  const quotes = Array.isArray(finding.quotes) ? finding.quotes.map(oneLine) : [oneLine(finding.quote)];
+  return `# ${oneLine(finding.title)}\n\n## Rule\n\n${reference}\n${quotes.filter(Boolean).map((quote) => `> ${quote}\n`).join('')}\n## Why it is raised\n\n${String(finding.why ?? '').trim()}\n`;
 }
 
-function assignment({ date, ground, changed, searches, providers, since }) {
+function assignment({ date, ground, changed, searches, providers, since, rules, corrections, recoveries }) {
   return [
     `This is the unattended radar signals pass, not an opening. Follow the radar paragraph of the Signals pass section of your role. Today is ${date}.`,
     `You have two tools, web search and web fetch. Do three things.
@@ -68,16 +69,26 @@ function assignment({ date, ground, changed, searches, providers, since }) {
 - You judge nothing further and ask nothing: never say what we should do. Whether we already meet a rule, or have answered it, is not yours to judge and never a reason for "no": a law or a term that reaches what we are is "may" when its words or its date of effect appear or change, also where a rule below already records it.
 - What concerns us is a change in what applies to what we are (below) or to a rule we have answered: a changed clause, a new requirement, a moved date of effect, a new or removed sub-processor, a changed price of breaking a rule. New wording with the same meaning, a product we do not use and a market we are not in do not.`,
     `## What we are, and the rules already answered\n\n${ground}`,
+    `## Existing linked clauses (canonical report references)
+
+${rules.map((rule) => `- ${rule.slug ? `${rule.slug}: ` : ''}${rule.reference}${rule.quote ? `\n  Previous quotation: ${rule.quote}` : ''}`).join('\n') || '(none)'}`,
+    `## Handover corrections
+
+${corrections.map(({ id, finding }) => `- ${id}: the earlier report below was refused (${finding.problem}). Return a corrected "may" finding with this id, consulting the canonical references and fetching all clauses.\n${finding.report}`).join('\n') || '(none)'}`,
+    `## Collection gaps
+
+${recoveries.map((one) => `- ${one.id}: ${one.label} — ${one.url}; from ${one.from} through ${one.to}. Read the relevant authority or provider's publication archive${one.reader === 'retsinformation' ? ' at https://www.retsinformation.dk/ (not just the API’s last ten days)' : ''} covering this entire interval (including days no longer available from the current list). Sort all changes there, with this id. If you cannot establish complete coverage, leave it unrecovered; a search with no hits is not proof of coverage.`).join('\n') || '(none)'}`,
     `## Searches\n\n${searches.map((one) => `- ${one.id}: ${one.label}${one.url ? ` — ${one.url}` : ''}${one.what ? ` — ${one.what}` : ''}. Since ${one.since}.`).join('\n') || '(none)'}`,
     `## Differences\n\nLines starting with - are the last text, lines with + the new one. Times and ids have been left out.\n\n${changed.map((one) => `### ${one.id}: ${one.label}\n${one.url}\n<difference>\n${one.diff}\n</difference>`).join('\n\n') || '(none)'}`,
     `## Your answer
 
 End with one JSON object in a \`\`\`json block, in exactly this shape:
 \`\`\`json
-{"findings": [{"source": "<id of a difference or a search, or null>", "concerns": "no or may", "title": "<the change in a few words>", "label": "<who, which document>", "url": "<the page that says it>", "clause": "<which part of it>", "from": "<date of effect as YYYY-MM-DD, or why it is not known>", "quote": "<its words, verbatim>", "why": "<one or two sentences>"}], "searched": ["<id of each search you carried out>"]}
+{"findings": [{"source": "<id of a difference or a search, or null>", "concerns": "no or may", "title": "<the change in a few words>", "label": "<who, which document>", "url": "<the page that says it>", "reference": "<[Source](URL) — clause; from: date, or full existing linked clauses in order>", "from": "<date of effect as YYYY-MM-DD, or why it is not known>", "quotes": ["<verbatim words for the first linked clause>", "<verbatim words for each further linked clause, if any>"], "why": "<one or two sentences>"}], "searched": ["<id of each search you carried out>"], "recovered": [{"id": "<gap id>", "from": "<requested start>", "to": "<requested end>", "archive": "<authority archive URL>", "evidence": "<how the complete interval was read>"}]}
 \`\`\`
 - Every difference gets at least one finding with its id, also when the answer is "no". One finding per change.
-- "no" needs title and why. "may" needs every field; take the quote from the page itself, fetching it when the difference does not show the words.
+- "no" needs title and why. "may" needs every field; take the quote from the page itself, fetching it when the difference does not show the words. When a change concerns an existing rule or case, use its exact entire canonical linked-clause reference (change only the date if needed), give one entry in quotes for the full corresponding span of each clause in that same order, including unchanged linked clauses. Never report a subset or invent a new identifier for the same rule. Do not copy the old date or quote when it changed.
+- Include a recovery record only when you have read the authoritative archive for the whole gap and supplied findings for its changes. Give the exact requested dates and archive evidence; otherwise leave the gap open.
 - A search that found nothing new is still named in "searched".`,
   ].join('\n\n');
 }
@@ -87,7 +98,7 @@ function fitted(changed) {
   let size = 0;
   const taken = [];
   for (const one of changed) {
-    const diff = one.diff.length > PER_PAGE ? `${one.diff.slice(0, PER_PAGE)}\n[cut here: fetch the page and read the rest]` : one.diff;
+    const diff = one.diff;
     if (size + diff.length > PER_RUN) continue;
     size += diff.length;
     taken.push({ ...one, diff });
@@ -95,18 +106,26 @@ function fitted(changed) {
   return taken;
 }
 
-async function fetchAll(entries, { time, deps }) {
+async function fetchAll(entries, { time, deps, now, controller, check, collected }) {
+  const { signal } = controller;
   const found = new Map();
   const queue = [...entries];
   const worker = async () => {
     for (let entry = queue.shift(); entry; entry = queue.shift()) {
       const reader = deps.readPage || (entry.reader === 'retsinformation' ? readRetsinformation : readPage);
-      found.set(entry.id, withinHours(entry.hours, time)
-        ? await reader(entry.url, { fetch: deps.fetch, now: time, sleep: deps.sleep })
-        : { unread: `outside its hours, ${entry.hours.from}–${entry.hours.to} ${entry.hours.zone}` });
+      check();
+      signal.throwIfAborted();
+      const got = withinHours(entry.hours, now())
+        ? await reader(entry.url, { fetch: deps.fetch, now: time, sleep: deps.sleep, signal, clock: now, hoursOpen: (at) => withinHours(entry.hours, at) })
+        : { unread: `outside its hours, ${entry.hours.from}–${entry.hours.to} ${entry.hours.zone}` };
+      signal.throwIfAborted();
+      found.set(entry.id, got);
+      collected(entry, got);
     }
   };
-  await Promise.all(Array.from({ length: AT_ONCE }, worker));
+  const outcomes = await Promise.allSettled(Array.from({ length: AT_ONCE }, () => worker().catch((error) => { controller.abort(error); throw error; })));
+  const failed = outcomes.find((one) => one.status === 'rejected');
+  if (failed) throw failed.reason;
   return found;
 }
 
@@ -141,7 +160,7 @@ function walk({ env, now, deps }) {
 }
 
 /** The one Sonnet session: `{ answer }`, `{ problem }`, or `{ refused }` when it was never started. */
-async function ask({ env, now, manual, text, dir, deps, walked }) {
+async function ask({ env, now, manual, text, dir, deps, walked, remaining }) {
   const { candidate, launched: launch, billing } = walked;
   const role = (deps.role || readCanonRole)('martin');
   if (!role?.overlay) return { refused: 'martin role missing' };
@@ -157,8 +176,10 @@ async function ask({ env, now, manual, text, dir, deps, walked }) {
   for (const name of ['MC_GOAL', 'MC_PROGRAMME', 'MC_REPO', 'MC_WORKAREA', 'MC_SCRATCH', 'MC_SESSION_STARTED', 'MC_REVIEW_HEAD', 'MC_REVIEW_PR', 'MC_REVIEW_SEEN', 'MC_REVIEW_WRITE_BACK']) delete childEnv[name];
   Object.assign(childEnv, { MC_ROLE: 'martin', MC_HEADLESS: '1', MC_MARTIN_PASS: 'signals', MC_TOOL: candidate.tool, MC_MODEL: candidate.model });
   const started = now();
+  const timeoutMs = remaining();
+  if (timeoutMs <= 0) return { problem: 'the run did not end within sixty minutes' };
   let result;
-  try { result = await (deps.session || realSession)({ ...processLaunch, cwd: dir, input: userMessageLine(text), env: scrubProviderApiKeysFromEnv(childEnv), timeoutMs: TIMEOUT_MS, group: true }); }
+  try { result = await (deps.session || realSession)({ ...processLaunch, cwd: dir, input: userMessageLine(text), env: scrubProviderApiKeysFromEnv(childEnv), timeoutMs, group: true }); }
   catch (error) { result = { status: 1, stdout: '', stderr: error.message }; }
   writeFileAtomic(join(dir, 'session.jsonl'), result.stdout || '');
   const refusal = gatewayRefusal(processLaunch, result);
@@ -178,9 +199,10 @@ async function ask({ env, now, manual, text, dir, deps, walked }) {
 }
 
 /** The session's findings that hold, and the ids whose findings did not. */
-function findingsOf(answer, known) {
+function findingsOf(answer, known, rules) {
   const kept = [];
   const broken = new Set();
+  let unassignedBroken = false;
   for (const raw of answer.findings) {
     const source = known.get(raw?.source) ?? null;
     const label = oneLine(raw?.label) || source?.label || '';
@@ -188,158 +210,225 @@ function findingsOf(answer, known) {
     const finding = { source: source?.id ?? null, concerns: raw?.concerns, title: oneLine(raw?.title), label, url, why: oneLine(raw?.why) };
     let holds = ['no', 'may'].includes(finding.concerns) && finding.title && finding.why;
     if (holds && finding.concerns === 'may') {
-      finding.from = oneLine(raw.from) || 'not stated';
       finding.report = reportText({ ...raw, label, url, why: finding.why });
-      holds = Boolean(oneLine(raw.clause)) && !parseNeed(finding.report).error;
+      const need = parseNeed(finding.report);
+      holds = !need.error && Boolean(need.rule);
+      if (holds) {
+        const quotes = Array.isArray(raw.quotes) ? raw.quotes : [raw.quote];
+        holds = quotes.length === need.rule.refs.length && quotes.every((quote) => typeof quote === 'string' && oneLine(quote));
+        finding.from = need.rule.from;
+        const related = rules.filter((rule) => overlaps(rule.refs, need.rule.refs));
+        holds = holds && related.every((rule) => sameRefs(rule.refs, need.rule.refs)
+          && rule.reference.split('; from:')[0] === need.rule.reference.split('; from:')[0]);
+      }
     }
+    if (source?.correction && finding.concerns !== 'may') holds = false;
     if (holds) kept.push(finding);
     else if (source) broken.add(source.id);
+    else unassignedBroken = true;
   }
-  return { kept, broken };
+  return { kept, broken, unassignedBroken };
 }
 
 /** Nearest date of effect first; what has no date comes after what has one. */
-const nearest = (a, b) => (/^\d{4}-\d{2}-\d{2}/u.exec(a.from)?.[0] ?? '9999').localeCompare(/^\d{4}-\d{2}-\d{2}/u.exec(b.from)?.[0] ?? '9999');
+const firstDate = (one) => (one.from?.match(/\d{4}-\d{2}-\d{2}/gu) ?? []).sort()[0] ?? '9999';
+const nearest = (a, b) => firstDate(a).localeCompare(firstDate(b));
 
-function handOver({ env, now, radar, run, deps }) {
+function handOver({ env, now, radar, run, deps, saveState, remaining }) {
   let reports = 0;
-  for (const finding of radar.findings.filter((one) => one.concerns === 'may' && !one.handed).sort(nearest)) {
-    if (reports >= MOST_REPORTS) break;
+  for (const finding of radar.findings.filter((one) => one.concerns === 'may' && !one.handed && !one.superseded && !one.problem).sort(nearest)) {
+    if (reports >= MOST_REPORTS || remaining() <= 0 || deps.stopped?.()) break;
     let done;
-    try { done = (deps.openCase || openCase)(env, parseNeed(finding.report), { now: now(), source: 'radar' }); }
+    try { done = (deps.openCase || openCase)(env, parseNeed(finding.report), { now: now(), source: 'radar', refresh: false }); }
     catch (error) { done = { error: error.message }; }
-    if (done.error) { finding.problem = done.error; continue; }
+    if (done.error) { finding.problem = done.error; saveState(); continue; }
     delete finding.problem;
     finding.handed = { at: now().toISOString(), case: done.name, outcome: done.outcome };
     // A question already answered, or dropped, makes no report.
     if (!/^(?:already answered|dropped)/u.test(done.outcome)) reports++;
     if (finding.run !== run.started_at) run.handed_before = (run.handed_before ?? 0) + 1;
+    saveState();
   }
 }
 
-/**
- * One run. `manual` is `mc radar run`, which reads the parts asked for whatever the week says; the runner's
- * run reads what is due. Returns `{ started: false, reason?, busy? }` or `{ started: true, ok, run }`.
- */
+/** One run for the whole week, irrespective of how it was started. */
 export async function runRadarPass({ env = process.env, now = () => new Date(), manual = false, parts: asked = null, deps = {} } = {}) {
   const claimPath = join(runnerDir(env), 'signals.claim');
   const claim = takeClaim(claimPath, { pid: process.pid, radar: now().toISOString() });
   if (!claim.ok) return { started: false, busy: claim.running?.radar ?? null, reason: claim.error || `${claim.running?.radar ? 'radar' : 'a signals pass'} is already running` };
+  let state, run, timer;
   try {
-    const state = readSignalsState(env);
+    state = readSignalsState(env);
     const radar = radarOf(state);
-    // A run that broke has spent its week; what it did not read is read from the last that succeeded.
-    for (const run of radar.runs) if (!run.ended_at) Object.assign(run, { ended_at: now().toISOString(), ok: false, reason: 'interrupted', unread: [] });
+    const persist = () => save(env, state);
+    // Admission survives even a process killed during collection, before the model is started.
+    for (const old of radar.runs) if (!old.ended_at) {
+      Object.assign(old, { ended_at: now().toISOString(), ok: false, reason: 'interrupted', unread: old.unread ?? [] });
+      persist();
+    }
     const time = now();
-    const parts = asked ?? (manual ? ['providers', 'law'] : radarDue({ state, now: time }));
+    const week = isoWeek(time);
+    if (radar.runs.some((one) => one.week === week)) return { started: false, reason: 'radar has already run this week' };
+    const parts = manual ? ['providers', ...(lawDue(radar, time) || !asked || asked.includes('law') ? ['law'] : [])] : radarDue({ state, now: time });
     if (!parts.length || deps.stopped?.()) return { started: false };
     const budget = (deps.budget || deskBudget)({ env, now: time });
     if (budget.held) return { started: false, reason: deskBudgetReason(budget) };
     const list = (deps.sources || readSources)(env);
     const month = monthOf(time);
-    const unreadThisMonth = (entry) => radar.sources[entry.id]?.read_at?.slice(0, 7) !== month;
-    const entries = list.entries.filter((entry) => parts.includes(entry.group) && (manual || entry.group !== 'law' || unreadThisMonth(entry)));
-    const aside = manual ? [] : list.entries.filter((entry) => entry.group === 'law' && !entry.search && !entries.includes(entry));
-    // The runner waits for an address's hours rather than spend the week without it.
-    if (!manual && [...entries, ...aside].some((entry) => !entry.search && !withinHours(entry.hours, time))) return { started: false };
+    const unreadThisMonth = (entry) => radar.sources[entry.id]?.read_at?.slice(0, 7) !== month || Boolean(radar.sources[entry.id]?.gap_since);
+    const entries = list.entries.filter((entry) => parts.includes(entry.group) && (entry.group !== 'law' || unreadThisMonth(entry) || (manual && asked?.includes('law'))));
+    const collection = list.entries.filter((entry) => !entry.search && (entry.group === 'law' || entries.includes(entry)));
+    // Neither entrance spends the week outside the API's hours.
+    if (collection.some((entry) => !withinHours(entry.hours, time))) return { started: false, reason: 'a law address is outside its opening hours' };
     const walked = walk({ env, now, deps });
     sayWalk(deps.stderr || process.stderr, 'radar', 'pass', walked.setAside);
     if (!walked.ok) return { started: false, reason: `no reader can run: ${walkStop(walked)}` };
 
     const dir = join(runnerDir(env), 'radar', 'run', `${signalDay(time)}-${time.getTime()}`);
     const pages = join(runnerDir(env), 'radar', 'pages');
-    mkdirSync(join(dir, 'new'), { recursive: true });
-    mkdirSync(pages, { recursive: true });
     const stored = (id) => join(pages, `${id}.txt`);
     const seen = (id) => join(pages, `${id}.seen`);
-    const read = await fetchAll([...entries.filter((entry) => !entry.search), ...aside], { time, deps });
-    for (const entry of aside) {
-      const got = read.get(entry.id);
-      if (got.text === undefined || !existsSync(stored(entry.id))) continue;
-      writeFileAtomic(join(dir, 'new', `${entry.id}.txt`), got.text);
-      keepListed(stored(entry.id), join(dir, 'new', `${entry.id}.txt`), seen(entry.id));
+    const fresh = (id) => join(dir, 'new', `${id}.txt`);
+    const sourceOf = (entry) => radar.sources[entry.id] ??= { label: entry.label };
+    // Provider notice feeds can also drop entries before the next collection.
+    const listsHistory = (entry) => entry.group === 'law' || entry.kind === 'notices';
+    run = { started_at: time.toISOString(), week, manual, parts, dir, read: 0, total: entries.length, unread: [] };
+    radar.runs.push(run);
+    const controller = new AbortController();
+    const started = performance.now();
+    const remaining = () => Math.max(0, TIMEOUT_MS - Math.max(now() - time, Math.ceil(performance.now() - started)));
+    const check = () => {
+      if (remaining() <= 0) throw new Error('the run did not end within sixty minutes');
+      if (deps.stopped?.()) throw new Error('interrupted');
+    };
+    // The collection watermark is different from the monthly sorting date. Mark attempts before any
+    // network read, including the weeks when the monthly reading is not due.
+    for (const entry of collection.filter(listsHistory)) {
+      const source = sourceOf(entry);
+      if (!source.gap_since && source.attempted_at && (!source.collected_at || source.attempted_at > source.collected_at
+        || signalDay(time) > earlierDay(signalDay(new Date(source.collected_at)), -7))) {
+        source.gap_since = source.collected_at ?? source.attempted_at;
+      }
+      source.attempted_at = run.started_at;
     }
+    persist();
+    timer = setTimeout(() => controller.abort(new Error('the run did not end within sixty minutes')), remaining());
+    timer.unref();
+    mkdirSync(join(dir, 'new'), { recursive: true });
+    mkdirSync(pages, { recursive: true });
+    const missing = (id, label, why) => {
+      const source = radar.sources[id] ??= { label };
+      source.misses = (source.misses ?? 0) + 1;
+      source.missed_since ??= source.gap_since ?? run.started_at;
+      run.unread.push({ label, times: source.misses, why });
+    };
+    const read = await fetchAll(collection, { time, now, deps, controller, check, collected: (entry, got) => {
+      check();
+      if (got.text !== undefined) {
+        writeFileAtomic(fresh(entry.id), got.text);
+        if (existsSync(stored(entry.id))) keepListed(stored(entry.id), fresh(entry.id), seen(entry.id));
+      }
+      if (!listsHistory(entry)) return;
+      const source = sourceOf(entry);
+      if (got.text === undefined) source.gap_since ??= source.collected_at ?? run.started_at;
+      else {
+        // First collection is only stored. Every later list is retained before moving coverage.
+        if (!existsSync(stored(entry.id))) writeFileAtomic(stored(entry.id), got.text);
+        if (!source.gap_since) source.collected_at = run.started_at;
+      }
+      persist();
+    } });
+    check();
+    const recoveries = [];
+    // A missed weekly collection is visible even between monthly readings. Do not claim a later list
+    // covered the intervening days: recover the entire interval from the authority's archive.
+    for (const entry of collection.filter(listsHistory)) {
+      const source = sourceOf(entry);
+      if (!source.gap_since) continue;
+      if (!entries.includes(entry)) entries.push(entry);
+      if (read.get(entry.id)?.text !== undefined) recoveries.push({ ...entry, from: signalDay(new Date(source.gap_since)), to: signalDay(time) });
+    }
+    run.total = entries.length;
     const differing = [];
     for (const entry of entries) {
-      const got = read.get(entry.id);
-      if (got?.text === undefined) continue;
-      writeFileAtomic(join(dir, 'new', `${entry.id}.txt`), got.text);
-      if (!existsSync(stored(entry.id))) continue;
-      const diff = changes(entry, stored(entry.id), join(dir, 'new', `${entry.id}.txt`), seen(entry.id));
+      if (read.get(entry.id)?.text === undefined || !existsSync(stored(entry.id))) continue;
+      const diff = changes(entry, stored(entry.id), fresh(entry.id), seen(entry.id));
       if (diff) differing.push({ id: entry.id, label: entry.label, url: entry.url, diff });
-      // Kept until a session has sorted it: a run that breaks must not lose what a short list showed and drops.
-      keepListed(stored(entry.id), join(dir, 'new', `${entry.id}.txt`), seen(entry.id));
     }
     const changed = fitted(differing);
     const searches = entries.filter((entry) => entry.search).map((entry) => ({ ...entry, since: radar.sources[entry.id]?.read_at?.slice(0, 10) ?? earlierDay(signalDay(time), 31) }));
-    if (deps.stopped?.()) return { started: false };
-
-    // What no page announces is searched for from the oldest last run that succeeded among the parts read.
+    const corrections = radar.findings.filter((one) => one.problem && !one.handed && !one.superseded).map((finding) => ({ id: fingerprint(finding.report).slice(0, 10), correction: true, finding }));
+    const rules = readRules(env);
+    for (const rule of listCases(env).flatMap((one) => [one.rule, one.pending].filter(Boolean))) {
+      if (!rules.some((one) => sameRefs(one.refs, rule.refs))) rules.push(rule);
+    }
     const since = parts.map((part) => radar.runs.filter((one) => one.ok && one.parts.includes(part)).at(-1)?.started_at.slice(0, 10) ?? earlierDay(signalDay(time), 31)).sort()[0];
     const providers = [...new Set(list.entries.filter((entry) => entry.group === 'providers').map((entry) => entry.who))];
-    const run = { started_at: time.toISOString(), week: isoWeek(time), manual, parts, dir };
-    radar.runs.push(run);
-    save(env, state);
-    let said = { answer: { findings: [], searched: [] } };
-    if (changed.length || searches.length) {
-      const text = assignment({ date: signalDay(time), ground: unnamed((deps.ground || ruleReviewGround)(env)), changed, searches, providers, since });
-      writeFileAtomic(join(dir, 'input.md'), `${text}\n`);
-      said = await ask({ env, now, manual, text, dir, deps, walked });
-    }
-    if (said.refused) {
-      radar.runs.pop();
-      save(env, state);
-      return { started: false, reason: said.refused };
-    }
-
+    const text = assignment({ date: signalDay(time), ground: unnamed((deps.ground || ruleReviewGround)(env)), changed, searches, providers, since, rules, corrections, recoveries });
+    writeFileAtomic(join(dir, 'input.md'), `${text}\n`);
+    check();
+    const said = await ask({ env, now, manual, text, dir, deps, walked, remaining });
+    check();
     const ok = Boolean(said.answer);
-    const known = new Map([...changed, ...searches].map((one) => [one.id, one]));
-    const { kept, broken } = ok ? findingsOf(said.answer, known) : { kept: [], broken: new Set() };
+    const known = new Map([...changed, ...searches, ...recoveries, ...corrections].map((one) => [one.id, one]));
+    const { kept, broken, unassignedBroken } = ok ? findingsOf(said.answer, known, rules) : { kept: [], broken: new Set() };
+    const judged = new Set(kept.map((finding) => finding.source).filter((id) => id && !broken.has(id)));
     for (const finding of kept) {
-      if (finding.report && radar.findings.some((old) => !old.handed && old.report === finding.report)) continue;
+      if (finding.report && radar.findings.some((old) => !old.problem && !old.superseded && old.report === finding.report)) continue;
       radar.findings.push({ ...finding, date: signalDay(time), run: run.started_at, handed: null });
     }
+    for (const correction of corrections) if (judged.has(correction.id)) correction.finding.superseded = run.started_at;
+    // Findings must survive a crash before any baseline is replaced or any report is attempted.
+    persist();
     const searched = new Set(ok ? said.answer.searched : []);
-    const judged = new Set(kept.map((finding) => finding.source).filter((id) => id && !broken.has(id)));
     const differs = new Set(differing.map((one) => one.id));
-    const unread = [];
-    let hits = 0;
-    const hit = (entry) => {
-      hits++;
-      radar.sources[entry.id] = { label: entry.label, read_at: time.toISOString() };
-    };
-    const miss = (id, label, why) => {
-      const old = radar.sources[id];
-      const source = { label, read_at: old?.read_at, misses: (old?.misses ?? 0) + 1, missed_since: old?.missed_since ?? time.toISOString() };
-      radar.sources[id] = source;
-      unread.push({ label, times: source.misses, why });
-    };
+    run.recoveries = recoveries.flatMap((one) => {
+      const proof = Array.isArray(said.answer?.recovered) && said.answer.recovered.find((row) => row.id === one.id);
+      return proof && proof.from === one.from && proof.to === one.to && /^https?:\/\/[^\s]+$/u.test(proof.archive) && oneLine(proof.evidence) && !broken.has(one.id) ? [proof] : [];
+    });
+    const recovered = new Set(run.recoveries.map((proof) => proof.id));
     for (const entry of entries) {
+      check();
+      const source = sourceOf(entry);
       const failed = read.get(entry.id)?.unread;
-      if (failed) miss(entry.id, entry.label, failed);
-      else if (!ok) continue;
-      else if (entry.search && !searched.has(entry.id)) miss(entry.id, entry.label, 'not searched');
-      else if (differs.has(entry.id) && !judged.has(entry.id)) miss(entry.id, entry.label, 'not sorted');
+      if (failed) missing(entry.id, entry.label, failed);
+      else if (!ok) missing(entry.id, entry.label, said.problem ?? said.refused ?? 'not sorted');
+      else if (entry.search && (!searched.has(entry.id) || broken.has(entry.id))) missing(entry.id, entry.label, 'not searched');
+      else if (source.gap_since && !recovered.has(entry.id)) missing(entry.id, entry.label, `collection gap since ${signalDay(new Date(source.gap_since))} not recovered`);
+      else if (differs.has(entry.id) && !judged.has(entry.id)) missing(entry.id, entry.label, 'not sorted');
       else {
-        // Only now is the new text the last one: a broken run leaves the difference for the next.
         if (!entry.search) {
-          copyFileSync(join(dir, 'new', `${entry.id}.txt`), stored(entry.id));
+          writeFileAtomic(stored(entry.id), readFileSync(fresh(entry.id), 'utf8'));
           rmSync(seen(entry.id), { force: true });
         }
-        hit(entry);
+        if (source.gap_since) {
+          source.collected_at = run.started_at;
+          delete source.gap_since;
+        }
+        source.read_at = run.started_at;
+        delete source.misses;
+        delete source.missed_since;
+        run.read++;
       }
     }
-    for (const one of list.missing.filter((row) => parts.includes(row.group))) miss(`missing ${one.label}`, one.label, 'no address in docs/legal/sources.json');
+    for (const one of list.missing.filter((row) => parts.includes(row.group))) missing(`missing ${one.label}`, one.label, 'no address in docs/legal/sources.json');
     const listed = new Set([...list.entries.map((entry) => entry.id), ...list.missing.map((one) => `missing ${one.label}`)]);
     for (const id of Object.keys(radar.sources)) if (!listed.has(id)) delete radar.sources[id];
-    if (parts.includes('law')) {
-      radar.law = { month, left: list.entries.filter((entry) => entry.group === 'law' && unreadThisMonth(entry)).length + list.missing.filter((one) => one.group === 'law').length };
-    }
-    // The run's findings are on record before any report: a crash here hands them over next time.
+    radar.law = { month, left: list.entries.filter((entry) => entry.group === 'law' && unreadThisMonth(entry)).length + list.missing.filter((one) => one.group === 'law').length };
+    persist();
+    handOver({ env, now, radar, run, deps, saveState: persist, remaining });
+    check();
+    const complete = ok && !unassignedBroken;
+    Object.assign(run, { ended_at: now().toISOString(), ok: complete, ...(complete ? {} : { reason: said.problem ?? said.refused ?? 'an unassigned finding could not be reported' }) });
+    persist();
+    return { started: true, ok: complete, run, quota: said.quota, quotaScope: said.quotaScope, quotaReset: said.quotaReset };
+  } catch (error) {
+    if (!run) throw error;
+    Object.assign(run, { ended_at: now().toISOString(), ok: false, reason: error.message });
     save(env, state);
-    handOver({ env, now, radar, run, deps });
-    Object.assign(run, { ended_at: now().toISOString(), ok, read: hits, total: entries.length, unread, ...(ok ? {} : { reason: said.problem }) });
-    save(env, state);
-    return { started: true, ok, run, quota: said.quota, quotaScope: said.quotaScope, quotaReset: said.quotaReset };
-  } finally { releaseClaim(claimPath, claim.marker); }
+    return { started: true, ok: false, run };
+  } finally {
+    clearTimeout(timer);
+    releaseClaim(claimPath, claim.marker);
+  }
 }

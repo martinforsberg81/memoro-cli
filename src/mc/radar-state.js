@@ -15,7 +15,7 @@ export const monthOf = (date) => date.toISOString().slice(0, 7);
 export const radarOf = (state) => state.radar ??= { runs: [], sources: {}, findings: [] };
 const recordOf = (env, read = readDeskText) => radarOf(readSignalsState(env, read));
 
-const lawDue = (radar, date) => radar.law?.month !== monthOf(date) || radar.law.left > 0;
+export const lawDue = (radar, date) => radar.law?.month !== monthOf(date) || radar.law.left > 0;
 
 /**
  * What the runner's run reads now: nothing before Monday 06:00 UTC, nothing when the week's own run has been
@@ -24,10 +24,8 @@ const lawDue = (radar, date) => radar.law?.month !== monthOf(date) || radar.law.
 export function radarDue({ state, now }) {
   const radar = radarOf(state);
   if (now.getUTCDay() === 1 && now.getUTCHours() < 6) return [];
-  const ran = radar.runs.filter((run) => run.week === isoWeek(now));
-  if (ran.some((run) => !run.manual)) return [];
-  const tried = (part) => ran.some((run) => run.parts.includes(part));
-  return PARTS.filter((part) => !tried(part) && (part !== 'law' || lawDue(radar, now)));
+  if (radar.runs.some((run) => run.week === isoWeek(now))) return [];
+  return PARTS.filter((part) => part !== 'law' || lawDue(radar, now));
 }
 
 const nextMonday = (date) => new Date(Date.parse(signalDay(date)) + (8 - (date.getUTCDay() || 7)) * DAY);
@@ -40,7 +38,7 @@ export function nextRun(radar, part, now) {
     date = first.getUTCDay() === 1 ? first : nextMonday(first);
   }
   const ran = radar.runs.filter((run) => run.week === isoWeek(date));
-  if (ran.some((run) => !run.manual || run.parts.includes(part))) date = nextMonday(date);
+  if (ran.length) date = nextMonday(date);
   return signalDay(date);
 }
 
@@ -89,6 +87,7 @@ export function statusText(env, now) {
 
 const became = (finding) => {
   if (finding.concerns === 'no') return 'does not concern us';
+  if (finding.superseded) return 'may concern us — corrected in a later run';
   if (finding.handed) return `may concern us — ${finding.handed.case}: ${finding.handed.outcome}`;
   return `may concern us — waits for the next run${finding.problem ? ` (${finding.problem})` : ''}`;
 };
@@ -111,7 +110,7 @@ export function deskLines({ env, now, read = readDeskText }) {
     .map((source) => ({ ...source, weeks: Math.floor((now - Date.parse(source.missed_since)) / (7 * DAY)) }))
     .filter((source) => source.weeks >= UNREAD_WEEKS);
   const lines = byLabel(long, (row) => row.weeks).map(([label, weeks]) => `Radar cannot read: ${label} — ${count(weeks, 'week')}`);
-  const waiting = radar.findings.filter((finding) => finding.concerns === 'may' && !finding.handed).length;
+  const waiting = radar.findings.filter((finding) => finding.concerns === 'may' && !finding.handed && !finding.superseded).length;
   if (waiting) lines.push(`Radar: ${count(waiting, 'finding')} ${waiting === 1 ? 'waits' : 'wait'} for the next run`);
   return lines;
 }

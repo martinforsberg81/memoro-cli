@@ -66,7 +66,10 @@ export function readSources(env) {
   const checkout = memoroRepo(env)?.checkout;
   if (!checkout) throw new Error('memoro has no checkout here');
   const ref = memoroRef(env);
-  if (ref === 'origin/main') gitIn(checkout, ['fetch', '-q', 'origin', 'main']);
+  if (ref === 'origin/main') {
+    const fetched = gitIn(checkout, ['fetch', '-q', 'origin', 'main'], { timeout: 60_000 });
+    if (!fetched.ok) throw new Error('memoro main could not be refreshed for radar');
+  }
   const show = (path) => {
     const done = gitIn(checkout, ['show', `${ref}:${path}`]);
     if (!done.ok) throw new Error(`memoro has no ${path} at ${ref}`);
