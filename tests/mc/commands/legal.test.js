@@ -563,3 +563,44 @@ describe('what any session asks about a short legal text', () => {
     } finally { a.done(); }
   });
 });
+
+describe('rules in the existing legal system of record', () => {
+  it('lists every rule under its state, reads matching pages from the selected ref and distinguishes text positions', async () => {
+    const a = home();
+    const memoro = makeTempRepo({ name: 'rules' });
+    try {
+      const dir = join(memoro.dir, 'docs/legal/positions');
+      mkdirSync(dir, { recursive: true });
+      const entries = [
+        ['open-rule', 'not met', 'no order'], ['uncertain-rule', 'not settled', 'needs reading'],
+        ['declined-rule', 'decided not to', 'not pursued'], ['met-rule', 'met', '`src/control.js`'], ['exempt-rule', 'not needed', 'outside scope'],
+      ];
+      for (const [slug, state, detail] of entries) {
+        writeFileSync(join(dir, `${slug}.md`), `# ${slug}\n\n- Rule: [Example](https://example.invalid/rule) — ${slug}; from: 2026-01-01\n- Applies: ${slug === 'exempt-rule' ? 'no' : 'yes'} — scope.\n- Asks: control.\n- State: ${state} — ${detail}\n- Due: ${slug === 'open-rule' ? '2027-02-01' : 'none'}\n- Decided: ${slug === 'declined-rule' ? 'Martin 2026-12-25' : 'none'}\n- Tried: 2026-01-01, ${slug === 'uncertain-rule' ? 'Needle in body' : 'by hand'}.\n`);
+      }
+      writeFileSync(join(dir, 'text-position.md'), '# A text position\n\nPosition: Covers text.\n');
+      git(memoro.dir, 'add docs'); git(memoro.dir, 'commit -qm "Rule pages"');
+      const env = { ...a.env, MC_LEGAL_MEMORO: memoro.dir, MC_LEGAL_REF: 'HEAD' };
+      const list = await mc(['rules'], env);
+      assert.equal(list.code, 0, list.err);
+      assert.deepEqual(list.out.trimEnd().split('\n').map((line) => line.startsWith('  ') ? line.trim().split(/\s+/u)[0] : line), [
+        'Asks for something', 'open-rule', 'uncertain-rule', 'Decided not to', 'declined-rule', 'Met', 'met-rule', 'Does not apply', 'exempt-rule',
+      ]);
+      assert.match(list.out, /open-rule\s+not met\s+2027-02-01\s+no order/u);
+      assert.match(list.out, /declined-rule\s+Martin 2026-12-25/u);
+      assert.match(list.out, /met-rule\s+`src\/control.js`/u);
+      const found = await mc(['rules', 'NEEDLE'], env);
+      assert.equal(found.code, 0);
+      assert.equal(found.out, `uncertain-rule\n${readFileSync(join(dir, 'uncertain-rule.md'), 'utf8')}`);
+      assert.deepEqual(await mc(['rules', 'missing'], env), { code: 1, out: '', err: 'mc: no rule about "missing" has been tried\n' });
+      assert.equal((await mc(['rules', 'too', 'many'], env)).code, 2);
+      assert.equal((await mc(['rules'], { ...env, MC_LEGAL_REF: 'origin/main' })).out, 'mc: no rules have been tried\n');
+      writeFileSync(join(dir, 'open-rule.md'), 'uncommitted corruption');
+      assert.deepEqual(await mc(['rules'], env), list);
+      git(memoro.dir, 'add docs'); git(memoro.dir, 'commit -qm "Damaged page"');
+      const damaged = await mc(['rules'], env);
+      assert.equal(damaged.code, 1);
+      assert.match(damaged.err, /open-rule: expected a heading and seven rule lines/u);
+    } finally { memoro.cleanup(); a.done(); }
+  });
+});

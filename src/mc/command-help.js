@@ -156,6 +156,7 @@ export const COMMAND_USAGE = Object.freeze({
     '        mc legal review <name>…   any session, in its memoro checkout with the text committed: is the short legal text at each name (legal.…) right for this build; answers ok (exit 0), or the exact new words\n',
     '        mc legal need --file <path|->   any session: report to the desk what only it can settle: a legal document that has to change, or a text no words mend\n',
     '        mc legal [list]   every case at the desk and where it stands\n',
+    '        mc legal rules [<word>]   outside rules already tried: their states, or the matching pages\n',
     '        mc legal <case>   one case: its need, its text, the reading\'s objections and the next step\n',
     'How a legal text is handled: tasks/legal-texts.md in the mc skill.\n',
     'The desk only, with Martin in the conversation; nothing runs by itself:\n',

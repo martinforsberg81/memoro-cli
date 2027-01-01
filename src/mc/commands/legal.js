@@ -12,13 +12,14 @@ import { MAX_READINGS, listCases, needsOf, openCase, openObjections, parseNeed, 
 import { TEXT_SHAPE, answerObjections, approve, dropCase, edit, pageShown, previousOf, readText, translateText, writeText } from '../legal-desk.js';
 import { publishApproval } from '../legal-publish.js';
 import { help, review } from '../legal-short.js';
+import { readRules, ruleList } from '../legal-rules.js';
 import { sessionIdentity } from '../session-role.js';
 import { scanArgs } from './flags.js';
 
 const one = ({ positional }) => (positional.length === 1 ? null : 'this verb takes one case');
 const FILE = { strictValues: ['--file'] };
 export const ROUTES = {
-  '': {}, list: {}, need: FILE, help: FILE, review: { check: ({ positional }) => (positional.length ? null : 'mc legal review takes the name of each text') },
+  '': {}, list: {}, rules: { check: ({ positional }) => (positional.length > 1 ? 'mc legal rules takes at most one word' : null) }, need: FILE, help: FILE, review: { check: ({ positional }) => (positional.length ? null : 'mc legal review takes the name of each text') },
   write: { strictValues: ['--file', '--round'], check: one }, read: { check: one }, answer: { ...FILE, check: one },
   translate: { check: one }, page: { check: one }, approve: { strictValues: ['--words'], check: one }, drop: { strictValues: ['--reason'], check: one },
   '*': { check: ({ positional }) => (positional.length > 1 ? 'mc legal takes one case at most' : null) },
@@ -124,6 +125,21 @@ async function askReview(argv, io) {
   }
   io.stdout.write(`(read by ${done.by.tool} ${done.by.model})\n`);
   return done.results.every((one) => one.ok) ? 0 : 1;
+}
+
+function rules(argv, { env, stdout, stderr }) {
+  const { positional, error } = scanArgs(argv, ROUTES.rules);
+  if (error || positional.length > 1) { stderr.write(`mc: ${error ?? 'mc legal rules takes at most one word'}\n`); return 2; }
+  let pages;
+  try { pages = readRules(env); }
+  catch (error) { stderr.write(`mc: could not read rules — ${error.message}\n`); return 1; }
+  const [word] = positional;
+  if (word === undefined) { stdout.write(ruleList(pages)); return 0; }
+  const query = word.toLowerCase();
+  const matching = pages.filter(({ slug, text }) => `${slug}\n${text}`.toLowerCase().includes(query));
+  if (!matching.length) { stderr.write(`mc: no rule about "${word}" has been tried\n`); return 1; }
+  stdout.write(matching.map(({ slug, text }) => `${slug}\n${text.trimEnd()}\n`).join('\n'));
+  return 0;
 }
 
 function list({ env, stdout }) {
@@ -312,6 +328,7 @@ export async function run(argv, deps = {}) {
   if (first === 'need') return need(rest, io);
   if (first === 'help') return askHelp(rest, io);
   if (first === 'review') return askReview(rest, io);
+  if (first === 'rules') return rules(rest, io);
   if (first === undefined || first === 'list') {
     if (rest.length) { io.stderr.write('mc: mc legal list takes nothing more\n'); return 2; }
     return list(io);

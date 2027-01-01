@@ -186,6 +186,8 @@ setting it ready; after decline, landed work follows ordinary write-back.
 
 ## Legal texts
 
+Before raising a law or provider rule, read `mc legal rules <word>`. A rule that is met, does not apply or already has a decision under the current facts is not raised to Martin again. A `not settled` page is not such an answer; keep the earlier decision and resolve the remaining question through `mc legal`.
+
 [legal-texts](../tasks/legal-texts.md) says what a legal text is and how each
 kind is handled. Two things are the desk's: the legal documents, and what a
 session reports with `mc legal need`. `mc legal list` shows what waits; bring

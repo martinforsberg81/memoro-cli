@@ -13,7 +13,7 @@ import { dirname, join } from 'node:path';
 import { caseDir, changeCase, readCase, reopen } from './legal-case.js';
 import { approvalPath, fileHash, readStatements } from './legal-check.js';
 import { PLACE_RULE, PLACE_SHAPE, placeProblem, putWording } from './legal-place.js';
-import { askModel, gitIn, memoroRepo, memoroSnapshot } from './legal-session.js';
+import { askModel, gitIn, isTextPosition, memoroRepo, memoroSnapshot } from './legal-session.js';
 import { mergesPath, parseQueue, queuedFor } from './merge-queue.js';
 import { queueMerge } from './merger.js';
 import { workRoot } from './paths.js';
@@ -101,6 +101,11 @@ const replacedPage = (slug, name, approval) => `# ${slug}\n\nNo longer applies. 
 function writePositions(tree, name, approval) {
   const own = new Set(approval.positions.map((one) => one.slug));
   const replaced = (approval.decided ?? []).flatMap((one) => one.replaces ?? []).filter((slug) => !own.has(slug) && existsSync(join(tree, positionPath(slug))));
+  // An approval prepared before a rule was recorded must not overwrite that rule.
+  for (const slug of [...own, ...replaced]) {
+    const path = join(tree, positionPath(slug));
+    if (existsSync(path) && !isTextPosition(readFileSync(path, 'utf8'))) throw new Error(`${slug} is a rule page, not a text-case position`);
+  }
   if (approval.positions.length || replaced.length) mkdirSync(join(tree, 'docs/legal/positions'), { recursive: true });
   for (const one of approval.positions) writeFileSync(join(tree, positionPath(one.slug)), positionPage(name, approval, one));
   for (const slug of replaced) writeFileSync(join(tree, positionPath(slug)), replacedPage(slug, name, approval));
