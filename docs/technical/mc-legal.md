@@ -11,7 +11,7 @@ legal texts under `legal` (and `ios.infoPlist`). How each is handled is the task
 
 | Verb | What it does |
 |---|---|
-| `mc legal help "<question>"` | Whether a legal text is needed, what it has to say, and whether a legal document would be untrue. Reads memoro's main. |
+| `mc legal help "<question>"` | Whether a legal text is needed, what it has to say, and whether a legal document would be untrue. Reads memoro's main; in a cloud session on a memoro goal, that of the session's own clone ([mc-cloud](mc-cloud.md)). |
 | `mc legal review <name>…` | Whether the short text at each name, or at every name under it, is right in this build: true, understood by an ordinary user, and nothing missing. Reads the committed checkout. Exit 0 when all are ok, 1 with the exact new words or with what is the desk's. |
 | `mc legal need --file <path\|->` | Reports to the desk what only it can settle: `# <name of the text>`, then `## Benefit`, `## What the app does with the data`, `## Where it is shown`. The case is opened and waits. The same words for an open case change nothing; new words join it. A need for an approved case opens it again. |
 
