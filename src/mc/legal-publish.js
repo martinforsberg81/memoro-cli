@@ -69,7 +69,7 @@ export function approvalRecord(name, approval) {
     '## The text', '', units, '',
     ...(statements.length ? ['## What the text states about the app', '', statements.map((one) => `- ${one.id}: ${one.statement} — ${one.built ? one.files.map((file) => `\`${file}\``).join(', ') : 'not built when approved'}`).join('\n'), ''] : []),
     ...(removes.length ? ['## Texts the app no longer shows once built', '', removes.map((one) => `- \`${one.key}\``).join('\n'), ''] : []),
-    ...(approval.standing?.length ? ['## Objections Martin approved over', '', approval.standing.map((one) => `- ${one.unit}: ${one.misled || one.requirement || one.about} — declined because: ${one.declined_because}`).join('\n'), ''] : []),
+    ...(approval.standing?.length ? ['## Objections Martin approved over', '', approval.standing.map((one) => `- ${one.unit}: ${one.misled || one.about || one.requirement} — declined because: ${one.declined_because}`).join('\n'), ''] : []),
     ...(approval.decided?.length ? ['## Decided by Martin for this text', '', approval.decided.map((one) => `- ${one.question} ${one.decision} In his words: “${one.words}” (${one.at})`).join('\n'), ''] : []),
     '## Positions', '', approval.positions.length ? approval.positions.map((one) => `- [${one.slug}](../positions/${one.slug}.md)`).join('\n') : 'No new position: the case is covered by what was approved before.', '',
     '## The need', '', approval.need.map((one) => quoted(one.trim())).join('\n\n'), '',

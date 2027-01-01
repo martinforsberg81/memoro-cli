@@ -153,10 +153,9 @@ function list({ env, stdout }) {
 // ------------------------------------------------------------------- the desk's view
 
 const objectionLine = (one) => [
-  `${one.id}  ${one.unit}: ${one.misled ? `misleads — ${one.misled}` : one.requirement ? `breaks — ${one.requirement}` : one.about}`,
-  ...(one.about && (one.misled || one.requirement) ? [`    about: ${one.about}`] : []),
-  ...(one.returns ? [`    back after it was dealt with as ${one.returns}`] : []),
-  one.edit ? `    edit: “${one.edit.find}” → “${one.edit.replace}”` : '    no exact edit: met by writing the text again',
+  `${one.id}  ${one.unit}: ${one.about || one.misled}`,
+  ...(one.sentence ? [`    “${one.sentence}”`] : []),
+  ...(one.requirement ? [`    ${one.fault === 'missing' ? 'needed for' : 'fails'}: ${one.requirement}`] : []),
 ].join('\n');
 
 /** Where the case stands and what the desk does next, in English: this is the desk's working view, not Martin's. */
@@ -175,16 +174,20 @@ function show(found, { env, stdout }) {
   if (found.reading) {
     const { by } = found.reading;
     out.push(`## The reading (${by.tool} ${by.model}${by.other === false ? ', the same tool as the desk: no other could run' : ''})`, '');
+    const { understood, rewrite = [] } = found.reading;
+    if (understood) out.push('What a user understands from it:', `- what happens: ${understood.happens}`, `- who receives what: ${understood.receives}`, `- what they decide: ${understood.decides}`, '');
     const open = openObjections(found);
     out.push(open.length ? open.map(objectionLine).join('\n') : 'No open objection.', '');
+    if (rewrite.length) out.push('The reading\'s own suggestion, whole:', ...rewrite.map((one) => `${one.unit}:\n${one.en || '(goes)'}`), '');
     const standing = standingObjections(found);
     if (standing.length) out.push('Declined, shown to Martin:', ...standing.map((one) => `${one.id}  ${one.unit}: ${one.reason}`), '');
+    if (found.reading.stood?.length) out.push('Sentences that stood there before, with a fault of their own (they hold nothing up):', ...found.reading.stood.map((one) => `- ${one.unit}: “${one.sentence}” — ${one.why}`), '');
     if (found.reading.beside.length) out.push('Beside this text, seen in the app (file a proposal if it is real; nothing is started from it):', ...found.reading.beside.map((one) => `- ${one}`), '');
   }
   const next = {
     need: `Next: write the text and its ground — mc legal write ${found.name} --file <path>`,
     written: `Next: mc legal read ${found.name}`,
-    read: openObjections(found).length ? `Next: mc legal answer ${found.name} --file <path>   [ { "objection": "O1", "taken": true } | { "objection": "O2", "taken": false, "reason": "…" } ], or write the text again` : `Next: mc legal translate ${found.name}`,
+    read: openObjections(found).length ? `Next: write the whole text again (mc legal write ${found.name} --file <path>), or decline with a reason Martin sees: mc legal answer ${found.name} --file <path>   [ { "objection": "O1", "reason": "…" } ]` : `Next: mc legal translate ${found.name}`,
     ready: `Next: show Martin all of mc legal page ${found.name}; on what he says after it, mc legal approve ${found.name} --words "<what he said>"`,
   }[found.stage];
   if (next) out.push(next);
@@ -200,17 +203,12 @@ const section = (title, body) => `## ${title}\n\n${body}\n`;
 export function page(found) {
   const written = found.text;
   const quote = (words) => `> ${words.split('\n').join('\n> ')}`;
-  // A unit that changes a text already in the app is shown as that change: the sentences that go and the ones that come.
-  const change = (before, after) => {
-    const made = edit(before, after);
-    if (!made.out.length && !made.in.length) return '(oförändrad)';
-    return [made.out.length ? `Förut:\n\n${made.out.map(quote).join('\n>\n')}` : 'Förut: (fanns inte)', made.in.length ? `Nu:\n\n${made.in.map(quote).join('\n>\n')}` : 'Nu: (borttaget)'].join('\n\n');
-  };
+  // A text already in the app is shown whole, as it will read, and then the sentences that go: he approves one text, not a list of edits.
   const texts = written.units.map((one) => {
     const previous = previousOf(written, one);
     if (!previous) return quote(one.en);
-    const { kept } = edit(previous['en-US'], one.en);
-    return `Ändring i en text som redan står i appen.${kept ? ` Resten av den, ${kept} ${kept === 1 ? 'mening' : 'meningar'}, står kvar som den är.` : ''}\n\n${change(previous['en-US'], one.en)}`;
+    const { out } = edit(previous['en-US'], one.en);
+    return `Så här står det efter ändringen:\n\n${quote(one.en.replace(/<br\s*\/?>\s*<br\s*\/?>/gu, '\n\n'))}\n\n${out.length ? `Det här går bort:\n\n${out.map(quote).join('\n>\n')}` : 'Inget går bort.'}`;
   }).join('\n\n---\n\n');
   const standing = standingObjections(found);
   const round = (found.rounds ?? []).at(-1);
@@ -242,6 +240,7 @@ const DESK = {
     const done = writeText(io.env, got.name, input, { by: { tool: deskTool(io.env) ?? 'desk', model: io.env.MC_MODEL ?? null }, round: got.flags.round, now: io.now(), ...(io.tools ? { context: io.tools.context() } : {}) });
     const code = refused(done, got.name, io);
     if (code !== null) return code;
+    if (done.account) return show(done.written, io);
     io.stdout.write(`mc: ${got.name} — the text is stored; its ground stands. Next: mc legal read ${got.name}\n`);
     return 0;
   },
