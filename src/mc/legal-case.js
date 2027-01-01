@@ -178,13 +178,14 @@ function openRuleCase(env, need, { now, lock, source }) {
     const occupied = readCase(env, desired) || (!page && (pages.some((one) => one.slug === desired) || textPositions.includes(desired)));
     const name = found?.name ?? (occupied ? `${desired.slice(0, 35)}-${fingerprint(need.rule.refs.join('\n')).slice(0, 12)}` : desired);
     const rule = { ...need.rule, page: page?.slug ?? found?.rule.page ?? name, prior: page?.text ?? null };
-    const same = (one) => one && one.fingerprint === rule.fingerprint && one.from === rule.from && one.facts === rule.facts;
+    // The rule's own words and date are compared here. Whether two accounts of changed facts mean the same is for the readers.
+    const sameRule = (one) => one && one.fingerprint === rule.fingerprint && one.from === rule.from;
+    const same = (one) => sameRule(one) && one.facts.includes(rule.facts);
     if (found?.stage === 'dropped') return { name, outcome: 'dropped' };
     if (found && found.stage !== 'published' && (same(found.pending) || same(found.rule))) return { name, outcome: found.stage === 'stopped' ? 'stopped — mc legal again' : 'joined rule' };
-    if (page && settledRule(page) && page.fingerprint === rule.fingerprint && page.from === rule.from && !rule.facts && (!found || found.stage === 'published')) {
+    if (page && settledRule(page) && page.fingerprint === rule.fingerprint && page.from === rule.from && (!found || found.stage === 'published') && (!rule.facts || found?.facts_read?.includes(rule.facts))) {
       return { name: page.slug, outcome: `already answered: ${page.state}` };
     }
-    if (found?.stage === 'published' && same(found.rule) && page?.fingerprint === rule.fingerprint && page.from === rule.from) return { name, outcome: `already tried: ${page.state}` };
     if (readCase(env, name) && !found) return { error: `${name} is already a different case` };
     const dir = caseDir(env, name);
     const current = found ?? { schema: 2, name, title: need.title, source, created: now.toISOString(), stage: 'need', cycle: 0, readings: 0, seq: 0, steps: 0, needs: [], objections: [], rounds: [] };
@@ -192,16 +193,25 @@ function openRuleCase(env, need, { now, lock, source }) {
     const file = `need-${current.needs.length + 1}.md`;
     writeFileAtomic(join(dir, file), needText(need));
     current.needs.push({ file, at: now.toISOString() });
-    if (['approved', 'stopped'].includes(current.stage)) {
-      current.pending = rule;
+    if (['approved', 'stopped'].includes(current.stage) || (current.stage === 'ready' && sameRule(current.rule))) {
+      current.pending = sameRule(current.pending) ? withFacts(current.pending, rule.facts)
+        : current.stage === 'stopped' && sameRule(current.rule) ? withFacts(current.rule, rule.facts) : rule;
       save(env, current, now);
       return { name, outcome: current.stage === 'stopped' ? 'stopped — mc legal again' : 'joined, reopens' };
+    }
+    // More facts about a rule being read join the round and its readings; they never start it over.
+    if (['need', 'written'].includes(current.stage) && sameRule(current.rule)) {
+      current.rule = withFacts(current.rule, rule.facts);
+      save(env, current, now);
+      return { name, outcome: 'joined rule' };
     }
     resetRule(current, rule);
     save(env, current, now);
     return { name, outcome: found ? 'reopened rule' : 'opened rule' };
   }, { strict: true, name: 'legal-case' });
 }
+
+const withFacts = (rule, facts) => ({ ...rule, facts: [rule.facts, facts].filter(Boolean).join('\n\n') });
 
 export function resetRule(found, rule) {
   for (const key of ['proposal', 'counter', 'approval', 'publication', 'shown', 'failure', 'pending', 'dropped', 'stop_reason']) delete found[key];

@@ -846,6 +846,72 @@ describe('trying outside rules in mc legal', () => {
     } finally { a.done(); }
   });
 
+  it('reads a question left open when it is reported again, without asking Martin twice, and settles it when the source does', async () => {
+    const a = ruleFixture();
+    const martin = { ...a.env, MC_ROLE: 'martin' };
+    const name = 'outside-control';
+    const open = ruleProposal({ state: 'not settled', detail: 'The source is unclear.' });
+    try {
+      await a.need(ruleNeed());
+      await a.step(name, open);
+      await a.step(name, counterRule());
+      await mc(['page', name], martin);
+      assert.equal((await mc(['approve', name, '--words', 'Lämna den öppen.', '--state', 'not settled'], martin)).code, 0);
+      const publication = rulePublication(a); publication.up();
+      await publication.publish(name);
+      assert.equal((await publication.land(name)).state, 'landed');
+
+      assert.match((await a.need(ruleNeed({ title: 'Asked again' }))).out, /outside-control — reopened rule/u);
+      await a.step(name, open);
+      assert.match(readCase(a.env, name).failure.problem, /Martin left the question open/u);
+      await a.step(name, { ...open, prior_answer: true }, later(6));
+      await a.step(name, counterRule(), later(6));
+      let found = readCase(a.env, name);
+      assert.equal(found.stage, 'approved', 'nothing new: his answer stands and he is not asked');
+      assert.match(found.approval.rule_page, /State: not settled[\s\S]*“Lämna den öppen\.”/u);
+      await publication.publish(name, later(7));
+      publication.prs.length = 0;
+      await publication.publish(name, later(8));
+      assert.equal((await publication.land(name)).state, 'landed');
+
+      await a.need(ruleNeed());
+      await a.step(name, ruleProposal(), later(9));
+      await a.step(name, counterRule(), later(9));
+      found = readCase(a.env, name);
+      assert.equal(found.stage, 'approved');
+      assert.match(found.approval.rule_page, /State: met/u);
+    } finally { a.done(); }
+  });
+
+  it('keeps one round and its readings when the same changed facts are reported in other words, and still reads a new fact', async () => {
+    const a = ruleFixture({ 'outside-control': ruleSeed() });
+    const name = 'outside-control';
+    const facts = ['Integration now handles another kind of data.', 'A new category of data is now handled by the integration.', 'The integration now also sends mail.'];
+    const report = (n) => a.need(ruleNeed({ facts: facts[n] }));
+    const changed = ruleProposal({ change: 'Another kind of data.', change_sv: 'En ny sorts uppgifter.' });
+    try {
+      assert.match((await report(0)).out, /opened rule/u);
+      await a.step(name, changed);
+      await a.step(name, counterRule(false));
+      assert.match((await report(1)).out, /joined rule/u);
+      assert.deepEqual([readCase(a.env, name).cycle, readCase(a.env, name).readings], [1, 1]);
+      await a.step(name, (call) => { assert.match(call.prompt.text, /A new category of data/u); return changed; });
+      await a.step(name, async () => { await report(2); return counterRule(); });
+      let found = readCase(a.env, name);
+      assert.equal(found.stage, 'approved');
+      assert.match(found.pending.facts, /also sends mail/u, 'a fact that came during the last reading waits for its own');
+      assert.doesNotMatch(found.facts_read.join(), /also sends mail/u);
+      const publication = rulePublication(a); publication.up();
+      await publication.publish(name);
+      assert.equal((await publication.land(name)).state, 'landed');
+      assert.deepEqual([readCase(a.env, name).stage, readCase(a.env, name).cycle], ['need', 2]);
+      await a.step(name, (call) => { assert.match(call.prompt.text, /earlier rounds have already read/u); return ruleProposal({ prior_answer: true }); }, later(4));
+      await a.step(name, counterRule(), later(4));
+      found = readCase(a.env, name);
+      assert.deepEqual([found.stage, found.readings], ['approved', 1]);
+    } finally { a.done(); }
+  });
+
   it('shows dated, overdue, uncommissioned and stopped rules at their respective opening times', () => {
     const due = rulePage('dated', ruleSeed({ state: 'not met' }).replace('- Due: none', '- Due: 2027-02-01'));
     const noOrder = { ...due, slug: 'now', due: 'applies now' };
