@@ -150,6 +150,17 @@ supplied scope before approval; the server seals the input until claim.
 A timed-out apply is not a refusal. Review its same approval/status; known
 outcomes are reported as done, not done, partly done or not known.
 
+`account.open` opens an account that was closed, after a person has reviewed
+it. It needs the account opened by its number, since the sender of a case is not
+proved to be its owner. It starts no subscription. What a closed account is
+stands in memoro's `docs/technical/age-signal.md`.
+
+```sh
+mc admin user --account usr_7f3a0123 --reason "case 214" --code <code>
+mc admin sensitive account.open --account usr_7f3a0123 --reason "case 214, reviewed"
+mc admin approve <approval> --code <new-code>
+```
+
 Deletion and breach notice follow the same preview/approval pattern:
 
 ```sh
