@@ -10,6 +10,8 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 
 import { createDoor, goalFiles, runForCloud, takeBranch } from '../../src/mc/cloud-door.js';
+import { STAYS_HERE_FILE } from '../../src/mc/cloud-config.js';
+import { changedFiles } from '../../src/mc/cloud-forward.js';
 import { cloudRefusal } from '../../src/mc/cloud-policy.js';
 import { writeWrapper } from '../../src/mc/commands/cloud.js';
 import { WATCHED_MS, createCloudSession, endCloudSession, readCloudSession, sessionOfTicket, sha256 } from '../../src/mc/cloud-registry.js';
@@ -81,6 +83,12 @@ test('what a session sends lands only inside its goal\'s directory, and a file f
   assert.equal(readFileSync(join(w.dir, 'LOG.md'), 'utf8'), 'log\n');
   assert.equal((await send({ files: { 'evidence/a.txt': text } })).status, 0);
   assert.equal(readFileSync(join(w.dir, 'evidence', 'a.txt'), 'utf8'), 'x');
+  // The file that keeps the goal on mc-server: the client counts it among what it sends, and the door takes it.
+  const there = join(w.root, 'there');
+  mkdirSync(there);
+  writeFileSync(join(there, STAYS_HERE_FILE), 'needs mc image');
+  assert.equal((await send({ files: changedFiles({ dir: there, repo: 'memoro' }) })).status, 0);
+  assert.equal(readFileSync(join(w.dir, STAYS_HERE_FILE), 'utf8'), 'needs mc image');
   given = null;
   assert.equal((await send({ argv: ['goal', 'log', '--comment-file', '/etc/hostname'] })).status, 2);
   assert.equal(given, null);
@@ -160,17 +168,19 @@ test('a pushed branch with a symlink that leads out of the repository is not tak
 test('an order brings what it names in other programmes and by short name, and nothing outside the programmes however it is named', (t) => {
   const w = world(t);
   const at = (path) => { const to = join(w.root, path); mkdirSync(join(to, '..'), { recursive: true }); writeFileSync(to, 'x'); };
-  for (const path of ['programs/q/README.md', 'programs/q/evidence/2026-12-24-the-orders/a.md', 'programs/q/evidence/2026-12-24-unnamed/a.md', 'programs/q/goals/g/LOG.md',
-    'archive/programs/old/evidence/e.md', 'programs/p/evidence/2026-12-24-near/a.md', 'areas/secret.md', 'martin/notes.md', 'outside/key']) at(path);
+  for (const path of ['programs/q/README.md', 'programs/q/evidence/2026-12-24-the-orders/a.md', 'programs/q/evidence/2026-12-24-unnamed/a.md', 'programs/q/goals/g/LOG.md', 'programs/q/goals/g/GOAL.json',
+    'archive/programs/old/evidence/e.md', 'archive/programs/old/goals/.archive/g/LOG.md', 'programs/p/evidence/2026-12-24-near/a.md', 'programs/p/evidence/goals/.archive/x', 'martin/evidence/m.md', 'areas/secret.md', 'martin/notes.md', 'outside/key']) at(path);
   symlinkSync(join(w.root, 'outside'), join(w.root, 'programs', 'p', 'evidence', 'dir-link'));
   symlinkSync(join(w.root, 'outside', 'key'), join(w.root, 'programs', 'p', 'evidence', 'file-link'));
   writeFileSync(join(w.root, 'programs', 'p', 'README.md'), [
     'In [q](../q/README.md): *the-orders*, `-near/`. [old](../../archive/programs/old/evidence/e.md).',
-    'Not ../../areas/secret.md, ../q/goals/g/LOG.md, ~/mc/martin/notes.md, ../../../../etc/passwd, ~/mc/programs/../areas/secret.md,',
+    'Logs: ../q/goals/g/LOG.md, ../../archive/programs/old/goals/.archive/g/LOG.md. Also ~/mc/martin/evidence/m.md.',
+    'Not ../../areas/secret.md, ../q/goals/g/GOAL.json, ../q/goals/g, ~/mc/martin/notes.md, evidence/goals/.archive/x, ../../../../etc/passwd, ~/mc/programs/../areas/secret.md,',
     'evidence/dir-link/key, evidence/dir-link or evidence/file-link.',
   ].join('\n'));
   assert.deepEqual(Object.keys(goalFiles(w.record).files).sort(), ['README.md', 'evidence/2026-12-24-near/a.md', 'goals/mine/LOG.md',
-    '~/mc/archive/programs/old/evidence/e.md', '~/mc/programs/q/README.md', '~/mc/programs/q/evidence/2026-12-24-the-orders/a.md']);
+    '~/mc/archive/programs/old/evidence/e.md', '~/mc/archive/programs/old/goals/.archive/g/LOG.md', '~/mc/martin/evidence/m.md', '~/mc/programs/q/README.md',
+    '~/mc/programs/q/evidence/2026-12-24-the-orders/a.md', '~/mc/programs/q/goals/g/LOG.md']);
 });
 
 test('only a Documentation goal gets the other goals\' logs and the goal log, archived ones among them', (t) => {

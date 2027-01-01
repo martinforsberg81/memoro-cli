@@ -116,7 +116,7 @@ import { CLOUD_LANE_BASE, STAYS_HERE_FILE, readCloudConfig } from './cloud-confi
 import { cloudPrompt } from './cloud-prompt.js';
 import { createCloudSession } from './cloud-registry.js';
 import { NOT_STARTED, settleCloudSessions } from './cloud-watch.js';
-import { answerMainMend, buildWaitsForMain, dropQueuedOfMain, failMainMend, mainMendBranch, mainMendPrompt, mainRepairWaits, readMainMends, removeFinishedWorktrees, trimMainMends, updateMainMends } from './main-repair.js';
+import { answerMainMend, buildWaitsForMain, dropQueuedOfMain, failMainMend, mainMendBranch, mainMendPrompt, mainRepairWaits, readMainMends, removeFinishedWorktrees, updateMainMends } from './main-repair.js';
 import { productionHold } from './production-hold.js';
 import { settleProductionRepairs } from './production-return.js';
 import { PRODUCTION_BRANCH, PRODUCTION_REPO } from './production-name.js';
@@ -2614,7 +2614,6 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
         if (repo === PRODUCTION_REPO && deps.moveTick) {
           for (const entry of dropQueuedOfMain(mendState(repo), { now: () => deps.now() })) say(`${repo}: main-red ${entry.id.slice(0, 8)} (${entry.file}) dropped — ${entry.answered.reason}`);
         }
-        if (trimMainMends(mendState(repo))) say(`${repo}: main-mend history had grown large — the evidence of finished entries is cut short`);
         entries = readMainMends(mendState(repo));
       }
       catch (error) { say(`${repo}: main-mend state unreadable — ${error.message}`); return []; }

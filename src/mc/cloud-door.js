@@ -86,9 +86,13 @@ export async function takeBranch(record, head, { run = runChild } = {}) {
   return merged.status === 0 ? null : `${record.branch} was rewritten: it does not follow from what mc-server has — nothing was moved`;
 }
 
-/** What of the work root may leave this machine through an order: a programme's order, designs and evidence (one archived too), and the desk's designs. */
-const SENDABLE = /^(?:(?:archive\/)?programs\/[\w-][\w.-]*\/(?:README\.md|(?:designs|evidence)(?:\/.*)?)|martin\/designs(?:\/.*)?)$/u;
-const isSendable = (path) => SENDABLE.test(path) && !path.split('/').some((part) => part.startsWith('.'));
+/**
+ * What of the work root may leave this machine because an order names it: a programme's order, designs, evidence and
+ * logs (one archived too), and the desk's own designs and evidence. Nothing hidden but the archive of a programme's goals.
+ */
+const SENDABLE = /^(?:(?:archive\/)?programs\/[\w-][\w.-]*\/(?:README\.md|(?:designs|evidence)(?:\/.*)?|goals\/(?:goal_log\.md|(?:\.archive\/)?[\w-][\w.-]*\/LOG\.md))|martin\/(?:designs|evidence)(?:\/.*)?)$/u;
+const isSendable = (path) => SENDABLE.test(path)
+  && !path.replace(/^((?:archive\/)?programs\/[^/]+\/goals\/)\.archive\//u, '$1archived/').split('/').some((part) => part.startsWith('.'));
 const DATED = /^\d{4}-\d\d-\d\d-(.+?)(?:\.md)?$/u;
 
 const filesIn = (path) => { try { return readdirSync(path); } catch { return []; } };
@@ -111,7 +115,7 @@ export function namedInOrder(text, part, { programme, list = () => [] }) {
   const named = [];
   const programmes = new Set([home]);
   for (const section of [own, text]) {
-    for (const [token] of section.matchAll(/(?:~\/mc\/|(?<![\w/.~-])(?:(?:\.\.\/)+|(?=(?:designs|evidence)\/)))[\w./-]+/gu)) {
+    for (const [token] of section.matchAll(/(?:~\/mc\/|(?<![\w/.~-])(?:(?:\.\.\/)+|(?=(?:designs|evidence|goals)\/)))[\w./-]+/gu)) {
       const clean = token.replace(/[./]+$/u, '');
       // `..` only first, where it climbs from the order's own directory; never after a name.
       if (clean.replace(/^(?:\.\.\/)+/u, '').split('/').includes('..')) continue;
