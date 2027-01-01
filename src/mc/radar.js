@@ -269,13 +269,14 @@ export async function runRadarPass({ env = process.env, now = () => new Date(), 
     const time = now();
     const week = isoWeek(time);
     if (radar.runs.some((one) => one.week === week)) return { started: false, reason: 'radar has already run this week' };
-    const parts = manual ? ['providers', ...(lawDue(radar, time) || !asked || asked.includes('law') ? ['law'] : [])] : radarDue({ state, now: time });
+    const parts = manual ? ['providers', ...(lawDue(radar, time) || asked?.includes('law') ? ['law'] : [])] : radarDue({ state, now: time });
     if (!parts.length || deps.stopped?.()) return { started: false };
     const budget = (deps.budget || deskBudget)({ env, now: time });
     if (budget.held) return { started: false, reason: deskBudgetReason(budget) };
     const list = (deps.sources || readSources)(env);
     const month = monthOf(time);
     const unreadThisMonth = (entry) => radar.sources[entry.id]?.read_at?.slice(0, 7) !== month || Boolean(radar.sources[entry.id]?.gap_since);
+    if (!parts.includes('law') && (list.entries.some((entry) => entry.group === 'law' && unreadThisMonth(entry)) || list.missing.some((one) => one.group === 'law'))) parts.push('law');
     const entries = list.entries.filter((entry) => parts.includes(entry.group) && (entry.group !== 'law' || unreadThisMonth(entry) || (manual && asked?.includes('law'))));
     const collection = list.entries.filter((entry) => !entry.search && (entry.group === 'law' || entries.includes(entry)));
     // Neither entrance spends the week outside the API's hours.
@@ -411,7 +412,7 @@ export async function runRadarPass({ env = process.env, now = () => new Date(), 
         run.read++;
       }
     }
-    for (const one of list.missing.filter((row) => parts.includes(row.group))) missing(`missing ${one.label}`, one.label, 'no address in docs/legal/sources.json');
+    for (const one of list.missing) missing(`missing ${one.label}`, one.label, 'no address in docs/legal/sources.json');
     const listed = new Set([...list.entries.map((entry) => entry.id), ...list.missing.map((one) => `missing ${one.label}`)]);
     for (const id of Object.keys(radar.sources)) if (!listed.has(id)) delete radar.sources[id];
     radar.law = { month, left: list.entries.filter((entry) => entry.group === 'law' && unreadThisMonth(entry)).length + list.missing.filter((one) => one.group === 'law').length };
