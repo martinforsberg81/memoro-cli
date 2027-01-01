@@ -623,6 +623,7 @@ function renderLaunchSnapshot(data) {
     ...(data.backup ? [backupDeskLine(data.backup)] : []),
     ...(data.legal_waiting ? [legalDeskLine(data.legal_waiting)] : []),
     ...(data.legal_rules ?? []),
+    ...(data.radar ?? []),
     ...(data.untested?.length ? ['', ...renderUntested(data.untested)] : []),
     ...(data.repair_stops?.length ? ['', ...renderRepairStops(data.repair_stops)] : []),
     ...(data.review_stops?.length ? ['', ...renderReviewStops(data.review_stops)] : []),
@@ -674,6 +675,7 @@ export function renderOpening(data) {
   if (data.backup) out.push('', backupDeskLine(data.backup));
   if (data.legal_waiting) out.push('', legalDeskLine(data.legal_waiting));
   if (data.legal_rules?.length) out.push('', ...data.legal_rules);
+  if (data.radar?.length) out.push('', ...data.radar);
   if (data.untested?.length) out.push('', ...renderUntested(data.untested));
   if (data.horizons) out.push('', ...renderHorizons(data.horizons));
   out.push('', `## Proposed changes to your texts (${data.texts.length})`);

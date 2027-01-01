@@ -28,6 +28,7 @@ import { backupLate, readBackupStatus } from './backup-status.js';
 import { readRules, ruleOpening } from './legal-rules.js';
 import { memoroRepo } from './legal-session.js';
 import { listCases, waitsForDesk } from './legal-case.js';
+import { deskLines as radarLines } from './radar-state.js';
 
 export const DAY_MS = 24 * 60 * 60 * 1000;
 const PASSES = ['desk-prepare', 'decision', 'learning', 'ask-reader', 'signals', 'legal'];
@@ -277,11 +278,13 @@ export function buildOpening({ env = process.env, home = programsHome(env), now 
     try { rules = ruleOpening(readRules(env), legalCases, now, previous); }
     catch (error) { rules.lines.push(`Rules could not be read: ${error.message}`); }
   }
+  const radar = radarLines({ env, now, read });
   return {
     generated_at: now.toISOString(), last_opened: last, since,
     ...(legal ? { legal_waiting: legal } : {}),
     ...(rules.lines.length ? { legal_rules: rules.lines } : {}),
     ...(Object.keys(rules.reminders).length ? { legal_rule_reminders: rules.reminders } : {}),
+    ...(radar.length ? { radar } : {}),
     texts: openingTexts({ items, env, home, goals }), acts: openingActs({ items, env, home, goals }),
     ...(repairStops.length ? { repair_stops: repairStops } : {}),
     ...(reviewStops.length ? { review_stops: reviewStops } : {}),

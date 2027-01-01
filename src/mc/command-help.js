@@ -151,6 +151,17 @@ export const COMMAND_USAGE = Object.freeze({
     'usage — mc decisions [--since <date>] [--programme <programme>] [--json]   answers jev, a reader or a session gave, read-only\n',
     'Lists the last seven days by default, an answer that is not what the asker recommended and an unread one first, then newest first. --since is YYYY-MM-DD; --programme filters one programme; --json prints the same rows as data.\n',
   ].join(''),
+  radar: [
+    'usage — mc radar                            what the last run read and found, and when the next is due\n',
+    '        mc radar run [--providers|--law]    read now if the week has not been spent; all due parts are read\n',
+    '        mc radar log --since <date>         every finding since <date> (YYYY-MM-DD), with its source and reason\n',
+    '\n',
+    "Providers' terms, sub-processor lists and notices are read every week; law in Sweden, Denmark and\n",
+    "the EU once a month until it has been read. The addresses are memoro's docs/legal/sources.json.\n",
+    'The runner starts it, from Monday 06:00 UTC, once a week, including terminal runs. Code compares each page with its last\n',
+    'text; one Sonnet session sorts the differences and searches for what no page announces. At most\n',
+    'five reports a run, nearest date first; the rest wait for the next. The radar judges nothing.\n',
+  ].join(''),
   legal: [
     'usage — mc legal help "<question>" | --file <path|->   any session: is a legal text needed here, and what must it say\n',
     '        mc legal review <name>…   any session, in its memoro checkout with the text committed: is the short legal text at each name (legal.…) right for this build; answers ok (exit 0), or the whole text written again\n',

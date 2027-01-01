@@ -84,6 +84,8 @@ ${commandReference('proposals')}
 
 ${commandReference('legal')}
 
+${commandReference('radar')}
+
 ${commandReference('run')}
 
 ${commandReference('gate')}

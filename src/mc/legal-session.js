@@ -38,8 +38,8 @@ export function memoroRepo(env) {
 /** The ref the cases are read from: main, or `MC_LEGAL_REF` when they are read from another. */
 export const memoroRef = (env) => env.MC_LEGAL_REF || 'origin/main';
 
-export function gitIn(cwd, args) {
-  const done = spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8', maxBuffer: 1 << 28 });
+export function gitIn(cwd, args, { timeout } = {}) {
+  const done = spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8', maxBuffer: 1 << 28, timeout });
   return { ok: done.status === 0, stdout: done.stdout || '', stderr: done.stderr || done.error?.message || '' };
 }
 

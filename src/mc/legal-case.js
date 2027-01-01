@@ -128,8 +128,8 @@ export function reopen(found) {
  * words change nothing, new words are marked for the desk to take in before the text can be approved. Returns
  * `{ name, outcome: 'opened'|'joined'|'reopened'|'already approved'|'joined, reopens' }`.
  */
-export function openCase(env, need, { now = new Date(), lock = realLock, source = 'session' } = {}) {
-  if (need.rule) return openRuleCase(env, need, { now, lock, source });
+export function openCase(env, need, { now = new Date(), lock = realLock, source = 'session', refresh = true } = {}) {
+  if (need.rule) return openRuleCase(env, need, { now, lock, source, refresh });
   const name = need.name;
   const text = needText(need);
   return lock(workRoot(env), () => {
@@ -162,9 +162,9 @@ export function openCase(env, need, { now = new Date(), lock = realLock, source 
 }
 
 /** One case for a linked clause, irrespective of how the report was titled. A seed has no fabricated baseline. */
-function openRuleCase(env, need, { now, lock, source }) {
+function openRuleCase(env, need, { now, lock, source, refresh }) {
   const checkout = memoroRepo(env)?.checkout;
-  if (checkout && memoroRef(env) === 'origin/main') gitIn(checkout, ['fetch', '-q', 'origin', 'main']);
+  if (refresh && checkout && memoroRef(env) === 'origin/main') gitIn(checkout, ['fetch', '-q', 'origin', 'main']);
   return lock(workRoot(env), () => {
     const { pages, textPositions } = readRuleStore(env);
     const related = pages.filter((page) => overlaps(page.refs, need.rule.refs));

@@ -144,6 +144,7 @@ import { releaseWorkArea } from './work-area.js';
 import { countedGoals, documentParts, cutParts, DOCUMENTATION_TITLE, orderBrief, orderText, partBrief, partLeftWords, partOfOrder, programmeDirs, programmeDue, readTurnState, recordTurnFailure, turnName } from './programme-turn.js';
 import { runLearningPass } from './desk-learning.js';
 import { runSignalsPass } from './desk-signals.js';
+import { runRadarPass } from './radar.js';
 import { reconcileLessons } from './desk-lessons.js';
 import { reconcileAreaLearning } from './learning-publication.js';
 import { readProgrammePriority } from './programme-priority.js';
@@ -681,6 +682,7 @@ export function realDeps(env = process.env) {
     // rather than replaced.
     collect: (options) => collectHelper({ env, ...options }),
     deskSignals: { session: turnBehind, judgeSession: turnBehind },
+    radar: { session: turnBehind },
     deskLearning: { session: turnBehind },
     helperTurn: (options) => runHelperTurn({ env, ...options, deps: { session: turnBehind, ...(options.deps || {}) } }),
     // The full runs' pass — each due repository's whole suite started beside
@@ -1697,6 +1699,22 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
       else if (out.reason) say(`signals: waiting — ${out.reason}`);
       if (out.quota && out.quotaScope !== 'model') await quotaPause(out.quotaReset);
     } catch (error) { say(`signals: waiting — ${error?.message || error}`); }
+  }
+
+  /** The radar, when its week's run is due: a signals pass of its own kind, under the same lock and ceiling. */
+  async function runRadar() {
+    if (!deps.radar || offlineHeld() || stopRequested() || updateRequested()) return;
+    try {
+      const out = await runRadarPass({ env: deps.env, now: deps.now, deps: {
+        ...deps.radar, catalog: deps.catalog(), logRun, say, reserveAdmission,
+        stopped: () => offlineHeld() || stopRequested() || updateRequested(),
+        budget: options => deskBudget({ ...options, read: deps.read }),
+        stderr: { write: text => say(String(text).trimEnd()) },
+      } });
+      if (out.started) say(`radar: run ${out.ok ? 'completed' : 'failed'} (${out.run.read} of ${out.run.total} read)`);
+      else if (out.reason) say(`radar: waiting — ${out.reason}`);
+      if (out.quota && out.quotaScope !== 'model') await quotaPause(out.quotaReset);
+    } catch (error) { say(`radar: waiting — ${error?.message || error}`); }
   }
 
   /**
@@ -4594,6 +4612,7 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
     try { (deps.syncDeskItems || syncDeskItems)({ env: deps.env || process.env, reportIssue: issue => say(`martin items: source issue ${issue.path}: ${issue.error}`) }); }
     catch (error) { say(`martin items: sync failed — ${error?.message || error}`); }
     await runSignals();
+    await runRadar();
     await runLearning();
     const { prsFailed } = askGithub();
     await pollSourceHealth();

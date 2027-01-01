@@ -56,6 +56,7 @@ export const VERB_MODULES = {
   ask: './mc/commands/ask.js',
   decisions: './mc/commands/decisions.js',
   legal: './mc/commands/legal.js',
+  radar: './mc/commands/radar.js',
   programs: './mc/commands/programs.js',
   proposals: './mc/commands/proposals.js',
 };
