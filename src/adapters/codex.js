@@ -578,11 +578,14 @@ export const PROCESS_NAME = 'codex';
  * directories outside Git, so the working directory is allowed in fresh and
  * resumed runs and the sandbox policy is unchanged. `codex exec resume` takes
  * no `--sandbox` (codex-cli 0.151.0): the same setting goes through `-c`, and
- * the session id is the first positional.
+ * the session id is the first positional. `autocompact` is the context size at
+ * which Codex compacts (`model_auto_compact_token_limit`); with none Codex
+ * keeps its model's own limit. `exec` obeys it (codex-cli 0.180.0, 2027-01-01).
  */
-export function headlessArgs({ modelArgs: model, effortArgs: effort, session, instr, prompt, resume = null }) {
-  if (resume) return ['exec', 'resume', '--json', ...model, ...effort, '-c', 'sandbox_mode="danger-full-access"', ...session, ...instr, '--skip-git-repo-check', resume, prompt];
-  return ['exec', '--json', '--sandbox', 'danger-full-access', ...model, ...effort, ...session, ...instr, '--skip-git-repo-check', prompt];
+export function headlessArgs({ modelArgs: model, effortArgs: effort, session, instr, prompt, resume = null, autocompact = null }) {
+  const compact = autocompact ? ['-c', `model_auto_compact_token_limit=${autocompact}`] : [];
+  if (resume) return ['exec', 'resume', '--json', ...model, ...effort, '-c', 'sandbox_mode="danger-full-access"', ...compact, ...session, ...instr, '--skip-git-repo-check', resume, prompt];
+  return ['exec', '--json', '--sandbox', 'danger-full-access', ...model, ...effort, ...compact, ...session, ...instr, '--skip-git-repo-check', prompt];
 }
 
 /** The mechanism `src/mc/run-plan.js` reads this tool's headless output with. */

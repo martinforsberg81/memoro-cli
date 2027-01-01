@@ -56,7 +56,8 @@ describe('docs/technical/mc-run.md says what the runner does', () => {
   });
 
 
-  it('states the compaction window a claude session gets', () => {
+  it('states the compaction window a claude and a codex session get', () => {
+    assert.ok(DOC.includes(`model_auto_compact_token_limit=${AUTOCOMPACT_TOKENS}`), 'the codex argument list in the doc no longer shows the window');
     assert.ok(DOC.includes(`--autocompact ${AUTOCOMPACT_TOKENS}`), 'the argument list in the doc no longer shows the window');
     assert.ok(DOC.includes(`\`AUTOCOMPACT_TOKENS\` (${AUTOCOMPACT_TOKENS.toLocaleString('en-US').replace(/,/gu, ' ')})`));
   });
