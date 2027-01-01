@@ -22,6 +22,11 @@ same work in the same order, narrowed to goals whose kind is allowed, that have 
 repair, and a candidate in the kind's model list whose adapter declares `CLOUD_SESSION`. It waits for no memory; disk
 admission holds as for every session. A slot there and a slot here never count against each other.
 
+A goal with `STAYS-ON-MC-SERVER.md` in its directory is not started there; a lane on this server takes it. A cloud
+session that finds that its goal can only be finished on mc-server (it needs `mc image`, say) writes why to that file,
+which is sent with its next command to mc-server. A person or the desk may write it by hand. It holds until one of them
+removes it. A session lost before it could write it leaves the goal as it was.
+
 The runner installs no dependencies in the goal's worktree for it. Before the start it pushes the goal's branch, makes a record in `~/mc/runner/cloud/<id>.json`, and writes the
 prompt: what differs in the cloud (`cloud-prompt.js`), then the role and the task word for word as a session here gets
 them. Its child is `mc cloud watch`, which runs `claude --cloud` in the environment and waits for the record to end.
@@ -35,14 +40,31 @@ the desk do not (Martin, 2026-12-03 and 2026-12-27). They are billed to the plan
 
 ## What the session does where
 
-Its first act clones mc and runs `cloud-setup.sh`: node, mc and its skills, the goal's directory and order from
-mc-server with the `designs/` and `evidence/` files the order names (60 MB at most, the part's own first), the branch, dependencies, a browser, and a throwaway encryption key for local test accounts.
+Its first act clones mc and runs `cloud-setup.sh`: node, mc and its skills, the goal's files from mc-server, the
+branch, dependencies, a browser, and a throwaway encryption key for local test accounts.
+
+The goal's files, 60 MB at most (what did not fit is named in the setup's output):
+
+- the programme's `README.md` and `PROGRAMME.json`, its `designs/` (for a part, `designs/part-<n>/`) and the goal's
+  directory, without its worktrees;
+- for a Documentation goal, `goals/goal_log.md` and every goal's `LOG.md`, archived goals among them;
+- what the order names, the part's own first and a whole `designs/` or `evidence/` last: in its own programme paths
+  under `designs/` and `evidence/` and its goal logs; by `../` or `~/mc/` another programme's `README.md`, `designs/`,
+  `evidence/` and goal logs, an archived programme's too; and the desk's `~/mc/martin/designs/` and
+  `~/mc/martin/evidence/`;
+- dated evidence that the order names by what follows the date (*the-orders*, `the-orders/`), in its own programme and
+  the programmes it names.
+
+A file from outside the programme lands under `~/mc/` there. The door is public, so nothing else an order names is sent,
+nothing hidden, and nothing with a symlink anywhere on its path.
 
 - **Answered by mc-server:** `mc goal`, `mc ask`, `mc publish`, `mc prs`, `mc programs`, `mc proposals`,
   `mc martin propose`. The client pushes the branch first and sends the arguments, the text of every file flag and the
   files changed in the goal's directory. The server fast-forwards the goal's worktree to the pushed head and runs the verb
   there with the session's identity.
-- **Run on the cloud machine:** `mc gate`, `mc shot`, `mc dev`.
+- **Run on the cloud machine:** `mc gate`, `mc shot`, `mc dev`, `mc legal help` and `mc legal review`. On a memoro goal
+  `mc legal help` reads the session's own clone, at the `origin/main` fetched there: the machine has no shared checkout
+  of memoro.
 - **To the desk:** `mc cloud message` there; `mc cloud messages` and `mc cloud reply <id>` here. A reply is sent into the
   running session; when it has ended, the reply is noted and the message is closed.
 
@@ -68,6 +90,11 @@ What a session may run is a closed list (`cloud-policy.js`):
 
 Each call is logged with the session, the goal, the verb and the exit code, never the arguments:
 `journalctl --user -u mc-cloud-door`.
+
+The verbs the door starts run within its service's memory limit (`MemoryHigh=1G`), and mc's records grow to hundreds of
+megabytes. `mc prs`, `mc goal list` and `mc goal show` therefore do not hold them whole: they read the runner's log a
+line at a time, the round log without its file lists, and of `runner/main-mend/` the unfinished entries, an entry at a
+time. Nothing is cut from the records.
 
 ## Limits
 
