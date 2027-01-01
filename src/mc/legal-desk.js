@@ -263,8 +263,8 @@ export function writeText(env, name, input, { by, round = null, now = new Date()
 
 /** The fixed review: the check, and what the text is judged against. */
 const REVIEW = [
-  ['terminology', 'memoro me is the service and Memoro the company, whoever acts is named rightly, and one thing has one name, as in docs/legal/legal-system-contract.md § Writing Standard and the Privacy Policy'],
-  ['writing', 'the Writing Standard in docs/legal/legal-system-contract.md'],
+  ['terminology', 'memoro me is the service and Memoro the company, whoever acts is named rightly, and one thing has one name, as in docs/legal/README.md § Writing Standard and the Privacy Policy'],
+  ['writing', 'the Writing Standard in docs/legal/README.md'],
   ['commitments', 'nothing goes against or promises more than docs/legal/public-commitments-register.md'],
   ['providers', 'every fact about a provider or the data agrees with docs/legal/provider-register.md and docs/legal/data-ground-truth.md'],
   ['outside', 'GDPR Art. 13 and 14, the Google API Services User Data Policy and the app stores\' rules, where they apply'],

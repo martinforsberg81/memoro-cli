@@ -48,7 +48,7 @@ the document is changed; everything else goes on.
 
 At the desk: `mc legal write`, `read`, `answer`, `translate`, `page`, `approve` (`mc legal --help`).
 Martin approves the English original, and the approval becomes memoro's pull request. Whether users
-are told or asked again: memoro's `docs/legal/legal-change-control.md`.
+are told or asked again: memoro's `docs/legal/README.md`.
 
 ## Reviewing a change
 
