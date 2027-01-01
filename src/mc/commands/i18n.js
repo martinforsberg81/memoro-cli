@@ -86,13 +86,13 @@ const grouped = (items, keyOf) => {
 const count = (n, one, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 const stateWord = (state) => (state === 'not-needed' ? 'not needed' : state);
 const answerWord = (answer) => answer.missing > 0 ? `missing ${answer.missing}` : stateWord(answer.state);
-const readTime = (at) => {
+const readTime = (at, today) => {
   const date = new Date(at);
-  const day = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', ...(date.getUTCFullYear() === new Date().getUTCFullYear() ? {} : { year: 'numeric' }), timeZone: 'UTC' }).format(date);
+  const day = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', ...(date.getUTCFullYear() === Number(today.slice(0, 4)) ? {} : { year: 'numeric' }), timeZone: 'UTC' }).format(date);
   return `read ${day} ${at.slice(11, 16)}`;
 };
 const sourceTimes = (register) => Object.fromEntries(['app', 'storefront'].map((source) => [source, register.readings?.[source]?.at ?? null]));
-const timeLine = (register) => Object.entries(sourceTimes(register)).map(([source, at]) => `${source === 'app' ? 'App texts and selectable' : 'Storefronts'}: ${at ? readTime(at) : 'not read'}`);
+const timeLine = (register, today) => Object.entries(sourceTimes(register)).map(([source, at]) => `${source === 'app' ? 'App texts and selectable' : 'Storefronts'}: ${at ? readTime(at, today) : 'not read'}`);
 
 /* ------------------------------------------------------------------- pages */
 
@@ -162,9 +162,9 @@ function overviewPage(register, views) {
 }
 
 /** What the third column says of one answer. */
-function detail(answer, { stops = true } = {}) {
+function detail(answer, today, { stops = true } = {}) {
   if (answer.unread) return 'not read';
-  if (answer.readAt) return readTime(answer.readAt);
+  if (answer.readAt) return readTime(answer.readAt, today);
   const from = answer.package ? [answer.package] : [];
   if (answer.lapsed) return [...from, `to be read again since ${answer.lapsed}`].join(', ');
   const until = answer.from ? [`read again ${answer.from}`] : [];
@@ -202,7 +202,7 @@ function entryPage(register, entry, today) {
     const rows = partsFor(register, 'market').filter((item) => !item.read).map((item) => {
       const answered = ownAnswer(entry, item.id);
       const answer = answered ? answerOf(register, entry, item, today) : null;
-      return { phase: item.phase, name: item.name, word: answer ? stateWord(answer.state) : '–', detail: answer ? detail(answer, item) : '' };
+      return { phase: item.phase, name: item.name, word: answer ? stateWord(answer.state) : '–', detail: answer ? detail(answer, today, item) : '' };
     });
     return [`${entry.name}   rule package   ${markets.length ? `named by ${markets.join(' ')}` : 'no market names it'}`, ...(entry.source ? [entry.source] : []), ...partRows(rows)];
   }
@@ -211,7 +211,7 @@ function entryPage(register, entry, today) {
   const head = [view.name, view.state];
   if (view.languages?.length) head.push(`sold in ${view.languages.join(', ')}`);
   if (view.rules?.length) head.push(`rules: ${view.rules.join(', ')}`);
-  const rows = view.parts.map((item) => ({ phase: item.phase, name: item.name, word: answerWord(item), detail: detail(item, item) }));
+  const rows = view.parts.map((item) => ({ phase: item.phase, name: item.name, word: answerWord(item), detail: detail(item, today, item) }));
   const record = view.source ? [...(view.because ? wrap(view.because, WIDTH) : []), view.source] : [];
   return [head.join('   '), ...record, ...partRows(rows), ...wrap(verdict(view), WIDTH)];
 }
@@ -232,12 +232,12 @@ function partReading(register, item, today) {
   };
 }
 
-function partPage({ part: item, entries, packages, without }) {
+function partPage({ part: item, entries, packages, without }, today) {
   const head = [item.name, `${kindNoun(item.for)} · ${item.phase}`];
   if (item.read) head.push('read, never set');
   if (!item.stops) head.push('does not stop an opening');
   const order = ['missing', 'done', 'not-needed'];
-  const groups = grouped([...entries].sort((a, b) => order.indexOf(a.state) - order.indexOf(b.state)), (answer) => JSON.stringify([answerWord(answer), detail(answer, item)]));
+  const groups = grouped([...entries].sort((a, b) => order.indexOf(a.state) - order.indexOf(b.state)), (answer) => JSON.stringify([answerWord(answer), detail(answer, today, item)]));
   const rows = groups.map(([key, group]) => {
     const [word, said] = JSON.parse(key);
     return [word, group.map((answer) => answer.id).join(' '), said];
@@ -245,7 +245,7 @@ function partPage({ part: item, entries, packages, without }) {
   return [
     head.join('   '),
     ...(rows.length ? table([12, 24], rows) : [`No ${kindNoun(item.for)} is working or open.`]),
-    ...packages.flatMap((shared) => wrap(`rules ${shared.id}: ${[stateWord(shared.state), detail({ ...shared, package: undefined }, item)].filter(Boolean).join(', ')}`, WIDTH)),
+    ...packages.flatMap((shared) => wrap(`rules ${shared.id}: ${[stateWord(shared.state), detail({ ...shared, package: undefined }, today, item)].filter(Boolean).join(', ')}`, WIDTH)),
     ...(without.length ? [`${counted(without)}: no parts`] : []),
   ];
 }
@@ -321,7 +321,7 @@ export function run(argv, deps = {}) {
     if (key === '') {
       const views = viewAll(register, today);
       const page = overviewPage(register, views);
-      const times = timeLine(register);
+      const times = timeLine(register, today);
       const last = page.at(-1);
       if (last?.startsWith('planned ') || last?.startsWith('closed ')) page.splice(page.length - 1, 0, ...times, '');
       else page.push('', ...times);
@@ -329,13 +329,13 @@ export function run(argv, deps = {}) {
     }
     if (key === 'next') {
       const next = nextReading(viewAll(register, today));
-      return flags.json ? json({ next, readings: sourceTimes(register) }) : print([...nextPage(next), ...timeLine(register)]);
+      return flags.json ? json({ next, readings: sourceTimes(register) }) : print([...nextPage(next), ...timeLine(register, today)]);
     }
     if (key === 'part') {
       const item = findPart(register, id);
       if (!item) return fail(`no part ${id} — the parts: ${register.parts.map((other) => other.id).join(', ')}`);
       const reading = partReading(register, item, today);
-      return flags.json ? json({ ...reading, without: reading.without.map((view) => view.id) }) : print(partPage(reading));
+      return flags.json ? json({ ...reading, without: reading.without.map((view) => view.id) }) : print(partPage(reading, today));
     }
     const entry = findEntry(register, id);
     if (!entry) return fail(findPart(register, id) ? `${id} is a part: mc i18n part ${id}` : unknownId(register, id));
@@ -374,7 +374,7 @@ function said({ register, change }, today) {
   if (change.action === 'set') {
     const item = findPart(register, change.part);
     const answer = answerOf(register, entry, item, today);
-    const from = change.state === 'inherit' ? (answer.package ? ` (${detail(answer, item)})` : ' (no shared answer)') : '';
+    const from = change.state === 'inherit' ? (answer.package ? ` (${detail(answer, today, item)})` : ' (no shared answer)') : '';
     const head = `${change.id} · ${item.name}: ${stateWord(answer.state)}${from}`;
     if (entry.kind === 'rules') return [head];
     const view = viewEntry(register, entry, today);
