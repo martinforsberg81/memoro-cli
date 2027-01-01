@@ -515,7 +515,7 @@ The headless argument shapes include:
 
 ```
 claude -p [--effort …] [--advisor …] --autocompact 150000
-codex exec [-m …] [-c model_reasoning_effort=…]
+codex exec [-m …] [-c model_reasoning_effort=…] -c model_auto_compact_token_limit=150000
 agy -p '<role instructions> --- TASK --- <task>' --output-format stream-json|json \
     --dangerously-skip-permissions --disable-slash-commands [--model <slug>] [--conversation <id>]
 ```
@@ -534,8 +534,8 @@ empty stdout at exit 0 is a failed session; a quota text is `quota`; a missing
 sign-in or a locked keyring is a `login` refusal, which agy's plan counts as a
 plan refusal (`LOGIN_REFUSES_PLAN`).
 
-`AUTOCOMPACT_TOKENS` (150 000) bounds Claude's context; Codex has no equivalent
-flag here. Both use the shared instruction assembler and their native tool
+`AUTOCOMPACT_TOKENS` (150 000) bounds Claude's and Codex's context: the session
+compacts there and goes on. agy has no such limit here. Both use the shared instruction assembler and their native tool
 adapters. Native delegation is the tool's; mc starts and counts no subagents.
 Claude's allowlist stays narrow and strict MCP configuration excludes
 user-level servers.

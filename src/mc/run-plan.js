@@ -52,11 +52,14 @@ export { SESSION_DEFAULTS } from '../adapters/claude-code.js';
  * its `goal` part).
  */
 export const BUILD_ROLES = Object.freeze({ goal: 'build-session:goal' });
-// The context window at which a claude step session compacts
-// (`--autocompact`, 100k–1M on claude 2.1.268). Over 2026-09-05..12 the mean
+// The context window at which a claude or codex step session compacts
+// (`--autocompact`, 100k–1M on claude 2.1.268; codex's
+// `model_auto_compact_token_limit`). Over 2026-09-05..12 the mean
 // context per turn was 112k tokens, 36 of 295 sessions averaged over 200k and
 // one over 300k — every turn paid for all of it. At 150k claude compacts well
-// before the model's own limit. A constant and not a plan field: nothing has
+// before the model's own limit. Codex had no limit until 2027-01-01: over
+// 2026-12-25..31 its builds averaged 185k a request and its repairs 202k, and
+// the reads above 100k were over a third of their list price. A constant and not a plan field: nothing has
 // shown a plan needing another; the measurement after twenty sessions would.
 export const AUTOCOMPACT_TOKENS = 150_000;
 export const DEFAULT_TOOL = 'claude';
@@ -478,8 +481,8 @@ export function goalCheckInPrompt({ minutes, count }) {
  * that instruction; `~/.claude/settings.json` allows Bash outright, so
  * nothing a step needs waits on a prompt nobody is there to answer.
  *
- * Claude also gets `--autocompact` at `AUTOCOMPACT_TOKENS`, so a session's
- * context has a ceiling; codex has no such flag. The helper and intake turns
+ * Claude and Codex also get `AUTOCOMPACT_TOKENS`, each in its adapter's own
+ * words, so a session's context has a ceiling. The helper and intake turns
  * pass `autocompact: null` — they are not this runner's step lane, and
  * step-cost's contract leaves them as they were.
  *

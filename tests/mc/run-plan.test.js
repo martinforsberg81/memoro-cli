@@ -71,15 +71,15 @@ test('headlessArgs: claude is -p on stream-json with the prompt on stdin; codex 
   assert.equal(CLAUDE_TOOLS, 'Bash,Read,Edit,Write,Grep,Glob,Agent,WebSearch,WebFetch');
   assert.deepEqual(helper.slice(helper.indexOf('--tools'), helper.indexOf('--tools') + 3), ['--tools', CLAUDE_TOOLS, '--strict-mcp-config']);
   const codex = headlessArgs({ toolId: 'codex', adapter: { modelArgs: (m) => ['-m', m] }, model: 'o3', instructions: 'INSTRUCTIONS', prompt: 'do it', profileArgs });
-  assert.deepEqual(codex, ['exec', '--json', '--sandbox', 'danger-full-access', '-m', 'o3', '-c', 'instructions="INSTRUCTIONS"', '--skip-git-repo-check', 'do it']);
-  assert.equal(codex.includes('--autocompact'), false, 'codex has no such flag');
+  assert.deepEqual(codex, ['exec', '--json', '--sandbox', 'danger-full-access', '-m', 'o3', '-c', `model_auto_compact_token_limit=${AUTOCOMPACT_TOKENS}`, '-c', 'instructions="INSTRUCTIONS"', '--skip-git-repo-check', 'do it']);
+  assert.equal(codex.includes('--autocompact'), false, 'codex takes the window as a setting, not a flag');
   // Never `--full-auto`: workspace-write has no network and no writes outside
   // the working directory, so the step could not push or open its PR — and a
   // workarea's `.git` lives outside it, so it could not even commit.
   assert.equal(codex.includes('--full-auto'), false);
   // No model named means no `-m` at all — the tool's own default, not opus.
   const bare = headlessArgs({ toolId: 'codex', adapter: { modelArgs: (m) => (m ? ['-m', m] : []) }, model: null, instructions: null, prompt: 'do it', profileArgs });
-  assert.deepEqual(bare, ['exec', '--json', '--sandbox', 'danger-full-access', '--skip-git-repo-check', 'do it']);
+  assert.deepEqual(bare, ['exec', '--json', '--sandbox', 'danger-full-access', '-c', `model_auto_compact_token_limit=${AUTOCOMPACT_TOKENS}`, '--skip-git-repo-check', 'do it']);
 });
 
 /**
@@ -97,7 +97,7 @@ test('headlessArgs: claude gets --model, --effort and --advisor, and none when u
   assert.deepEqual(adapter.advisorArgs('off'), [], '`off` is no advisor, not an advisor called off');
   // Codex takes no advisor, whatever it is handed; its effort is its own override.
   const codex = headlessArgs({ toolId: 'codex', adapter: { modelArgs: codexAdapter.modelArgs, effortArgs: codexAdapter.effortArgs, advisorArgs: () => ['--advisor', 'y'] }, model: 'o3', effort: 'high', advisor: 'opus', instructions: null, prompt: 'do it', profileArgs });
-  assert.deepEqual(codex, ['exec', '--json', '--sandbox', 'danger-full-access', '-m', 'o3', '-c', 'model_reasoning_effort=high', '--skip-git-repo-check', 'do it']);
+  assert.deepEqual(codex, ['exec', '--json', '--sandbox', 'danger-full-access', '-m', 'o3', '-c', 'model_reasoning_effort=high', '-c', `model_auto_compact_token_limit=${AUTOCOMPACT_TOKENS}`, '--skip-git-repo-check', 'do it']);
 });
 
 test('headlessArgs: codex new and resumed launches take the Codex model and effort, and no claude flag', () => {
