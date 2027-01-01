@@ -1,8 +1,9 @@
 /** Main's red is runner lane work, never a goal (Martin, 2026-11-13). */
 import { createHash, randomUUID } from 'node:crypto';
-import { readdirSync } from 'node:fs';
+import { existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { writeJsonAtomic } from './atomic-write.js';
+import { fileLines } from './file-lines.js';
 import { readTextOrNull, WAITS_FOR_MAIN } from './goals.js';
 import { dequeue, mergesPath, parseQueue } from './merge-queue.js';
 import { realLock } from './runner-lock.js';
@@ -22,12 +23,49 @@ export function mainMendPath(root, repo) {
   return join(root, 'runner', 'main-mend', `${repo}.json`);
 }
 
-export function readMainMends({ root = workRoot(), repo, read = readTextOrNull }) {
-  const text = read(mainMendPath(root, repo));
-  if (text == null) return [];
-  const value = typeof text === 'string' ? JSON.parse(text) : text;
+/**
+ * `unfinished` leaves the finished entries out. They are history and nearly all of the file (176 MB on 2027-01-01,
+ * more than a verb the door starts can hold), so the file is then parsed an entry at a time, and stays as it is.
+ */
+export function readMainMends({ root = workRoot(), repo, read = readTextOrNull, unfinished = false }) {
+  const path = mainMendPath(root, repo);
+  const keep = (entry) => (unfinished && FINISHED.includes(entry.state) ? null : entry);
+  let value;
+  if (unfinished && read === readTextOrNull) {
+    if (!existsSync(path)) return [];
+    value = recordByEntry(path, keep);
+  } else {
+    const text = read(path);
+    if (text == null) return [];
+    value = typeof text === 'string' ? JSON.parse(text) : text;
+  }
   if (value?.version !== 1 || !Array.isArray(value.entries)) throw new Error(`invalid main-mend state for ${repo}`);
-  return value.entries;
+  return unfinished ? value.entries.map((entry) => entry && keep(entry)).filter(Boolean) : value.entries;
+}
+
+/**
+ * The record at `path`, each entry parsed by itself and replaced by what `keep` answers. Entries are found as
+ * `writeJsonAtomic` lays them out, from a line `    {` to a line `    }`; a file laid out otherwise is parsed whole.
+ */
+function recordByEntry(path, keep) {
+  const around = []; // the record with each entry found as `null`
+  const found = [];
+  let open = null;
+  for (const line of fileLines(path)) {
+    if (open) {
+      const last = line === '    }' || line === '    },';
+      open.push(last ? '    }' : line);
+      if (!last) continue;
+      found.push(keep(JSON.parse(open.join('\n'))));
+      around.push(`null${line.slice('    }'.length)}`);
+      open = null;
+    } else if (line === '    {') open = [line];
+    else around.push(line);
+  }
+  const value = JSON.parse(around.join('\n'));
+  let next = 0;
+  if (Array.isArray(value?.entries)) value.entries = value.entries.map((entry) => (entry === null ? found[next++] : entry));
+  return value;
 }
 
 /** A repair of main's own red: not one of a release branch (history), of `production`, or of the way back. */
@@ -47,7 +85,7 @@ export function dropQueuedOfMain(state, { now = () => new Date() } = {}) {
 export function mainRepairWaits(goal, state) {
   return goal.repos.filter((repo) => repo !== PRODUCTION_REPO).flatMap((repo) => {
     try {
-      const ids = readMainMends({ ...state, repo }).filter((entry) => ofMain(entry) && ['queued', 'running', 'published'].includes(entry.state)).map((entry) => entry.id);
+      const ids = readMainMends({ ...state, repo, unfinished: true }).filter((entry) => ofMain(entry) && ['queued', 'running', 'published'].includes(entry.state)).map((entry) => entry.id);
       return ids.length ? [{ repo, ids }] : [];
     } catch { return []; } // The runner reports unreadable repair state when it picks main-red work.
   });
@@ -415,7 +453,7 @@ function wayBackPrompt({ repo, entry, branch, worktree }) {
 
 /** Status readers retain unreadable-state evidence instead of calling it an empty queue. */
 export function mainMendReading({ repo, ...state }) {
-  try { return { entries: readMainMends({ repo, ...state }).filter((entry) => !FINISHED.includes(entry.state)), error: null }; }
+  try { return { entries: readMainMends({ repo, ...state, unfinished: true }), error: null }; }
   catch (error) { return { entries: [], error: error.message }; }
 }
 

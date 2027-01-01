@@ -7616,6 +7616,16 @@ test('the cloud takes only the kinds that are allowed, and a goal it could not s
   assert.equal((await runner.pass({ lane: 0, tag: 'lane 1' })).name, 'goal:prog/far');
 });
 
+test('a goal marked as one for mc-server is not started in the cloud, and a lane here takes it', async () => {
+  const f = cloudFixture({ far: {} });
+  f.files[`${GOALS}/far/STAYS-ON-MC-SERVER.md`] = 'needs mc image';
+  f.answer = okSession();
+  const runner = createRunner({ deps: f.deps });
+  assert.equal((await cloudPass(runner)).ran, 0);
+  assert.equal(f.made.length, 0);
+  assert.equal((await runner.pass({ lane: 0, tag: 'lane 1' })).name, 'goal:prog/far');
+});
+
 test('sessions in the cloud and sessions here take no place from each other, and the cloud stops at its own number', async () => {
   const f = cloudFixture({ a: {}, b: {}, c: {} }, { lanes: 1 });
   f.deps.laneCount = () => ({ lanes: 1 });

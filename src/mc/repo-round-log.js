@@ -15,6 +15,7 @@
  * in the merge log (which is a human document with a different owner), and
  * a line that cannot be written never fails the round it describes.
  */
+import { fileLines } from './file-lines.js';
 import { appendFileSync, closeSync, mkdirSync, openSync, readFileSync, readSync, statSync } from 'node:fs';
 import { basename, join } from 'node:path';
 
@@ -214,7 +215,7 @@ export const INTERRUPTED_SHOWN_MS = 24 * 60 * 60 * 1000;
 export function settleInterruptedRounds({
   root = mcHome(), alive = isAlive, now = new Date(), shownMs = INTERRUPTED_SHOWN_MS,
 } = {}) {
-  const { rounds } = readRounds({ root });
+  const { rounds } = readRounds({ root, lists: false });
   for (const start of unfinishedRounds(rounds, { alive }).filter((round) => round.verdict === 'died')) {
     const ended = append({
       schema: ROUND_LOG_SCHEMA,
@@ -258,13 +259,19 @@ const ROUND_CACHE_LIMIT = 64;
 const VERIFY_TAIL_BYTES = 64;
 const roundCache = new Map();
 
-function parseRoundLines(text, rounds, skipped) {
-  for (const line of text.split('\n')) {
+/** What makes up nearly all of the log: the files a round selected and reused. A reader that never looks leaves them on disk. */
+const FILE_LISTS = ['selected', 'reused', 'reuse'];
+
+function parseRoundLines(lines, rounds, skipped, lists) {
+  for (const line of lines) {
     if (!line.trim()) continue;
     try {
       const value = JSON.parse(line);
       // A line from before 2026-10-24 names neither lanes nor load: it reads null.
-      if (value?.schema === ROUND_LOG_SCHEMA) rounds.push({ lanes: null, load: null, ...value });
+      if (value?.schema === ROUND_LOG_SCHEMA) {
+        if (!lists) for (const name of FILE_LISTS) delete value[name];
+        rounds.push({ lanes: null, load: null, ...value });
+      }
       else skipped += 1;
     } catch { skipped += 1; }
   }
@@ -292,12 +299,13 @@ function readRange(file, start, length) {
  * Cached incrementally per path so repeated draws read only bytes appended since the
  * last read (verified against the previous tail bytes to catch same-inode rewrites).
  */
-export function readRounds({ root = mcHome() } = {}) {
+export function readRounds({ root = mcHome(), lists = true } = {}) {
   const file = roundLogPath(root);
+  const key = lists ? file : `${file}\0without-lists`;
   let st;
-  try { st = statSync(file, { bigint: true }); } catch { roundCache.delete(file); return { rounds: [], skipped: 0 }; }
+  try { st = statSync(file, { bigint: true }); } catch { roundCache.delete(key); return { rounds: [], skipped: 0 }; }
 
-  const cached = roundCache.get(file);
+  const cached = roundCache.get(key);
   if (cached && cached.ino === st.ino) {
     if (st.size === cached.size && st.mtimeNs === cached.mtimeNs && st.ctimeNs === cached.ctimeNs) {
       return { rounds: [...cached.rounds], skipped: cached.skipped };
@@ -310,7 +318,7 @@ export function readRounds({ root = mcHome() } = {}) {
         const chunk = readRange(file, prevSize - checkLen, checkLen + (nextSize - prevSize));
         if (chunk.length >= checkLen && chunk.subarray(0, checkLen).equals(cached.endBytes)) {
           const added = chunk.subarray(checkLen);
-          cached.skipped = parseRoundLines(added.toString('utf8'), cached.rounds, cached.skipped);
+          cached.skipped = parseRoundLines(added.toString('utf8').split('\n'), cached.rounds, cached.skipped, lists);
           cached.size = BigInt(prevSize + added.length);
           cached.mtimeNs = st.mtimeNs;
           cached.ctimeNs = st.ctimeNs;
@@ -322,18 +330,23 @@ export function readRounds({ root = mcHome() } = {}) {
     }
   }
 
-  let bytes;
-  try { bytes = readFileSync(file); } catch { roundCache.delete(file); return { rounds: [], skipped: 0 }; }
+  // Only what was there at the `stat` above is counted as read; what is appended meanwhile is read next time.
+  const size = Number(st.size);
   const rounds = [];
-  const skipped = parseRoundLines(bytes.toString('utf8'), rounds, 0);
+  let skipped = 0;
+  let endBytes;
+  try {
+    endBytes = Buffer.from(readRange(file, Math.max(0, size - VERIFY_TAIL_BYTES), Math.min(size, VERIFY_TAIL_BYTES)));
+    skipped = parseRoundLines(fileLines(file, { bytes: size }), rounds, 0, lists);
+  } catch { roundCache.delete(key); return { rounds: [], skipped: 0 }; }
   if (roundCache.size >= ROUND_CACHE_LIMIT) roundCache.clear();
-  roundCache.set(file, {
+  roundCache.set(key, {
     ino: st.ino,
-    size: BigInt(bytes.length),
+    size: st.size,
     mtimeNs: st.mtimeNs,
     ctimeNs: st.ctimeNs,
-    endsWithNewline: bytes.length > 0 && bytes[bytes.length - 1] === 0x0a,
-    endBytes: Buffer.from(bytes.subarray(Math.max(0, bytes.length - VERIFY_TAIL_BYTES))),
+    endsWithNewline: endBytes.length > 0 && endBytes[endBytes.length - 1] === 0x0a,
+    endBytes,
     rounds,
     skipped,
   });

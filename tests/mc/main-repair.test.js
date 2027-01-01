@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { answerHeldMend, answerMainMend, attributeMainRepair, landOnProduction, mainMendBranch, mainMendPrompt, mainRepairWaits, publishMainMend, readMainMends,
+import { answerHeldMend, answerMainMend, attributeMainRepair, landOnProduction, mainMendBranch, mainMendPrompt, mainMendReading, mainRepairWaits, publishMainMend, readMainMends,
   requestMainRepair, shapeMainRedTest, updateMainMends, wayBackHeld } from '../../src/mc/main-repair.js';
 import { run as runRepo } from '../../src/mc/commands/repo.js';
 import { endRepairRecord, openRepairRecord, readProductionRepairs } from '../../src/mc/production-repair.js';
@@ -507,5 +507,43 @@ describe('the way back from production', () => {
     mergeToMain('merge');
     settle();
     assert.equal(mend().state, 'landed');
+  });
+});
+
+describe('a record read for its unfinished entries only', () => {
+  const entries = [
+    landed({ explanation: { actual: '    {\n    },\n"' }, tests: [{ error: ['a', {}] }] }),
+    { ...landed(), id: 'held', state: 'Martin', reason: 'å — ✖', checks: [] },
+    { ...landed(), id: 'gone', state: 'dropped' },
+    { ...landed(), id: 'open', state: 'queued', tests: [{ nested: { deep: {} } }] },
+  ];
+  const at = (t, text) => {
+    const root = mkdtempSync(join(tmpdir(), 'mc-mend-read-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    mkdirSync(join(root, 'runner', 'main-mend'), { recursive: true });
+    const path = join(root, 'runner', 'main-mend', 'memoro-cli.json');
+    writeFileSync(path, text);
+    return { root, repo: 'memoro-cli', path };
+  };
+  const written = (value) => `${JSON.stringify(value, null, 2)}\n`;
+
+  it('gives the same entries entry by entry as a whole read, and leaves the file as it was', (t) => {
+    for (const text of [written({ version: 1, entries }), JSON.stringify({ version: 1, entries }), written({ version: 1, entries: [] })]) {
+      const state = at(t, text);
+      const whole = readMainMends(state).filter((entry) => !['landed', 'dropped'].includes(entry.state));
+      assert.deepEqual(readMainMends({ ...state, unfinished: true }), whole);
+      assert.deepEqual(mainMendReading(state), { entries: whole, error: null });
+      assert.equal(readFileSync(state.path, 'utf8'), text);
+    }
+    assert.deepEqual(readMainMends({ root: '/nonexistent', repo: 'memoro-cli', unfinished: true }), []);
+  });
+
+  it('says a file cut short or of another version is unreadable, never empty', (t) => {
+    const text = written({ version: 1, entries });
+    for (const broken of [text.slice(0, text.length - 40), text.slice(0, 60), '', written({ version: 2, entries })]) {
+      const reading = mainMendReading(at(t, broken));
+      assert.deepEqual(reading.entries, []);
+      assert.ok(reading.error, JSON.stringify(broken.slice(0, 40)));
+    }
   });
 });

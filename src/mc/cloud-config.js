@@ -14,6 +14,8 @@ import { mcHome } from './paths.js';
 /** The goal sessions the runner can start in the cloud, by the kind `goalWork` gives them. */
 export const CLOUD_KINDS = Object.freeze(['build', 'repair', 'review', 'mend']);
 export const CLOUD_LANES_MAX = 16;
+/** A goal with this file in its directory is worked on mc-server only: written by a cloud session that cannot finish it there, or by hand. */
+export const STAYS_HERE_FILE = 'STAYS-ON-MC-SERVER.md';
 /** Cloud lanes are numbered from here, so a lane file never names a local lane. */
 export const CLOUD_LANE_BASE = 1000;
 export const DOOR_PORT = 8977;
