@@ -237,7 +237,7 @@ describe('what mc radar reads and reports', () => {
     world.say = ({ text }) => ({ findings: [may(idOf(text, 'Acme, terms'), 1, { reference: `${INCIDENT_REFS.split('; ')[0]}; from: 2027-01-01` })] });
     const partial = await world.pass(W2);
     assert.deepEqual(world.cases(), []);
-    assert.equal(partial.run.unread[0].why, 'not sorted');
+    assert.deepEqual(partial.run.unread.map((one) => one.why), ['not sorted']);
     const quotes = ['Swedish clause changed.', 'Danish clause unchanged.'];
     world.say = ({ text }) => ({ findings: [may(idOf(text, 'Acme, terms'), 1, { reference: `${INCIDENT_REFS}; from: 2027-01-01 (SE), 2025-07-01 (DK)`, quotes })] });
     await world.pass(W3);
