@@ -27,6 +27,9 @@ Both kinds follow the same rules as every reading (`canon/roles/legal.md`; Marti
 - **Said once,** in the section about that thing. Do not repeat the Privacy Policy or Terms.
 - **Nothing the reader does not need.** Take out before putting in; keep details only if law or a user choice needs them.
 - **One voice.** Use the same words for the same things, and the same way of addressing the user and kind of sentence as nearby texts.
+- **Two names.** `memoro me` is the app and the service. `Memoro` is the company that runs it and is responsible
+  for the data. Never use one for the other. In a short text in the app, where a user knows only the app, name
+  the company only when the user needs to know that it is the company.
 
 ## A short legal text
 1. **Is one needed?** Mostly not: the Privacy Policy and Terms cover ordinary app behaviour. One is needed
