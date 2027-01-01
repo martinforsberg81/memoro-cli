@@ -6,6 +6,7 @@
  */
 import { join } from 'node:path';
 import { textDigest } from './roles.js';
+import { openGoalPrs } from './goals.js';
 import { i18nStatusAt, readI18n, translationTargets } from './i18n-step.js';
 
 export const I18N_COMPLETION_FILE = '.i18n-completion.json';
@@ -66,15 +67,10 @@ export function noWorkToPublish({ goal, repoPath, git, gh }) {
       const tree = join(goal.dir, repo);
       if (gitText(git, tree, ['status', '--porcelain']).trim()) return refused(`${repo} has uncommitted changes`);
       if (gitText(git, tree, ['rev-parse', '--abbrev-ref', 'HEAD']).trim() !== `goal/${goal.goal}`) return refused(`${repo} is not on its goal branch`);
-      const prs = ghJson(gh, repoPath(repo), ['pr', 'list', '--state', 'open', '--head', `goal/${goal.goal}`, '--json', 'number']);
-      if (!Array.isArray(prs) || !prs.every(pr => Number.isInteger(pr?.number))) return unread(`GitHub ${repo}: no readable open pull request list`);
-      if (prs.length) return refused(`${repo} has an open goal pull request`);
     }
-    for (const { repo, pr } of goal.prs ?? []) {
-      const value = ghJson(gh, repoPath(repo), ['pr', 'view', String(pr), '--json', 'state']);
-      if (!['OPEN', 'MERGED', 'CLOSED'].includes(value?.state)) return unread(`GitHub ${repo}#${pr}: no readable pull request state`);
-      if (value.state === 'OPEN') return refused(`${repo}#${pr} is open`);
-    }
+    const prs = openGoalPrs({ goal, branch: `goal/${goal.goal}`, repoPath, gh });
+    if (prs.error) return unread(`GitHub: ${prs.error}`);
+    if (prs.open.length) return refused(`open goal pull requests: ${prs.open.join(', ')}`);
     return {};
   } catch (error) { return unread(error.message); }
 }

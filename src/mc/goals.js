@@ -1152,6 +1152,37 @@ export function prState(gh, repoPath, pr) {
 }
 
 /**
+ * A no-PR completion must account for both carried PRs and PRs on the
+ * goal branch that were not registered. No answer from GitHub is not an
+ * empty list. Shared by the desk's evidence-only done and runner i18n done.
+ */
+export function openGoalPrs({ goal, branch, repoPath, gh }) {
+  const open = new Set();
+  const said = answer => String(answer.stderr ?? '').trim().split('\n').at(-1) || 'gh failed';
+  for (const item of goal.prs ?? []) {
+    const path = repoPath(item.repo);
+    if (!path) return { error: `${item.repo} is not a repository mc knows` };
+    const answer = gh(path, ['pr', 'view', String(item.pr), '--json', 'state']);
+    if (!answer.ok) return { error: `${prRef(item)}: ${said(answer)}` };
+    let state;
+    try { state = JSON.parse(answer.stdout || 'null')?.state; } catch { state = null; }
+    if (!['OPEN', 'MERGED', 'CLOSED'].includes(state)) return { error: `${prRef(item)}: GitHub gave no state` };
+    if (state === 'OPEN') open.add(prRef(item));
+  }
+  for (const repo of goal.repos ?? []) {
+    const path = repoPath(repo);
+    if (!path) return { error: `${repo} is not a repository mc knows` };
+    const answer = gh(path, ['pr', 'list', '--state', 'open', '--head', branch, '--json', 'number']);
+    if (!answer.ok) return { error: `${repo}: ${said(answer)}` };
+    let listed;
+    try { listed = JSON.parse(answer.stdout); } catch { listed = null; }
+    if (!Array.isArray(listed) || !listed.every(pr => Number.isInteger(pr?.number))) return { error: `${repo}: GitHub gave no list of pull requests` };
+    for (const pr of listed) open.add(prRef({ repo, pr: pr.number }));
+  }
+  return { open: [...open] };
+}
+
+/**
  * The goal whose worktree `cwd` stands in, as `{ programme, goal }`: a path
  * `<home>/<programme>/goals/<goal>/<repo>/…`. Null anywhere else. How `mc
  * publish` knows the goal of a session a person opened in a goal's worktree.

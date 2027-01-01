@@ -86,7 +86,7 @@ import { convertGoals, phaseGoals } from '../goal-convert.js';
 import { convertProject } from '../project-convert.js';
 import { readGoalDeskItem } from '../desk-items.js';
 import { currentQuestion, waitsForMartinHimself } from '../martin-collect.js';
-import { addPr, backward, criteriaWords, currentPhase, DESK_ROLE, deskRounds, FINISHED, HOLD_FILE, readDecisionClaim, readHold, goalDirIn, GOAL_FILE, GOALS_DIR, appendEntry, appendLog, goalReferences, inStage, isGoalRef, LOG_FILE, listDirsOf, logStamp, noCriteria, parseGoal, parseLog, rejections, parsePrRef, partProgramme, phaseOpen, phaseStanding, programmeOrder, programsGoals, PROSE_FIELDS, prRef, prState, readTextOrNull, remakeUnbuiltBranches, renderEntry, renderGoal, renderGoalText, renumberPhases, MEND_ROLE, REVIEW_FILE, REVIEW_REPAIR_STOP, REVIEW_ROLE, sessions, setGoalState, STAGES, stageWords, STATUSES, unmetGoalWords, updateGoal, usedGoalNames, waitsOnPerson, WRITING_STAGES } from '../goals.js';
+import { addPr, backward, criteriaWords, currentPhase, DESK_ROLE, deskRounds, FINISHED, HOLD_FILE, readDecisionClaim, readHold, goalDirIn, GOAL_FILE, GOALS_DIR, appendEntry, appendLog, goalReferences, inStage, isGoalRef, LOG_FILE, listDirsOf, logStamp, noCriteria, openGoalPrs, parseGoal, parseLog, rejections, parsePrRef, partProgramme, phaseOpen, phaseStanding, programmeOrder, programsGoals, PROSE_FIELDS, prRef, prState, readTextOrNull, remakeUnbuiltBranches, renderEntry, renderGoal, renderGoalText, renumberPhases, MEND_ROLE, REVIEW_FILE, REVIEW_REPAIR_STOP, REVIEW_ROLE, sessions, setGoalState, STAGES, stageWords, STATUSES, unmetGoalWords, updateGoal, usedGoalNames, waitsOnPerson, WRITING_STAGES } from '../goals.js';
 import { addItem, cutFromOrder, ITEM_PARTS, ITEM_WORDS, moveGate, partsLacks, PROSE_PARTS, STANDS, V1_PROSE_WORDS, emptyIds, flagOf, itemWords, partOfId, removeItem, removeObligation, setItem, setObligation } from '../goal-parts.js';
 import { checkAgainstMain, conflictReason } from '../main-conflict.js';
 import { buildWaitsForMain } from '../main-repair.js';
@@ -2280,33 +2280,10 @@ function deskDoneRefusal(goal, target, evidence, ctx, via) {
         : `it was cut from an order and has no criteria — use mc goal done ${target.name} --evidence "…"` };
     }
   } else return { code: 2, text: 'it has no criterion — done needs every criterion met' };
-  const unread = (reason) => ({ code: 1, text: `its pull requests could not be read (${reason}) — nothing was changed` });
-  const said = (answer) => `${answer.stderr ?? ''}`.trim().split('\n').at(-1) || 'gh failed';
-  const open = new Map();
-  const pathOf = (repo) => ctx.known().find((path) => repoNameOf(path) === repo);
-  for (const item of goal.prs ?? []) {
-    const path = pathOf(item.repo);
-    if (!path) return unread(`${item.repo} is not a repository mc knows`);
-    const answer = ctx.gh(path, ['pr', 'view', String(item.pr), '--json', 'state']);
-    if (!answer.ok) return unread(`${prRef(item)}: ${said(answer)}`);
-    let state;
-    try { state = JSON.parse(answer.stdout || 'null')?.state; } catch { state = null; }
-    if (!['OPEN', 'MERGED', 'CLOSED'].includes(state)) return unread(`${prRef(item)}: GitHub gave no state`);
-    if (state === 'OPEN') open.set(prRef(item), true);
-  }
-  const branch = `goal/${target.goal}`;
-  for (const repo of goal.repos ?? []) {
-    const path = pathOf(repo);
-    if (!path) return unread(`${repo} is not a repository mc knows`);
-    const answer = ctx.gh(path, ['pr', 'list', '--state', 'open', '--head', branch, '--json', 'number']);
-    if (!answer.ok) return unread(`${repo}: ${said(answer)}`);
-    let listed;
-    try { listed = JSON.parse(answer.stdout || '[]'); } catch { listed = null; }
-    if (!Array.isArray(listed)) return unread(`${repo}: GitHub gave no list of pull requests`);
-    for (const pr of listed) if (Number.isInteger(pr?.number)) open.set(prRef({ repo, pr: pr.number }), true);
-  }
-  if (!open.size) return null;
-  const refs = [...open.keys()];
+  const reading = openGoalPrs({ goal, branch: `goal/${target.goal}`, gh: ctx.gh, repoPath: repo => ctx.known().find(path => repoNameOf(path) === repo) });
+  if (reading.error) return { code: 1, text: `its pull requests could not be read (${reading.error}) — nothing was changed` };
+  const refs = reading.open;
+  if (!refs.length) return null;
   return { code: 2, text: `it has ${refs.length === 1 ? 'an open pull request' : 'open pull requests'} (${refs.join(', ')}) — the merger sets done when it lands` };
 }
 
