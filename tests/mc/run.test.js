@@ -9483,30 +9483,256 @@ if (process.argv[2] === 'killed') setInterval(() => {}, 1000);
 });
 
 // The cut only adds an i18n goal for a declared repository, after its parts; it does not read or translate texts itself.
-test('the cut adds the i18n goal beside documentation only when origin/main declares it', async () => {
-  const f = programmeFixture({ record: recordWith({ phases: { order: 'stated', after: { 2: [1], 3: [2] } } }), capacity: capacityWith({ claude: 0.1 }) });
-  let declared = null;
+const I18N_GOAL = 'prog-i18n';
+const I18N_DIR = `${GOALS}/${I18N_GOAL}`;
+const I18N_RECEIPT = `${I18N_DIR}/.i18n-completion.json`;
+const PRIVACY_KEYS = [
+  'site.privacy.sections.thirdPartyData.text', 'site.privacy.sections.legalBases.text',
+  'site.privacy.lastUpdated', 'site.privacy.reconsentNotes.privacy-2026-12-28',
+].sort();
+
+/** Substitute only git, GitHub, the register and the status process at their
+ * boundaries. The cut, issued brief, log handoff, retry and state move are real. */
+function translationFixture({ declared = true, languages = ['de-DE', 'sv-SE'] } = {}) {
+  const declaration = JSON.stringify({ schema_version: 1, status: ['node', 'scripts/status.mjs'], guide: 'docs/technical/i18n.md' });
+  const f = programmeFixture({ record: READY, capacity: capacityWith({ claude: 0.1 }) });
+  const state = { declared, main: 'main-a', head: 'main-a', dirty: false, open: false, ahead: false,
+    unread: null, languages, changed: [], missing: {}, absent: [], statusCalls: [], ff: [] };
   const git = f.deps.git;
+  const ok = stdout => ({ ok: true, stdout });
+  const fail = stderr => ({ ok: false, stdout: '', stderr });
   f.deps.git = (cwd, args) => {
-    if (args[0] !== 'show' || args[1] !== 'origin/main:.mc/i18n.json') return git(cwd, args);
-    return declared === null ? { ok: false, stdout: '', stderr: "fatal: path '.mc/i18n.json' does not exist in 'origin/main'" } : { ok: true, stdout: declared };
+    if (args[0] === 'show' && args[1].endsWith(':.mc/i18n.json')) return state.declared && !cwd.endsWith('memoro-cli') ? ok(declaration) : fail("fatal: path '.mc/i18n.json' does not exist in 'origin/main'");
+    if (args[0] === 'diff-tree') return ok('public/js/order-call.js\0');
+    if (cwd === `${I18N_DIR}/memoro`) {
+      if (args[0] === 'status') return ok(state.dirty ? ' M public/lang/de-DE.json' : '');
+      if (args[0] === 'rev-parse' && args[1] === '--abbrev-ref') return ok(`goal/${I18N_GOAL}`);
+      if (args.join(' ') === 'rev-parse HEAD') return ok(state.head);
+      if (args.join(' ') === 'rev-parse origin/main') return ok(state.main);
+      if (args[0] === 'fetch') return state.unread === 'fetch' ? fail('fetch unavailable') : ok('');
+      if (args[0] === 'rev-list' && args.length === 2) return ok(state.ahead ? 'local-commit' : '');
+      if (args[0] === 'merge' && args[1] === '--ff-only') { state.ff.push(args[2]); state.head = args[2]; return ok(''); }
+      if (args[0] === 'diff' && args.includes('-z')) return ok(state.changed.join('\0'));
+    }
+    return git(cwd, args);
+  };
+  const gh = f.deps.gh;
+  f.deps.gh = (cwd, args) => {
+    if (args[0] === 'pr' && args[1] === 'list' && args.includes('--head') && args.includes(`goal/${I18N_GOAL}`)) {
+      if (state.unread === 'GitHub') return fail('GitHub unavailable');
+      return ok(JSON.stringify(state.open ? [{ number: 31, headRefOid: state.head }] : []));
+    }
+    if (args[0] === 'pr' && args[1] === 'view' && args[2] === '17') return ok(JSON.stringify({ state: 'MERGED', mergeCommit: { oid: 'landed-part' } }));
+    if (args[0] === 'pr' && args[1] === 'view' && args[2] === '31') return ok(JSON.stringify({ state: 'OPEN' }));
+    return gh(cwd, args);
+  };
+  f.deps.i18nRegister = () => state.unread === 'register' ? { error: 'register unavailable' } : { register: {
+    parts: [], entries: [...state.languages.map(id => ({ id, kind: 'language', name: id, state: 'working' })),
+      { id: 'en-US', kind: 'language', name: 'English', state: 'working' },
+      { id: 'ar-AE', kind: 'language', name: 'Arabic', state: 'planned' }],
+  } };
+  f.deps.i18nStatus = async ({ sha, status }) => {
+    state.statusCalls.push({ sha, status });
+    if (state.unread === 'status') return { error: 'status unavailable' };
+    const counted = Object.fromEntries(state.languages.filter(id => !state.absent.includes(id)).map(id => [id, state.missing[id] ?? { missing: 0, selectable: true }]));
+    return { pending: 31752, languages: { ...counted, 'ar-AE': { missing: 31752, selectable: false } } };
   };
   const runner = createRunner({ deps: f.deps });
+  const landParts = () => {
+    for (const name of ['one', 'two', 'prog-documentation']) f.files[`${GOALS}/${name}/GOAL.json`] = withGoal(f.files[`${GOALS}/${name}/GOAL.json`], { stage: 'done' });
+    f.files[`${GOALS}/one/GOAL.json`] = withGoal(f.files[`${GOALS}/one/GOAL.json`], { prs: ['memoro#17'] });
+  };
+  const receipt = () => JSON.parse(f.files[I18N_RECEIPT] ?? '{}');
+  const submit = ({ english = true, check = state.languages, after = () => {}, edit = () => {} } = {}) => call => {
+    const issued = receipt().issued;
+    const report = { ticket: issued?.ticket, checks: { memoro: Object.fromEntries(check.map(id => [id, {
+      result: state.absent.includes(id) ? 'unavailable' : 'checked',
+      evidence: state.absent.includes(id) ? 'Not named in status' : `i18n:validate and text checks passed for ${id} at ${state.head}`,
+      inputs: [], excludedLegalDocumentKeys: state.missing[id]?.excludedLegalDocumentKeys ?? [],
+    }])) } };
+    if (english) report.english = { evidence: 'Read the whole English and landed calls; no corrections.', inputs: { memoro: ['public/js/order-call.js'] } };
+    edit(report);
+    f.files[`${I18N_DIR}/LOG.md`] += `\n## 2026-08-29T10:00Z · claude opus · build · ready · by build\n\nDone: i18n completion submitted\nComment: ${JSON.stringify(report)}\n`;
+    after();
+    return okSession()(call);
+  };
+  const pass = (use = runner) => use.pass({ repo: 'memoro' });
+  const end = () => goalEntries(f, I18N_GOAL).at(-1);
+  return { f, state, runner, pass, landParts, receipt, submit, end };
+}
+
+test('the cut adds the i18n goal beside documentation only when origin/main declares it', async () => {
+  const { f, runner, state, landParts, pass } = translationFixture({ declared: false });
   runner.nextWork();
   assert.deepEqual(goalsNow(f).map(([name]) => name), ['one', 'prog-documentation', 'two']);
   assert.equal(f.calls.sessions.length, 0);
-  declared = JSON.stringify({ schema_version: 1, status: ['node', 'scripts/status.mjs'], guide: 'docs/technical/i18n.md' });
+  state.declared = true;
   runner.nextWork(); runner.nextWork();
   assert.deepEqual(goalsNow(f), [['one', 'build · ready', 1, 1], ['prog-documentation', 'build · ready', 3, undefined], ['prog-i18n', 'build · ready', 3, undefined], ['two', 'build · ready', 2, 2]]);
   assert.equal(f.calls.sessions.length, 0);
-  for (const name of ['one', 'two', 'prog-documentation']) f.files[`${GOALS}/${name}/GOAL.json`] = withGoal(f.files[`${GOALS}/${name}/GOAL.json`], { stage: 'done' });
-  f.answer = okSession();
-  assert.equal((await runner.pass({ repo: 'memoro' })).name, 'goal:prog/prog-i18n');
+  landParts();
+  assert.equal((await pass()).name, 'goal:prog/prog-i18n');
   assert.match(f.calls.sessions[0].prompt, /The goal is the translation of an order, i18n/u);
-  // The four legal documents are left out; a short legal text is not.
   assert.match(f.calls.sessions[0].prompt, /`site\.terms`, `site\.privacy`, `site\.subprocessors`, `onboarding\.steps\.consent`\) are never translated here/u);
   assert.match(f.calls.sessions[0].prompt, /short legal text \(under `legal`\) is translated/u);
+  assert.match(f.calls.sessions[0].prompt, /zero or entirely accounted for by distinct `excludedLegalDocumentKeys`/u);
+  assert.match(f.calls.sessions[0].prompt, /mc goal log --done "i18n completion submitted"/u);
 });
+
+test('one verified i18n build completes both legacy zero and legal-only pending with its text evidence', async () => {
+  for (const keys of [[], PRIVACY_KEYS]) {
+    const t = translationFixture({ languages: ['de-DE', 'sv-SE', 'da-DK'] });
+    t.runner.nextWork(); t.landParts();
+    t.state.absent = ['da-DK'];
+    if (keys.length) t.state.missing['de-DE'] = { missing: keys.length, selectable: true, excludedLegalDocumentKeys: keys };
+    t.f.answer = t.submit();
+    assert.equal((await t.pass()).ran, 1);
+    assert.equal(where(t.f, I18N_GOAL), 'done · ready');
+    assert.equal(t.end().done, 'Verified i18n completion without changes');
+    const proof = JSON.parse(t.end().comment);
+    assert.deepEqual(proof.revisions, { memoro: 'main-a' });
+    assert.deepEqual(proof.targets, ['de-DE', 'sv-SE', 'da-DK']);
+    assert.deepEqual(proof.results.memoro['de-DE'], { result: 'checked', excludedLegalDocumentKeys: keys, missing: keys.length, evidence: 'i18n:validate and text checks passed for de-DE at main-a', checkedAt: 'main-a' });
+    assert.equal(proof.results.memoro['da-DK'].result, 'unavailable');
+    assert.equal(proof.english.evidence, 'Read the whole English and landed calls; no corrections.');
+    assert.equal(proof.english.landed[0].prs[0].sha, 'landed-part');
+    assert.deepEqual(t.state.statusCalls.map(call => call.sha), ['main-a']);
+    assert.equal((await t.pass()).ran, 0);
+    assert.equal(t.f.calls.sessions.length, 1);
+    assert.deepEqual(t.f.calls.rounds, []);
+  }
+});
+
+test('i18n completion will not bypass eligible pending texts, local changes or an open PR', async () => {
+  for (const fault of ['eligible', 'legacy positive', 'duplicate', 'dirty', 'ahead', 'open', 'registered open', 'missing English']) {
+    const t = translationFixture();
+    t.runner.nextWork(); t.landParts();
+    if (fault === 'eligible') t.state.missing['de-DE'] = { missing: 5, selectable: true, excludedLegalDocumentKeys: PRIVACY_KEYS };
+    if (fault === 'legacy positive') t.state.missing['de-DE'] = { missing: 4, selectable: true };
+    if (fault === 'duplicate') t.state.missing['de-DE'] = { missing: 2, selectable: true, excludedLegalDocumentKeys: [PRIVACY_KEYS[0], PRIVACY_KEYS[0]] };
+    t.f.answer = t.submit({ english: fault !== 'missing English', edit: report => {
+      if (fault === 'duplicate') report.checks.memoro['de-DE'].excludedLegalDocumentKeys = [PRIVACY_KEYS[0]];
+    }, after: () => {
+      if (['dirty', 'ahead', 'open'].includes(fault)) t.state[fault] = true;
+      if (fault === 'ahead') t.state.head = 'local-commit';
+      if (fault === 'registered open') t.f.files[`${I18N_DIR}/GOAL.json`] = withGoal(t.f.files[`${I18N_DIR}/GOAL.json`], { prs: ['memoro#31'] });
+    } });
+    assert.equal((await t.pass()).ran, 1, fault);
+    assert.equal(where(t.f, I18N_GOAL), 'build · ready', fault);
+    assert.match(t.f.files[`${I18N_DIR}/LOG.md`], /i18n completion reopens:/u, fault);
+    assert.match(t.end().comment, /^(?:no progress this session|build session)/u, fault);
+  }
+  // An actual translation follows the ordinary review path even if it also
+  // has an issued no-change brief.
+  const t = translationFixture();
+  t.runner.nextWork(); t.landParts();
+  t.f.answer = t.submit({ after: () => {
+    t.state.open = true; t.state.head = 'translated'; t.state.ahead = true;
+    t.f.files[`${I18N_DIR}/GOAL.json`] = withGoal(t.f.files[`${I18N_DIR}/GOAL.json`], { stage: 'review', prs: ['memoro#31'] });
+  } });
+  assert.equal((await t.pass()).ran, 1);
+  assert.equal(where(t.f, I18N_GOAL), 'review · ready');
+  assert.equal(t.state.statusCalls.length, 0);
+  assert.equal(t.f.calls.sessions.length, 1);
+});
+
+test('main advancing reopens only the affected i18n check and retains the other checks', async () => {
+  const t = translationFixture();
+  t.runner.nextWork(); t.landParts();
+  t.f.answer = t.submit({ after: () => { t.state.main = 'main-b'; t.state.changed = ['public/lang/de-DE.json', 'config/i18n-translated-from.json']; } });
+  assert.equal((await t.pass()).ran, 1);
+  assert.equal(where(t.f, I18N_GOAL), 'build · ready');
+  assert.deepEqual(t.state.ff, ['main-b']);
+  assert.deepEqual(t.state.statusCalls.map(call => call.sha), ['main-b']);
+  assert.equal(t.receipt().evidence.english.revisions.memoro, 'main-a');
+  assert.equal(t.receipt().evidence.checks.memoro['sv-SE'].revision, 'main-a');
+  assert.equal(t.receipt().evidence.checks.memoro['de-DE'], undefined);
+  t.f.answer = t.submit({ english: false, check: ['de-DE'] });
+  assert.equal((await t.pass()).ran, 1);
+  assert.match(t.f.calls.sessions[1].prompt, /do not repeat: English read, memoro\/sv-SE/u);
+  assert.equal(where(t.f, I18N_GOAL), 'done · ready');
+  const proof = JSON.parse(t.end().comment);
+  assert.equal(proof.revisions.memoro, 'main-b');
+  assert.equal(proof.results.memoro['sv-SE'].checkedAt, 'main-a');
+  assert.equal(proof.results.memoro['de-DE'].checkedAt, 'main-b');
+});
+
+test('an unrelated main change reuses the whole read, but a changed order call site reopens the English', async () => {
+  for (const path of ['unrelated.md', 'public/js/order-call.js']) {
+    const t = translationFixture();
+    t.runner.nextWork(); t.landParts();
+    t.f.answer = t.submit({ after: () => { t.state.main = 'main-b'; t.state.changed = [path]; } });
+    assert.equal((await t.pass()).ran, 1);
+    assert.deepEqual(t.state.ff, ['main-b']);
+    assert.deepEqual(t.state.statusCalls.map(call => call.sha), ['main-b']);
+    if (path === 'unrelated.md') assert.equal(where(t.f, I18N_GOAL), 'done · ready');
+    else {
+      assert.equal(where(t.f, I18N_GOAL), 'build · ready');
+      assert.equal(t.receipt().evidence.english, undefined);
+      assert.deepEqual(Object.keys(t.receipt().evidence.checks.memoro), ['de-DE', 'sv-SE']);
+      t.f.answer = t.submit({ check: [] });
+      assert.equal((await t.pass()).ran, 1);
+      assert.equal(where(t.f, I18N_GOAL), 'done · ready');
+    }
+  }
+});
+
+test('i18n evidence is scoped to the issued order, targets, chapter texts and check inputs', async () => {
+  for (const change of ['order', 'target', 'chapter', 'check']) {
+    const t = translationFixture();
+    t.runner.nextWork(); t.landParts();
+    t.f.answer = t.submit({ after: () => {
+      if (change === 'order') t.f.files[README_AT] = README_MD.replace('the first thing', 'the first changed thing');
+      if (change === 'target') t.state.languages = [...t.state.languages, 'da-DK'];
+      if (change === 'chapter' || change === 'check') {
+        t.state.main = 'main-b';
+        t.state.changed = [change === 'chapter' ? 'docs/language/chapters/fr/a1/texts/de-DE.json' : 'scripts/i18n-validate.mjs'];
+      }
+    } });
+    assert.equal((await t.pass()).ran, 1, change);
+    assert.equal(where(t.f, I18N_GOAL), 'build · ready', change);
+    const kept = t.receipt().evidence;
+    assert.equal(Boolean(kept.english), change !== 'order', change);
+    assert.deepEqual(Object.keys(kept.checks.memoro), change === 'chapter' ? ['sv-SE'] : change === 'check' ? [] : ['de-DE', 'sv-SE'], change);
+    t.f.answer = t.submit({ english: change === 'order', check: change === 'target' ? ['da-DK'] : change === 'chapter' ? ['de-DE'] : change === 'check' ? ['de-DE', 'sv-SE'] : [] });
+    assert.equal((await t.pass()).ran, 1, change);
+    assert.equal(where(t.f, I18N_GOAL), 'done · ready', change);
+  }
+  // An authored goal, even with a receipt and submission in its directory,
+  // cannot use the special runner-cut i18n stage transition.
+  const t = translationFixture();
+  t.runner.nextWork(); t.landParts();
+  t.f.answer = t.submit({ after: () => { t.state.unread = 'status'; } });
+  await t.pass();
+  t.f.files[`${I18N_DIR}/LOG.md`] = t.f.files[`${I18N_DIR}/LOG.md`].replace('cut as the translation of README.md', 'created by the desk');
+  t.state.unread = null;
+  t.f.answer = logsItself(t.f, I18N_GOAL);
+  assert.equal((await t.pass()).ran, 1);
+  assert.equal(where(t.f, I18N_GOAL), 'build · ready');
+});
+
+test('unread i18n verification dependencies wait and retry the retained submission after a runner restart', async () => {
+  for (const source of ['register', 'GitHub', 'fetch', 'status']) {
+    const t = translationFixture();
+    t.runner.nextWork(); t.landParts();
+    t.f.answer = t.submit({ after: () => { t.state.unread = source; } });
+    assert.equal((await t.pass()).ran, 1, source);
+    assert.equal(where(t.f, I18N_GOAL), 'build · ready', source);
+    assert.match(t.end().comment, new RegExp(`i18n completion waits:.*${source}`, 'u'), source);
+    const retained = t.f.files[I18N_RECEIPT];
+    const retry = createRunner({ deps: t.f.deps });
+    assert.equal((await t.pass(retry)).ran, 0, source);
+    assert.equal(t.f.files[I18N_RECEIPT], retained, source);
+    assert.equal(t.f.calls.sessions.length, 1, source);
+    assert.equal(goalEntries(t.f, I18N_GOAL).filter(entry => entry.comment?.startsWith('i18n completion waits:')).length, 1, source);
+    t.state.unread = null;
+    assert.equal((await t.pass(retry)).ran, 0, source);
+    assert.equal(where(t.f, I18N_GOAL), 'done · ready', source);
+    assert.equal(t.f.calls.sessions.length, 1, source);
+    assert.equal(JSON.parse(t.end().comment).results.memoro['de-DE'].checkedAt, 'main-a', source);
+  }
+});
+
 
 // The actual runner/weekly pass and existing repair entrance; the registry
 // reader's recorded answers and the desk model are the external boundaries.

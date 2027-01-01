@@ -99,13 +99,19 @@ export function isI18nPart(name) {
 /** The app's texts are written in it: it is translated from, never to. */
 const SOURCE_LANGUAGE = 'en-US';
 
-/** Step b of the i18n goal: the app languages the register has open or being worked on, and no other list of them. */
-function translateStep(env) {
-  const read = readRegister({ env });
-  if (read.error) return `b. The register that names the languages does not read: ${read.error}. Translate to none: write that in the log with \`mc goal log --next\`, and end.\n`;
-  const named = viewAll(read.register, new Date().toISOString().slice(0, 10))
+/** The single target selection used by the brief and the completion verifier. */
+export function translationTargets({ env, read = readRegister, today = new Date().toISOString().slice(0, 10) }) {
+  const reading = read({ env });
+  if (reading.error) return { error: reading.error };
+  return { targets: viewAll(reading.register, today)
     .filter(({ kind, id, state }) => kind === 'language' && id !== SOURCE_LANGUAGE && (state === 'open' || state === 'working'))
-    .map(({ id, name }) => `${name} (${id})`);
+    .map(({ id, name }) => ({ id, name })) };
+}
+
+/** Step b of the i18n goal: the app languages the register has open or being worked on, and no other list of them. */
+function translateStep(env, reading = translationTargets({ env })) {
+  if (reading.error) return `b. The register that names the languages does not read: ${reading.error}. Translate to none: write that in the log with \`mc goal log --next\`, and end.\n`;
+  const named = reading.targets.map(({ id, name }) => `${name} (${id})`);
   if (!named.length) return 'b. The register names no language besides English as open or being worked on: translate to none, and say so in LOG.md.\n';
   return `b. Translate, from the finished English and with that language's glossary, to the languages the register says are open or being worked on, and to no other: ${named.join(', ')}. In each, translate everything \`status\` counts, also what other changes than the order's left: nothing else translates it. One that \`status\` does not name has no texts in this repository yet: leave it and name it in LOG.md.\n`;
 }
@@ -114,20 +120,20 @@ function translateStep(env) {
  * What a session on an order's i18n goal is given, and what `mc goal show` prints: the task, with the languages as the
  * register has them now, then the order whole.
  */
-export function i18nBrief({ programme, dir, text, env }) {
+export function i18nBrief({ programme, dir, text, env, targets }) {
   return `I18N — the translation of programme ${programme}\n\n`
     + `Every part of the order has landed, with its texts in English only. Find them: the pull requests named in ${dir}/goals/goal_log.md and their commits on origin/main, and the order below.\n\n`
     + `\`${I18N_PATH}\` in your worktree names \`guide\`, the technical document this work follows (read it first), and \`status\`, the command that counts the texts still pending in each language.\n\n`
-    + 'a. Read all the English the order added or changed as one text, as the user meets it. Correct what is unclear, one thing with two names, a key shown instead of a text, and any name of an internal thing.\n'
-    + translateStep(env)
-    + 'c. Check the texts of each of those languages, all at once: nothing is missing, the placeholders are the English ones, every plural form the language needs is there, and none is too long for its place. Use the commands the guide names, and a short script in $MC_SCRATCH for what they do not cover. Correct what the check finds. It takes seconds, and no screen is opened in any language: in the build and in the review this check stands in place of trying the app.\n'
-    + 'd. Publish everything as one pull request, and hand over to review as for any goal.\n\n'
+    + 'a. Read all the English the order added or changed as one text, as the user meets it (unless the runner retained that read at identical inputs). Correct what is unclear, one thing with two names, a key shown instead of a text, and any name of an internal thing.\n'
+    + translateStep(env, targets)
+    + 'c. Check the texts of each of those languages, all at once (unless the runner retained its check at identical inputs): nothing is missing, the placeholders are the English ones, every plural form the language needs is there, and none is too long for its place. Use the commands the guide names, and a short script in $MC_SCRATCH for what they do not cover. Correct what the check finds. It takes seconds, and no screen is opened in any language: in the build and in the review this check stands in place of trying the app.\n'
+    + 'd. If there are changes, publish everything as one pull request, and hand over to review as for any goal.\n\n'
     + 'The Terms, the Privacy Policy, the Sub-Processor List and the disclosure (`site.terms`, `site.privacy`, `site.subprocessors`, `onboarding.steps.consent`) are never translated here: leave them out and name them. A short legal text (under `legal`) is translated like any other, saying neither more nor less than its English. You translate yourself: no paid key and no translation service.\n\n'
     + 'It is done when\n'
     + '- `status` counts nothing in any of those languages: `missing` is 0 for each, or LOG.md names each text still counted and why it could not be translated here\n'
     + '- LOG.md says that the order\'s English was read as a whole, and what was corrected in it\n'
     + '- LOG.md says what the text check answered for each of those languages, and none is left red\n'
     + '- LOG.md names each legal document that was left out, or says there was none\n\n'
-    + 'If the order changed no text and `status` counts nothing in those languages, say so in the log and end.\n\n'
+    + 'If after the English read and all target checks there is nothing to change, whether `missing` is zero or entirely accounted for by distinct `excludedLegalDocumentKeys`, submit the verified no-change handoff using the runner-issued instructions. Do not make a dummy commit or move the goal to review. The runner verifies the handoff against fetched main and completes it, or tells you which checks need refreshing.\n\n'
     + `${String(text).trimEnd()}\n`;
 }

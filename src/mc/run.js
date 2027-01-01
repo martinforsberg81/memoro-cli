@@ -78,7 +78,8 @@ import { addBranchWorktree, addGoalWorktree, appendEntry, DESK_ROLE, FINISHED, G
 import { liveDocuments } from './origin-home.js';
 import { phaseGoals } from './goal-convert.js';
 import { cutFromOrder, lastGoal } from './goal-parts.js';
-import { I18N_PATH, I18N_TITLE, readI18n } from './i18n-step.js';
+import { I18N_PATH, I18N_TITLE, readI18n, translationTargets } from './i18n-step.js';
+import { I18N_COMPLETION_FILE, I18N_WAIT, isTranslationCut, readCompletion, submission, completionContext, noWorkToPublish, reusableEvidence, issueCompletion, verifyCompletion, completionBrief } from './i18n-completion.js';
 import { GOAL_WORKTREE_LOCK, LOCK_HELD, realLock } from './runner-lock.js';
 import { drainingOwners, drainState, drainWaiting, fullRunWords, handOver, mcCheckout, readRunner } from './run-control.js';
 import { collectHelper, describeDigest, HELPER_REPOS, unreadableSections } from './helper-collect.js';
@@ -140,7 +141,7 @@ import { archiveProgramme } from './archive-programme.js';
 import { AREAS_HOME, FALLBACK_AREAS, keyProposalsDir, pageAreaOf } from './area-proposals.js';
 import { runDocsMerge } from './docs-merge.js';
 import { releaseWorkArea } from './work-area.js';
-import { cutParts, DOCUMENTATION_TITLE, orderBrief, orderText, partBrief, partLeftWords, partOfOrder, programmeDirs, programmeDue, readTurnState, recordTurnFailure, turnName } from './programme-turn.js';
+import { countedGoals, documentParts, cutParts, DOCUMENTATION_TITLE, orderBrief, orderText, partBrief, partLeftWords, partOfOrder, programmeDirs, programmeDue, readTurnState, recordTurnFailure, turnName } from './programme-turn.js';
 import { runLearningPass } from './desk-learning.js';
 import { runSignalsPass } from './desk-signals.js';
 import { reconcileLessons } from './desk-lessons.js';
@@ -3584,7 +3585,7 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
     const now = stateNow(goal);
     appendEntry({ dir, entry: { at: logStamp(deps.now()), tool: 'runner', model: null, ...now, done: null, comment, next: null }, read: deps.read, write: deps.write });
     say(`${name}: ${comment}`);
-    const last = inStage(parseLog(deps.read(join(dir, LOG_FILE)) ?? ''), now.stage).filter((item, index) => !(index === 0 && now.stage === 'desk') && !noProgressEntry(item) && !declineEntry(item)).slice(-3);
+    const last = inStage(parseLog(deps.read(join(dir, LOG_FILE)) ?? ''), now.stage).filter((item, index) => !(index === 0 && now.stage === 'desk') && !noProgressEntry(item) && !declineEntry(item) && !i18nMachineEntry(item)).slice(-3);
     if (!WRITING_STAGES.includes(now.stage) || now.status !== 'ready' || last.length < 3 || last.some((item) => item.tool !== 'runner')) return;
     goalState(goal, name, { status: 'Martin' }, { comment: 'three sessions ended without a word — see the logs under runner/log' });
   }
@@ -3624,11 +3625,11 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
    * else to say), and the `BUILD_SESSION_LIMIT`th since the count began (`buildSessionCount`) is instead the stop
    * `BUILD_SESSION_STOP`, status `Martin`, whether or not it made progress.
    */
-  function afterBuild(goal, name, before) {
+  function afterBuild(goal, name, before, measured = null) {
     const now = stateNow(goal);
     // A session that left its stage, as a build whose `mc goal defect` sends the goal to the desk, is not counted in the next one.
     if (!WRITING_STAGES.includes(now.stage) || now.stage !== goal.stage || now.status !== 'ready') return;
-    const after = progressReading(goal);
+    const after = measured ?? progressReading(goal);
     const log = parseLog(deps.read(join(goal.dir, LOG_FILE)) ?? '');
     const streak = noProgressStreak(log, now.stage);
     const sessions = buildSessionCount(log, now.stage) + 1;
@@ -3671,6 +3672,131 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
       `Criteria: ${count}`,
       `Last Next: ${next() ?? 'none recorded'}`,
     ].join('\n') });
+  }
+
+  const i18nReopened = 'i18n completion reopens:';
+  function i18nMachineEntry(item) {
+    return item.tool === 'runner' && [I18N_WAIT, i18nReopened].some(prefix => item.comment?.startsWith(prefix));
+  }
+  const i18nReceiptPath = goal => join(goal.dir, I18N_COMPLETION_FILE);
+  const i18nLog = goal => parseLog(deps.read(join(goal.dir, LOG_FILE)) ?? '');
+  function i18nReceipt(goal) {
+    const path = i18nReceiptPath(goal);
+    const text = deps.read(path);
+    return text == null && deps.exists(path) ? { error: 'the retained i18n completion receipt cannot be read' } : readCompletion(text);
+  }
+  const i18nRepoPath = name => repos.find(repo => repo.name === name)?.path;
+  function i18nContext(goal, order) {
+    const home = programsHome(deps.env);
+    const parts = countedGoals({ home, programme: goal.programme, list: deps.list, read: deps.read }).filter(part => part.named.size);
+    const numbers = documentParts(order);
+    if (!numbers.length || !numbers.every(number => parts.some(part => part.named.has(number)))) return { error: 'the landed order parts cannot all be read' };
+    return completionContext({ goal, parts, order, repoPath: i18nRepoPath, git: deps.git, gh: deps.gh,
+      env: deps.env, register: deps.i18nRegister, today: deps.now().toISOString().slice(0, 10) });
+  }
+  function i18nWaiting(goal, name, error) {
+    if (heldBy(goal) || stateNow(goal).stage !== 'build' || stateNow(goal).status !== 'ready') return;
+    const comment = `${I18N_WAIT} ${error}`;
+    if (i18nLog(goal).at(-1)?.comment !== comment) goalState(goal, name, {}, { comment });
+  }
+
+  /**
+   * Retry a submitted handoff before another model is selected, including
+   * after a runner restart. An unread dependency keeps the issued report and
+   * the original progress reading. Only an unfinished translation gets the
+   * ordinary afterBuild accounting, once.
+   */
+  async function finishTranslation(goal, name, release, { countProgress = true } = {}) {
+    const log = i18nLog(goal);
+    const parsed = parseGoal(deps.read(join(goal.dir, GOAL_FILE)) ?? '');
+    if (parsed.problems || parsed.stage !== 'build' || parsed.status !== 'ready' || !isTranslationCut(parsed, log)) return false;
+    const current = { ...goal, ...parsed, goal: goal.goal, dir: goal.dir };
+    const path = i18nReceiptPath(goal);
+    const receipt = i18nReceipt(goal);
+    if (receipt.error) { i18nWaiting(goal, name, receipt.error); return true; }
+    const report = submission(receipt, log);
+    if (report === null) return false;
+    if (heldBy(goal)) return true;
+    const lost = placeGoalWorktrees(current, name);
+    if (lost) { i18nWaiting(goal, name, lost); return true; }
+    if (!receipt.submittedProgress) {
+      receipt.submittedProgress = progressReading(current);
+      receipt.countProgress = countProgress;
+      writeJson(path, receipt);
+    }
+    const order = release?.snapshot ? release.snapshot.text : orderText({ home: programsHome(deps.env), programme: goal.programme, read: deps.read });
+    const context = i18nContext(current, order);
+    const verdict = context.error || context.refused ? context : await verifyCompletion({
+      receipt, report, context, goal: current, git: deps.git, repoPath: i18nRepoPath, env: deps.env, status: deps.i18nStatus,
+    });
+    if (heldBy(goal) || stateNow(goal).stage !== 'build' || stateNow(goal).status !== 'ready'
+      || (release?.release?.revision && goalRelease(goal, release.release.revision)?.problems)) return true;
+    if (verdict.error) { i18nWaiting(goal, name, verdict.error); return true; }
+    // Status runs outside the checked-out branch. Do not finish if someone
+    // changed that branch during the read.
+    if (!verdict.refused && !verdict.remaining.length) {
+      const latest = parseGoal(deps.read(join(goal.dir, GOAL_FILE)) ?? '');
+      if (latest.problems || latest.stage !== 'build' || latest.status !== 'ready' || !isTranslationCut(latest, i18nLog(goal))) return true;
+      const clean = noWorkToPublish({ goal: { ...current, prs: latest.prs, repos: latest.repos }, repoPath: i18nRepoPath, git: deps.git, gh: deps.gh });
+      const after = progressReading(current);
+      if (clean.error || after.unread.length) {
+        i18nWaiting(goal, name, [clean.error, ...after.unread].filter(Boolean).join('; '));
+        return true;
+      }
+      if (!clean.refused && after.heads.every(({ repo, head }) => context.revisions[repo] === head)
+        && JSON.stringify(latest.repos) === JSON.stringify(current.repos)) {
+        // A concurrent fetch, register change or edit of the order while
+        // status was running invalidates this machine reading, not the
+        // submitted report. Read it again on the next pass.
+        for (const [repo, sha] of Object.entries(context.revisions)) {
+          const main = deps.git(join(goal.dir, repo), ['rev-parse', 'origin/main']);
+          if (!main.ok || !main.stdout?.trim()) { i18nWaiting(goal, name, `${repo}: fetched main cannot be reread`); return true; }
+          if (main.stdout.trim() !== sha) { i18nWaiting(goal, name, `${repo}: fetched main moved during status verification`); return true; }
+        }
+        let targets;
+        try { targets = translationTargets({ env: deps.env, read: deps.i18nRegister, today: deps.now().toISOString().slice(0, 10) }); }
+        catch (error) { targets = { error: error.message }; }
+        if (targets.error) { i18nWaiting(goal, name, `register: ${targets.error}`); return true; }
+        if (JSON.stringify(targets.targets.map(({ id }) => id)) !== JSON.stringify(context.targets.map(({ id }) => id))) {
+          i18nWaiting(goal, name, 'register targets changed during status verification'); return true;
+        }
+        const nowOrder = release?.snapshot ? release.snapshot.text : orderText({ home: programsHome(deps.env), programme: goal.programme, read: deps.read });
+        if (nowOrder !== order) { i18nWaiting(goal, name, 'the order changed during status verification'); return true; }
+        goalState(goal, name, { stage: 'done' }, {
+          done: 'Verified i18n completion without changes',
+          comment: JSON.stringify({ revisions: context.revisions, targets: context.targets.map(({ id }) => id), results: verdict.results,
+            english: verdict.evidence.english, checks: verdict.evidence.checks }, null, 2),
+        });
+        return true;
+      }
+      verdict.refused = clean.refused ?? 'the worktrees changed during verification';
+    }
+    writeJson(path, { version: 1, evidence: verdict.evidence ?? receipt.evidence });
+    goalState(goal, name, {}, { comment: `${i18nReopened} ${verdict.refused ?? verdict.remaining.join('; ')}` });
+    if (receipt.countProgress !== false) afterBuild(goal, name, receipt.issued.progress, receipt.submittedProgress);
+    return true;
+  }
+
+  /** Issue a brief on the actual inputs it will check. For existing changes
+   * the ordinary build and publication route remains the only handoff. */
+  function prepareTranslation(goal, name, order) {
+    const log = i18nLog(goal);
+    if (!isTranslationCut(goal, log)) return {};
+    const path = i18nReceiptPath(goal);
+    const previous = i18nReceipt(goal);
+    if (previous.error) { i18nWaiting(goal, name, previous.error); return { wait: true }; }
+    const context = i18nContext(goal, order);
+    if (context.error) { i18nWaiting(goal, name, context.error); return { wait: true }; }
+    if (context.refused) return { brief: `\nNo no-change handoff is issued: ${context.refused}. Follow the ordinary publication and review route for changes.\n` };
+    try {
+      const evidence = reusableEvidence({ evidence: previous.evidence, context, goal, git: deps.git });
+      const receipt = issueCompletion({ context, evidence, logLength: log.length, progress: progressReading(goal) });
+      writeJson(path, receipt);
+      return { targets: { targets: context.targets }, brief: completionBrief(receipt) };
+    } catch (error) {
+      i18nWaiting(goal, name, error.message);
+      return { wait: true };
+    }
   }
 
   /**
@@ -3734,6 +3860,23 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
     const review = kind === 'review';
     const repair = kind === 'repair';
     const mend = kind === 'mend';
+    if (kind === 'build' && goal.i18n && isTranslationCut(goal, i18nLog(goal))) {
+      const receipt = i18nReceipt(goal);
+      if (receipt.error || submission(receipt, i18nLog(goal)) !== null) {
+        // Mechanical recovery has no model or billing requirement, but owns
+        // the lane and worktree for as long as it reads them, also on UPDATE.
+        const slot = await waitForSlot(name, { repo: repoName, lane });
+        if (slot !== 'ok') return slot === 'stop' ? 'stop' : 'skipped:update';
+        const path = paths.currentFor(repoName, lane);
+        try {
+          if (heldBy(goal)) return 'skipped:held';
+          writeJson(path, { name, kind: 'build', variant: 'goal', programme: goal.programme, repo: repoName, lane, pid,
+            started: stamp(), worktree, ...(deps.identity?.(pid) || {}), ...(marked?.generation ? { generation: marked.generation } : {}) });
+          await finishTranslation(goal, name, release);
+          return 'skipped:i18n-verification';
+        } finally { remove(path); dropSlot(); }
+      }
+    }
     // Count failed merge results, not how many sessions attempted a repair.
     if (mend && mergeFailures(parseLog(deps.read(logPath) ?? '')) >= 3) {
       goalState(goal, name, { status: 'Martin' }, { comment: 'three failed merges; inspect LOG.md before another retry' });
@@ -3785,6 +3928,7 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
       writeJson(paths.disk, { at: stamp(), free_bytes: admission.available, line });
       return 'skipped:disk';
     }
+    let translationCurrent = null;
     try {
       // A hold written since the pick (or during admission) starts nothing and writes nothing on the goal (C5a).
       if (heldBy(goal)) return 'skipped:held';
@@ -3803,7 +3947,7 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
       }
       // A goal's branch is made when it can start: one made at `mc goal new` in a
       // later phase is remade from origin/main before its first build, if unbuilt.
-      if (kind === 'build' && !lastBuildEntry(goal.log)) {
+      if (kind === 'build' && !lastBuildEntry(goal.log) && !isTranslationCut(goal, goal.log)) {
         remakeUnbuiltBranches({ git: deps.git, dir: goal.dir, goal: goal.goal, repos: goal.repos, say: (repo, text) => say(`${name}: ${repo} ${text}`) });
       }
       const branch = goalBranch({ git: deps.git, dir: goal.dir, goal: goal.goal, repo: repoName });
@@ -3830,16 +3974,20 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
       // made true is checked against docs/technical goal by goal (mc-goals.md, "The verdict"). The prompt and
       // MC_REVIEW_WRITE_BACK carry the same fact.
       const writeBack = review && !cut && goal.version === 2 && readRecord(join(programsHome(deps.env), goal.programme), { read: (path) => deps.read(path) }).status === 'valid';
-      // A session in the cloud installs its own on its machine; nothing is run in the worktree here.
-      const attached = cloud ? { ok: true } : await deps.attachDeps(worktree);
-      if (!attached.ok) say(`${name}: dependencies could not be attached — ${attached.why}`);
       // The brief is the goal as `mc goal show` renders it; a record from a test without one has none. A goal cut from
       // an order holds no text: its brief is its part and the order's shared sections, or for the last goal the
       // documentation text and the order whole, as the document has them at this moment (the released snapshot of a
       // repair programme, else README.md), read anew for every session.
-      const given = cut ? orderBrief({ goal, programme: goal.programme, home: programsHome(deps.env), text: release?.snapshot ? release.snapshot.text : orderText({ home: programsHome(deps.env), programme: goal.programme, read: deps.read }), env: deps.env }) : null;
+      const order = cut ? (release?.snapshot ? release.snapshot.text : orderText({ home: programsHome(deps.env), programme: goal.programme, read: deps.read })) : null;
+      const translation = kind === 'build' && goal.i18n ? prepareTranslation(goal, name, order) : {};
+      if (translation.wait) return 'skipped:i18n-verification';
+      // Attach after any fast-forward of an i18n branch, not to the old revision.
+      // A session in the cloud installs its own on its machine.
+      const attached = cloud ? { ok: true } : await deps.attachDeps(worktree);
+      if (!attached.ok) say(`${name}: dependencies could not be attached — ${attached.why}`);
+      const given = cut ? orderBrief({ goal, programme: goal.programme, home: programsHome(deps.env), text: order, env: deps.env, targets: translation.targets }) : null;
       if (cut && !given) return 'skipped:held';
-      const brief = given ?? (goal.title ? renderGoalText(liveDocuments(goalOfRecord(goal), deps.env)) : null);
+      const brief = given ? given + (translation.brief ?? '') : (goal.title ? renderGoalText(liveDocuments(goalOfRecord(goal), deps.env)) : null);
       const told = { name: `${goal.programme}/${goal.goal}`, dir: goal.dir, worktree, branch, brief, part: cut ? goal.part ?? null : null, documentation: goal.documentation === true, i18n: goal.i18n === true };
       const prompt = review
         ? goalReviewPrompt({ ...told, pr: pr.number, head: pr.head, verdict: goal.verdict, tripped: found.tripped ?? [], trippedError: found.error ?? null, seen: judged.seen ?? [], seenError: judged.error ?? null, writeBack })
@@ -3887,6 +4035,7 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
         role: roleRecord({ name: role.name || roleName, source: roleSourceOf(role) || 'canon', overlay: role.overlay, instructions }),
       };
       writeJson(currentPath, current);
+      if (kind === 'build' && goal.i18n) translationCurrent = currentPath;
       const scratch = join(paths.scratch, stem);
       // Who owns it, and later that the session ended: tidy's rule S removes a
       // worktree or DerivedData in it only on that record, never on age.
@@ -3963,7 +4112,7 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
         result = await pendingSession;
         reserveRefusal = gatewayRefusal(tool, result);
       } finally {
-        remove(currentPath);
+        if (!translationCurrent) remove(currentPath);
         if (scratchEnv.MC_SCRATCH) {
           try { writeJson(join(scratch, SCRATCH_MARKER), { ...scratchMarker, ended: stamp(), exit: result?.status ?? null }); } catch { /* kept: no end, no removal */ }
         }
@@ -4014,6 +4163,7 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
       // A build cut short by its provider: no runner entry, no step toward the silent-build stop.
       else if (buildCutShort) goalCutShort(name, kind, settings, ending);
       else if (declining) afterDecline(goal, name, route.candidate, textBefore);
+      else if (kind === 'build' && goal.i18n && await finishTranslation(goal, name, release, { countProgress: !read.quota && !read.interrupted })) { /* verified, waiting, or counted by the handoff */ }
       else if (spoke && progressBefore && !read.quota && !read.interrupted) afterBuild(goal, name, progressBefore);
       else if (!spoke && read.interrupted !== 'offline') goalWithoutWord(goal, name, `session ended without a log entry (exit ${result.status}, ${seconds} s)`);
       // A goal mend cut short leaves the count as it was; every other session cut short adds to it, and one that was not resets it.
@@ -4022,7 +4172,10 @@ export function createRunner({ merge = true, deps = realDeps() } = {}) {
       logRun({ ts: stamp(), name, kind: runsKind({ kind, variant: goalVariant(kind) }), exit: result.status, seconds, pr: '-', turns: read.turns, input: read.input, output: read.output, cacheRead: read.cacheRead, cacheWrite: read.cacheWrite, session: read.session, note, landSeconds: null, model: settings.model, cls: kind === 'build' ? 'build' : '-', tool: settings.tool, effort: settings.effort, billing: picked.billing, cost: read.cost });
       say(`${name}: ${kind} done rc=${result.status} ${seconds}s turns=${read.turns} note=${note}`);
       return 'ran';
-    } finally { admission.release?.(); freeSlot(); }
+    } finally {
+      if (translationCurrent) remove(translationCurrent);
+      admission.release?.(); freeSlot();
+    }
   }
 
 
