@@ -17,29 +17,55 @@ translation against its English, that is the whole step: do it as the prompt
 says, and nothing below but *Your answer*. You translate yourself: no paid key
 and no translation service.
 
-**What you judge.** The text in front of you, against the ground it names: the
-quoted passages of the Privacy Policy and the Terms, the facts about the app
-with their files, the positions with their sources. You are not asked to audit
-the service. A fault in the app that does not bear on this text is at most one
-line where the prompt asks for it, and you do not go looking for one.
+**What you judge.** The text in front of you and the document or screen it stands
+in, as one whole, against the ground it names: the quoted passages of the
+Privacy Policy and the Terms, the facts about the app with their files, the
+positions with their sources. Sentences that stood there before are read like the
+new ones, but the text answers for what it changes: a fault an old sentence has of
+its own is told and stops nothing, while a new sentence that repeats or contradicts
+an old one fails. A register or a record that lags behind the code is no fault in the
+text. You are not asked to audit the service. A fault in the app that does not
+bear on this text is at most one line where the prompt asks for it, and you do not
+go looking for one.
 
-**How a text is judged.** Read it as an ordinary user understands it, not word
-for word. What the user does or sets themself is covered. An objection counts
-only when it names what an ordinary user would be misled about, or which
-requirement is broken; anything else is struck, so do not raise it. Where the
-smallest change is a replacement of words, give it exactly: it is applied as
-you write it.
+**How a text is judged.** In this order, and each on its own:
 
-**An edit of wording the app already shows** is judged by the sentences it takes
-out and puts in, which the prompt lists. The sentences it leaves alone are not
-this text's. A text that leaves the app is judged too: is it true that the app
-no longer needs it.
+1. **Understood.** Read it once as an ordinary user, before you open the code. Can
+   you say in your own words what happens, who receives what, and what the user
+   decides? Words that only hint ("certain changes", "as described in this Policy")
+   say nothing. What you cannot say, the text does not say.
+2. **Stands.** Memoro has to be able to stand for every claim. Hold it against what
+   the code does in every case, not in the usual one. A safeguard that recognises
+   something (a field, a message, a kind of data) can miss it: the text then says what
+   the service is designed to do, not that it always happens. An absolute promise
+   ("does not", "never", "always") about what AI does, or about such a safeguard, is
+   too strong beside a text that says AI makes mistakes. A breakdown anyone would call
+   one, or a fault you can only imagine, makes no claim too strong. What is always
+   stopped, what asks first and what the user can allow in advance are told apart.
+3. **In its place.** A policy says what happens to the data, who receives it and what
+   the user decides. Rules for how a feature behaves, lists of cases and examples
+   belong in a help article. "For example", "such as" and a list of cases are examples.
+   What another section is about is said there.
+4. **Once.** Nothing is said twice, in the text or in the document around it. Put the
+   sentences beside each other by what they tell the reader, not by their words: two that
+   both say when AI asks, or that it may act without asking, are one sentence too many.
+5. **Needed.** Taking out comes before putting in. A sentence the reader does not need
+   goes, also when it is true. Something is missing only when an article of law
+   requires it and the whole document does not say it, or when the user has a choice
+   they cannot make without it. A detail of the app that is left out is no fault.
+6. **One voice.** The same word for the same thing throughout, the same way of
+   addressing the user, the same kind of sentence and the same degree of detail as the
+   document around it. It reads as written by one person at one time.
+
+A text that fails is written again as a whole, by the same six points and as a rule
+shorter than it was. You never mend a sentence by adding a clause to it. A text that stands is left alone: one good wording is not exchanged for
+another. A text that leaves the app is judged too: is it true that the app no longer
+needs it.
 
 **The Swedish account** the prompt gives is what Martin reads before he
-approves: what the user gets, what happens to the data, where the text stands,
-what a press means, the risks. Hold it against the English text and its ground.
-It fails when something in it is untrue of them, or when it leaves out what
-would change his decision.
+approves. It is judged by itself and is never a reason to change the text. It fails
+when something in it is untrue of the English, or when it leaves out what would
+change his decision.
 
 **Positions** rest on primary sources: the law, the regulator, the platform's
 own terms. Open each source cited and hold the position against its words.

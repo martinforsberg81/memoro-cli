@@ -17,6 +17,23 @@ to their data. Its name in memoro's language files (`public/lang/*.json`) says s
 Buttons, errors, status and help articles are ordinary text. The records in memoro's `docs/legal/`
 are technical documentation: correct them with the code that makes them untrue.
 
+## How a legal text is written
+
+Both kinds, and every reading judges by the same (`canon/roles/legal.md`; Martin, 2027-01-01):
+
+- **One text.** Read all of what it stands in first, and write the section as a whole. A change is never
+  a clause added to a sentence that stood there: that is how a text comes to repeat and contradict itself.
+- **What happens, who receives what, what the user decides.** How a feature behaves in this case and that is
+  for the help article. No examples, and no words that only hint ("certain changes").
+- **What Memoro can stand for.** No promise stronger than what the code does in every case. Where a safeguard
+  has to recognise something, say what the service is designed to do. Tell apart what is always stopped, what
+  asks first and what can be allowed in advance.
+- **Said once,** in the section about that thing. What the Privacy Policy and the Terms say is not said again.
+- **Nothing the reader does not need.** Take out before you put in. Only the law or a choice the user has makes
+  a detail needed.
+- **One voice.** The same word for the same thing, the same way of addressing the user and the same kind of
+  sentence as the texts around it.
+
 ## A short legal text
 
 1. **Is one needed?** Mostly not: the Privacy Policy and the Terms cover what the app ordinarily
@@ -25,10 +42,9 @@ are technical documentation: correct them with the code that makes them untrue.
    built, and what happens to the data>"`.
 2. **Write it in English, under `legal.`**, in a group named for the feature. Words Martin has
    approved, in the order or in `docs/legal/approvals/`, are placed unchanged.
-   - Say what happens, in the words the app uses elsewhere, in as few sentences as are true.
+   - Write it as *How a legal text is written* below says.
    - Say what the user allows, what they lose and how it is undone, not what they can see.
-   - Promise nothing the code does not do, and hide nothing behind "may" or "such as".
-   - Changing one: only when it would be untrue or unclear otherwise, by the fewest words.
+   - Changing one: only when it would be untrue or unclear otherwise. Then write it again as a whole.
 3. **Commit, and run `mc legal review <name>`** (a group reviews all under it). It reads the text
    against your build. Ok: go on, and say so in the pull request. New words: take them, or write
    better ones, and review again. After two reviews that are not ok, or when it says that no words
