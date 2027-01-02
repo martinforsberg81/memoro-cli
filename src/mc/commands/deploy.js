@@ -1124,7 +1124,7 @@ export async function run(argv, deps = {}) {
   const begun = direct ? openMove(moveRecord()) : null;
   const open = hold && begun?.state === 'waiting' && begun.source !== 'production' ? null : begun;
   if (hold && (opts.move || opts.fromMain)) {
-    stderr.write(`mc: main is not moved to ${PRODUCTION_BRANCH} — ${hold.why}; mc deploy ships it, or the desk closes its item\n`);
+    stderr.write(`mc: main is not moved to ${PRODUCTION_BRANCH} — ${hold.why}; ${hold.untested ? 'mc deploy tests and repairs it there, and ships it when it is green' : 'mc deploy ships it, or the desk closes its item'}\n`);
     return 1;
   }
   const newerWanted = opts.fromMain && !(plan.pick.held && git(path, ['diff', '--quiet', plan.sha, plan.tip]) !== null);

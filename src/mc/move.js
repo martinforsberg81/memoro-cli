@@ -180,14 +180,25 @@ export function startScheduledMove(repo, {
   if (!slot) return { step: 'none' };
   const record = readMovesRecord({ root });
   if (record.slot === slot) return { step: 'none' };
-  const stamp = (step, start = false) => updateMoves({ root, lock }, (stored) => {
+  const stamp = (step, start = false, source = 'main') => updateMoves({ root, lock }, (stored) => {
     if (stored.slot === slot) return { step: 'none' };
     stored.slot = slot;
     if (!start || openMove(stored.moves)) return { step: start ? 'skipped' : step };
+    // What waits for main goes on waiting while `production` is tested again.
+    if (source === 'production') {
+      const move = newMove({ why: 'schedule', source, now });
+      stored.moves.push(move);
+      return { step, move };
+    }
     return { step, move: addMove(stored, { why: 'schedule', now }) };
   });
   if (openMove(record.moves) || busy()) return stamp('skipped');
   const held = hold();
+  if (held?.untested) {
+    const again = stamp('started', true, 'production');
+    if (again.move) say(`mc: ${recordName(again.move)} tests what ${PRODUCTION_BRANCH} holds, with nothing taken from main — ${held.why}`);
+    return again;
+  }
   if (held) {
     const skipped = stamp('skipped');
     if (skipped.step === 'skipped') say(`mc: main is not moved to ${PRODUCTION_BRANCH} — ${held.why}`);

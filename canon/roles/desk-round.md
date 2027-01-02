@@ -85,8 +85,9 @@ It goes straight to Martin. A question of construction is never a reason to stop
 ## The end
 
 Commit, run `mc gate` on what you changed and what Proved by names at the head you
-publish, publish with `mc publish --no-merge`, and hand over with
-`mc goal log … --stage review`:
+publish. Main having moved since is no reason to take it in and begin again
+([git](../tasks/git.md)): the merger tests the change against main. Then publish with
+`mc publish --no-merge`, and hand over with `mc goal log … --stage review`:
 
 ```
 Done: The desk's round on Part <n>, published at <sha>.

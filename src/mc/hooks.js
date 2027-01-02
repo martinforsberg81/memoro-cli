@@ -250,6 +250,13 @@ export const BASH_RULES = [
     reason: 'Use `mc merge <repo> <pr>` — it measures the candidate and merges the head it measured. `gh pr merge --admin` stays the documented fallback when the gate livelocks (AGENTS.md).',
   },
   {
+    // One goal took in main 18 times in eleven hours and began its proofs again
+    // each time, because main had moved (2027-01-02).
+    id: 'merge-main',
+    test: /(^|[;&|(]\s*|\s)git\s+(?:-C\s+\S+\s+)?(?:merge|pull|rebase)\s(?:[^\n;&|]*\s)?(?:origin[/\s])?main(?=\s|$|[;&|)])/u,
+    reason: 'Main having moved is no reason to take it in: prove and publish the head you have, and the merger tests it against main once. Main is taken in only for a conflict `mc publish` or the merger named, a landed change this work cannot do without, or a red on this branch that only main\'s repair ends. Then write the reason and main\'s commit in LOG.md, take it in once, and carry MC_HOOK_ALLOW=1.',
+  },
+  {
     id: 'ci',
     // `--list` asks why each file was chosen, which mc gate does not answer.
     test: /(^|[;&|(]\s*|\s)npm\s+run\s+ci\b(?![^\n]*--list)/u,

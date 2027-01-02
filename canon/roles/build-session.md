@@ -60,8 +60,13 @@ do what the app does in the nearest place, and write it as a `Read as:` line.
 
 **One branch, built to the end.** The goal's worktree is `<goal dir>/<repo>` on
 branch `goal/<goal>`, with one pull request. Commit as you go, in commits that
-stand on their own; never leave work only in the tree. Integrate main only for a
-conflict or a named change you need that has landed, as [git](../tasks/git.md) says.
+stand on their own; never leave work only in the tree.
+
+**Your tests measure your branch, never main** (Martin, 2027-01-02). Main having moved
+is no reason to take it in or to run a proof again: a proof holds for the head it was
+made on, and the merger tests the change against main once. Integrate main only for a
+conflict `mc publish` or the merger named, or a named change you need that has landed,
+as [git](../tasks/git.md) says; do it once, before the final proofs.
 
 **Nothing beyond the part.** What `Leave alone` and `Not in this part` name stays
 as it is. An improvement you notice is a line in your log entry, not a change. A
