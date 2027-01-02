@@ -688,6 +688,48 @@ refuse it. Two failed attempts write a `prepared.md` saying so and set
 `prepared` with sort `mechanical`. Every started turn adds a `runs.tsv` row of
 kind `desk-prepare`.
 
+## An idle session's context
+
+The prompt cache of a desk session lives five minutes (`cache: 5m` in the role),
+and a message after a longer pause would write the whole context again. So the
+holder of a Claude background session with verb `martin`
+([mc-interactive-sessions.md](mc-interactive-sessions.md#claude-launch-environment-and-registration))
+looks at it every 15 seconds, and when it is due `context-swap.js` stops the
+provider (`claude stop`), appends a compaction boundary and mc's record to the
+transcript, and starts the same conversation again (`claude respawn`). No model is
+called. The session id and the app's conversation stay; the provider pid is new, and the
+holder registers and follows it. The swap holds the desk's selection lock, so no
+entrance can pick the conversation meanwhile; a taken lock means the next look.
+
+**When.** All must hold: the last turn ended (`end_turn`, nothing after it) at least
+five minutes ago; Claude's job state says it is not active and has no task, queued message
+or monitor; the provider has no child process; no terminal is attached; the context
+is at least 80,000 tokens and the record at most 40 % of it. Anything that cannot be
+read as expected means no swap. Sessions of other roles, foreground
+sessions, Codex and agy are never swapped, and neither is a wait for a tool inside a turn.
+
+**The record** is built from the whole transcript every time: each message from
+Martin and the last text of each of the session's turns, word for word; between them the
+latest 150 calls by name and description, without their output, and of older calls only the
+files they changed; and the session's own notes, `$CLAUDE_JOB_DIR/tmp/notes.md`, which
+the role asks for when work goes on over a turn.
+
+**The way back.** The transcript is only appended to, so the file cut at the ledger's
+`bytes_before` is the session before the swap. A session that does not start from the
+record is cut back and started as it was. A message that arrives with the stop leaves the
+transcript untouched.
+
+`mc martin context` prints the setting and the last 20 swaps: tokens before, the record's
+size, and the context at the first call and at the end of the next turn, which shows
+what was read again. `mc martin context on|off` (a person or the interactive desk) writes
+`~/mc/runner/context-swap.json`; absent is on, unreadable is off, and a running holder
+follows it at its next look. The ledger is `~/mc/runner/log/context-swaps.jsonl`.
+
+The transcript format, the job state and the two commands are Claude Code's own and
+undocumented. The swap was tried against 2.1.358; try it on a throwaway session when
+a new version changes any of them. `tests/mc/context-swap.test.js` protects the decisions, the
+record and the way back with Claude's processes replaced; it says nothing of the real program.
+
 ## Daily unattended desk ceiling
 
 `~/mc/runner/desk.json` holds `ceiling_usd_per_day`: `null` by default. An absent

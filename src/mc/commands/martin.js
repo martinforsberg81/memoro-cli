@@ -29,6 +29,7 @@ import { ACT_FLAGS, actAnswer, actChange, actCheck, actLines, actUsage } from '.
 import { HORIZON_AFTER_FORMS, changeHorizonActs, openHorizonActProblem, readHorizonActs } from '../horizon-acts.js';
 import { followUpDueSince } from '../follow-ups.js';
 import { findingTarget, recordWriter } from './programs.js';
+import { measureSwap, parseTranscript, readSwaps, setSwapEnabled, swapEnabled } from '../context-swap.js';
 import { DAY_MS, buildOpening, lastOpenPath, oneLine, readLastOpen } from '../desk-opening.js';
 import { backupDeskLine } from '../backup-status.js';
 import { addLesson, briefLesson, briefOptions, carryLesson, dismissLesson, lessonRefusal, listLessons, parseLessonInput, recordAnswerDiffers, renderChanges, LESSON_STATES } from '../desk-lessons.js';
@@ -71,6 +72,7 @@ export const ROUTES = {
   } },
   prepare: { check: ({ positional }) => positional.length > 1 ? 'prepare takes at most one item id' : null },
   ceiling: { check: ({ positional }) => positional.length > 1 ? 'ceiling takes one USD amount or off' : null },
+  context: { check: ({ positional }) => positional.length > 1 || (positional[0] && !['on', 'off'].includes(positional[0])) ? 'context takes on or off' : null },
   items: { booleans: ['--json'], strictValues: ['--state'], check: ({ positional }) => positional.length ? `unknown argument ${positional[0]}` : null },
   propose: { strictValues: ['--text', '--file', '--goal'], check: ({ positional }) => positional.length ? `unknown argument ${positional[0]}` : null },
   lesson: { strictValues: ['--kind', '--item', '--programme', '--place', '--file', '--goal', '--reason', '--text'], check: ({ positional }) => positional.length > 2 ? `unknown argument ${positional[2]}` : null },
@@ -100,6 +102,7 @@ export async function run(argv, deps = {}) {
   if (argv[0] === 'brief') return brief(argv.slice(1), deps);
   if (argv[0] === 'prepare') return prepare(argv.slice(1), deps);
   if (argv[0] === 'ceiling') return ceiling(argv.slice(1), deps);
+  if (argv[0] === 'context') return context(argv.slice(1), deps);
   if (argv[0] === 'items') return items(argv.slice(1), deps);
   if (argv[0] === 'item') return item(argv.slice(1), deps);
   if (argv[0] === 'propose') return propose(argv.slice(1), deps);
@@ -770,4 +773,24 @@ function ceiling(argv, deps) {
     stdout.write(`mc: desk ceiling: ${budget.ceiling === null ? 'off' : `$${budget.ceiling}/day`}; today (${budget.day} UTC): $${budget.spent.toFixed(4)}\n`);
     return 0;
   } catch (error) { stderr.write(`mc: ${error.message}\n`); return 2; }
+}
+/** Whether an idle desk session's context is replaced, and what the latest replacements did. */
+function context(argv, deps) {
+  const env = deps.env || process.env, stderr = deps.stderr || process.stderr, stdout = deps.stdout || process.stdout;
+  const parsed = scanArgs(argv, ROUTES.context);
+  const error = parsed.error || ROUTES.context.check(parsed);
+  if (error) { stderr.write(`mc: ${error}\n`); return 2; }
+  const value = parsed.positional[0];
+  if (value) {
+    if (env.MC_HEADLESS === '1' || !['person', 'martin'].includes(writerRole(env))) { stderr.write('mc: only a person or the interactive desk sets this\n'); return 2; }
+    setSwapEnabled(value === 'on', env);
+  }
+  stdout.write(`mc: an idle desk session's context is replaced: ${swapEnabled(env) ? 'on' : 'off'}\n`);
+  for (const row of readSwaps(env).slice(-20)) {
+    let after = null;
+    try { after = measureSwap(parseTranscript(readFileSync(row.transcript, 'utf8')), row.at); } catch { /* the transcript is gone */ }
+    stdout.write(`${row.at.slice(0, 16)}Z  ${row.name}  ${!row.running ? 'did not start again' : !row.swapped ? 'left as it was' : `${row.context} tokens replaced by a record of about ${row.record_tokens}; ${
+      after ? `next turn ${after.first} at its first call, ${after.turn_end} at its end (${after.calls} calls)` : 'no turn since'}`}\n`);
+  }
+  return 0;
 }

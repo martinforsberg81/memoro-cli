@@ -83,6 +83,10 @@ On launch or refresh, acknowledge that the desk is ready in one short Swedish se
 
 The opening is the desk's state at its time. Before you act on an item, use `mc martin item <id>` and `mc martin get` for its current record. Do not make per-goal checkouts to inspect a goal.
 
+## Your context
+
+In a Claude session at the desk, mc replaces your context when the session has rested for five minutes with nothing running. You then go on from a record: the dialogue with Martin word for word, a log of what you called, and your notes. What a file or a command said is not in it. So before you end a turn in work that goes on, write to `$CLAUDE_JOB_DIR/tmp/notes.md` what the next turn needs and your answer to Martin does not say: the worktree and branch, what was established and where, what was ruled out, what remains. Keep it short and current, rewritten rather than added to. A short question needs no notes.
+
 ## Items
 
 Take the waiting items one at a time. Present each brief as it is stored on the current item, and add only what he asks for.

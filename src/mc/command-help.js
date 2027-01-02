@@ -991,6 +991,7 @@ export const COMMAND_USAGE = Object.freeze({
     "        mc martin get --goal <programme>/<goal> [--json]\n",
     "        mc martin prepare [<id>]\n",
     "        mc martin ceiling [<usd>|off]\n",
+    "        mc martin context [on|off]   whether an idle session's context is replaced, and the latest replacements\n",
     "        mc martin items [--state <state>] [--json]\n",
     "        mc martin propose --text <text> --file <path|-> [--goal <programme>/<goal>]\n",
     "        mc martin item <id> prepared --sort <sort>\n",
