@@ -174,7 +174,7 @@ export const COMMAND_USAGE = Object.freeze({
     '        mc legal write <case> --file <path|-> [--round <why>]   store the English original and its ground as JSON; refused, with every fault, while a quoted passage, a file or a unit\'s ground does not stand\n',
     '        mc legal read <case>   one reading of the text in its whole document by a separate session: what a user understands, a verdict on every sentence, and its own suggestion, whole\n',
     '        mc legal answer <case> --file <path|->   decline an objection with a reason Martin sees; one that is taken in is met by writing the whole text again\n',
-    '        mc legal translate <case>   Swedish and Danish, when every objection is answered\n',
+    '        mc legal translate <case>   Swedish, Danish and German, when every objection is answered\n',
     '        mc legal page <case>   the page Martin reads, in Swedish with the English original: show all of it in the conversation; an approved case prints the page it was approved on\n',
     '        mc legal approve <case> --words <text>   on what he says after the page: store the approval with that page and make memoro\'s pull request; refused until the page of the text as it stands has been printed\n',
     '        mc legal drop <case> --reason <text>\n',

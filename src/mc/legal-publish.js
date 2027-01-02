@@ -15,7 +15,7 @@ import { readRules, rulePage } from './legal-rules.js';
 import { overlaps, textHash } from './legal-rule-format.js';
 import { approvalPath, fileHash, readStatements } from './legal-check.js';
 import { PLACE_RULE, PLACE_SHAPE, placeProblem, putWording } from './legal-place.js';
-import { askModel, gitIn, isTextPosition, memoroRepo, memoroSnapshot } from './legal-session.js';
+import { LEGAL_LOCALES as LOCALES, askModel, gitIn, isTextPosition, memoroRepo, memoroSnapshot } from './legal-session.js';
 import { mergesPath, parseQueue, queuedFor } from './merge-queue.js';
 import { queueMerge } from './merger.js';
 import { workRoot } from './paths.js';
@@ -23,7 +23,6 @@ import { workRoot } from './paths.js';
 const RETRY_MS = 5 * 60_000;
 const RETRY_MAX_MS = 6 * 60 * 60_000;
 const WATCH_MS = 15 * 60_000;
-const LOCALES = ['en-US', 'sv-SE', 'da-DK'];
 
 const positionPath = (slug) => `docs/legal/positions/${slug}.md`;
 
@@ -221,7 +220,7 @@ async function relocate({ name, found, env, ask, snapshot }) {
   const { answer } = await ask({ name, step: 'relocate', cls: 'decision', prompt: { dir, text: [
     'STEP: relocate',
     `Martin has approved new wording for a text the app shows. The old wording is not where it was. memoro's main is copied, read-only, at ${dir}: find there, for each lost place, the file and the exact words that stand there now, which may already be the approved ones. ${PLACE_RULE} Change no wording of your own.`,
-    '', 'Answer with one JSON object in a ```json block: { "places": [ { "id": "<unit id>", "locale": "en-US" | "sv-SE" | "da-DK", "place": ' + PLACE_SHAPE + ' } ] }', '',
+    '', 'Answer with one JSON object in a ```json block: { "places": [ { "id": "<unit id>", "locale": ' + LOCALES.map((one) => `"${one}"`).join(' | ') + ', "place": ' + PLACE_SHAPE + ' } ] }', '',
     'The lost places:', JSON.stringify(lost, null, 1), '', `Why they are lost: ${found.publication.last_error}`, '', 'The approved units, with the places as they were:', JSON.stringify(found.approval.units, null, 1),
   ].join('\n') } });
   const units = structuredClone(found.approval.units);
