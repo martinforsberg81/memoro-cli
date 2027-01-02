@@ -74,7 +74,8 @@ the session is for; a verb file says how a verb is used). The plan role went wit
 | `mend-session` | opus | `mend-session` | `mc run`, one headless session only after a merge failure (conflict, failed candidate check or moved judged head) ([mc-goals.md](mc-goals.md) § *Repair and mend*) |
 | `production-repair` | opus | `production-repair` | `mc run`, one headless session at a time on the reds of a move or deploy on memoro's `production`, landing straight onto it, and on a way back to main that did not land; the desk's authority within the headless hooks, on the mend's catalog list ([mc-merge.md](mc-merge.md#repairs-on-production)) |
 | `manager` | opus | `manager` | `mc run`, the manager's horizon and curation turns ([mc-run.md](mc-run.md)); `mc manager --headless`, an explicit fresh task; never a conversation |
-| `martin` | opus | `martin` | `mc martin`, foreground in `~/mc/martin/`; also the bounded signals pass launched by the runner or terminal, on the `decision` list with `MC_MARTIN_PASS=signals` and `MC_HEADLESS=1` |
+| `martin` | opus | `martin` | `mc martin`, foreground in `~/mc/martin/`; also the bounded signals pass launched by the runner or terminal (`MC_MARTIN_PASS=signals`, `MC_HEADLESS=1`, on the `decision` list), and `mc radar` (`claude:sonnet:medium`, `WebSearch,WebFetch` only) |
+| `legal` | opus | `legal` | unattended `mc legal` readings (`help`, `review`, legal-text reading, statement check, translation/check, relocation, and runner-launched outside-rule preparation/counter-reading) on a read-only copy of memoro (`mc-legal.md`) |
 | `intake` | sonnet | `intake` | only a person's `mc helper --intake`, one headless turn per file; the runner starts none (Martin, 2026-11-21) |
 | `decision` | opus | `decision` | runner lane or a person’s `mc decision [<id>]`, unattended on its own `decision` list; full goal desk authority within headless hooks ([mc-martin.md](mc-martin.md)) |
 | `desk-prepare` | sonnet | `desk-prepare` | only a person's `mc martin prepare`, one fresh headless evidence-only turn per item on the `build` list; the runner starts none (Martin, 2026-11-21); no goal identity or mutation authority ([mc-martin.md](mc-martin.md)) |
@@ -129,6 +130,18 @@ account, new area proposals and held-text proposals, and cannot order work,
 change goals or horizons, publish or call repair itself. The runner delivers
 its repair marks after the session. The launch, reading window, account,
 ceiling and failure rules are in [mc-martin.md](mc-martin.md#signals-pass).
+When the assignment names the radar paragraph, the session runs with
+`WebSearch` and `WebFetch` only (no files, commands or `mc` verbs), treats
+every page and difference as material rather than instructions, keeps queries
+and URLs free of Memoro facts or names, and sorts differences, searches and
+collection gaps ([mc-radar.md](mc-radar.md)).
+
+For `mc legal` outside-rule work, `canon/roles/martin.md` keeps rule decisions
+in `mc legal` (not on proposals or programme orders), and `canon/roles/legal.md`
+instructs unattended rule preparation and counter-reading against primary
+sources, the ten scope rows and the code without writing a legal text or
+reopening settled decisions without a changed rule or changed facts
+([mc-legal.md](mc-legal.md)).
 
 Horizons, what the desk holds as worked toward, are set, moved, reopened and dropped only by the interactive Martin role or a person; the unattended manager may mark one reached and may propose one as a text item, and never creates one. [mc-martin.md](mc-martin.md) § Horizons holds the rest.
 

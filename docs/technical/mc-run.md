@@ -1088,6 +1088,22 @@ entrance directly after the pass and on subsequent chores, capped at three
 attempts per mark, under the same ceiling. See [Signals pass](mc-martin.md#signals-pass)
 for the schedule, account, authority and outcomes.
 
+Immediately after `runSignals`, `runRadar` calls `runRadarPass` (`radar.js`),
+the third kind of signals pass. It shares `signals.claim`, `signals.json`
+(`radar`), the desk ceiling and `kind: 'signals'` run logging (`mc-radar.md`).
+It runs once per ISO week (from Monday 06:00 UTC, sharing the week's admission
+with manual `mc radar run`), fetches providers weekly and law monthly (with
+weekly collection of law/notice lists), runs one `claude:sonnet:medium` session
+with a sixty-minute ceiling, and hands up to five reports to `mc legal`. A
+non-model-scoped quota ending triggers `quotaPause`.
+
+**Legal cases in lanes** (`legalWork` and `legalStep` in `legal-runner.js`,
+`legalPass` in `run.js`). On `memoro`, lanes also run `legal:<case>` steps:
+publishing stored approvals (`publicationDue`, no model and ignoring the desk
+ceiling) and preparing or counter-reading outside-rule cases in `need` or
+`written` (`ruleWorkDue`, checked against `deskBudget`, with a 5-minute retry
+backoff on failure; see [mc-legal.md](mc-legal.md#outside-rules--pages-cases-and-the-runner)).
+
 A chores round also reads memoro's public source health report, at most every
 five minutes, when the runner serves memoro and Codex has room on the plan
 ([mc-open-sources.md](mc-open-sources.md#the-health-report)).
