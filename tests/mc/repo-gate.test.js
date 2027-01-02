@@ -4363,7 +4363,8 @@ describe('the round stall rule in every phase, whatever child is stuck', () => {
         armStall: (fire) => { poll = fire; return () => {}; },
         shell: (_command, { cwd, env }) => {
           // The heartbeat as a test file's own process writes it, in the environment the gate was given.
-          const exits = (file) => spawnSync(process.execPath, ['--test', file], { cwd, env: { ...env, NODE_TEST_CONTEXT: '' } });
+          const { NODE_TEST_CONTEXT: _own, ...clean } = env;
+          const exits = (file) => spawnSync(process.execPath, ['--test', file], { cwd, env: clean });
           mkdirSync(join(cwd, 'own'), { recursive: true });
           poll();
           for (const name of ['a', 'b']) {
