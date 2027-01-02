@@ -152,7 +152,7 @@ in `gate-rounds.jsonl`.
 memoro and 15 for memoro-cli. The ceiling only reports
 "past its N s ceiling at load L — F of S files finished, going on".
 Only **no progress** — no test file finished, test file's process exited
-(a whole suite's heartbeat, *A whole suite's progress*), command gate ended or
+(the heartbeat of a whole suite or a command gate, *A whole suite's progress*), command gate ended or
 alone member ended — for `MC_ROUND_STALL_MINUTES` (default 15, `ROUND_STALL_MS`)
 stops the process group early. The `stalled` report names files and gates in
 flight, phase and load, and releases the lane. No clock stops a round: a merge,
@@ -2083,7 +2083,11 @@ writes one line when a test file's process starts and one when it exits, to a
 file named in `MC_TEST_PROGRESS`, whatever the reporter is still holding back
 (`processProgress`, `progressTracker().processes()` in `test-times.js`). A file
 process that exited is progress; the files whose process is running are the
-files in flight the `stalled` reason names. The window is unchanged. The first
+files in flight the `stalled` reason names. A command gate gets the same
+heartbeat (`trackedCommand`), so one that runs test files of its own, as
+memoro's `test:postgres-pilot` does, is measured by their exits and not only by
+its own end; a command without test files still has the whole window to end in.
+The window is unchanged. The first
 stall's reason is kept: later polls do not rewrite it.
 
 ### Red, and since when
