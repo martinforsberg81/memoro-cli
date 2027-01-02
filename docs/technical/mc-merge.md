@@ -662,7 +662,9 @@ gates; and the review's verdict on the judged head. Review judges whether the
 change is well written, free of bugs and works as intended.
 
 The change's own tests are every test file it adds or modifies. Memoro also runs
-the eight-file mandatory core in `config/testing-registry.mjs`. Nothing else widens
+the mandatory core in `config/testing-registry.mjs`, and for a change that can break
+a rule for SQL that rule's tests, `changeScopeRules` there (Martin, 2027-01-02): static
+checks that take seconds and were red at move after move. Nothing else widens
 this set: a test that only imports a changed, renamed or deleted source is not
 run before the merge, and neither is any import closure, pin, scan, area blanket
 or registry target. The full run has them all (Martin, 2026-12-26: "Vi ska aldrig
