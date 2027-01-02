@@ -60,7 +60,7 @@ function fixed(say = () => ({})) {
       return { answer: { ...clean(prompt.text), ...say(before) }, tool: 'fixed', model: 'fixed', other: true };
     },
     translate: async ({ units }) => ({ translationModel: 'fixed',
-      translations: { 'sv-SE': Object.fromEntries(units.map((one) => [one.id, `sv: ${one.en}`])), 'da-DK': Object.fromEntries(units.map((one) => [one.id, `da: ${one.en}`])) } }),
+      translations: { 'sv-SE': Object.fromEntries(units.map((one) => [one.id, `sv: ${one.en}`])), 'da-DK': Object.fromEntries(units.map((one) => [one.id, `da: ${one.en}`])), 'de-DE': Object.fromEntries(units.map((one) => [one.id, `de: ${one.en}`])) } }),
   };
   return tools;
 }
@@ -305,7 +305,7 @@ describe('approval', () => {
       const handed = [];
       tools.translate = async (call) => { handed.push(...call.units); return translate(call); };
       await ready(env, { tools, text: { ...TEXT, facts: [], units: [{ id: 'body', en: 'Memoro reads your event titles.', rests_on: ['C1'], replaces: 'connect' }, { id: 'more', en: 'New words.', rests_on: ['C1'] }],
-        existing: [{ ref: 'connect', files: { 'en-US': { file: 'public/lang/en-US.json', key: ['connect'], text: 'Old words.' }, 'sv-SE': null, 'da-DK': null } }] } });
+        existing: [{ ref: 'connect', files: { 'en-US': { file: 'public/lang/en-US.json', key: ['connect'], text: 'Old words.' }, 'sv-SE': null, 'da-DK': null, 'de-DE': null } }] } });
       // A unit that replaces a shown text is translated as a change to it; a new one from nothing.
       assert.deepEqual(handed.map((one) => [one.id, one.previous]), [['body', { 'en-US': 'Old words.' }], ['more', undefined]]);
 
@@ -351,11 +351,11 @@ describe('approval', () => {
   it('translates with one session and takes the corrections of another, on another tool', async () => {
     const asked = [];
     const corrections = [{ locale: 'da-DK', unit: 'button', text: 'Forbind', why: 'The app says it so.' }];
-    const answers = [{ translations: { 'sv-SE': { button: 'Anslut' }, 'da-DK': { button: 'Tilslut' } } }, { corrections }];
+    const answers = [{ translations: { 'sv-SE': { button: 'Anslut' }, 'da-DK': { button: 'Tilslut' }, 'de-DE': { button: 'Verbinden' } } }, { corrections }];
     const ask = async (call) => { asked.push(call); return { answer: answers[asked.length - 1], tool: ['claude', 'codex'][asked.length - 1], model: 'fixed' }; };
     const translate = () => translateUnits({ name: CASE, units: [{ id: 'button', en: 'Connect', context: 'Button' }], env: {}, deps: { ask, snapshot: () => ({ dir: '/memoro' }) } });
 
-    assert.deepEqual(await translate(), { translations: { 'sv-SE': { button: 'Anslut' }, 'da-DK': { button: 'Forbind' } }, translationModel: 'claude fixed', reviewModel: 'codex fixed', changes: corrections });
+    assert.deepEqual(await translate(), { translations: { 'sv-SE': { button: 'Anslut' }, 'da-DK': { button: 'Forbind' }, 'de-DE': { button: 'Verbinden' } }, translationModel: 'claude fixed', reviewModel: 'codex fixed', changes: corrections });
     assert.equal(asked[1].avoid, 'claude');
     assert.match(asked[1].prompt.text, /Tilslut/u);
 
@@ -368,7 +368,7 @@ describe('approval', () => {
     const a = home();
     const memoro = makeTempRepo({ name: 'memoro' });
     try {
-      const policy = { 'en-US': 'We keep titles. Calls are live. We delete on request.', 'sv-SE': 'Vi sparar rubriker. Samtal är direkta. Vi raderar på begäran.', 'da-DK': 'Vi gemmer titler. Opkald er direkte. Vi sletter efter anmodning.' };
+      const policy = { 'en-US': 'We keep titles. Calls are live. We delete on request.', 'sv-SE': 'Vi sparar rubriker. Samtal är direkta. Vi raderar på begäran.', 'da-DK': 'Vi gemmer titler. Opkald er direkte. Vi sletter efter anmodning.', 'de-DE': 'Wir speichern Titel. Anrufe sind direkt. Wir löschen auf Anfrage.' };
       for (const [locale, words] of Object.entries(policy)) {
         mkdirSync(join(memoro.dir, 'public/lang'), { recursive: true });
         writeFileSync(join(memoro.dir, `public/lang/${locale}.json`), JSON.stringify({ site: { privacy: { keep: words } } }));
@@ -405,7 +405,7 @@ describe('approval', () => {
       assert.match(read.out, /keep \(rests on C1\), an edit of keep; 2 sentences unchanged:\n- Calls are live\.\n/u);
 
       // A translation that rewrites a sentence the English left alone is not taken.
-      const translated = (danish) => async () => ({ translationModel: 'fixed', translations: { 'sv-SE': { keep: 'Vi sparar rubriker. Vi raderar på begäran.' }, 'da-DK': { keep: danish } } });
+      const translated = (danish) => async () => ({ translationModel: 'fixed', translations: { 'sv-SE': { keep: 'Vi sparar rubriker. Vi raderar på begäran.' }, 'da-DK': { keep: danish }, 'de-DE': { keep: 'Wir speichern Titel. Wir löschen auf Anfrage.' } } });
       tools.translate = translated('Vi opbevarer titler. Vi sletter efter anmodning.');
       const drifted = await mc(['translate', CASE], a.env, { tools });
       assert.equal(drifted.code, 1);
@@ -432,7 +432,7 @@ describe('approval', () => {
       const mend = { ...text, units: [{ id: 'keep', en: 'We keep titles. Calls are live. We delete on request, always.', rests_on: ['C1'], replaces: 'keep', english_only: true }] };
       tools.translate = async () => { throw new Error('nothing is to be translated'); };
       for (const argv of [['write', CASE, '--file', '-', '--round', 'The English alone is mended.'], ['read', CASE], ['translate', CASE]]) assert.equal((await mc(argv, a.env, { tools, file: mend })).code, 0, argv[0]);
-      assert.deepEqual(readCase(a.env, CASE).translations, { 'sv-SE': { keep: policy['sv-SE'] }, 'da-DK': { keep: policy['da-DK'] } });
+      assert.deepEqual(readCase(a.env, CASE).translations, { 'sv-SE': { keep: policy['sv-SE'] }, 'da-DK': { keep: policy['da-DK'] }, 'de-DE': { keep: policy['de-DE'] } });
     } finally { memoro.cleanup(); a.done(); }
   });
 
@@ -455,7 +455,7 @@ describe('approval', () => {
         await ready(env, { text: { ...TEXT,
           facts: [{ id: 'F1', statement: 'Only event titles are read.', built, files: built ? ['src/calendar.js'] : [] }],
           units: [{ id: 'body', en: 'Memoro reads your event titles.', rests_on: ['C1', 'F1'], replaces: 'connect' }],
-          existing: [{ ref: 'connect', files: { 'en-US': { file: 'public/lang/en-US.json', key: ['connect'], text: 'Old words.' }, 'sv-SE': null, 'da-DK': null } }] } });
+          existing: [{ ref: 'connect', files: { 'en-US': { file: 'public/lang/en-US.json', key: ['connect'], text: 'Old words.' }, 'sv-SE': null, 'da-DK': null, 'de-DE': null } }] } });
         // The case's reading saw no copy of memoro, so the publication asks for the code's answer itself.
         const deps = { queue: () => {}, snapshot: () => ({ dir: memoro.dir }),
           ask: async () => ({ answer: { statements: [{ id: 'F1', holds: true, files: ['src/calendar.js'] }] }, tool: 'fixed', model: 'fixed' }),
@@ -488,7 +488,7 @@ describe('approval', () => {
       await ready(env, { text: { ...TEXT, facts: [],
         decided: [{ question: 'May titles be read without consent?', decision: 'No, on consent.', words: 'Nej, vi frågar.', at: '2026-11-14', replaces: ['events'] }],
         units: [{ id: 'body', en: 'Memoro reads your event titles.', rests_on: ['C1'], replaces: 'confirm' }],
-        existing: [{ ref: 'confirm', files: { 'en-US': place('live.confirm'), 'sv-SE': null, 'da-DK': null } }] } });
+        existing: [{ ref: 'confirm', files: { 'en-US': place('live.confirm'), 'sv-SE': null, 'da-DK': null, 'de-DE': null } }] } });
       await approveIt(env);
 
       land({ 'public/lang/en-US.json': lang('meeting.confirm') });

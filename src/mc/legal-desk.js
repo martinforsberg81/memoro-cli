@@ -22,11 +22,10 @@ import { writeJsonAtomic } from './atomic-write.js';
 import { MAX_READINGS, caseDir, changeCase, needsOf, openObjections, readCase, standingObjections } from './legal-case.js';
 import { fileHash, fileProblem } from './legal-check.js';
 import { PLACE_SHAPE, placeProblem } from './legal-place.js';
-import { askModel, memoroContext, translateUnits } from './legal-session.js';
+import { LEGAL_LOCALES as LOCALES, askModel, memoroContext, translateUnits } from './legal-session.js';
 
 const ID = /^[A-Za-z0-9_-]+$/u;
 const KINDS = ['permission', 'agreement', 'information'];
-const LOCALES = ['en-US', 'sv-SE', 'da-DK'];
 const BESIDE_MAX = 3;
 /** The name the reading gives the Swedish account at the top of Martin's page. */
 const SUMMARY = 'summary';
@@ -52,12 +51,12 @@ export const TEXT_SHAPE = `{
   "facts": [ { "id": "F1", "statement": "what the app does", "built": true | false, "files": [ "src/…" ] } ],
   "positions": [ { "slug": "…", "question": "…", "position": "…", "sources": [ { "url": "https://…", "quote": "…" } ] } ],
   "decided": [ { "question": "…", "decision": "…", "words": "Martin's words", "at": "YYYY-MM-DD", "replaces": [ "<slug of an approved position it replaces>" ] } ],
-  "existing": [ { "ref": "…", "key": "a.language.key" } | { "ref": "…", "files": { "en-US": null | <place>, "sv-SE": null | <place>, "da-DK": null | <place> } } ],
+  "existing": [ { "ref": "…", "key": "a.language.key" } | { "ref": "…", "files": { "en-US": null | <place>, "sv-SE": null | <place>, "da-DK": null | <place>, "de-DE": null | <place> } } ],
   "units": [ { "id": "…", "en": "the English original", "context": "for the translator", "rests_on": [ "C1", "F1" ], "replaces": null | "<existing ref>", "english_only": true } ],
   "removes": [ { "key": "a registered language key the app no longer shows", "sv": "the words that go, in Swedish" } ]
 }
 an existing text named by its language key gets its place and current words in each language from memoro
-"english_only" is set on a unit whose edit mends the English alone: the Swedish and the Danish of its place stand as they are
+"english_only" is set on a unit whose edit mends the English alone: the translations of its place stand as they are
 a <place> is ${PLACE_SHAPE}`;
 
 /** Every string of a document as one line of plain words: tags out, entities for quotes and dashes left as they are. */
@@ -204,7 +203,7 @@ function textProblems(input, context) {
     if (id === SUMMARY) say(`a unit cannot be named ${SUMMARY}: the reading uses that name for the Swedish account Martin reads`);
     if (one.english_only === true) {
       const files = list(input.existing).find((each) => each?.ref === one.replaces)?.files;
-      if (!LOCALES.every((locale) => text(files?.[locale]?.text))) say(`the unit ${id} mends the English alone, and its place has no wording in all three languages to stand`);
+      if (!LOCALES.every((locale) => text(files?.[locale]?.text))) say(`the unit ${id} mends the English alone, and its place has no wording in every language to stand`);
     }
   }
   for (const one of list(input.removes)) if (!text(one?.key) || !text(one.sv)) say('a removed text lacks its key or its Swedish words');
@@ -555,7 +554,7 @@ function drift(written, translations) {
   });
 }
 
-/** The translation to Swedish and Danish. Returns `{ refused }`, `{ failed }`, `{ unclean }` or `{ ready }`. */
+/** The translation to every language of `TRANSLATED`. Returns `{ refused }`, `{ failed }`, `{ unclean }` or `{ ready }`. */
 export async function translateText(env, name, { now = () => new Date(), tools = realTools(env) } = {}) {
   const found = readCase(env, name);
   if (found?.rule) return { refused: 'this is a rule case, not a legal text' };
@@ -624,7 +623,7 @@ export function approve(env, name, { words, render, now = new Date() }) {
       title: written.title, kind: written.kind, benefit: written.benefit, data: written.data, where: written.where,
       covered: coveredWords(written),
       units: written.units.map((one) => ({
-        id: one.id, 'en-US': one.en, 'sv-SE': current.translations['sv-SE'][one.id], 'da-DK': current.translations['da-DK'][one.id],
+        id: one.id, 'en-US': one.en, ...Object.fromEntries(LOCALES.slice(1).map((locale) => [locale, current.translations[locale][one.id]])),
         replaces: one.replaces && existing.has(one.replaces) ? existing.get(one.replaces) : null,
       })),
       positions: written.positions,

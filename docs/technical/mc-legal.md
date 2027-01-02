@@ -58,7 +58,7 @@ need → written → read → ready → approved → published
 | `mc legal write <case> --file <path\|-> [--round <why>]` | Stores the English original and its ground. |
 | `mc legal read <case>` | One reading by a separate session. |
 | `mc legal answer <case> --file <path\|->` | Declines open objections, each with a reason. |
-| `mc legal translate <case>` | Swedish and Danish: one session translates, one checks it. |
+| `mc legal translate <case>` | Swedish, Danish and German (`TRANSLATED` in `src/mc/legal-session.js`): one session translates, one checks it. A language joins the list when its legal documents are translated, before it opens. |
 | `mc legal page <case>` | Prints the page Martin reads and notes that it was printed. An approved case prints the page it was approved on. |
 | `mc legal approve <case> --words <text> [--state <state>] [--order <programme>]` | Stores the approval with Martin's words and the page he read, and makes memoro's pull request (for a rule case, `--state` and `--order` record the decision and the runner publishes the pull request). Refused until the page of the text or rule as it stands has been printed. |
 | `mc legal again <case>` | Desk-only: returns a `stopped` or `dropped` rule case to `need` for another round (`againRule`). |
@@ -93,7 +93,7 @@ prints the form). Beside the text it holds what the text rests on:
   main; any other place is given per language;
 - `units`: the English original, each unit naming the passages and facts it
   rests on (`rests_on`) and the existing text it replaces, if any. A unit whose edit mends the English alone
-  says `"english_only": true`; its place must have wording in all three languages. No unit is named `summary`.
+  says `"english_only": true`; its place must have wording in every language. No unit is named `summary`.
 
 The code checks the ground before anything is stored, and names every fault
 in one answer: a quoted passage must stand in its document (read as plain
@@ -117,7 +117,7 @@ cut at paragraph breaks and sentence ends):
   some, or, where both languages cut the text into as many sentences, other
   sentences than the English edit's. `mc legal translate` then names them and
   changes nothing. A unit marked `english_only` is not handed to the
-  translator: the Swedish and the Danish of its place stand;
+  translator: the translations of its place stand;
 - Martin's page shows, in English, the whole place as it will read, and then
   the sentences that go.
 

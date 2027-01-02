@@ -175,7 +175,10 @@ export async function askModel({ name, step, cls, prompt, avoid = null, spent = 
 }
 
 /** The languages a legal text is translated to, from its English. */
-export const TRANSLATED = ['sv-SE', 'da-DK'];
+export const TRANSLATED = ['sv-SE', 'da-DK', 'de-DE'];
+
+/** Every language a legal text stands in, its English original first. */
+export const LEGAL_LOCALES = ['en-US', ...TRANSLATED];
 
 const FENCE = 'Answer with one JSON object in a ```json block, in exactly this shape:';
 
@@ -187,15 +190,15 @@ const FENCE = 'Answer with one JSON object in a ```json block, in exactly this s
 export async function translateUnits({ name, units, env, deps = {} }) {
   const ask = deps.ask ?? ((call) => askModel({ ...call, env, deps }));
   const { dir } = (deps.snapshot ?? memoroSnapshot)(env);
-  const ground = `memoro me's source stands read-only in ${dir}. Read docs/technical/translating.md there first. The app's legal documents stand under site.terms, site.privacy and site.subprocessors in public/lang/<language>.json: use the words they use for the same thing.`;
+  const ground = `memoro me's source stands read-only in ${dir}. Read docs/technical/translating.md there first, and docs/technical/translating-german.md for German. The app's legal documents stand under site.terms, site.privacy and site.subprocessors in public/lang/<language>.json: use the words they use for the same thing.`;
   const rules = 'A translation says exactly what its English says, neither more nor less, sentence by sentence, with every tag and name as it stands. A unit with "previous" is a change of a text the app shows: a sentence the English left alone keeps its translation word for word, and only what the English changed is changed.';
   const given = JSON.stringify(units, null, 2);
   const shape = JSON.stringify({ translations: Object.fromEntries(TRANSLATED.map((locale) => [locale, { '<unit id>': '…' }])) });
   const first = await ask({ name, step: 'translation', cls: 'review', prompt: { dir, text: [
-    `Translate each unit of this legal text from its English ("en") to ${TRANSLATED.join(' and ')}.`, ground, rules, given, FENCE, shape].join('\n\n') } });
+    `Translate each unit of this legal text from its English ("en") to ${TRANSLATED.join(', ')}.`, ground, rules, given, FENCE, shape].join('\n\n') } });
   const translations = Object.fromEntries(TRANSLATED.map((locale) => [locale, { ...first.answer?.translations?.[locale] }]));
   const second = await ask({ name, step: 'translation check', cls: 'review', avoid: first.tool, prompt: { dir, text: [
-    `Read this translation of a legal text to ${TRANSLATED.join(' and ')} against its English, which is right. Name only what is wrong: another meaning, something added or missing, wording that is not natural in the language, another word than the app's legal documents use for the same thing. Give each correction as the whole unit, corrected; answer with an empty list when nothing is wrong.`,
+    `Read this translation of a legal text to ${TRANSLATED.join(', ')} against its English, which is right. Name only what is wrong: another meaning, something added or missing, wording that is not natural in the language, another word than the app's legal documents use for the same thing. Give each correction as the whole unit, corrected; answer with an empty list when nothing is wrong.`,
     ground, rules, given, `The translation:\n${JSON.stringify(translations, null, 2)}`, FENCE,
     '{ "corrections": [ { "locale": "…", "unit": "…", "text": "the whole unit", "why": "…" } ] }'].join('\n\n') } });
   if (!Array.isArray(second.answer?.corrections)) throw new Error('the translation check gave no list of corrections');
