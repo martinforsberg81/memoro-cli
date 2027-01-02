@@ -341,20 +341,25 @@ repairs of the move before are not back on `main`. A move deploys nothing by
 itself. When `main`'s content equals a tested `production`, the scheduled move
 takes `main`'s commit without a test and keeps the verdict.
 
-**While a version waits, main is not moved** (Martin, 2026-12-26: "Main får INTE
-flyttas till prod när vi har en pågående deploy process som är pausad i väntan på
-besked från desken"). [`production-hold.js`](../../src/mc/production-hold.js) says
-whether the last tested version waits:
+**While a version is not green or waits, main is not moved** (Martin, 2026-12-26:
+"Main får INTE flyttas till prod när vi har en pågående deploy process som är pausad
+i väntan på besked från desken"). [`production-hold.js`](../../src/mc/production-hold.js)
+says whether the version `production` holds stands in the way:
 
+- its move ended untested. What `production` holds is then tested and repaired
+  until it is green, with nothing taken from `main` (Martin, 2027-01-02: "Vi får
+  absolut inte fortsätta kopiera in main till prod"); or
 - it holds repairs and has had no answer: no deploy has started since, and its
   [item at the desk](mc-martin.md#durable-desk-items) is not closed; or
 - its deploy stopped on a technical fault and [the repair](#a-stop-that-is-repaired)
   is not finished.
 
-The scheduled move is then passed over, a move of main asked for before stays due
-and starts when the answer has come, and `mc deploy --from-main` and `--move` are
+The scheduled move is then passed over, except that an untested version is tested
+again at that time, as a move with the source `production`. A move of main asked for
+before stays due and starts when the version is green and has its answer, and `mc deploy --from-main` and `--move` are
 refused (exit 1) with what is waited for. Repairs still go back to `main`, and
-`mc deploy` ships the version. When what it waits for cannot be read, nothing moves.
+`mc deploy` ships the version, or tests and repairs it first when it is not green.
+When what it waits for cannot be read, nothing moves.
 
 **What `production` holds already** can be tested and repaired on its own: a move
 with the source `production` pushes nothing and does not wait for the repairs

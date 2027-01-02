@@ -27,7 +27,10 @@ and its `index.lock` are every session's at once.
   Follow `docs/technical/mc-goals.md`, *Integrating main into a goal*.
   Preserve both intents and history, reconcile generated artefacts deliberately,
   and complete affected final-tree acceptance before publication and handoff.
-  Main advancing alone does not justify synchronization. A review does not
+  Main advancing alone does not justify synchronization, and a proof made before
+  it moved still holds: a branch that took in main 18 times in eleven hours began
+  its proofs again each time and was never published (2027-01-02). `mc hook` turns
+  the command away; `MC_HOOK_ALLOW=1` carries it once the reason is in LOG.md. A review does not
   reject a goal because main moved; the merge settles it.
   New work starts from a fresh `origin/main`. A branch that has merged is
   finished: building on it lands the same content twice under two SHAs. A

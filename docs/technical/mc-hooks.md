@@ -135,6 +135,7 @@ A `Bash` command is matched on its words:
 | `gh pr edit` | `mc publish` (on an open pull request each of `--title`, `--body-file`, `--base` edits only its own field) |
 | `git push` | `mc publish` |
 | `gh pr merge` without `--admin` | `mc merge <repo> <pr>` (the admin merge stays memoro's documented livelock fallback) |
+| `git merge`, `git pull` or `git rebase` of `main` or `origin/main` | nothing: the head the branch has is proved and published, and the merger tests it against main once (`merge-main`). A named conflict, a landed change the work needs or a red only main's repair ends is written in LOG.md, and the command carries `MC_HOOK_ALLOW=1` ([mc-goals.md](mc-goals.md#integrating-main-into-a-goal)) |
 | `npm run ci`, `npm test`, `npm run test` | `mc gate <files…>` — the whole suite is the nightly's (ruling 52) |
 | `node --test …` | `mc gate <files…>`, which runs it in the gate lane |
 | `npm ci`, `npm install` / `npm i` with no package | `npm run deps:ensure` in memoro (links to the per-lockfile cache); nothing in memoro-cli. `npm install <pkg>` and `--package-lock-only` pass |

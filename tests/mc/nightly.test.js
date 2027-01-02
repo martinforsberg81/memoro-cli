@@ -1777,6 +1777,27 @@ describe('a move of main to production', () => {
     assert.deepEqual([f.move().id, f.holds()], [asked.id, git(f.dir, 'rev-parse main')]);
   });
 
+  it('is not moved over a version that is not tested green: that one is tested again, and main waits', async (t) => {
+    const f = moveFixture(t);
+    const env = { MC_WORK_ROOT: f.root, MC_HOME: f.root };
+    const hold = () => productionHold({ env, root: f.root, historyRoot: f.root });
+    startMove({ root: f.root }, { why: 'typed', now: f.now });
+    f.outcomes.whole.push({ stopped_at: 'killed' }, { stopped_at: 'killed' });
+    assert.deepEqual([await f.tick({ hold }), await f.tick({ hold }), f.move().state], ['test', 'test', 'untested']);
+    const held = f.holds();
+    git(f.dir, 'commit -q --allow-empty -m newer');
+    git(f.dir, 'push -q origin main');
+    const asked = moveNext({ root: f.root }, { why: 'typed', now: f.now });
+    assert.ok(asked.started, 'asked for before the runner looks');
+    assert.deepEqual([await f.tick({ hold }), f.holds(), readMovesRecord({ root: f.root }).due.id], ['held', held, asked.id]);
+
+    assert.equal(f.scheduled('2027-01-06T01:00:00.000Z', { hold }), 'started');
+    assert.deepEqual([await f.tick({ hold }), f.move().state, f.move().source, f.holds(), f.whole.at(-1)], ['test', 'tested', 'production', held, held]);
+    assert.equal(readMovesRecord({ root: f.root }).due.id, asked.id, 'main still waits its turn');
+    assert.equal(await f.tick({ hold }), 'test');
+    assert.deepEqual([f.move().id, f.holds()], [asked.id, git(f.dir, 'rev-parse main')], 'green: main is taken');
+  });
+
   it('puts the repair of a deploy alone on the version it repairs, and leaves the rest of main', async (t) => {
     const f = moveFixture(t);
     startMove({ root: f.root }, { why: 'schedule', now: f.now });
