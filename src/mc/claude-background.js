@@ -7,7 +7,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 import { resolveLaunch } from '../adapters/index.js';
 import { registerForeground } from './foreground.js';
-import { deskSessions, readRegister, recordMatchesDesk, registerSession, terminalEnvironment, withRemoteControl } from './session-entrance.js';
+import { swapWhenIdle } from './context-swap.js';
+import { deskSessions, lockDesk, readRegister, recordMatchesDesk, registerSession, terminalEnvironment, withRemoteControl } from './session-entrance.js';
 import { normalizeSessionRole, SESSION_IDENTITY_ENV } from './session-role.js';
 import { workRoot, mcHome } from './paths.js';
 import { pidAlive } from './status-collect.js';
@@ -18,6 +19,14 @@ import { directoryAccessRefusal } from './interactive-access.js';
 
 const WORKER = fileURLToPath(import.meta.url);
 const failure = reason => ({ ok: false, reason });
+const SWAP_LOOK_SECONDS = 15;
+
+/** No entrance may select the conversation while its process is replaced; a taken lock means later. */
+async function underDeskLock(options, work, lock) {
+  let release;
+  try { release = await lock(options); } catch { return null; }
+  try { return await work(); } finally { await release(); }
+}
 
 export function readAgents(launch, { run = spawnSync, env = process.env } = {}) {
   const result = run(launch.spec.bin, ['agents', '--json'], { env: terminalEnvironment(env), encoding: 'utf8' });
@@ -147,7 +156,7 @@ export async function holdClaudeBackground(request, {
   env = process.env, io = fs, resolveTool = resolveLaunch, run = spawnSync, agents = readAgents,
   register = registerForeground, alive = pidAlive, now = Date.now, sleep = delay,
   openGrant = openGatewayGrant, readApi = () => readBillingApi(), report = () => {}, releaseLock = () => {},
-  recordOpen = fields => log('work.open', fields),
+  recordOpen = fields => log('work.open', fields), swap = swapWhenIdle, lock = lockDesk,
 } = {}) {
   let grant;
   let session;
@@ -226,7 +235,18 @@ export async function holdClaudeBackground(request, {
     removePending();
     releaseLock();
     report({ ok: true, session });
-    while (alive(session.pid) && (!grant || now() < Date.parse(grant.expiresAt))) await sleep(1000);
+    // A desk session's context is replaced while it rests (context-swap.js). The conversation goes on in a
+    // new provider process, which this holder then follows; the settings it starts from stay in the directory.
+    const seen = {};
+    for (let second = 1; alive(session.pid) && (!grant || now() < Date.parse(grant.expiresAt)); second += 1) {
+      await sleep(1000);
+      if (second % SWAP_LOOK_SECONDS || request.record?.verb !== 'martin' || !alive(session.pid)) continue;
+      const answer = await swap(session, { env, io, run, bin: launch.spec.bin, runEnv: terminalEnvironment(env), now, seen,
+        relist: () => agents(launch, { env, run }), register: row => registerSession(request.record, row, { env, register }),
+        exclusive: work => underDeskLock({ env, areaRoot: request.cwd, verb: request.record.verb, programme: request.record.programme }, work, lock) })
+        .catch(error => { log('work.context-swap-failed', { session: session.sessionId, error: error.message }); return {}; });
+      if (answer.session) session = answer.session;
+    }
     return { ok: true, session };
   } finally {
     // An unresolved accepted launch remains recoverable after the holder exits.

@@ -146,6 +146,10 @@ start. The holder removes its directory when the provider dies or its grant
 expires. Neither the short-lived `--bg` launcher nor the attaching terminal
 owns this cleanup or the gateway lifetime.
 
+The holder of a `mc martin` session also replaces its context while it rests and then
+follows the conversation's new provider process
+([mc-martin.md](mc-martin.md#an-idle-sessions-context)).
+
 Discovery reads `agents --json` and the foreground register together. Only
 matching live provider pids at the exact cwd and desk count. Each new session
 registers the provider pid from the agents row, with verb, area, programme,
