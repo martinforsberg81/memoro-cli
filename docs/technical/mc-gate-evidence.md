@@ -158,6 +158,17 @@ The receipt remains incomplete and its failed members cannot be reused as
 passed. The ordinary merger measures and adjudicates against its current base.
 This rule does not admit partial execution or a change-caused criterion failure.
 
+## The same tests on another engine
+
+A repository can declare `engines` in `.mc/test.json`: a name and the node flags
+that make its test files run on that engine. `mc gate --engine <name>` runs named
+files, or bare the change's own tests, with those flags before the repository's
+`pr_tests_flags`. The flags are part of the gate configuration, so a pass on one
+engine is never reused for another, and a rerun on the same engine resumes
+without `--fresh`. It is refused with `--command`, `--whole-selection` and
+`--wait`, and for an engine the repository has not declared. A merge round runs
+no engine but the default. memoro declares `postgres`.
+
 ## Resuming on unchanged content
 
 A retry can reuse passes from a persisted receipt even if a ceiling or

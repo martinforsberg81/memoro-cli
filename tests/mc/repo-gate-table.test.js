@@ -593,6 +593,7 @@ describe('a repository that declares itself in .mc/test.json', () => {
         main_only: [],
         affected: null,
         serial_paths: null,
+        engines: {},
         deps_notes: [],
         retry_once: { files: [], gates: [] },
         retry_once_why: null,

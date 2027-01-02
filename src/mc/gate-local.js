@@ -150,11 +150,11 @@ export function namePattern(names) {
  * The line a red named-files gate hands back: the same files again, on the
  * tests that failed. Null when no files were named.
  */
-export function rerunLine(files, output) {
+export function rerunLine(files, output, engine = null) {
   if (!files?.length) return null;
   const names = failingNames(output);
   const pattern = names.length ? ` --test-name-pattern ${shellQuote(namePattern(names))}` : '';
-  return `re-run: mc gate ${files.map(shellWord).join(' ')}${pattern}`;
+  return `re-run: mc gate${engine ? ` --engine ${engine}` : ''} ${files.map(shellWord).join(' ')}${pattern}`;
 }
 
 /**
