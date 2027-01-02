@@ -4350,6 +4350,38 @@ describe('the round stall rule in every phase, whatever child is stuck', () => {
       assert.match(report.reason, /files in flight: tests\/slow\.test\.js;/u);
     } finally { fx.cleanup(); }
   });
+
+  // 2027-01-02, mc-server: memoro's `test:postgres-pilot` grew past the window
+  // and was stopped twice while its test files went on finishing.
+  it('a command gate whose own test files go on exiting is not stalled; the file left running is named', async () => {
+    const fx = fixture();
+    let now = 0;
+    let poll;
+    try {
+      declare(fx, { select: selector([{ packageScript: 'test:own' }]) });
+      const report = await fx.run({ clock: () => now, armCeiling: () => () => {},
+        armStall: (fire) => { poll = fire; return () => {}; },
+        shell: (_command, { cwd, env }) => {
+          // The heartbeat as a test file's own process writes it, in the environment the gate was given.
+          const exits = (file) => spawnSync(process.execPath, ['--test', file], { cwd, env: { ...env, NODE_TEST_CONTEXT: '' } });
+          mkdirSync(join(cwd, 'own'), { recursive: true });
+          poll();
+          for (const name of ['a', 'b']) {
+            writeFileSync(join(cwd, `own/${name}.test.js`), '');
+            now += ROUND_STALL_MS - 1;
+            exits(`own/${name}.test.js`);
+            poll();
+          }
+          appendFileSync(env.MC_TEST_PROGRESS, `${JSON.stringify({ file: join(cwd, 'own/slow.test.js'), pid: 1, process: 'started' })}\n`);
+          now += ROUND_STALL_MS;
+          poll();
+          return new Promise(() => {});
+        },
+      });
+      assert.equal(report.stopped_at, 'stalled');
+      assert.match(report.reason, /files in flight: own\/slow\.test\.js; gates in flight: npm run test:own;/u);
+    } finally { fx.cleanup(); }
+  });
 });
 
 // A selector's stdout as the repository's selector prints it: two reasons on one

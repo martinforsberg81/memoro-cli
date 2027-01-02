@@ -662,17 +662,30 @@ export async function runGate({
   // Its process group is the round's own, so what it leaves standing in the
   // worktree is ended with the round (`endOwnProcesses`).
   const ownSpawn = (options) => (pid) => { timesOf.spawned(pid); options?.onSpawn?.(pid); };
+  // A command that runs test files of its own (memoro's `test:postgres-pilot`)
+  // gets the whole suite's heartbeat: each file's process that exits is progress,
+  // and the one left running is named. Without it a command longer than the stall
+  // window was stopped while it still worked (2027-01-02).
   const trackedCommand = async (command, options) => {
     activeCommands.add(command);
+    const beatFile = join(tmpdir(), `mc-test-progress-${randomUUID()}.jsonl`);
+    const childEnv = options?.env || env;
+    progress.trackProcesses(beatFile);
     try {
-      const finished = await runShell(command, { ...options, onSpawn: ownSpawn(options) });
+      const finished = await runShell(command, { ...options, onSpawn: ownSpawn(options),
+        env: { ...childEnv, NODE_OPTIONS: `${childEnv.NODE_OPTIONS || ''} --import=${PROCESS_PROGRESS_PRELOAD}`.trim(), MC_TEST_PROGRESS: beatFile } });
       if (groupRecordError) {
         deadlineController.abort(groupRecordError);
         throw groupRecordError;
       }
       return finished;
     }
-    finally { activeCommands.delete(command); progressed(); }
+    finally {
+      activeCommands.delete(command);
+      progress.completeProcesses(beatFile);
+      rmSync(beatFile, { force: true });
+      progressed();
+    }
   };
 
   // Abort through the ordinary finally path so children stop before the
