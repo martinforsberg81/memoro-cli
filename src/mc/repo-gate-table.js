@@ -472,6 +472,11 @@ export function declarationFor(repoPath, { root = mcHome(), env = process.env, c
         reason: `${name} must declare a positive integer round_timeout_ms and round_timeout_why in its repository gate table — a gate without a measured ceiling may hold its lane indefinitely`,
       };
     }
+    if (declared.engines != null && !(Object.getPrototypeOf(declared.engines) === Object.prototype
+      && Object.values(declared.engines).every((flags) => Array.isArray(flags) && flags.length && flags.every((flag) => typeof flag === 'string' && flag)))) {
+      return { ok: false, name, kind: 'invalid',
+        reason: `${name} must declare engines as {"<name>": ["<node flag>", …]}` };
+    }
     // A switch the round cannot read as one would switch nothing in silence.
     if (declared.select_changed_path != null && typeof declared.select_changed_path !== 'boolean') {
       return {
@@ -714,6 +719,9 @@ function normalise(entry, env) {
     // files cannot run without. Declared here, the round measures with the
     // repository's own environment rather than an inference about it.
     pr_tests_flags: Array.isArray(entry.pr_tests_flags) ? entry.pr_tests_flags.map(String) : [],
+    // Named alternatives a test file can run on (`mc gate --engine <name>`),
+    // each the node flags put before the repository's own.
+    engines: Object.fromEntries(Object.entries(entry.engines || {}).map(([engine, flags]) => [engine, flags.map(String)])),
     // Repository-owned instrumentation needed only by the full plan.
     full_tests_imports: Array.isArray(entry.full_tests_imports) ? entry.full_tests_imports.map(String) : [],
     // Commands whose first line of stdout `mc deps` prints as a note of its

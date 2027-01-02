@@ -111,6 +111,26 @@ describe('mc gate <test files…>', () => {
     assert.deepEqual(out.removed, [LOCK]);
   });
 
+  it('--engine runs the same files with the declared engine before the repository flags', async () => {
+    const pg = ['--import', './engine.mjs'];
+    const declare = (h) => { h.deps.declaration = () => ({ ok: true, declaration: { pr_tests_flags: ['--import', './own.mjs'], engines: { postgres: pg } } }); return h; };
+    const asked = async (argv) => {
+      const h = declare(harness({ tests: ['a.test.js'], finishAfter: 1, code: 1, output: '✖ a (1ms)\nℹ tests 1\nℹ pass 0\nℹ fail 1\n' }));
+      await run(argv, h.deps);
+      return { ...h.out, request: JSON.parse(h.files.get(`${LOG}.request.json`)) };
+    };
+    const plain = await asked(['a.test.js']);
+    const other = await asked(['--engine', 'postgres', 'a.test.js']);
+    assert.deepEqual(other.request.declared, [...pg, '--import', './own.mjs']);
+    assert.match(other.stdout, /on postgres[\s\S]*re-run: mc gate --engine postgres a\.test\.js/u);
+    assert.notDeepEqual(gateConfiguration(null, other.request.flags), gateConfiguration(null, plain.request.flags), 'a pass on one engine is not reused for the other');
+    for (const argv of [['--engine', 'mysql', 'a.test.js'], ['--engine', 'postgres', '--command', 'x']]) {
+      const refused = declare(harness({ tests: ['a.test.js'] }));
+      assert.equal(await run(argv, refused.deps), 2);
+      assert.deepEqual(refused.out.spawned, []);
+    }
+  });
+
   it('a bare gate and a goal measurement both run without cost deferral', async () => {
     const plain = harness({ changed: ['implementation.js'], finishAfter: 1, output: GREEN });
     assert.equal(await run([], plain.deps), 0);

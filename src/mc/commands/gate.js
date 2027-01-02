@@ -89,7 +89,7 @@ export function gateOwner(cwd, env = process.env, io = SYSTEM) {
 }
 
 /** Each subcommand and the scan it is read with; '' is the bare verb, '*' a first word that names something. help-routes.test.js walks the help with it. */
-export const ROUTES = { '': { booleans: ['--json', '--wait', '--full', '--whole-selection', '--fresh'], strictValues: ['--base', '--budget', '--test-name-pattern', '--command'] } };
+export const ROUTES = { '': { booleans: ['--json', '--wait', '--full', '--whole-selection', '--fresh'], strictValues: ['--base', '--budget', '--test-name-pattern', '--command', '--engine'] } };
 ROUTES['*'] = ROUTES[''];
 
 export async function run(argv, deps = {}) {
@@ -107,6 +107,10 @@ export async function run(argv, deps = {}) {
   const named = scanned.positional;
   const pattern = scanned.flags['test-name-pattern'];
   const commandId = scanned.flags.command;
+  const engine = scanned.flags.engine;
+  if (engine != null && (commandId != null || scanned.flags.wait || scanned.flags['whole-selection'])) {
+    stderr.write(`mc: --engine goes with named test files or the change's own tests\n${usage()}`); return 2;
+  }
   if (commandId != null && named.length) { stderr.write(`mc: --command runs one command gate of the selection and takes no test files\n${usage()}`); return 2; }
   if (commandId != null && scanned.flags.wait) { stderr.write(`mc: --command cannot be combined with --wait\n${usage()}`); return 2; }
   if (commandId != null && scanned.flags['whole-selection']) { stderr.write(`mc: --command cannot be combined with --whole-selection\n${usage()}`); return 2; }
@@ -165,6 +169,10 @@ export async function run(argv, deps = {}) {
   // ambiguously, is a stop here, before anything is spawned.
   const measured = measuredDeclaration(io, { root, env });
   if (measured?.stop) { stderr.write(`mc: ${measured.stop}\n`); return 2; }
+  const engines = measured?.declaration?.engines || {};
+  if (engine != null && !Object.hasOwn(engines, engine)) {
+    stderr.write(`mc: this repository declares no engine ${engine} — ${Object.keys(engines).length ? `it has: ${Object.keys(engines).join(', ')}` : 'none is declared in .mc/test.json'}\n`); return 2;
+  }
   if (measured?.notice) stdout.write(`${measured.notice}\n`);
   if (!files.length) {
     const declared = measured;
@@ -189,7 +197,9 @@ export async function run(argv, deps = {}) {
 
   let manifest = null;
   try { manifest = JSON.parse(io.read(join(root, 'package.json'), 'utf8')); } catch { manifest = null; }
-  const flags = flagsOf(measured?.declaration);
+  // The engine's flags are part of the configuration, so a pass on one engine is
+  // never reused for another.
+  const flags = engine == null ? flagsOf(measured?.declaration) : [...engines[engine], ...(flagsOf(measured.declaration) || [])];
   // The one resolution (`resolveTestPlan`) the worker spawns with: the requested
   // flags, and the effective timeout with its provenance (declaration, script or default).
   const plan = resolveTestPlan({ flags: flags ?? [], script: manifest?.scripts?.test ?? null });
@@ -202,6 +212,7 @@ export async function run(argv, deps = {}) {
   const configuration = gateConfiguration(declaration, effectiveFlags, executionIdentity(plan));
   const command = commandId != null ? { run: `command gate ${commandId} against ${baseRef}`, source: 'selection' } : files.length ? namedCommand(manifest, files, { pattern, flags })
     : { run: `${scanned.flags['whole-selection'] ? 'wide tests and command gates' : "the change's own tests"} against ${baseRef}`, source: 'selection' };
+  if (engine != null) Object.assign(command, { engine, shown: `${command.shown || command.run} on ${engine}` });
   // The test files this change adds or changes, with the changed lines of each: the tests
   // among them are timed in the verdict (`touchedTests`). Nothing here decides the verdict.
   const timed = {};
@@ -315,7 +326,7 @@ async function answer(io, { lock, lockPath, budget, waitedFrom, json, stdout }) 
     stdout.write(`${JSON.stringify({ ...summary, ...verdict, command: lock.command.run, script: lock.command.script, files: lock.command.files, deferred: deferredFiles,
       coverage: result?.coverage ?? null, resumed: result?.resumed ?? null, settled: result?.settled ?? null, red_tests: result?.red_tests, commands: result?.commands, evidence: result?.evidence, timed_tests: result?.timed_tests, slow_tests: result?.slow_tests || [], seconds, log: lock.log, exit: outcome.code }, null, 2)}\n`);
   } else {
-    stdout.write(`${gateLines(summary, { command: shown, seconds, logPath: lock.log, rerun: rerunLine(lock.command.files, output), timed: timedTestLines(result?.timed_tests), slow: slowTestLines(result?.slow_tests), reused: reusedOf(result?.resumed) })}${resumedText}${left}\n`);
+    stdout.write(`${gateLines(summary, { command: shown, seconds, logPath: lock.log, rerun: rerunLine(lock.command.files, output, lock.command.engine), timed: timedTestLines(result?.timed_tests), slow: slowTestLines(result?.slow_tests), reused: reusedOf(result?.resumed) })}${resumedText}${left}\n`);
   }
   return (summary.process_ok ?? summary.ok) ? 0 : 1;
 }
