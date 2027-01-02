@@ -57,9 +57,11 @@ construction for dividing an order into buildable pieces: code cuts one goal
 per part of a ready programme's page, and the desk meets a goal only when it
 has stopped (waiting in status `Martin`, wrong, or stuck).
 
-The desk also changes memoro me's legal documents, with Martin's approval of the
-English, and takes up what sessions report with `mc legal need`
-([mc-legal.md](mc-legal.md)).
+The desk also changes memoro me's legal documents with Martin's approval of the
+English, decides outside rules (`mc legal rules`, `mc legal page`, `mc legal
+approve --state … --order …`, `again`, `drop`) and takes up what sessions or
+`mc radar` report with `mc legal need` ([mc-legal.md](mc-legal.md),
+[mc-radar.md](mc-radar.md)).
 
 ## Opening
 
@@ -91,9 +93,17 @@ session's recommendation follows `mc decisions`: an `answered` row takes jev's
 choice and a `decided` row takes the recommendation.
 
 The full opening printed by `mc martin brief` has these parts, in this order
-(Horizons only when the desk holds one). Ahead of them, only when there is one,
-stands **No tested version**: the title and id of the open `untested-move` item
-([Durable desk items](#durable-desk-items)).
+(Horizons only when the desk holds one). Ahead of them, only when present,
+stand `Backup:`, `Legal texts to write: <n> — mc legal list`, outside-rule
+reminders (`Rules with a date:`, `Rules past their date:`, `Rules that apply now
+without an order:`, `Legal cases stopped:`, `Legal rule to decide:`), radar
+status (`Radar cannot read:` after 4+ unread weeks, `Radar: <n> finding(s)
+wait(s) for the next run`) and **No tested version**: the title and id of the
+open `untested-move` item ([Durable desk items](#durable-desk-items)). Dated
+rule reminders appear weekly from 60 days before due and on every opening from
+14 days before (and past due); the count of rules applying now without an order
+appears weekly. The 7-day interval is measured from the opening that actually
+showed each reminder.
 
 1. **Horizons** — present only when the horizon store holds a horizon or a
    record that cannot be read (*Horizons*, below); a desk that holds none opens
@@ -167,7 +177,9 @@ Two keys are present only when they hold something: `follow_ups` (`id`,
 The interval is `(since, now]`, where `since` is the time of the last
 successful opening, or the store's `first_sync_at` before the first opening.
 Each launch that succeeds writes `~/mc/martin/last-open.json` as
-`{ "at": <launch time> }`, after the session has started. A file that does not
+`{ "at": <launch time>, "rule_reminders": … }`, after the session has started
+(`rule_reminders` is kept when rule reminders were shown, recording their 7-day
+dates). A file that does not
 hold a valid time refuses the launch with exit 1 and is not replaced by a
 fresh history. Any other launch without a terminal is refused with exit 2:
 `mc: martin is an interactive-only desk; unattended launch refused`. The
@@ -836,7 +848,10 @@ pass handles what they leave rather than moving their ownership into the runner.
 
 `mc martin signals --weekly` and `mc martin signals --critical <date>` are
 the bounded reading and planning entrance over the eye's categorised
-[signals files](mc-helper.md#daily-signals). The runner calls the same pass
+[signals files](mc-helper.md#daily-signals). The third signals pass kind,
+[`mc radar`](mc-radar.md), monitors external providers, platforms and law in the
+same `signals.json` / `signals.claim` / desk-ceiling structure with `WebSearch`
+and `WebFetch` only. The runner calls the same pass
 as the terminal commands. The terminal runs it locally, not through the
 interactive server entrance. No `mc me`, user content, usage analytics or
 one-model-turn-per-file reading is involved (Martin, 2026-12-19).

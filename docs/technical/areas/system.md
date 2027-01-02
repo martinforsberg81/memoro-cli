@@ -143,6 +143,14 @@ On main now:
 - Every merge round reads the repository's test declaration from the
   candidate after the base merge, so pull request rounds regenerate declared
   derived files ([the measurement checkout](../mc-merge.md#the-measurement-checkout)).
+- Outside rules (laws, platforms and provider terms) have one seven-line page
+  per demand in memoro's `docs/legal/positions/`, listed by `mc legal rules`
+  and tried and published through [`mc legal`](../mc-legal.md). Scope-changing
+  parts of programme orders name ``Rule: `<case>`.`` and wait for their tried
+  page on main before `state ready`. [`mc radar`](../mc-radar.md) runs as the
+  third kind of signals pass, fetching providers weekly and law monthly from
+  memoro's `docs/legal/sources.json` and handing up to five findings per run to
+  `mc legal`.
 
 ## Decisions
 
@@ -243,6 +251,7 @@ On main now:
 - [mc-merge.md](../mc-merge.md)
 - [mc-open-sources.md](../mc-open-sources.md)
 - [mc-plan.md](../mc-plan.md)
+- [mc-radar.md](../mc-radar.md)
 - [mc-roles.md](../mc-roles.md)
 - [mc-run.md](../mc-run.md)
 - [mc-server.md](../mc-server.md)

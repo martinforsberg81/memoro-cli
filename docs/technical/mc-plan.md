@@ -191,17 +191,22 @@ write of the file (`programme-file`, [mc-hooks.md](mc-hooks.md)).
 `mc programs state <programme> draft|ready [--no-acts]` is available only to interactive Martin:
 exactly `MC_ROLE=martin` and `MC_HEADLESS` not `1`. Every other caller exits 2
 before effects. For ordinary desk orders it sets `draft` or `ready` without
-condition on the directory or any reading, and on the document but for three:
+condition on the directory or any reading, and on the document but for these:
 `ready` refuses an order with a part named Documentation (exit 1, record
 unchanged), since the cut adds the documentation goal itself (*No
 Documentation part* in [mc-run.md](mc-run.md#the-cut-of-a-ready-order)); one
 with a part named i18n or Translation where a repository of the order has the
 i18n step, since the cut adds that goal itself ([The i18n
-goal](mc-run.md#the-i18n-goal)); and
+goal](mc-run.md#the-i18n-goal));
 an order with a `### ` heading under `## Parts` that is not `### Part <n> —
 <name>`, naming the heading, since the cut reads only that form and would make
 no goal for it (2026-12-15: an order written `### 1. …` stood ready a day with
-no goal).
+no goal);
+an order whose part holds ``Legal text: `<case>`.`` without its approval record
+on memoro's `origin/main`; and an order whose part holds ``Rule: `<case>`.``
+without a tried, settled rule page (carrying a quoted baseline) on memoro's
+`origin/main` or with a pending changed rule (`ruleOnMain` in
+[mc-legal.md](mc-legal.md#orders-that-show-a-text-or-change-scope)).
 `ready` on a record that already reads `ready` keeps its `ready_at`, writes the
 dependencies again and releases the holds below, and adds the line `already
 ready since <ready_at> — …`: a goal dropped since stays dropped, and `draft`
@@ -332,7 +337,9 @@ agreed`, `struck` or `left to the desk`, and names each such line; `None.` is an
 the list is refused too; one that is ready already and set ready again gets a warning instead. A programme whose
 goals are in the old form, or a repair-owned order, is not read, and an area's own repair or a document with no part needs no list. The reader is `deskAdditions` (`programme-turn.js`).
 The child has MC_ROLE=programme-review, MC_PROGRAMME and its own
-MC_PROGRAMME_REVIEW_TOKEN.
+MC_PROGRAMME_REVIEW_TOKEN. For outside rules, the reader also receives the ten
+`What we are` scope rows and `mc legal rules` output (`ruleReviewGround`) and
+flags any part that changes a scope row or adds a provider without a ``Rule: `<case>`.`` line (without requiring one for an unchanged scope).
 The reader writes PROGRAMME-REVIEW.md with line one `findings: <n>`, then findings naming
 part/entry/narrowest fix. Paid sessions retain the existing run-row accounting.
 
